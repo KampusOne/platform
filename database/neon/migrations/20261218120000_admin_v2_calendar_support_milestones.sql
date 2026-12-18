@@ -272,6 +272,29 @@ begin
 end;
 $$;
 
+-- Staff who may hold a ticket: an active account with support management for the
+-- ticket's campus. Mirrors adminAccess(): a staff_access row (when present) is
+-- authoritative; otherwise legacy PLATFORM_ADMIN (global, or its campus) and
+-- campus SUPPORT roles. Tickets without a campus go only to all-campus staff.
+create or replace function app_private.support_staff_for_institution(p_institution uuid)
+returns table(user_id uuid, email text)
+language sql stable as $$
+  select u.id, u.email::text from public.users u
+  where u.deleted_at is null and u.status::text = 'ACTIVE' and (
+    exists (
+      select 1 from app_private.staff_access a
+      where a.user_id = u.id and a.status = 'ACTIVE' and 'support.manage' = any(a.permissions)
+        and (a.all_universities or (p_institution is not null and p_institution = any(a.university_ids))))
+    or (
+      not exists (select 1 from app_private.staff_access a where a.user_id = u.id)
+      and exists (
+        select 1 from public.operator_roles r
+        where r.user_id = u.id and (r.expires_at is null or r.expires_at > now())
+          and ((r.role = 'PLATFORM_ADMIN' and (r.university_id is null or r.university_id = p_institution))
+            or (r.role = 'SUPPORT' and p_institution is not null and r.university_id = p_institution)))))
+  order by u.email
+$$;
+
 -- Assignment and human takeover keep the same ticket and history. Takeover adds one
 -- visible system note; repeating it is a no-op.
 create or replace function app_private.support_assign(
@@ -283,6 +306,10 @@ declare
 begin
   select * into ticket from public.support_requests s where s.id = p_request for update;
   if not found then raise exception 'SUPPORT_REQUEST_NOT_FOUND'; end if;
+  -- Enforced here as well as in the Worker: only staff with support access to this campus.
+  if p_assignee is not null and not exists (
+    select 1 from app_private.support_staff_for_institution(ticket.institution_id) staff where staff.user_id = p_assignee
+  ) then raise exception 'SUPPORT_ASSIGNEE_NOT_ELIGIBLE'; end if;
   if ticket.assigned_to is not distinct from p_assignee and (not p_takeover or ticket.handler = 'HUMAN') then
     return query select false, ticket.assigned_to, ticket.handler; return;
   end if;
@@ -348,5 +375,6 @@ revoke all on function app_private.restore_official_calendar_version(uuid, uuid,
 revoke all on function app_private.support_open_request(uuid, uuid, text, text, text, uuid) from public;
 revoke all on function app_private.support_post_message(uuid, uuid, text, text, uuid, text) from public;
 revoke all on function app_private.support_assign(uuid, uuid, uuid, boolean) from public;
+revoke all on function app_private.support_staff_for_institution(uuid) from public;
 revoke all on function app_private.support_set_status(uuid, text) from public;
 commit;

@@ -26,6 +26,8 @@ Checked against the checkout, not assumed.
 
 New permissions: `calendar.view`, `calendar.manage` (upload/edit/discard drafts) and `calendar.publish` (publish/restore). `INSTITUTION_ADMIN` gets view + manage, not publish; platform admins get all. Publishing requires the publish permission **and** the draft's own university in the operator's scope. Support keeps `support.view` / `support.manage`; assignees must hold `support.manage`. `/v1/admin/attention` needs `overview.view`, and each item inside it is computed only for permissions and universities the operator holds. Platform-wide failure counts (email outbox, Kira) are shown only to all-university operators.
 
+Support assignment is campus-scoped: `app_private.support_staff_for_institution(campus)` lists active accounts with `support.manage` for that campus (an active `staff_access` grant for the campus or all campuses; otherwise a global `PLATFORM_ADMIN` or a campus `SUPPORT` role). The staff picker, the assignment API and the `support_assign` function all use it, so an assignee from another campus is refused even if the Worker check were bypassed. Tickets without a campus can only go to all-campus staff.
+
 Audited actions: draft created/saved/discarded, calendar published/restored (inside the transaction), support replied/assigned/taken over/status changed.
 
 ### Calendar rules

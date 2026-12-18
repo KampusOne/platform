@@ -8,14 +8,19 @@ create temporary table rehearsal_ids(name text primary key, id uuid not null);
 insert into rehearsal_ids values
   ('uniben', gen_random_uuid()), ('unilag', gen_random_uuid()),
   ('student_a', gen_random_uuid()), ('student_b', gen_random_uuid()), ('student_c', gen_random_uuid()),
-  ('staff', gen_random_uuid());
+  ('staff', gen_random_uuid()), ('staff_unilag', gen_random_uuid()), ('viewer_uniben', gen_random_uuid());
 create function pg_temp.rid(p text) returns uuid language sql as $$ select id from rehearsal_ids where name = p $$;
 
 insert into public.universities(id, name, slug, updated_at) values
   (pg_temp.rid('uniben'), 'Rehearsal University of Benin', 'rehearsal-uniben-' || left(pg_temp.rid('uniben')::text, 8), now()),
   (pg_temp.rid('unilag'), 'Rehearsal University of Lagos', 'rehearsal-unilag-' || left(pg_temp.rid('unilag')::text, 8), now());
 insert into public.users(id, email, password_hash, updated_at)
-  select id, name || '-' || left(id::text, 8) || '@example.invalid', 'not-a-password', now() from rehearsal_ids where name in ('student_a', 'student_b', 'student_c', 'staff');
+  select id, name || '-' || left(id::text, 8) || '@example.invalid', 'not-a-password', now() from rehearsal_ids where name in ('student_a', 'student_b', 'student_c', 'staff', 'staff_unilag', 'viewer_uniben');
+-- Support staff on two campuses, plus a UNIBEN viewer without reply access.
+insert into app_private.staff_access(user_id, permissions, university_ids, all_universities, updated_by) values
+  (pg_temp.rid('staff'), array['support.view', 'support.manage'], array[pg_temp.rid('uniben')], false, pg_temp.rid('staff')),
+  (pg_temp.rid('staff_unilag'), array['support.view', 'support.manage'], array[pg_temp.rid('unilag')], false, pg_temp.rid('staff')),
+  (pg_temp.rid('viewer_uniben'), array['support.view'], array[pg_temp.rid('uniben')], false, pg_temp.rid('staff'));
 insert into public.profiles(id, user_id, username, display_name, university_id, updated_at) values
   (gen_random_uuid(), pg_temp.rid('student_a'), 'rehearsal_a_' || left(pg_temp.rid('student_a')::text, 6), 'Student A', pg_temp.rid('uniben'), now()),
   (gen_random_uuid(), pg_temp.rid('student_b'), 'rehearsal_b_' || left(pg_temp.rid('student_b')::text, 6), 'Student B', pg_temp.rid('uniben'), now()),
@@ -137,7 +142,22 @@ do $$ begin
   end if;
 end $$;
 
--- 9. Human takeover keeps the ticket ID and history and is not repeated.
+-- 9. Only staff with support access to the ticket's campus can be assigned.
+do $$
+declare eligible uuid[];
+begin
+  select array_agg(user_id) into eligible from app_private.support_staff_for_institution(pg_temp.rid('uniben'));
+  if not pg_temp.rid('staff') = any(eligible) then raise exception 'REHEARSAL: UNIBEN support staff missing from the UNIBEN picker'; end if;
+  if pg_temp.rid('staff_unilag') = any(eligible) or pg_temp.rid('viewer_uniben') = any(eligible) then raise exception 'REHEARSAL: picker offered staff without UNIBEN support access'; end if;
+  begin
+    perform app_private.support_assign((select id from support_ids where name = 'ticket'), pg_temp.rid('staff'), pg_temp.rid('staff_unilag'), false);
+    raise exception 'REHEARSAL: a UNILAG staff member was assigned a UNIBEN ticket';
+  exception when others then
+    if sqlerrm <> 'SUPPORT_ASSIGNEE_NOT_ELIGIBLE' then raise; end if;
+  end;
+end $$;
+
+-- 10. Human takeover keeps the ticket ID and history and is not repeated.
 update public.support_requests set handler = 'AUTOMATED', assigned_to = null where id = (select id from support_ids where name = 'ticket');
 select changed from app_private.support_assign((select id from support_ids where name = 'ticket'), pg_temp.rid('staff'), pg_temp.rid('staff'), true);
 select changed from app_private.support_assign((select id from support_ids where name = 'ticket'), pg_temp.rid('staff'), pg_temp.rid('staff'), true);

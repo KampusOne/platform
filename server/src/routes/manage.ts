@@ -398,13 +398,11 @@ manageRoutes.get("/support/:id", async (c) => {
       select m.id, m.author_role, m.body, m.created_at, case when m.author_role = 'STAFF' then au.email end staff_email
       from public.support_request_messages m left join public.users au on au.id = m.author_user_id
       where m.request_id = ${requestId}::uuid order by m.position`),
+    // Only staff with support access to this ticket's campus can be picked.
     database(c.env).execute(sql`
-      select distinct on (u.id) u.id, u.email from public.users u
-      where u.deleted_at is null and (
-        exists (select 1 from app_private.staff_access a where a.user_id = u.id and a.status = 'ACTIVE' and 'support.manage' = any(a.permissions))
-        or (not exists (select 1 from app_private.staff_access a where a.user_id = u.id)
-            and exists (select 1 from public.operator_roles r where r.user_id = u.id and r.role in ('PLATFORM_ADMIN', 'SUPPORT') and (r.expires_at is null or r.expires_at > now()))))
-      order by u.id limit 50`),
+      select staff.user_id id, staff.email from public.support_requests s
+      cross join lateral app_private.support_staff_for_institution(s.institution_id) staff
+      where s.id = ${requestId}::uuid limit 100`),
   ]);
   const row = firstRow(ticket);
   if (!row) throw new AppError(404, "NOT_FOUND", "Request not found.");
@@ -424,16 +422,22 @@ manageRoutes.post("/support/:id/assign", async (c) => {
   if (!(await supportThreadsReady(c.env))) throw new AppError(503, "PROVIDER_UNAVAILABLE", "Threaded support awaits its database update.");
   const d = await input(c, z.object({ assignee: z.union([z.literal("me"), z.string().uuid(), z.null()]), takeover: z.boolean().default(false) }).strict());
   const assignee = d.assignee === "me" ? actor.id : d.assignee;
-  if (assignee && assignee !== actor.id) {
+  const notEligible = () => new AppError(400, "BAD_REQUEST", "Assign the ticket to a staff member with support access to this campus.");
+  if (assignee) {
     const eligible = firstRow(await database(c.env).execute(sql`
-      select 1 from public.users u where u.id = ${assignee}::uuid and u.deleted_at is null and (
-        exists (select 1 from app_private.staff_access a where a.user_id = u.id and a.status = 'ACTIVE' and 'support.manage' = any(a.permissions))
-        or (not exists (select 1 from app_private.staff_access a where a.user_id = u.id)
-            and exists (select 1 from public.operator_roles r where r.user_id = u.id and r.role in ('PLATFORM_ADMIN', 'SUPPORT') and (r.expires_at is null or r.expires_at > now()))))`));
-    if (!eligible) throw new AppError(400, "BAD_REQUEST", "Assign the ticket to a staff member with support access.");
+      select 1 from public.support_requests s cross join lateral app_private.support_staff_for_institution(s.institution_id) staff
+      where s.id = ${requestId}::uuid and staff.user_id = ${assignee}::uuid`));
+    if (!eligible) throw notEligible();
   }
-  const result = firstRow(await database(c.env).execute<{ changed: boolean; assigned_to: string | null; handler: string }>(sql`
-    select changed, assigned_to, handler from app_private.support_assign(${requestId}::uuid, ${actor.id}::uuid, ${assignee}::uuid, ${d.takeover})`));
+  let result: { changed: boolean; assigned_to: string | null; handler: string } | undefined;
+  try {
+    result = firstRow(await database(c.env).execute<{ changed: boolean; assigned_to: string | null; handler: string }>(sql`
+      select changed, assigned_to, handler from app_private.support_assign(${requestId}::uuid, ${actor.id}::uuid, ${assignee}::uuid, ${d.takeover})`));
+  } catch (error) {
+    // The database enforces the same rule if access changed between the check and the write.
+    if (error instanceof Error && error.message.includes("SUPPORT_ASSIGNEE_NOT_ELIGIBLE")) throw notEligible();
+    throw error;
+  }
   if (result?.changed) await recordAudit(c.env, { actorUserId: actor.id, action: d.takeover ? "support.taken_over" : "support.assigned", targetType: "support_request", targetId: requestId, requestId: c.get("requestId"), metadata: { assignee } });
   return c.json(result);
 });

@@ -125,9 +125,10 @@ function Conversation({ ticketId, onBack, onChanged }: { ticketId: string; onBac
             <select value={ticket.assigned_to ?? ""} disabled={Boolean(busy)} onChange={(event) => void act("assign", () => portalApi(`/v1/manage/support/${ticketId}/assign`, { method: "POST", body: JSON.stringify({ assignee: event.target.value || null }) }), "Assignment saved")}>
               <option value="">Unassigned</option>
               {assignees.map((a) => <option key={a.id} value={a.id}>{a.id === user?.id ? `Me (${a.email})` : a.email}</option>)}
+              {ticket.assigned_to && !assignees.some((a) => a.id === ticket.assigned_to) && <option value={ticket.assigned_to} disabled>{ticket.assignee_email ?? "Previous assignee"} (no longer has access to this campus)</option>}
             </select>
           </label>
-          {ticket.assigned_to !== user?.id && <button type="button" className="ops-button ops-button--ghost" disabled={Boolean(busy)} onClick={() => void act("assign", () => portalApi(`/v1/manage/support/${ticketId}/assign`, { method: "POST", body: JSON.stringify({ assignee: "me", takeover: ticket.handler === "AUTOMATED" }) }), ticket.handler === "AUTOMATED" ? "You took over this conversation" : "Assigned to you")}>{ticket.handler === "AUTOMATED" ? "Take over" : "Assign to me"}</button>}
+          {ticket.assigned_to !== user?.id && assignees.some((a) => a.id === user?.id) && <button type="button" className="ops-button ops-button--ghost" disabled={Boolean(busy)} onClick={() => void act("assign", () => portalApi(`/v1/manage/support/${ticketId}/assign`, { method: "POST", body: JSON.stringify({ assignee: "me", takeover: ticket.handler === "AUTOMATED" }) }), ticket.handler === "AUTOMATED" ? "You took over this conversation" : "Assigned to you")}>{ticket.handler === "AUTOMATED" ? "Take over" : "Assign to me"}</button>}
           <label><span>Status</span>
             <select value={ticket.status} disabled={Boolean(busy)} onChange={(event) => void act("status", () => portalApi(`/v1/manage/support/${ticketId}`, { method: "PATCH", body: JSON.stringify({ status: event.target.value }) }), "Status updated")}>
               {Object.entries(STATUS_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
