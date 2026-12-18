@@ -1,4 +1,6 @@
 import {extractExamPeriods} from "../lib/academic-calendar";
+import { officialCountdown, type PublishedCalendarItem } from "../lib/official-calendar-parse";
+import { lagosDay } from "../lib/admin-reporting";
 import { Hono } from "hono";
 import { sql } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
@@ -39,6 +41,22 @@ calendarRoutes.get("/", async (c) => {
     limit 1000
   `);
   return c.json({ events: result.rows, examPeriods: extractExamPeriods(result.rows), manualRecovery: "v1", conditionalEdits: true });
+});
+
+// The university's official calendar: identical for every student of that university,
+// never mixed with personal timetables, and invisible to other universities.
+calendarRoutes.get("/official", async (c) => {
+  const user = currentUser(c);
+  const ready = firstRow(await database(c.env).execute<{ ready: boolean }>(sql`select to_regclass('public.official_calendar_versions') is not null as ready`))?.ready;
+  if (!ready || !user.universityId) return c.json({ calendar: null, countdown: null });
+  const version = firstRow(await database(c.env).execute<{ id: string; version_number: number; title: string; academic_session: string; items: PublishedCalendarItem[]; published_at: string }>(sql`
+    select id, version_number, title, academic_session, items, published_at::text from public.official_calendar_versions
+    where institution_id = ${user.universityId}::uuid and superseded_at is null`));
+  if (!version) return c.json({ calendar: null, countdown: null });
+  return c.json({
+    calendar: { id: version.id, version: version.version_number, title: version.title, academicSession: version.academic_session, publishedAt: version.published_at, items: version.items },
+    countdown: officialCountdown(version.items, lagosDay()),
+  });
 });
 
 calendarRoutes.get("/requests/:requestId", async c => {

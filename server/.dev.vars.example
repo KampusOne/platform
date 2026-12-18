@@ -59,3 +59,6 @@ AI_DAILY_GLOBAL_LIMIT=100
 # New bank transfers also require PAYOUTS_ENABLED=true and reviewed per-campus transfer costs.
 # Keep this false until live receipts, balances and bank destinations are reconciled.
 PAYOUTS_ENABLED=false
+
+# Official calendar photo OCR. Only "fixture" exists (synthetic test rows); ignored when ENVIRONMENT=production.
+CALENDAR_OCR_PROVIDER=

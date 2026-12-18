@@ -110,6 +110,8 @@ export type Bindings = {
   GA4_MEASUREMENT_ID?: string;
   GA4_API_SECRET?: string;
   GA4_REPORTING_ENABLED?: string;
+  /** Official-calendar photo OCR. Only "fixture" exists today and it is ignored in production. */
+  CALENDAR_OCR_PROVIDER?: string;
   GA4_PROPERTY_ID?: string;
   GA4_SERVICE_ACCOUNT_JSON?: string;
   GA4_CUSTOM_DIMENSIONS_READY?: string;

@@ -33,6 +33,9 @@ websiteRoutes.get('/download/android',async c=>{
  const object=await c.env.MEDIA_BUCKET.get(r.objectKey,{range:c.req.raw.headers});if(!object)throw new AppError(404,'NOT_FOUND','This Android download is unavailable.');
  const h=new Headers({'Content-Type':'application/vnd.android.package-archive','Content-Disposition':`attachment; filename="KampusOne-Android-${r.versionName.replace(/[^0-9a-z.-]/gi,'')}.apk"`,'Cache-Control':'public,max-age=60','ETag':object.httpEtag,'Accept-Ranges':'bytes','X-Content-Type-Options':'nosniff'});let status=200;
  if(object.range&&'offset'in object.range){const offset=object.range.offset??0,length=object.range.length??object.size-offset;h.set('Content-Range',`bytes ${offset}-${offset+length-1}/${object.size}`);h.set('Content-Length',String(length));status=206;}else h.set('Content-Length',String(object.size));
+ // Milestones count a download once, when it starts at byte 0; resumed ranges and HEAD checks are not new downloads.
+ const startsAtZero=!object.range||!('offset' in object.range)||(object.range.offset??0)===0;
+ if(c.req.method==='GET'&&startsAtZero){const count=database(c.env).execute(sql`insert into app_private.android_download_events(release_sha) select ${r.sourceSha} where to_regclass('app_private.android_download_events') is not null`).catch(()=>undefined);try{c.executionCtx.waitUntil(count);}catch{await count;}}
  return new Response(object.body,{status,headers:h});
 });
 websiteRoutes.get('/articles',async c=>{
