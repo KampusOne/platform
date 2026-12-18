@@ -5863,7 +5863,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 689
+          "line": 693
         }
       ],
       "classification": "mutation",
@@ -5881,7 +5881,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 475
+          "line": 479
         }
       ],
       "classification": "security",
@@ -5899,7 +5899,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 581
+          "line": 585
         }
       ],
       "classification": "security",
@@ -5917,7 +5917,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 648
+          "line": 652
         }
       ],
       "classification": "mutation",
@@ -5935,7 +5935,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 609
+          "line": 613
         }
       ],
       "classification": "mutation",
@@ -5953,7 +5953,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 599
+          "line": 603
         }
       ],
       "classification": "mutation",
@@ -6115,7 +6115,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 422
+          "line": 420
         }
       ],
       "classification": "mutation",
@@ -6133,7 +6133,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 413
+          "line": 411
         }
       ],
       "classification": "mutation",
@@ -6169,7 +6169,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 440
+          "line": 444
         }
       ],
       "classification": "mutation",
@@ -6295,7 +6295,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 567
+          "line": 571
         }
       ],
       "classification": "mutation",
@@ -6313,7 +6313,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 524
+          "line": 528
         }
       ],
       "classification": "mutation",
@@ -6331,7 +6331,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 667
+          "line": 671
         }
       ],
       "classification": "mutation",
@@ -6349,7 +6349,7 @@
       "sources": [
         {
           "file": "server/src/routes/manage.ts",
-          "line": 483
+          "line": 487
         }
       ],
       "classification": "security",
