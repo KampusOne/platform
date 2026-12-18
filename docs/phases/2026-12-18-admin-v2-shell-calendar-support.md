@@ -54,7 +54,7 @@ Run in this session (no network package installs were available, so the npm-base
 - Node tests: parser (6), milestone ladder (3), support transcript (4) — all pass. Full root suite: 410/413; the 3 failures exist on `main` without these changes (missing deps) or are a timing test that passes alone.
 - Portal components bundled with esbuild and rendered in Chrome at 1440×900 and 412×915 (Android) with synthetic data; no runtime errors; no horizontal overflow on Android.
 
-Not run here: `tsc`, ESLint, `next build`, `vitest`, Wrangler. CI must run them.
+CI on PR #115 (commit `770d809`): server `tsc` and all 141 vitest files passed, including `tests/admin-v2-calendar-support.test.ts` (migration re-run, full rehearsal, legacy backfill); portal ESLint, `tsc` and `next build` passed; mobile type check passed. `Workers Builds: platform` fails on every recent PR and is unrelated; `Workers Builds: platformp` passed.
 
 ## Still mocked, blocked or not connected
 
