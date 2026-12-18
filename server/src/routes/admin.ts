@@ -25,6 +25,7 @@ import { adminAccess, assertPermission, permissionForAdminRoute, resolveAdminSco
 import { orderOperationsRoutes } from "./order-operations";
 import { operationsRoutes } from "./operations";
 import {adminExtensionRoutes}from'./admin-extensions';
+import { adminV2Routes } from "./admin-v2";
 import { academicAdminRoutes } from "./academic-admin";
 import { broadcastRoutes } from "./broadcasts";
 import { applicationCheckRoutes } from "./application-checks";
@@ -141,6 +142,7 @@ adminRoutes.use("/*", async (c, next) => {
 adminRoutes.route("/",operationsRoutes);
 adminRoutes.route("/operations/orders",orderOperationsRoutes);
 adminRoutes.route('/',adminExtensionRoutes);
+adminRoutes.route('/',adminV2Routes);
 adminRoutes.route("/academic",academicAdminRoutes);
 adminRoutes.route("/broadcasts",broadcastRoutes);
 adminRoutes.route("/",applicationCheckRoutes);

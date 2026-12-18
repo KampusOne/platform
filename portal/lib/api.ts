@@ -307,6 +307,21 @@ export async function portalApi<T>(
   return waitForPortalReader(operation, init.signal);
 }
 
+/** Private file bytes (for example an uploaded calendar source) for an authorised preview. Never cached. */
+export async function portalBlob(path: string, retry = true): Promise<Blob> {
+  const headers = new Headers();
+  if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}${path}`, { credentials: "include", headers, cache: "no-store", signal: AbortSignal.timeout(30_000) });
+  } catch {
+    throw connectionError();
+  }
+  if (response.status === 401 && retry && (await refresh())) return portalBlob(path, false);
+  if (!response.ok) await read(response);
+  return response.blob();
+}
+
 async function requestPasswordReset(email: string) {
   return portalApi<{ status: string }>(
     "/v1/auth/forgot-password",

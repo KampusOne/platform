@@ -328,30 +328,146 @@ manageRoutes.post("/trials/:id/revoke", async (c) => {
   });
   return c.json({ status: "revoked" });
 });
+async function supportThreadsReady(env: Bindings) {
+  return firstRow(await database(env).execute<{ ready: boolean }>(sql`select to_regclass('public.support_request_messages') is not null as ready`))?.ready ?? false;
+}
+const SUPPORT_QUEUES = ["waiting", "mine", "unassigned", "overdue", "resolved", "all"] as const;
 manageRoutes.get("/support", async (c) => {
-  const scope = await resolveAdminScope(c.env,currentUser(c),c.req.query("universityId"));
-  const r = await database(c.env).execute(
-    sql`select s.id,s.user_id,u.email,s.category,s.subject,s.body,s.status,s.reply,s.created_at from public.support_requests s join public.users u on u.id=s.user_id where (${scope}::uuid is null or s.institution_id=${scope}::uuid) order by s.created_at desc limit 100`,
-  );
-  return c.json({ rows: r.rows });
+  const user = currentUser(c);
+  const scope = await resolveAdminScope(c.env, user, c.req.query("universityId"));
+  if (!(await supportThreadsReady(c.env))) {
+    // Before the threaded-support migration: the original single-reply list.
+    const r = await database(c.env).execute(
+      sql`select s.id,s.user_id,u.email,s.category,s.subject,s.body,s.status,s.reply,s.created_at from public.support_requests s join public.users u on u.id=s.user_id where (${scope}::uuid is null or s.institution_id=${scope}::uuid) order by s.created_at desc limit 100`,
+    );
+    return c.json({ threaded: false, rows: r.rows });
+  }
+  const parsed = z.object({
+    queue: z.enum(SUPPORT_QUEUES).default("waiting"),
+    category: z.enum(["ALL", "ACCOUNT", "ORDER", "TUTORIAL", "DELIVERY", "PAYMENT", "SAFETY", "CONTENT", "APPEAL", "PRIVACY"]).default("ALL"),
+    q: z.string().trim().max(120).default(""),
+    page: z.coerce.number().int().min(1).max(500).default(1),
+  }).safeParse({ queue: c.req.query("queue") || undefined, category: c.req.query("category") || undefined, q: c.req.query("q") ?? "", page: c.req.query("page") || undefined });
+  if (!parsed.success) throw new AppError(400, "BAD_REQUEST", "Choose a valid support queue or filter.");
+  const { queue, category, q, page } = parsed.data;
+  const search = q ? `%${q.replace(/[\\%_]/g, (ch) => "\\" + ch)}%` : null;
+  const scoped = sql`(${scope}::uuid is null or s.institution_id = ${scope}::uuid)`;
+  const filtered = sql`${scoped}
+    and (${category}::text = 'ALL' or s.category = ${category})
+    and (${search}::text is null or s.subject ilike ${search} or u.email ilike ${search} or coalesce(p.display_name, '') ilike ${search} or s.id::text = ${q})
+    and case ${queue}::text
+      when 'waiting' then s.awaiting = 'STAFF' and s.status <> 'RESOLVED'
+      when 'mine' then s.assigned_to = ${user.id}::uuid and s.status <> 'RESOLVED'
+      when 'unassigned' then s.assigned_to is null and s.status <> 'RESOLVED'
+      when 'overdue' then s.awaiting = 'STAFF' and s.status <> 'RESOLVED' and coalesce(s.last_message_at, s.created_at) < now() - interval '24 hours'
+      when 'resolved' then s.status = 'RESOLVED'
+      else true end`;
+  const [rows, counts] = await Promise.all([
+    database(c.env).execute(sql`
+      select s.id, s.user_id, u.email, p.display_name, s.category, s.subject, s.status, s.awaiting, s.handler, s.assigned_to, au.email assignee_email,
+        s.created_at, coalesce(s.last_message_at, s.created_at) last_message_at, s.first_staff_reply_at,
+        (s.awaiting = 'STAFF' and s.status <> 'RESOLVED' and coalesce(s.last_message_at, s.created_at) < now() - interval '24 hours') overdue,
+        (select count(*)::int from public.support_request_messages m where m.request_id = s.id) message_count,
+        (select left(m.body, 160) from public.support_request_messages m where m.request_id = s.id order by m.position desc limit 1) preview,
+        (select m.author_role from public.support_request_messages m where m.request_id = s.id order by m.position desc limit 1) last_author
+      from public.support_requests s join public.users u on u.id = s.user_id left join public.profiles p on p.user_id = s.user_id left join public.users au on au.id = s.assigned_to
+      where ${filtered}
+      order by case when ${queue}::text = 'resolved' then 0 else 1 end, (s.awaiting = 'STAFF') desc, coalesce(s.last_message_at, s.created_at) ${queue === "resolved" ? sql`desc` : sql`asc`}
+      limit 51 offset ${(page - 1) * 50}`),
+    database(c.env).execute<{ waiting: number; mine: number; unassigned: number; overdue: number; resolved: number; all: number }>(sql`
+      select count(*) filter (where s.awaiting = 'STAFF' and s.status <> 'RESOLVED')::int waiting,
+        count(*) filter (where s.assigned_to = ${user.id}::uuid and s.status <> 'RESOLVED')::int mine,
+        count(*) filter (where s.assigned_to is null and s.status <> 'RESOLVED')::int unassigned,
+        count(*) filter (where s.awaiting = 'STAFF' and s.status <> 'RESOLVED' and coalesce(s.last_message_at, s.created_at) < now() - interval '24 hours')::int overdue,
+        count(*) filter (where s.status = 'RESOLVED')::int resolved, count(*)::int "all"
+      from public.support_requests s where ${scoped}`),
+  ]);
+  return c.json({ threaded: true, rows: rows.rows.slice(0, 50), hasMore: rows.rows.length > 50, page, counts: firstRow(counts) });
+});
+manageRoutes.get("/support/:id", async (c) => {
+  const requestId = id(c.req.param("id"));
+  if (!(await supportThreadsReady(c.env))) throw new AppError(503, "PROVIDER_UNAVAILABLE", "Threaded support awaits its database update.");
+  const [ticket, messages, assignees] = await Promise.all([
+    database(c.env).execute(sql`
+      select s.id, s.user_id, u.email, p.display_name, s.institution_id, un.name university, s.category, s.subject, s.status, s.awaiting, s.handler,
+        s.assigned_to, au.email assignee_email, s.created_at, s.last_message_at, s.first_staff_reply_at, s.resolved_at
+      from public.support_requests s join public.users u on u.id = s.user_id left join public.profiles p on p.user_id = s.user_id
+        left join public.universities un on un.id = s.institution_id left join public.users au on au.id = s.assigned_to
+      where s.id = ${requestId}::uuid`),
+    database(c.env).execute(sql`
+      select m.id, m.author_role, m.body, m.created_at, case when m.author_role = 'STAFF' then au.email end staff_email
+      from public.support_request_messages m left join public.users au on au.id = m.author_user_id
+      where m.request_id = ${requestId}::uuid order by m.position`),
+    database(c.env).execute(sql`
+      select distinct on (u.id) u.id, u.email from public.users u
+      where u.deleted_at is null and (
+        exists (select 1 from app_private.staff_access a where a.user_id = u.id and a.status = 'ACTIVE' and 'support.manage' = any(a.permissions))
+        or (not exists (select 1 from app_private.staff_access a where a.user_id = u.id)
+            and exists (select 1 from public.operator_roles r where r.user_id = u.id and r.role in ('PLATFORM_ADMIN', 'SUPPORT') and (r.expires_at is null or r.expires_at > now()))))
+      order by u.id limit 50`),
+  ]);
+  const row = firstRow(ticket);
+  if (!row) throw new AppError(404, "NOT_FOUND", "Request not found.");
+  return c.json({ ticket: row, messages: messages.rows, assignees: assignees.rows });
+});
+manageRoutes.post("/support/:id/messages", async (c) => {
+  const requestId = id(c.req.param("id")), actor = currentUser(c);
+  if (!(await supportThreadsReady(c.env))) throw new AppError(503, "PROVIDER_UNAVAILABLE", "Threaded support awaits its database update.");
+  const d = await input(c, z.object({ body: z.string().trim().min(2).max(4000), clientRequestId: z.string().uuid(), status: z.enum(["WAITING_ON_STUDENT", "IN_REVIEW", "RESOLVED"]).optional() }).strict());
+  const result = firstRow(await database(c.env).execute<{ message_id: string; created: boolean; status: string }>(sql`
+    select message_id, created, status from app_private.support_post_message(${requestId}::uuid, ${actor.id}::uuid, 'STAFF', ${d.body}, ${d.clientRequestId}::uuid, ${d.status ?? null})`));
+  if (result?.created) await recordAudit(c.env, { actorUserId: actor.id, action: "support.replied", targetType: "support_request", targetId: requestId, requestId: c.get("requestId"), metadata: { messageId: result.message_id, status: result.status } });
+  return c.json({ messageId: result?.message_id, created: result?.created ?? false, status: result?.status }, result?.created ? 201 : 200);
+});
+manageRoutes.post("/support/:id/assign", async (c) => {
+  const requestId = id(c.req.param("id")), actor = currentUser(c);
+  if (!(await supportThreadsReady(c.env))) throw new AppError(503, "PROVIDER_UNAVAILABLE", "Threaded support awaits its database update.");
+  const d = await input(c, z.object({ assignee: z.union([z.literal("me"), z.string().uuid(), z.null()]), takeover: z.boolean().default(false) }).strict());
+  const assignee = d.assignee === "me" ? actor.id : d.assignee;
+  if (assignee && assignee !== actor.id) {
+    const eligible = firstRow(await database(c.env).execute(sql`
+      select 1 from public.users u where u.id = ${assignee}::uuid and u.deleted_at is null and (
+        exists (select 1 from app_private.staff_access a where a.user_id = u.id and a.status = 'ACTIVE' and 'support.manage' = any(a.permissions))
+        or (not exists (select 1 from app_private.staff_access a where a.user_id = u.id)
+            and exists (select 1 from public.operator_roles r where r.user_id = u.id and r.role in ('PLATFORM_ADMIN', 'SUPPORT') and (r.expires_at is null or r.expires_at > now()))))`));
+    if (!eligible) throw new AppError(400, "BAD_REQUEST", "Assign the ticket to a staff member with support access.");
+  }
+  const result = firstRow(await database(c.env).execute<{ changed: boolean; assigned_to: string | null; handler: string }>(sql`
+    select changed, assigned_to, handler from app_private.support_assign(${requestId}::uuid, ${actor.id}::uuid, ${assignee}::uuid, ${d.takeover})`));
+  if (result?.changed) await recordAudit(c.env, { actorUserId: actor.id, action: d.takeover ? "support.taken_over" : "support.assigned", targetType: "support_request", targetId: requestId, requestId: c.get("requestId"), metadata: { assignee } });
+  return c.json(result);
 });
 manageRoutes.patch("/support/:id", async (c) => {
+  const requestId = id(c.req.param("id")), actor = currentUser(c);
   const d = await input(
     c,
     z.object({
-      reply: z.string().trim().min(3).max(4000),
-      status: z.enum(["OPEN", "IN_REVIEW", "RESOLVED"]),
+      reply: z.string().trim().min(3).max(4000).optional(),
+      status: z.enum(["OPEN", "IN_REVIEW", "WAITING_ON_STUDENT", "RESOLVED"]),
     }),
   );
+  if (await supportThreadsReady(c.env)) {
+    if (d.reply) {
+      // Older portal builds send a reply without a request ID; give it one so the thread keeps it.
+      const result = firstRow(await database(c.env).execute<{ message_id: string; created: boolean }>(sql`
+        select message_id, created from app_private.support_post_message(${requestId}::uuid, ${actor.id}::uuid, 'STAFF', ${d.reply}, gen_random_uuid(), ${d.status === "OPEN" ? "IN_REVIEW" : d.status})`));
+      await recordAudit(c.env, { actorUserId: actor.id, action: "support.replied", targetType: "support_request", targetId: requestId, requestId: c.get("requestId"), metadata: { messageId: result?.message_id, status: d.status } });
+      return c.json({ status: "saved" });
+    }
+    const result = firstRow(await database(c.env).execute<{ changed: boolean; status: string }>(sql`select changed, status from app_private.support_set_status(${requestId}::uuid, ${d.status})`));
+    if (result?.changed) await recordAudit(c.env, { actorUserId: actor.id, action: "support.status_changed", targetType: "support_request", targetId: requestId, requestId: c.get("requestId"), metadata: { status: d.status } });
+    return c.json({ status: "saved", changed: result?.changed ?? false });
+  }
+  if (!d.reply || d.status === "WAITING_ON_STUDENT") throw new AppError(400, "BAD_REQUEST", "Write a reply before saving.");
   const r = await database(c.env).execute(
-    sql`with updated as(update public.support_requests set reply=${d.reply},status=${d.status},updated_at=now() where id=${id(c.req.param("id"))}::uuid returning user_id,institution_id) insert into public.in_app_notifications(user_id,institution_id,title,body,path) select user_id,institution_id,'Support reply',${d.reply},'/support' from updated returning id`,
+    sql`with updated as(update public.support_requests set reply=${d.reply},status=${d.status},updated_at=now() where id=${requestId}::uuid returning user_id,institution_id) insert into public.in_app_notifications(user_id,institution_id,title,body,path) select user_id,institution_id,'Support reply',${d.reply},'/support' from updated returning id`,
   );
   if (!firstRow(r)) throw new AppError(404, "NOT_FOUND", "Request not found.");
   await recordAudit(c.env, {
-    actorUserId: currentUser(c).id,
+    actorUserId: actor.id,
     action: "support.replied",
     targetType: "support_request",
-    targetId: c.req.param("id"),
+    targetId: requestId,
     requestId: c.get("requestId"),
   });
   return c.json({ status: "saved" });

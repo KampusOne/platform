@@ -141,6 +141,7 @@ async function report(
   days: number,
   dimensions: string[],
   metrics: string[],
+  startDate?: string,
 ): Promise<Table> {
   const data = await fetchJson(
     `https://analyticsdata.googleapis.com/v1beta/properties/${env.GA4_PROPERTY_ID}:runReport`,
@@ -151,7 +152,7 @@ async function report(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        dateRanges: [{ startDate: `${days - 1}daysAgo`, endDate: "today" }],
+        dateRanges: [{ startDate: startDate ?? `${days - 1}daysAgo`, endDate: "today" }],
         dimensions: dimensions.map((name) => ({ name })),
         metrics: metrics.map((name) => ({ name })),
         limit: "1000",
@@ -339,5 +340,31 @@ export async function googleAnalyticsReport(
   } finally {
     if (reportRequests.get(env)?.pending === pending)
       reportRequests.delete(env);
+  }
+}
+
+type LifetimeTotals =
+  | { state: "ready"; pageViews: number; totalUsers: number; generatedAt: string }
+  | { state: "paused" | "setup_required" | "unavailable"; message: string };
+const lifetime = new WeakMap<Bindings, { config: string; until: number; value: LifetimeTotals }>();
+/** All-time GA4 page and screen views for milestones. Free Data API quota; cached for 10 minutes. */
+export async function googleAnalyticsLifetimeTotals(env: Bindings): Promise<LifetimeTotals> {
+  if (env.GA4_REPORTING_ENABLED !== "true")
+    return { state: "paused", message: "GA4 reporting is paused, so website views are not connected." };
+  if (!/^\d{1,15}$/.test(env.GA4_PROPERTY_ID ?? ""))
+    return { state: "setup_required", message: "Add the numeric GA4 property ID and a server reporting credential." };
+  const config = JSON.stringify([env.GA4_PROPERTY_ID, env.GA4_SERVICE_ACCOUNT_JSON, env.GA4_CUSTOM_DIMENSIONS_READY === "true"]);
+  const cached = lifetime.get(env);
+  if (cached?.config === config && cached.until > Date.now()) return cached.value;
+  try {
+    credentials(env);
+    const token = await accessToken(env, config);
+    const totals = await report(env, token, 0, [], ["screenPageViews", "totalUsers"], "2020-01-01");
+    const row = totals.rows[0] ?? {};
+    const value: LifetimeTotals = { state: "ready", pageViews: Number(row.screenPageViews ?? 0), totalUsers: Number(row.totalUsers ?? 0), generatedAt: new Date().toISOString() };
+    lifetime.set(env, { config, until: Date.now() + 600000, value });
+    return value;
+  } catch (error) {
+    return { state: !env.GA4_SERVICE_ACCOUNT_JSON ? "setup_required" : "unavailable", message: error instanceof ReportError ? error.message : "GA4 reporting could not connect. Retry shortly." };
   }
 }

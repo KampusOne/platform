@@ -127,11 +127,39 @@ accountRoutes.delete("/sessions/:id", async (c) => {
   );
   return c.json({ status: "revoked" });
 });
+async function supportThreadsReady(env: Bindings) {
+  return firstRow(await database(env).execute<{ ready: boolean }>(sql`select to_regclass('public.support_request_messages') is not null as ready`))?.ready ?? false;
+}
+type StudentThreadMessage = { id: string; request_id: string; author_role: string; body: string; created_at: string };
+/** Student view of their own tickets. Staff identities stay private; the team speaks as KampusOne Support. */
+async function studentSupport(env: Bindings, userId: string, requestId?: string) {
+  const requests = await database(env).execute<{ id: string; category: string; subject: string; body: string; status: string; reply: string | null; created_at: string; last_message_at: string | null; awaiting: string }>(sql`
+    select id, category, subject, body, status, reply, created_at, last_message_at, awaiting from public.support_requests
+    where user_id = ${userId}::uuid and (${requestId ?? null}::uuid is null or id = ${requestId ?? null}::uuid)
+    order by coalesce(last_message_at, created_at) desc limit 50`);
+  const ids = requests.rows.map((r) => r.id);
+  const messages = ids.length ? await database(env).execute<StudentThreadMessage>(sql`
+    select m.id, m.request_id, m.author_role, m.body, m.created_at from public.support_request_messages m
+    where m.request_id = any(${sql.param(ids)}::uuid[]) order by m.position`) : { rows: [] as StudentThreadMessage[] };
+  return requests.rows.map((r) => ({
+    ...r,
+    messages: messages.rows.filter((m) => m.request_id === r.id).map((m) => ({ id: m.id, author: m.author_role === "STUDENT" ? "you" : m.author_role === "SYSTEM" ? "system" : "support", authorName: m.author_role === "STUDENT" ? "You" : "KampusOne Support", body: m.body, createdAt: m.created_at })),
+  }));
+}
 accountRoutes.get("/support", async (c) => {
-  const result = await database(c.env).execute(
-    sql`select id,category,subject,body,status,reply,created_at from public.support_requests where user_id=${currentUser(c).id}::uuid order by created_at desc limit 50`,
-  );
-  return c.json({ requests: result.rows });
+  if (!(await supportThreadsReady(c.env))) {
+    const result = await database(c.env).execute(
+      sql`select id,category,subject,body,status,reply,created_at from public.support_requests where user_id=${currentUser(c).id}::uuid order by created_at desc limit 50`,
+    );
+    return c.json({ requests: result.rows });
+  }
+  return c.json({ threaded: true, requests: await studentSupport(c.env, currentUser(c).id) });
+});
+accountRoutes.get("/support/:id", async (c) => {
+  if (!(await supportThreadsReady(c.env))) throw new AppError(503, "PROVIDER_UNAVAILABLE", "Support conversations are being updated. Try again shortly.");
+  const [request] = await studentSupport(c.env, currentUser(c).id, id(c.req.param("id")));
+  if (!request) throw new AppError(404, "NOT_FOUND", "This support request is not available.");
+  return c.json({ request });
 });
 accountRoutes.post("/support", async (c) => {
   const user = currentUser(c);
@@ -152,9 +180,16 @@ accountRoutes.post("/support", async (c) => {
         ]),
         subject: z.string().trim().min(3).max(160),
         body: z.string().trim().min(5).max(4000),
+        // Optional so the current APK keeps working; newer clients send one so a retry never opens a second ticket.
+        clientRequestId: z.string().uuid().optional(),
       })
       .strict(),
   );
+  const threaded = await supportThreadsReady(c.env);
+  if (threaded && data.clientRequestId) {
+    const existing = firstRow(await database(c.env).execute<{ id: string; status: string }>(sql`select id, status from public.support_requests where user_id=${user.id}::uuid and client_request_id=${data.clientRequestId}::uuid`));
+    if (existing) return c.json(existing, 200);
+  }
   const count = await database(c.env).execute<{ total: number }>(
     sql`select count(*)::int total from public.support_requests where user_id=${user.id}::uuid and created_at>now()-interval '1 hour'`,
   );
@@ -164,10 +199,30 @@ accountRoutes.post("/support", async (c) => {
       "RATE_LIMITED",
       "Please wait before opening another request.",
     );
+  if (threaded) {
+    const opened = firstRow(await database(c.env).execute<{ id: string; status: string; created: boolean }>(sql`
+      select id, status, created from app_private.support_open_request(${user.id}::uuid, ${user.universityId ?? null}::uuid, ${data.category}, ${data.subject}, ${data.body}, ${data.clientRequestId ?? crypto.randomUUID()}::uuid)`));
+    return c.json({ id: opened?.id, status: opened?.status }, opened?.created ? 201 : 200);
+  }
   const result = await database(c.env).execute(
     sql`insert into public.support_requests(user_id,institution_id,category,subject,body) values(${user.id}::uuid,${user.universityId}::uuid,${data.category},${data.subject},${data.body}) returning id,status`,
   );
   return c.json(firstRow(result), 201);
+});
+accountRoutes.post("/support/:id/messages", async (c) => {
+  const user = currentUser(c), requestId = id(c.req.param("id"));
+  if (!(await supportThreadsReady(c.env))) throw new AppError(503, "PROVIDER_UNAVAILABLE", "Support conversations are being updated. Try again shortly.");
+  const data = await input(c, z.object({ body: z.string().trim().min(1).max(4000), clientRequestId: z.string().uuid() }).strict());
+  const recent = firstRow(await database(c.env).execute<{ total: number }>(sql`select count(*)::int total from public.support_request_messages where author_user_id=${user.id}::uuid and author_role='STUDENT' and created_at>now()-interval '1 hour'`));
+  if (Number(recent?.total) >= 30) throw new AppError(429, "RATE_LIMITED", "Please wait a little before sending another message.");
+  try {
+    const result = firstRow(await database(c.env).execute<{ message_id: string; created: boolean; status: string }>(sql`
+      select message_id, created, status from app_private.support_post_message(${requestId}::uuid, ${user.id}::uuid, 'STUDENT', ${data.body}, ${data.clientRequestId}::uuid, null)`));
+    return c.json({ messageId: result?.message_id, status: result?.status }, result?.created ? 201 : 200);
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("SUPPORT_REQUEST_NOT_FOUND")) throw new AppError(404, "NOT_FOUND", "This support request is not available.");
+    throw error;
+  }
 });
 accountRoutes.get("/notifications", async (c) => {
   const result = await database(c.env).execute(
