@@ -66,7 +66,7 @@ function TicketRow({ row, active, onOpen, now }: { row: SupportRow; active: bool
   );
 }
 
-function Conversation({ ticketId, onBack, onChanged, now }: { ticketId: string; onBack(): void; onChanged(): void; now: number }) {
+function Conversation({ ticketId, onBack, onChanged }: { ticketId: string; onBack(): void; onChanged(): void }) {
   const { can } = useAdminContext();
   const { user } = usePortalAuth();
   const [refresh, setRefresh] = useState(0);
@@ -267,7 +267,7 @@ export function OpsSupportInbox() {
             </div>
           </div>
           <div className="ops-inbox__detail">
-            {filters.ticket ? <Conversation key={filters.ticket} ticketId={filters.ticket} now={now} onChanged={changed} onBack={() => { if (window.history.state?.ticket) window.history.back(); else update({ ticket: null }); }} />
+            {filters.ticket ? <Conversation key={filters.ticket} ticketId={filters.ticket} onChanged={changed} onBack={() => { if (window.history.state?.ticket) window.history.back(); else update({ ticket: null }); }} />
               : <div className="ops-state ops-inbox__placeholder"><OpsIcon name="inbox" size={30} /><h2>Choose a ticket</h2><p>The full conversation, assignment and reply box open here.</p></div>}
           </div>
         </div>

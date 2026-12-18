@@ -167,16 +167,15 @@ export function DonutChart({ slices, label, centerLabel }: { slices: { label: st
   const [active, setActive] = useState<number | null>(null);
   if (!total) return <p className="ops-empty-inline">No data in this period yet.</p>;
   const r = 52, c = 2 * Math.PI * r;
-  let offset = 0;
+  // Arc start positions are computed up front so rendering never mutates a variable.
+  const starts = folded.map((_, i) => folded.slice(0, i).reduce((sum, s) => sum + (s.value / total) * c, 0));
   return (
     <figure className="ops-donut" aria-label={label}>
       <svg viewBox="0 0 140 140" width="140" height="140" aria-hidden="true">
         <circle cx="70" cy="70" r={r} fill="none" stroke="#f1e8df" strokeWidth="16" />
         {folded.map((s, i) => {
           const length = (s.value / total) * c, gap = folded.length > 1 ? 2 : 0;
-          const node = <circle key={s.label} cx="70" cy="70" r={r} fill="none" stroke={s.label === "Other" ? "#9A8D84" : ORDER[i % ORDER.length]} strokeWidth={active === i ? 19 : 16} strokeDasharray={`${Math.max(0, length - gap)} ${c}`} strokeDashoffset={-offset} transform="rotate(-90 70 70)" onMouseEnter={() => setActive(i)} onMouseLeave={() => setActive(null)} />;
-          offset += length;
-          return node;
+          return <circle key={s.label} cx="70" cy="70" r={r} fill="none" stroke={s.label === "Other" ? "#9A8D84" : ORDER[i % ORDER.length]} strokeWidth={active === i ? 19 : 16} strokeDasharray={`${Math.max(0, length - gap)} ${c}`} strokeDashoffset={-(starts[i] ?? 0)} transform="rotate(-90 70 70)" onMouseEnter={() => setActive(i)} onMouseLeave={() => setActive(null)} />;
         })}
         <text x="70" y="68" textAnchor="middle" className="ops-donut__value">{active === null ? formatCompact(total) : `${Math.round((folded[active]!.value / total) * 100)}%`}</text>
         <text x="70" y="86" textAnchor="middle" className="ops-donut__label">{active === null ? centerLabel ?? "total" : folded[active]!.label.slice(0, 14)}</text>

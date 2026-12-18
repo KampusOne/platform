@@ -141,7 +141,7 @@ type MetricResult = {
   progress: ReturnType<typeof milestoneProgress> | null;
   reached: { threshold: number; reachedAt: string; exact: boolean }[];
   series: { day: string; value: number }[];
-  coverageStartedAt?: string | null;
+  coverageStartedAt?: string | null | undefined;
 };
 
 adminV2Routes.get("/reports/milestones/progress", async (c) => {
@@ -238,7 +238,7 @@ function sniff(bytes: Uint8Array): "application/pdf" | "image/jpeg" | "image/png
   if (new TextDecoder().decode(bytes.subarray(0, 4)) === "RIFF" && new TextDecoder().decode(bytes.subarray(8, 12)) === "WEBP") return "image/webp";
   return null;
 }
-async function sha256Hex(bytes: Uint8Array) {
+async function sha256Hex(bytes: Uint8Array<ArrayBuffer>) {
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 async function calendarReadyOrFail(env: Bindings) {

@@ -119,7 +119,7 @@ export default function Support() {
           <ToolRow
             title={r.subject}
             detail={r.messages.length ? supportStatusLabel(r.status) : r.reply ?? r.status.replaceAll("_", " ").toLowerCase()}
-            onPress={r.messages.length ? () => setSelected(selected === r.id ? null : r.id) : undefined}
+            {...(r.messages.length ? { onPress: () => setSelected(selected === r.id ? null : r.id) } : {})}
           />
           {selected === r.id && r.messages.length ? (
             <View accessibilityLabel={`Conversation: ${r.subject}`} style={{ gap: 10, paddingVertical: 10 }}>

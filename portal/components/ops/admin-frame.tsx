@@ -149,7 +149,7 @@ export function AdminFrame({ eyebrow, title, description, actions, permitted, cu
       </aside>
 
       <header className="ops-mobilebar">
-        <Link href="/admin" className="ops-mobilebar__brand" aria-label="KampusOne operations home"><Image src="/brand/kampusone-symbol-gradient.svg" width={30} height={24} alt="" /></Link>
+        <Link href="/admin" className="ops-mobilebar__brand" aria-label="KampusOne operations home"><Image src="/brand/kampusone-symbol-gradient.svg" width={30} height={24} alt="" unoptimized /></Link>
         <span className="ops-mobilebar__title">{currentLabel ?? title}</span>
         <button type="button" className="ops-icon-button" aria-expanded={drawer} aria-controls="ops-drawer" aria-label="Open navigation" onClick={() => setDrawer(true)}><OpsIcon name="menu" /></button>
       </header>
