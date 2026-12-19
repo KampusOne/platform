@@ -3,6 +3,7 @@ import { groupBase } from "./group-study";
 import { normalizeGroupDetail, normalizeGroupPosts, type GroupPost } from "./student-group-state";
 import type { CircleGroup, CirclePost, CircleData } from "../components/circle-content";
 export type ThreadQuery = {
+  post?: string | undefined;
   before?: string | undefined;
   replies?: string | undefined;
   invite?: boolean;
@@ -62,6 +63,7 @@ export async function readThread(id: string, legacy: boolean, query: ThreadQuery
   const base = groupBase(id, legacy);
   const suffix =
     "?thread=yes" +
+    (query.post ? "&post="+encodeURIComponent(query.post) : "") +
     (query.invite ? "&invite=yes" : "") +
     (query.before ? "&before=" + query.before : "") +
     (query.replies ? "&replies=" + query.replies : "") +

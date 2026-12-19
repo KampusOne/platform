@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { photoCrop } from "../mobile/src/lib/photo-crop.ts";
-import { resizeCrop } from "../mobile/src/lib/crop-selection.ts";
+import { resizeCrop, pinchCrop } from "../mobile/src/lib/crop-selection.ts";
 import { normalizeMediaLinks, resolveMediaLink } from "../mobile/src/lib/media-links.ts";
 import { requestPhotoEdit, finishPhotoEdit, subscribePhotoEdit, getPhotoEdit } from "../mobile/src/lib/photo-edit-session.ts";
 import { requestVideoEdit, finishVideoEdit, subscribeVideoEdit, getVideoEdit } from "../mobile/src/lib/video-edit-session.ts";
 import { formatVideoTime, initialVideoTrimRange, setVideoTrimEnd, setVideoTrimStart } from "../mobile/src/lib/video-trim-range.ts";
-import { cachedVideoSource, FAST_VIDEO_BUFFER_OPTIONS, safeVideoRouteUrl } from "../mobile/src/lib/video-source.ts";
+import { appendVideoPage, cachedVideoSource, FAST_VIDEO_BUFFER_OPTIONS, safeVideoRouteUrl } from "../mobile/src/lib/video-source.ts";
 const id = "8ea652a5-7061-4b16-a0cb-609f24470de4";
 
 test("wide photo is cropped to a square without stretching", () => {
@@ -136,4 +136,24 @@ test("cancel returns no video; only Save returns the edited clip", async () => {
     requestVideoEdit({ uri: "unused", name: "unused.mp4", type: "video/mp4", durationMs: 1_000 }),
     /not ready/,
   );
+});
+
+test("pinching preserves custom crop aspect and cannot move beyond the image", () => {
+  const current = {x: 230,y: 85,width:90,height:160};
+  for (const ratio of [0.001,0.5,1,2,1000,Infinity,NaN]) {
+    const frame = pinchCrop(current,ratio,320,360);
+    assert.ok(frame.x>=0 && frame.x + frame.width<=320);
+    assert.ok(frame.y>=0 && frame.y + frame.height<=360);
+    assert.ok(Math.abs(frame.width/frame.height-9/16)<0.0001);
+  }
+  assert.deepEqual(pinchCrop(current,2,320,360),{x:252.5,y:125,width:45,height:80});
+});
+
+test("video reel pagination keeps the active video in place and excludes photos and duplicate posts", () => {
+  const first={id:"first",media_type:"video",image_url:"https://example.invalid/1.mp4"};
+  const second={id:"second",media:[{type:"video/mp4",url:"https://example.invalid/2.mp4"}]};
+  const still={id:"photo",media:[{type:"image/jpeg",url:"https://example.invalid/3.jpg"}]};
+  const original=[first];
+  assert.deepEqual(appendVideoPage(original,[second,first,still,second]),[first,second]);
+  assert.deepEqual(original,[first]);
 });

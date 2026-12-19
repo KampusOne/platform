@@ -38,6 +38,6 @@ test("member suggestions replace only the tag at the cursor and never an email a
 test("only an explicit mention of Kira initiates group help", () => {
   for (const text of ["@Kira.", "Hey @KIRA, help", "Ask\n@kira about this"])
     assert.equal(mentionsKira(text), true);
-  for (const text of ["Kira", "student@kira.edu", "@kira1", "@kira.b", "@kira_engineering"])
+  for (const text of ["@all @Kira", "@Kira @ALL!", "Kira", "student@kira.edu", "@kira1", "@kira.b", "@kira_engineering"])
     assert.equal(mentionsKira(text), false);
 });

@@ -1,3 +1,4 @@
+import { inboxTag, mentionedMember } from "../lib/group-mentions";
 import { groupEngagementRoutes, engagementFields,validQuote } from "./group-engagement";
 import { groupStudyRoutes } from "./group-study";
 import { Hono } from "hono";
@@ -33,8 +34,9 @@ circleRoutes.get("/", async (c) => {
     chats = c.req.query("chat") === "true",
     q = (c.req.query("q") || "").trim().slice(0, 80);
   const groups = await database(c.env)
-    .execute(sql`select ${fields},last.body,last.created_at,m.last_seen,last.author from app_private.circles g
+    .execute(sql`select ${fields},last.body,last.created_at,m.last_seen,last.author,tag.post_id tag_post,tag.body tag_body from app_private.circles g
  left join app_private.circle_members m on g.id=m.circle_id and m.user_id=${u.id}::uuid
+ ${inboxTag(false)}
  left join lateral (select coalesce(nullif(left(a.body,90),''),'Attachment') body,a.created_at,a.author
   from app_private.circle_messages a join public.profiles p on p.user_id=a.author and p.deleted_at is null and p.university_id=g.institution_id
   where a.circle_id=g.id and m.state='joined' and ${visible(u.id)} order by a.created_at desc,a.id desc limit 1) last on true
@@ -84,6 +86,7 @@ circleRoutes.get("/:id", async (c) => {
   );
   if (!group) throw missing();
   if (group.state !== "joined") return c.json({ group, posts: [], requests: [] });
+  const focus = c.req.query("post") ? id(c.req.query("post")!) : null;
   const before = c.req.query("before") ? id(c.req.query("before")!) : null;
   const thread = c.req.query("replies") ? id(c.req.query("replies")!) : null;
   const posts = await db.execute(sql`
@@ -100,7 +103,7 @@ circleRoutes.get("/:id", async (c) => {
     left join public.media_objects f on f.id=a.media_id and f.owner_user_id=a.author and f.institution_id=g.institution_id and f.kind='message' and f.deleted_at is null
     left join app_private.circle_messages r on r.id=a.reply_to and r.circle_id=a.circle_id and ${visible(u.id, sql`r`)}
     left join public.profiles rp on rp.user_id=r.author and rp.deleted_at is null and rp.university_id=g.institution_id
-    where a.circle_id=${group.id}::uuid and ${visible(u.id)}
+    where a.circle_id=${group.id}::uuid and ${visible(u.id)} and (${focus}::uuid is null or a.id=${focus}::uuid)
       and (not ${c.req.query("files") === "yes"} or f.id is not null) and (${thread}::uuid is null or r.id=${thread}::uuid)
       and (${before}::uuid is null or (a.created_at,a.id)<(select b.created_at,b.id from app_private.circle_messages b where b.id=${before}::uuid and b.circle_id=a.circle_id))
     order by a.created_at desc,a.id desc limit 60`);
@@ -121,23 +124,25 @@ circleRoutes.post("/:id/settings", async (c) => {
       z
         .object({
           ...profile,
+          private: z.boolean().optional(),
           avatarMediaId: z.string().uuid().nullable(),
           coverMediaId: z.string().uuid().nullable(),
         })
         .strict(),
     );
   // Profile art in a private circle is stored in the private message bucket.
+  const visibility = sql`coalesce(${d.private ?? null}::boolean,g.private)`;
   const picture = (
     value: string | null,
   ) => sql`(${value}::uuid is null or exists(select 1 from public.media_objects f
-   where f.id=${value}::uuid and f.owner_user_id=g.owner and f.institution_id=g.institution_id and f.deleted_at is null
-    and f.content_type like 'image/%' and f.kind=case when g.private then 'message' else 'post' end))`;
+   where f.id=${value}::uuid and (f.owner_user_id=g.owner or f.id in (g.avatar_media_id,g.cover_media_id)) and f.institution_id=g.institution_id and f.deleted_at is null
+    and f.content_type like 'image/%' and f.kind=case when ${visibility} then 'message' else 'post' end))`;
   const result = firstRow(
     await database(c.env)
       .execute(sql`update app_private.circles g set name=${d.name},description=${d.description},
-  guidelines=${d.guidelines},manual=(g.private and ${d.manual}),avatar_media_id=${d.avatarMediaId}::uuid,cover_media_id=${d.coverMediaId}::uuid
+  guidelines=${d.guidelines},private=${visibility},invite=case when g.private<>${visibility} then gen_random_uuid() else g.invite end,manual=(${visibility} and ${d.manual}),avatar_media_id=${d.avatarMediaId}::uuid,cover_media_id=${d.coverMediaId}::uuid
   where id=${id(c.req.param("id"))}::uuid and institution_id=${u.universityId}::uuid and owner=${u.id}::uuid
-  and ${picture(d.avatarMediaId)} and ${picture(d.coverMediaId)} returning id`),
+  and (g.kind<>'chat' or ${visibility}) and ${picture(d.avatarMediaId)} and ${picture(d.coverMediaId)} returning id`),
   );
   if (!result)
     throw new AppError(403, "FORBIDDEN", "Only the owner can edit this group with their own pictures.");
@@ -179,7 +184,20 @@ circleRoutes.post("/:id/leave", async (c) => {
   const u = currentUser(c);
   const left = firstRow(
     await database(c.env).execute(
-      sql`with stopped as (update public.student_group_study_sessions set ended_at=least(now(),started_at+interval '12 hours') where circle_id=${id(c.req.param("id"))}::uuid and user_id=${u.id}::uuid and institution_id=${u.universityId}::uuid and ended_at is null and exists(select 1 from app_private.circles g where g.id=circle_id and g.owner<>${u.id}::uuid)) delete from app_private.circle_members m using app_private.circles g where m.circle_id=g.id and g.id=${id(c.req.param("id"))}::uuid and g.institution_id=${u.universityId}::uuid and m.user_id=${u.id}::uuid and m.user_id<>g.owner and m.state in ('joined','pending') returning m.circle_id`,
+      sql`with leaving as (
+       select g.id,g.institution_id from app_private.circles g
+       where g.id=${id(c.req.param("id"))}::uuid and g.institution_id=${u.universityId}::uuid and g.owner<>${u.id}::uuid
+       for update of g
+      ), removed as (
+       delete from app_private.circle_members m using leaving g where m.circle_id=g.id and m.user_id=${u.id}::uuid
+       and m.state in ('joined','pending') returning m.circle_id
+      ), stopped as (
+       update public.student_group_study_sessions set ended_at=least(now(),started_at+interval '12 hours')
+       where circle_id in (select circle_id from removed) and user_id=${u.id}::uuid and institution_id=${u.universityId}::uuid and ended_at is null
+      ), notices as (
+       delete from public.in_app_notifications n using removed x where n.user_id=${u.id}::uuid and n.institution_id=${u.universityId}::uuid
+       and (n.path='/circle?id='||x.circle_id or n.path like '/circle?id='||x.circle_id||'&post=%')
+      ) select circle_id from removed`,
     ),
   );
   if (!left) throw missing();
@@ -209,6 +227,7 @@ const messageSchema = z
 circleRoutes.post("/:id/posts", async (c) => {
   const u = currentUser(c),
     d = await input(c, messageSchema);
+  const mentioned = mentionedMember(d.body);
   const result = firstRow(
     await database(c.env).execute<{ id: string; has_alerts: boolean }>(sql`with posted as (
  insert into app_private.circle_messages(circle_id,author,request_id,body,media_id,reply_to,kind,options,answer,quote_comment_id)
@@ -225,12 +244,15 @@ circleRoutes.post("/:id/posts", async (c) => {
  returning id,circle_id,author,(xmax=0) inserted
  ), alerts as (
  insert into public.in_app_notifications(user_id,institution_id,actor_user_id,title,body,path,dedupe_key)
- select m.user_id,g.institution_id,n.author,g.name,coalesce('@'||a.username,a.display_name,'Your course rep')||' posted an update.','/circle?id='||g.id,'circle-info:'||n.id||':'||m.user_id
- from posted n join app_private.circles g on n.circle_id=g.id and g.kind='info' and n.inserted
- join app_private.circle_members m on g.id=m.circle_id and m.state='joined' and m.user_id<>n.author and m.notifications_enabled
- join public.profiles a on a.user_id=n.author join public.profiles p on p.user_id=m.user_id and p.university_id=g.institution_id and p.deleted_at is null
+ select m.user_id,g.institution_id,n.author,g.name,coalesce('@'||a.username,a.display_name,'A member')||
+   case when ${mentioned} then ' mentioned you.' else ' posted an update.' end,
+   '/circle?id='||g.id||'&post='||n.id,
+   (case when ${mentioned} then 'circle-tag:' else 'circle-info:' end)||n.id||':'||m.user_id
+ from posted n join app_private.circles g on n.circle_id=g.id and n.inserted
+ join app_private.circle_members m on g.id=m.circle_id and m.state='joined' and m.user_id<>n.author and (g.kind<>'info' or m.notifications_enabled)
+ join public.profiles a on a.user_id=n.author and a.university_id=g.institution_id and a.deleted_at is null join public.profiles p on p.user_id=m.user_id and p.university_id=g.institution_id and p.deleted_at is null
  join public.users u on u.id=p.user_id and u.status::text='ACTIVE' and u.deleted_at is null
- where not exists(select 1 from public.user_blocks b where (b.blocker_id=m.user_id and b.blocked_id=n.author) or (b.blocker_id=n.author and b.blocked_id=m.user_id))
+ where (g.kind='info' or ${mentioned}) and not exists(select 1 from public.user_blocks b where (b.blocker_id=m.user_id and b.blocked_id=n.author) or (b.blocker_id=n.author and b.blocked_id=m.user_id))
  and not exists(select 1 from public.account_restrictions r where r.user_id=u.id and r.revoked_at is null and r.starts_at<=now() and (r.ends_at is null or r.ends_at>now()))
  on conflict(dedupe_key) do nothing returning user_id,title,body,dedupe_key
  ), sent as (insert into app_private.notification_outbox(user_id,channel,subject,body,dedupe_key) select user_id,'PUSH',title,body,dedupe_key from alerts on conflict(dedupe_key) do nothing)
@@ -288,11 +310,14 @@ circleRoutes.post("/:id/delete", async (c) => {
   const result = firstRow(
     await database(c.env).execute(
       d.scope === "me"
-        ? sql`${eligible}
+        ? sql`${eligible}, notices as (
+    delete from public.in_app_notifications n using permitted p where n.institution_id=p.institution_id and n.user_id=${u.id}::uuid
+      and n.dedupe_key in ('circle-info:'||p.id||':'||n.user_id,'circle-tag:'||p.id||':'||n.user_id)
+   )
    insert into app_private.circle_hidden(institution_id,message_id,user_id)
    select institution_id,id,${u.id}::uuid from permitted on conflict do nothing returning message_id`
         : sql`${eligible}, purge as (delete from app_private.circle_votes where message_id in (select id from permitted)),
-  notices as (delete from public.in_app_notifications n using permitted p where n.institution_id=p.institution_id and n.dedupe_key='circle-info:'||p.id||':'||n.user_id),
+  notices as (delete from public.in_app_notifications n using permitted p where n.institution_id=p.institution_id and n.dedupe_key in ('circle-info:'||p.id||':'||n.user_id,'circle-tag:'||p.id||':'||n.user_id)),
   audit as (insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome,metadata)
    select ${u.id}::uuid,institution_id,'circle.messages.deleted','circle',${target},'succeeded',jsonb_build_object('messages',jsonb_agg(id))
    from permitted group by institution_id)

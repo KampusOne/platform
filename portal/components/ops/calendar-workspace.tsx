@@ -198,7 +198,9 @@ function DraftEditor({ draftId, overview, onClose, onChanged }: { draftId: strin
   );
 }
 
-function NewDraft({ onCreated, overview }: { onCreated(id: string): void; overview: CalendarOverview }) {
+function NewDraft({ onCreated, overview, university, choose }: {
+  onCreated(id: string): void; overview: CalendarOverview; university: string; choose(id:string):void;
+}) {
   const { access, scope } = useAdminContext();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -216,7 +218,7 @@ function NewDraft({ onCreated, overview }: { onCreated(id: string): void; overvi
   }
   if (!overview.canEdit) return null;
   return (
-    <form className="ops-card ops-upload" onSubmit={submit}>
+    <form id="calendar-upload" className="ops-card ops-upload" onSubmit={submit}>
       <header className="ops-card__head"><div><p className="ops-eyebrow">New draft</p><h2>Upload the official calendar</h2></div></header>
       <label className={`ops-dropzone ${file ? "ops-dropzone--ready" : ""}`}>
         <OpsIcon name="upload" size={26} />
@@ -226,7 +228,7 @@ function NewDraft({ onCreated, overview }: { onCreated(id: string): void; overvi
       </label>
       <div className="ops-upload__fields">
         {scope ? <input type="hidden" name="universityId" value={scope} /> : (
-          <label className="ops-field"><span>University</span><select name="universityId" required defaultValue="">{<option value="" disabled>Choose a university</option>}{access?.universities?.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>
+          <label className="ops-field"><span>University</span><select name="universityId" required value={university} onChange={event=>choose(event.target.value)}>{<option value="" disabled>Choose a university</option>}{access?.universities?.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>
         )}
         <label className="ops-field"><span>Title</span><input name="title" required minLength={3} maxLength={160} placeholder="2026/2027 Academic Calendar" /></label>
         <label className="ops-field"><span>Session</span><input name="academicSession" maxLength={40} placeholder="2026/2027" /></label>
@@ -238,8 +240,47 @@ function NewDraft({ onCreated, overview }: { onCreated(id: string): void; overvi
   );
 }
 
+function CalendarSchools({overview, choose}: {overview:CalendarOverview; choose(id:string):void}) {
+  const [query,filter] = useState("");
+  const [missing,showMissing] = useState(false);
+  const [limit, setLimit] = useState(8);
+  const rows = overview.schools ?? [];
+  if (!rows.length) return null;
+  const live = rows.filter(row => row.total>0).length;
+  const matches = rows.filter(row => (!missing || !row.total) &&
+    row.university.toLowerCase().includes(query.trim().toLowerCase()));
+  return <section className="ops-card">
+    <header className="ops-card__head">
+      <div><p className="ops-eyebrow">Campus coverage</p><h2>{live} of {rows.length} universities live</h2></div>
+      <button type="button" aria-pressed={missing} className="ops-button ops-button--ghost ops-button--small"
+        onClick={()=>{showMissing(!missing);setLimit(8);}}>{missing ? "Show all" : `Missing calendars · ${rows.length-live}`}</button>
+    </header>
+    {rows.length>5 && <label className="ops-field">
+      <span>Find a university</span><input type="search" placeholder="University name" value={query} onChange={event=>{filter(event.target.value);setLimit(8);}}/>
+    </label>}
+    <ul className="ops-draft-list" style={{maxHeight:350,overflowY:"auto"}}>
+      {matches.slice(0,limit).map(row=><li key={row.institution_id}>
+        <button type="button" disabled={!overview.canEdit} onClick={()=>{choose(row.institution_id);document.getElementById("calendar-upload")?.scrollIntoView({block:"center"});}}>
+          <span><strong>{row.university}</strong><small>
+            {row.total && row.session_year ? `${row.session_year}/${row.session_year+1} · ${row.total} dates · ${row.first_day} to ${row.last_day}` :
+              row.has_draft ? "Waiting for review" : "No published dates"}
+            {row.total>0 && row.has_draft ? " · Draft in progress" : ""}
+          </small></span>
+          <span className={`ops-status ${row.total ? "ops-status--clear" : "ops-status--muted"}`}>
+            <i aria-hidden="true"/>{row.total ? "Live" : row.has_draft ? "Draft" : "Missing"}
+          </span>
+          {overview.canEdit && <span>{row.total ? "Update" : "Upload"}</span>}
+        </button>
+      </li>)}
+    </ul>
+    {!matches.length && <p className="ops-empty-inline">{missing && !query.trim() ? "Every university has a live calendar." : "No matching universities."}</p>}
+    {matches.length>limit && <button type="button" className="ops-button ops-button--ghost ops-button--small" onClick={()=>setLimit(limit+10)}>Show more universities</button>}
+  </section>;
+}
+
 export function OpsCalendar() {
   const { scopedPath, can } = useAdminContext();
+  const [university, choose] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [draftId, setDraftId] = useState<string | null>(null);
   const [overview, retry] = useResource<CalendarOverview>(can("calendar.view") ? scopedPath("/v1/admin/calendar") : null, refresh);
@@ -265,8 +306,9 @@ export function OpsCalendar() {
         : draftId ? <DraftEditor key={draftId} draftId={draftId} overview={overview.data} onClose={() => { if (window.history.state?.draft) window.history.back(); else open(null); }} onChanged={() => setRefresh((n) => n + 1)} />
         : (
           <div className="ops-stack">
+            <CalendarSchools overview={overview.data} choose={choose}/>
             <div className="ops-grid ops-grid--wide-right">
-              <NewDraft overview={overview.data} onCreated={(id) => { setRefresh((n) => n + 1); open(id); }} />
+              <NewDraft university={university} choose={choose} overview={overview.data} onCreated={(id) => { setRefresh((n) => n + 1); open(id); }} />
               <section className="ops-card">
                 <header className="ops-card__head"><div><p className="ops-eyebrow">Drafts</p><h2>Waiting for review</h2></div></header>
                 {overview.data.drafts.length ? (
@@ -285,7 +327,7 @@ export function OpsCalendar() {
               </section>
             </div>
             <section className="ops-card">
-              <header className="ops-card__head"><div><p className="ops-eyebrow">Published</p><h2>What students see</h2></div></header>
+              <header className="ops-card__head"><div><p className="ops-eyebrow">Published</p><h2>Version history</h2></div></header>
               {byUniversity.length ? byUniversity.map(([university, versions]) => (
                 <div key={university} className="ops-versions">
                   <h3>{university}</h3>
@@ -299,7 +341,7 @@ export function OpsCalendar() {
                     ))}
                   </ol>
                 </div>
-              )) : <p className="ops-empty-inline">No university has a published official calendar yet.</p>}
+              )) : <p className="ops-empty-inline">New publications will appear here. Existing campus dates are listed under coverage.</p>}
             </section>
           </div>
         )}

@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
+import { calendarCoverage } from "../lib/calendar-coverage";
 import { database, firstRow } from "../lib/database";
 import { adminAccess, resolveAdminScope, type AdminUser } from "../lib/admin-access";
 import { AppError } from "../lib/errors";
@@ -265,7 +266,7 @@ adminV2Routes.get("/calendar", async (c) => {
   await calendarReadyOrFail(c.env);
   const scope = await resolveAdminScope(c.env, currentUser(c) as AdminUser, c.req.query("universityId"), "calendar.view");
   const db = database(c.env);
-  const [drafts, versions] = await Promise.all([
+  const [drafts, versions, schools] = await Promise.all([
     db.execute<{ id: string; institution_id: string; university: string; title: string; status: string; extraction_provider: string; items: CalendarDraftItem[]; updated_at: string; updated_by_email: string | null }>(sql`
       select d.id, d.institution_id, u.name university, d.title, d.status, d.extraction_provider, d.items, d.updated_at::text, uu.email updated_by_email
       from app_private.official_calendar_drafts d join public.universities u on u.id = d.institution_id left join public.users uu on uu.id = d.updated_by
@@ -274,11 +275,13 @@ adminV2Routes.get("/calendar", async (c) => {
       select v.id, v.institution_id, u.name university, v.version_number, v.title, v.academic_session, jsonb_array_length(v.items)::int rows, v.published_at::text, pu.email published_by_email, v.superseded_at::text, v.restored_from_version_id, v.publish_note
       from public.official_calendar_versions v join public.universities u on u.id = v.institution_id left join public.users pu on pu.id = v.published_by
       where (${scope}::uuid is null or v.institution_id = ${scope}::uuid) order by u.name, v.version_number desc limit 100`),
+    db.execute(calendarCoverage(scope)),
   ]);
   const access = await adminAccess(c.env, currentUser(c));
   return c.json({
     drafts: drafts.rows.map(({ items, ...row }) => ({ ...row, readiness: draftReadiness(normalizeDraftItems(items)) })),
     versions: versions.rows,
+    schools: schools.rows,
     canPublish: access.permissions.includes("calendar.publish"),
     canEdit: access.permissions.includes("calendar.manage"),
     ocr: { provider: c.env.CALENDAR_OCR_PROVIDER === "fixture" && c.env.ENVIRONMENT !== "production" ? "fixture" : "none", pdfText: true },

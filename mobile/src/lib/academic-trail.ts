@@ -87,3 +87,22 @@ export function runnerPath(width: number, step: number) {
     vertical: dy.concat(dy.slice(1)),
   };
 }
+
+// Rows are ordered by start date. A long running semester may contain a
+// holiday. Keep moving forward after that holiday instead of returning to
+// the semester's starting point. Leave a multi-day stop in its last quarter.
+export function trailPosition(rows: CalendarDate[], day: string) {
+  const current = Date.parse(day);
+  if (!Number.isFinite(current) || !rows.length) return 0;
+  let i = 0;
+  while (i + 1 < rows.length && rows[i + 1]!.starts_on <= day) i++;
+  const event = rows[i]!;
+  const next = rows[i + 1];
+  if (!next || day <= event.starts_on) return i;
+  const start = Date.parse(event.starts_on);
+  const arrival = Date.parse(next.starts_on);
+  const end = Math.max(start, Math.min(Date.parse(event.ends_on), arrival - 86_400_000));
+  const departure = end - Math.min(4 * 86_400_000, (end - start) * .25);
+  if (current <= departure || arrival <= departure) return i;
+  return i + Math.min(1, (current - departure) / (arrival - departure));
+}

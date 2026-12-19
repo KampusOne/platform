@@ -1,9 +1,10 @@
-"""Private adapter. Only expose these two routes to the authenticated Worker."""
+"""Private adapter. Only expose these routes to the authenticated Worker."""
 from base64 import b64decode
 from hashlib import sha256
 from io import BytesIO
 import os
 import math
+import re
 from secrets import compare_digest
 from pathlib import Path
 import subprocess
@@ -73,7 +74,7 @@ async def authenticate(request: Request, call_next):
     if request.method!="POST":
         return Response(status_code=405)
     # Configure the reverse proxy to enforce the same limits on streamed requests.
-    limit=11_186_000 if request.url.path=="/v1/ocr" else 10000
+    limit=11_186_000 if request.url.path=="/v1/ocr" else 48_000 if request.url.path=="/v1/chat" else 10000
     length=request.headers.get("Content-Length","")
     if not length.isdecimal() or len(length)>9 or int(length)>limit:
         return Response(status_code=413)
@@ -165,3 +166,47 @@ def speech(item:Speech):
         return Response(status_code=503)
     finally:
         speech_lock.release()
+
+# A single local model is chosen by the host operator. The Worker cannot
+# cause model downloads, change network destinations, or supply executable tools.
+chat_slots = threading.BoundedSemaphore(2)
+
+class Turn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["system","user","assistant"]
+    content: str = Field(min_length=1, max_length=32000)
+
+class Chat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    messages: list[Turn] = Field(min_length=2, max_length=26)
+
+@app.post("/v1/chat")
+def chat(item:Chat):
+    name = os.getenv("KIRA_OLLAMA_MODEL","")
+    if (os.getenv("KIRA_OLLAMA_ENABLED")!="true" or
+        not re.fullmatch(r"[A-Za-z0-9._-]{1,80}:[A-Za-z0-9._-]{1,60}",name) or
+        "cloud" in name.lower()):
+        raise HTTPException(503)
+    if (item.messages[0].role!="system" or item.messages[-1].role!="user" or
+        any(turn.role=="system" for turn in item.messages[1:])):
+        raise HTTPException(422)
+    if not chat_slots.acquire(blocking=False):
+        raise HTTPException(503)
+    try:
+        payload={"model":name, "messages":[t.model_dump() for t in item.messages],
+                 "stream":False,"think":False,"keep_alive":"5m",
+                 "options":{"temperature":0.25,"num_ctx":16384,"num_predict":2048}}
+        with httpx.Client(timeout=httpx.Timeout(15,connect=1),trust_env=False,follow_redirects=False) as client:
+            response=client.post("http://127.0.0.1:11434/api/chat",json=payload)
+            response.raise_for_status()
+            data=response.json()
+        message=data.get("message") or {}
+        answer=message.get("content")
+        if (data.get("done") is not True or data.get("done_reason")=="length" or
+            message.get("tool_calls") or not isinstance(answer,str) or not answer.strip() or len(answer)>24000):
+            raise HTTPException(502)
+        return {"text":answer.strip()}
+    except (httpx.HTTPError,ValueError,AttributeError):
+        raise HTTPException(503) from None
+    finally:
+        chat_slots.release()

@@ -14,8 +14,56 @@ function patchVideoTrim(projectRoot) {
     source = source.replace("cancelBtn.setTextColor(iconColor)", "cancelBtn.setTextColor(iconColor)\n    saveBtn.setTextColor(trimmerColor)");
     fs.writeFileSync(widget, source);
   }
+  // Apply the same policy to edited clips and headless compression. Never
+  // transcode twice just to trim. Keep precise frame cuts when the user edits.
+  const base = path.dirname(modulePath);
+  const patch = (file, marker, replacement) => {
+    const original = fs.readFileSync(file, "utf8");
+    if (original.includes(replacement)) return;
+    if (!original.includes(marker)) throw new Error("Review video-trim integration at " + path.basename(file));
+    fs.writeFileSync(file, original.split(marker).join(replacement));
+  };
+  patch(widget, "saveBtn.setOnClickListener { mOnTrimVideoListener.onSave() }", `saveBtn.setOnClickListener {
+      val original = mSourceUri
+      if (original != null && original.scheme == "file" &&
+          original.path?.endsWith(".mp4", ignoreCase = true) == true && mOutputExt == "mp4" &&
+          mDuration > 0 && startTime == 0L && endTime == mDuration.toLong() &&
+          rotationCount == 0 && !isFlipped && !isCropActive && !isMuted &&
+          !configRemoveAudio && speed == 1.0) {
+        onMediaPause()
+        mOnTrimVideoListener.onFinishTrim(original.toString(), 0L, endTime, mDuration)
+      } else mOnTrimVideoListener.onSave()
+    }`);
+  const util = path.join(base, "utils/VideoTrimmerUtil.kt");
+  patch(util, 'val bitrateStr = if (videoBitrate > 0) "$videoBitrate" else "10M"',
+    'val bitrateStr = (if (videoBitrate > 0) minOf(videoBitrate, 2100000L) else 2100000L).toString()');
+  patch(util, 'config.maxLongSide?.let { attemptFilters.add(capLongSideFilter(it)) }',
+    'attemptFilters.add(capLongSideFilter(minOf(config.maxLongSide ?: 1280, 1280)))');
+  patch(util, 'cmds.addAll(listOf("-metadata", "creation_time=$formattedDateTime", outputFile))',
+    'if (outputFile.endsWith(".mp4", true)) cmds.addAll(listOf("-movflags", "+faststart"))\n      cmds.addAll(listOf("-metadata", "creation_time=$formattedDateTime", outputFile))');
+  patch(modulePath, 'cmds.addAll(listOf("-fps_mode", "vfr", "-y", outputFile))',
+    'if (outputExt == "mp4") cmds.addAll(listOf("-movflags", "+faststart"))\n      cmds.addAll(listOf("-fps_mode", "vfr", "-y", outputFile))');
+  // Library defaults to a timestamp in seconds. Two queued clips can otherwise
+  // overwrite each other's output before the resumable uploader has opened it.
+  patch(path.join(base, "utils/StorageUtil.kt"), 'val timestamp = System.currentTimeMillis() / 1000',
+    'val timestamp = java.util.UUID.randomUUID().toString()');
   source = fs.readFileSync(modulePath, "utf8");
-  if (source.includes("// KampusOne branded trim progress")) return;
+  // A real edit keeps the clip visible, with a compact progress strip at its foot.
+  const compact = (input) => input
+    .replace(/    val detail = TextView\(activity\).+?    layout.addView\(detail\)/s, "")
+    .replace("layout.setPadding(dp(24), dp(26), dp(24), dp(16))", "layout.setPadding(dp(20), dp(12), dp(20), dp(4))")
+    .replace("textView.textSize = 18f", "textView.textSize = 14f")
+    .replace("    mProgressDialog?.show()\n    mProgressDialog?.window?.setBackgroundDrawable", `    // KampusOne inline export
+    mProgressDialog?.window?.apply {
+      setGravity(Gravity.BOTTOM)
+      clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+    }
+    mProgressDialog?.show()
+    mProgressDialog?.window?.setBackgroundDrawable`);
+  if (source.includes("// KampusOne branded trim progress")) {
+    if (!source.includes("// KampusOne inline export")) fs.writeFileSync(modulePath, compact(source));
+    return;
+  }
   const marker = "    // Create the parent layout for the dialog";
   if (!source.includes(marker) || !source.includes('it.progressTintList = ColorStateList.valueOf("#2196F3".toColorInt())')) throw new Error("Review the KampusOne video progress patch after upgrading video-trim.");
   source = source.replace(marker, `    // KampusOne branded trim progress
@@ -52,7 +100,7 @@ function patchVideoTrim(projectRoot) {
     mProgressDialog?.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
     mProgressDialog?.window?.setLayout((activity.resources.displayMetrics.widthPixels * 0.88).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
   }`);
-  fs.writeFileSync(modulePath, source);
+  fs.writeFileSync(modulePath, compact(source));
 }
 
 module.exports = (config) => withDangerousMod(config, ["android", async (mod) => { patchVideoTrim(mod.modRequest.projectRoot); return mod; }]);

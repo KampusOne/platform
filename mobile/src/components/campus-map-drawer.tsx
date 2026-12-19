@@ -3,6 +3,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "@/src/lib/haptics";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   Animated,
   Image,
@@ -12,7 +13,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from "react-native";

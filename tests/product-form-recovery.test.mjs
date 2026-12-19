@@ -19,6 +19,8 @@ function formHarness(api,{rates=async amount=>({ready:true,ruleId:'33333333-3333
   const alerts=[];
   const theme={font:{body:'Inter',displayStrong:'Lato',semibold:'Inter'},surfaceTint:'#F1DFC8',surface:'#fff',text:'#29231F',textMuted:'#9A8D84',deepBrand:'#A8462E',error:'#A8462E'};
   const modules={'@/src/auth/auth-context':{useAuth:()=>({user:{id:'test-owner'}})},'@/src/lib/device-cache':{readCache:async()=>null,writeCache:async()=>{}},'react':react,'react/jsx-runtime':{jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props}),Fragment:'Fragment'},'expo-crypto':{randomUUID},'@expo/vector-icons':{Ionicons:'Ionicons'},'expo-router':{router:{back(){}},useLocalSearchParams:()=>({role})},'react-native':{Image:'Image',ScrollView:'ScrollView',Pressable:'Pressable',Text:'Text',View:'View'},'@/src/lib/money-input':{nairaToKobo},'@/src/components/toolkit':{ToolPage:'ToolPage',ToolButton:'ToolButton',ToolField:'ToolField'},'@/src/components/toast':{useToast:()=>()=>{}},'@/src/lib/appearance':{useAppearance:()=>({theme})},'@/src/lib/api':{api:callApi},'@/src/lib/uploads':{pickAndUpload:async()=>({url:'https://fixture.invalid/photo.jpg'})}};
+  modules['@/src/lib/publishing']={queuePublication:job=>{void job.run(()=>{},new AbortController().signal).then(job.onSuccess,job.onFailure);return 'job'}};
+  modules['@/src/lib/device-cache'].readOwnedDraft=async()=>null;
   modules['@/src/lib/use-owned-draft-save']={useOwnedDraftSave:()=>({warning:'',persist,discard(){}})};
   modules['expo-router'].useLocalSearchParams=()=>({role,id});
   modules['react-native'].Alert={alert:(...args)=>alerts.push(args)};

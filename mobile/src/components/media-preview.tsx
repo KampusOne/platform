@@ -1,3 +1,4 @@
+import { LessonGestures } from "@/src/components/lesson-gestures";
 import {useSignedMedia} from '@/src/lib/signed-media';
 import { useEvent } from "expo";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -155,7 +156,7 @@ function Video({
 
   const signedSource=useSignedMedia(url);
   const player = useVideoPlayer(signedSource?cachedVideoSource(signedSource):null, (instance) => {
-    instance.loop = playbackMode === "feed-autoplay";
+    instance.loop = playbackMode === "feed-autoplay" || Boolean(onOpen);
     instance.playbackRate = 1;
     instance.bufferOptions = FAST_VIDEO_BUFFER_OPTIONS;
     if (playbackMode === "feed-autoplay") instance.muted = isFeedMuted();
@@ -365,10 +366,15 @@ function Video({
         style={[styles.video, { aspectRatio: postPreviewAspect(aspect), maxHeight: 440 }]}
       />
 
-      <View style={styles.seekZones}>
+      {feed ? <LessonGestures position={position} duration={duration} rate={speed} playing={isPlaying}
+        sample={() => lifetime.run(() => ({position:player.currentTime, duration:player.duration})) ?? {position:0,duration:0}}
+        onSeek={next => lifetime.run(() => { player.currentTime=next; })}
+        onRate={rate => lifetime.run(() => { player.playbackRate=rate; })}
+        onTap={() => { if (feedRouteActiveRef.current) openViewer(); }}
+      /> : <View style={styles.seekZones}>
         <Pressable accessible={false} onPress={(event) => { event.stopPropagation(); if (!openViewer()) doubleTap(-1); }} style={{ flex: 1 }} />
         <Pressable accessible={false} onPress={(event) => { event.stopPropagation(); if (!openViewer()) doubleTap(1); }} style={{ flex: 1 }} />
-      </View>
+      </View>}
       {seekHint ? <View pointerEvents="none" style={styles.seekFeedback}><Text style={styles.speedText}>{seekHint}</Text></View> : null}
 
       {status === "loading" && !feed ? <View pointerEvents="none" style={StyleSheet.absoluteFill}>
@@ -400,7 +406,7 @@ function Video({
         </Pressable>
       ) : <View style={styles.controls}>
         <View style={styles.controlRow}>
-          <Pressable accessibilityLabel="Back 10 seconds" onPress={(event) => { event.stopPropagation(); seekBy(-10); }} style={styles.iconButton}>
+          <Pressable accessibilityLabel="Back 5 seconds" onPress={(event) => { event.stopPropagation(); seekBy(-5); }} style={styles.iconButton}>
             <Ionicons name="play-back" size={19} color="#FFFFFF" />
           </Pressable>
           <Pressable
@@ -423,7 +429,7 @@ function Video({
           >
             <Ionicons name={isPlaying ? "pause" : "play"} size={23} color="#FFFFFF" />
           </Pressable>
-          <Pressable accessibilityLabel="Forward 10 seconds" onPress={(event) => { event.stopPropagation(); seekBy(10); }} style={styles.iconButton}>
+          <Pressable accessibilityLabel="Forward 5 seconds" onPress={(event) => { event.stopPropagation(); seekBy(5); }} style={styles.iconButton}>
             <Ionicons name="play-forward" size={19} color="#FFFFFF" />
           </Pressable>
         </View>

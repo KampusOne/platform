@@ -1,8 +1,11 @@
+import { queuePublication } from "@/src/lib/publishing";
+import { draftAcknowledgement } from "@/src/lib/device-cache";
 import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
 import { randomUUID } from "expo-crypto";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   Image,
   KeyboardAvoidingView,
@@ -10,7 +13,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -174,11 +176,7 @@ function AccountPublisher() {
       ).toISOString();
       await draftSave.persist(currentDraft());
       if (!alive.current) return;
-      const result = await api<{ id: string }>(
-        "/v1/student/publishing/posts",
-        {
-          method: "POST",
-          body: JSON.stringify({
+      const payload = JSON.stringify({
             requestId: request.current,
             format,
             anonymousPoll: poll && anonymousPoll,
@@ -188,17 +186,19 @@ function AccountPublisher() {
               : {}),
             closesAt: closing.current,
             ...(media ? { mediaId: media.id } : {}),
-          }),
+          });
+      const acknowledged = draftAcknowledgement(draftKey);
+      queuePublication({
+        title: poll ? "Poll" : "Question",
+        run: async (_, signal) => {
+          const result = await api<{id:string}>("/v1/student/publishing/posts", {method:"POST",body:payload,signal});
+          if (!result?.id) throw Error("Your post was not confirmed. Retry to check.");
         },
-      );
-      if (!alive.current) return;
+        onSuccess: acknowledged,
+      });
       draftSave.discard();
-      await writeCache(draftKey, null);
-      if (alive.current)
-        router.replace({
-          pathname: "/post",
-          params: { id: result.id },
-        });
+      if (router.canGoBack()) router.back();
+      else router.replace("/(tabs)/feed");
     } catch (caught) {
       if (alive.current)
         setError(

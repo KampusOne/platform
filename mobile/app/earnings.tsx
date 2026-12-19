@@ -1,7 +1,7 @@
 import { openHostedPayment } from '@/src/lib/hosted-payment';
 import * as Crypto from "expo-crypto";
 import { useCallback, useRef, useState } from "react";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, router } from "expo-router";
 import { AppState, Pressable, Text, View } from "react-native";
 import {
   ToolPage,
@@ -82,7 +82,19 @@ function AccountEarnings() {
   const toast = useToast();
   const caps = useCapabilities();
   const [data, setData] = useState<Earnings | null>(null);
-  const [selected, setSelected] = useState("");
+  const {profileId} = useLocalSearchParams<{profileId?:string}>();
+  const [selected, setSelected] = useState(profileId ?? "");
+  type Destination = {id:string;account:{bank_name:string;account_last4:string;status:string}|null;selected_id?:string|null};
+  const [destinations,setDestinations]=useState<Destination[]|null>(null);
+  const [bankError,setBankError]=useState("");
+  useFocusEffect(useCallback(()=>{
+    const ctrl=new AbortController();
+    setConfirm(false);setFee(null);setAcceptedFee(false);setBankError("");setDestinations(null);
+    void api<{profiles:Destination[]}>("/v1/payout-setup",{cache:"no-store",signal:ctrl.signal})
+      .then(r=>{if(!ctrl.signal.aborted)setDestinations(r.profiles)})
+      .catch(e=>{if(!ctrl.signal.aborted)setBankError(e instanceof Error?e.message:"Could not load saved accounts.")});
+    return ()=>ctrl.abort();
+  },[]));
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -93,6 +105,9 @@ function AccountEarnings() {
   const [fee, setFee] = useState<(PayoutQuote & { requestId: string }) | null>(null);
   const profile =
     caps.profiles.find((p) => p.id === selected) ?? caps.profiles[0];
+  const destination=destinations?.find(d=>d.id===profile?.id);
+  const account=destination?.account;
+  const canWithdraw=account?.status==="APPROVED" && destination?.selected_id!==null;
   const balance =
     profile?.agent_type === "VENDOR"
       ? data?.store
@@ -193,7 +208,7 @@ function AccountEarnings() {
     }
   }
   async function reviewWithdrawal() {
-    if (!profile) return;
+    if (!profile || !canWithdraw) return;
     setBusy(true);
     try {
       const r = await api<{
@@ -205,6 +220,8 @@ function AccountEarnings() {
           amountKobo: Math.round(Number(amount) * 100),
         }),
       });
+      if(r.quote.accountLast4!==account?.account_last4 || r.quote.bankName!==account?.bank_name)
+        throw Error("The withdrawal bank changed. Check your saved accounts before continuing.");
       setFee({ ...r.quote, requestId: Crypto.randomUUID() });
       setAcceptedFee(false);
       setConfirm(true);
@@ -280,7 +297,7 @@ function AccountEarnings() {
           </Pressable>
         ))}
       </View>
-      <View style={{ paddingVertical: 30 }}>
+      <View style={{ padding:20,marginVertical:15,borderRadius:21,gap:4,backgroundColor:theme.surfaceTint }}>
         <Text style={{ color: theme.textMuted, fontFamily: theme.font.medium }}>
           {profile?.agent_type === "RIDER" &&
           Number(balance?.available_kobo) < 0
@@ -291,11 +308,11 @@ function AccountEarnings() {
           style={{
             fontFamily: theme.font.displayStrong,
             color: theme.text,
-            fontSize: 38,
+            fontSize: 32,
             marginTop: 10,
           }}
         >
-          {data ? money(balance?.available_kobo) : "—"}
+          {balance ? money(balance.available_kobo) : "—"}
         </Text>
       </View>
       <ToolRow
@@ -374,6 +391,15 @@ function AccountEarnings() {
         title="Paid out"
         detail={data ? money(balance?.withdrawn_kobo) : "—"}
       />
+      {!!profile && <Pressable accessibilityRole="button" disabled={busy} onPress={()=>router.push({pathname:"/bank-account",params:{profileId:profile.id}})}
+        style={{marginTop:18,padding:17,borderRadius:18,borderWidth:1,borderColor:theme.border,backgroundColor:theme.surface,flexDirection:"row",alignItems:"center",gap:12}}>
+        <View style={{flex:1,gap:4}}>
+          <Text style={{color:theme.textMuted,fontSize:12,fontFamily:theme.font.medium}}>Withdrawal bank</Text>
+          <Text style={{color:bankError?theme.error:theme.text,fontFamily:theme.font.semibold,fontSize:15}}>{bankError || (account ? account.bank_name+" · ••"+account.account_last4 : destinations?"Add a bank account":"Checking saved accounts…")}</Text>
+          {account && !canWithdraw && <Text style={{color:theme.textMuted,fontSize:12}}>Choose a verified account to withdraw.</Text>}
+        </View>
+        <Text style={{color:theme.accentText,fontFamily:theme.font.semibold}}>{account?"Change":"Manage"}</Text>
+      </Pressable>}
       <View style={{ marginTop: 24 }}>
         <ToolField
           label="Withdrawal amount (₦)"
@@ -417,7 +443,7 @@ function AccountEarnings() {
             disabled={
               busy ||
               !profile ||
-              !data?.withdrawalsEnabled ||
+              !canWithdraw || !data?.withdrawalsEnabled ||
               minimumWithdrawalKobo == null ||
               Number(amount) * 100 < Number(minimumWithdrawalKobo) ||
               !Number.isFinite(Number(amount)) ||
@@ -427,6 +453,7 @@ function AccountEarnings() {
           />
         )}
       </View>
+      {!!data?.payoutRequests.length && <Text style={{fontFamily:theme.font.displayStrong,fontSize:19,color:theme.text,marginTop:20}}>Withdrawal history</Text>}
       {data?.payoutRequests.map((p) => (
         <View key={p.id}>
           {p.provider_failure_reason?<Text style={{color:theme.error,marginVertical:8}}>{p.provider_failure_reason}</Text>:null}

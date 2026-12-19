@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
-import { Linking, Pressable, Text, TextInput, View } from "react-native";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
+import { Linking, Pressable, Text, View } from "react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { ToolButton, ToolPage } from "@/src/components/toolkit";
@@ -242,9 +243,8 @@ export default function VendorOrders() {
             <>
               <View
                 style={{
-                  paddingVertical: 20,
-                  borderBottomWidth: 1,
-                  borderColor: theme.border,
+                  padding: 19, marginTop:12,marginBottom:10,
+                  borderRadius:20,backgroundColor:theme.surfaceTint,
                 }}
               >
                 <Text
@@ -291,7 +291,7 @@ export default function VendorOrders() {
                 </View>
               ))}
               {detail.order.recipient_name || detail.order.delivery_location ? (
-                <View style={{ paddingVertical: 20, gap: 6 }}>
+                <View style={{padding:17,borderRadius:18,borderWidth:1,borderColor:theme.border,backgroundColor:theme.surface,marginTop:16,gap:6}}>
                   <Text style={{ ...text, fontFamily: theme.font.semibold }}>
                     Delivery details
                   </Text>
@@ -505,10 +505,10 @@ export default function VendorOrders() {
                   style={{
                     borderLeftWidth: 2,
                     borderColor: theme.border,
-                    paddingLeft: 14,
-                    paddingVertical: 12,
+                    marginLeft:7,paddingLeft: 19,paddingBottom:22,
                   }}
                 >
+                  <View style={{position:"absolute",left:-7,top:5,width:12,height:12,borderRadius:6,borderWidth:2,borderColor:theme.canvas,backgroundColor:theme.brand}}/>
                   <Text style={{ ...text, fontFamily: theme.font.medium }}>
                     {label(event.status)}
                   </Text>
@@ -525,13 +525,20 @@ export default function VendorOrders() {
         </>
       ) : (
         <>
+          {!!orders.length && <View style={{backgroundColor:theme.surfaceTint,padding:17,borderRadius:19,marginBottom:14,flexDirection:"row",gap:16}}>
+            {[
+              {title:"To accept",count:orders.filter(o=>o.status==="PAID").length},
+              {title:"In progress", count:orders.filter(o=>["ACCEPTED","READY","IN_DELIVERY"].includes(o.status)).length},
+              {title:"Delivered",count:orders.filter(o=>o.status==="DELIVERED").length}
+            ].map((summary,i)=><Pressable key={summary.title} accessibilityRole="button" onPress={()=>setTab((["New","Active","Completed"] as const)[i]!)} style={{gap:4,flex:1}}>
+              <Text style={{fontFamily:theme.font.displayStrong,fontSize:25,color:theme.text}}>{summary.count}</Text>
+              <Text style={{fontFamily:theme.font.medium,fontSize:12,color:theme.textMuted}}>{summary.title}</Text>
+            </Pressable>)}
+          </View>}
           <View
             style={{
-              flexDirection: "row",
-              gap: 16,
-              borderBottomWidth: 1,
-              borderColor: theme.border,
-              marginBottom: 16,
+              flexDirection: "row",flexWrap:"wrap",gap:4,backgroundColor:theme.surfaceMuted,
+              padding:4,borderRadius:15,marginBottom:14,
             }}
           >
             {tabs.map((value) => (
@@ -543,8 +550,8 @@ export default function VendorOrders() {
                 style={{
                   minHeight: 44,
                   justifyContent: "center",
-                  borderBottomWidth: 2,
-                  borderColor: value === tab ? theme.brand : "transparent",
+                  paddingHorizontal:8,flexGrow:1,alignItems:"center",borderRadius:12,
+                  backgroundColor: value===tab?theme.surface:"transparent",
                 }}
               >
                 <Text
@@ -571,12 +578,13 @@ export default function VendorOrders() {
                 style={{
                   flexDirection: "row",
                   alignItems: "center",
-                  gap: 14,
-                  paddingVertical: 20,
-                  borderBottomWidth: 1,
-                  borderColor: theme.border,
+                  gap: 10, padding:14,marginBottom:11,borderRadius:17,backgroundColor:theme.surface,
+                  borderWidth: 1,borderColor:theme.border,
                 }}
               >
+                <View style={{padding:9,borderRadius:13,backgroundColor:theme.surfaceTint}}>
+                  <Ionicons name={order.status==="DELIVERED"?"checkmark-done-outline":order.status==="PAID"?"receipt-outline":"bag-handle-outline"} size={18} color={theme.accentText}/>
+                </View>
                 <View style={{ flex: 1 }}>
                   <Text style={{ ...text, fontFamily: theme.font.semibold }}>
                     {label(order.status)} · {order.item_count} item

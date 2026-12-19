@@ -1424,13 +1424,36 @@ agentRoutes.patch("/products/:id/status", async (context) => {
   return context.json({ status: targetStatus });
 });
 
+agentRoutes.get('/tutorials/analytics', async c=>{
+  const user=currentUser(c), tutor=await approvedProfile(c,user.id,'TUTOR',user.universityId);
+  c.header("Cache-Control","private, no-store");
+  const trend=await database(c.env).execute(sql`
+    with days as (
+      select (now() at time zone 'Africa/Lagos')::date - n as starts_on from generate_series(0,13) n
+    ), mine as (
+      select b.id,b.student_user_id,b.amount_kobo,b.status,b.created_at
+      from public.tutorial_bookings b join public.tutorial_listings l on l.id=b.listing_id
+      where b.university_id=${user.universityId}::uuid and l.university_id=b.university_id
+       and l.tutor_profile_id=${tutor.id}::uuid and l.is_demo=false and b.status in('CONFIRMED','COMPLETED')
+       and b.created_at>=((select min(starts_on) from days)::timestamp at time zone 'Africa/Lagos')
+    )
+    select d.starts_on::text as "day",count(m.id)::int as orders,
+      count(m.id) filter(where m.status='COMPLETED')::int as delivered,
+      count(distinct m.student_user_id)::int as customers,coalesce(sum(m.amount_kobo),0)::bigint as net_kobo
+    from days d left join mine m on m.created_at>=(d.starts_on::timestamp at time zone 'Africa/Lagos')
+      and m.created_at<((d.starts_on+1)::timestamp at time zone 'Africa/Lagos')
+    group by d.starts_on order by d.starts_on
+  `);
+  return c.json({trend:trend.rows});
+});
+
 agentRoutes.get('/analytics', async c => {
   const u = currentUser(c), p = await approvedProfile(c, u.id, 'VENDOR', u.universityId);
   const trend = await database(c.env).execute(sql`
     with bounds as (
       select (now() at time zone 'Africa/Lagos')::date as today
     ), mine as (
-      select o.id, o.created_at, o.status, coalesce(a.seller_net_kobo, o.subtotal_kobo) as amount
+      select o.id, o.created_at, o.status, o.buyer_user_id, coalesce(a.seller_net_kobo, o.subtotal_kobo) as amount
       from public.orders o
       left join app_private.order_vendor_allocations a
         on a.order_id=o.id and a.vendor_profile_id=${p.id}::uuid
@@ -1446,6 +1469,7 @@ agentRoutes.get('/analytics', async c => {
     )
     select d.starts_on::text as "day", count(m.id)::int as orders,
       count(m.id) filter(where m.status='DELIVERED')::int as delivered,
+      count(distinct m.buyer_user_id)::int as customers,
       coalesce(sum(m.amount),0)::bigint as net_kobo
     from days d
     left join mine m on m.created_at >= (d.starts_on::timestamp at time zone 'Africa/Lagos')

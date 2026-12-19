@@ -53,7 +53,7 @@ beforeAll(async () => {
     "insert into public.media_objects(id,owner_user_id,institution_id,kind,object_key,content_type,size_bytes,original_name) values($1,$2,$3,'post',$4,'image/jpeg',100,'photo')",
     [photo, owner, campus, "test/" + photo],
   );
-  for (const migration of ["20261217183000_campus_tools.sql", "20261217224005_events.sql"])
+  for (const migration of ["20261217183000_campus_tools.sql", "20261217224005_events.sql", "20261219170000_event_wishlist.sql"])
     await db.exec(
       readFileSync(new URL("../../database/neon/migrations/" + migration, import.meta.url), "utf8"),
     );
@@ -112,11 +112,22 @@ it("keeps event publication, photos, likes, requests and history campus scoped",
   expect((await send(owner, path)).event).toMatchObject({ likes: 1, liked: false });
   expect((await send(student, "/events?q=AUDITORIUM")).events.map((e: any) => e.id)).toEqual([id]);
   expect(await send(student, path + "/like", { liked: false })).toMatchObject({ likes: 0, liked: false });
+  const saved = "/events?view=wishlist";
+  await send(outsider, path + "/wishlist", { wishlisted: true }, 404);
+  for (const wishlisted of [true, true, false, true]) {
+    expect(await send(student, path + "/wishlist", {wishlisted})).toMatchObject({wishlisted});
+    expect((await send(student, saved)).events.map((e: any) => e.id)).toEqual(wishlisted ? [id] : []);
+  }
+  expect((await send(owner, saved)).events).toHaveLength(0);
+  expect((await send(student, path)).event).toMatchObject({ liked: false, wishlisted: true });
   await db.query("insert into public.user_blocks(blocker_id,blocked_id) values($1,$2)", [owner, student]);
   await send(student, path, undefined, 404);
   await send(student, path + "/like", { liked: true }, 404);
+  expect((await send(student, saved)).events).toHaveLength(0);
   await db.exec("delete from public.user_blocks");
   await db.query("update app_private.campus_events set starts_at=now()-interval '1 day' where id=$1", [id]);
+  expect((await send(student, saved)).events).toHaveLength(0);
+  await send(student, path + "/wishlist", {wishlisted:true}, 404);
   expect((await send(owner, "/events?view=history")).events.map((e: any) => e.id)).toEqual([id]);
   expect((await send(student, "/events?view=history")).events).toHaveLength(0);
   expect((await send(owner, "/events")).events).toHaveLength(0);

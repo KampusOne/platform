@@ -5,6 +5,7 @@ import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   AccessibilityInfo,
   Alert,
@@ -16,7 +17,6 @@ import {
   SectionList,
   StyleSheet,
   Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from "react-native";
@@ -899,7 +899,6 @@ export default function PurchasesScreen() {
         }
         ListHeaderComponent={
           <>
-            <Pressable accessibilityRole="button" accessibilityLabel="Open learning materials and tutor packages" onPress={()=>router.push('/learning-library')} style={{padding:16,minHeight:48}}><Text style={{color:theme.brand,fontFamily:theme.font.semibold}}>Learning materials & tutor packages →</Text></Pressable>
             <View style={styles.header}>
               <Pressable
                 accessibilityLabel="Go back"
@@ -943,6 +942,26 @@ export default function PurchasesScreen() {
                     color={theme.brandPressed}
                   />
                 )}
+              </Pressable>
+            </View>
+
+            <View style={{gap:10,marginBottom:22}}>
+              {!!data.orders.length && <Pressable accessibilityRole="button" accessibilityLabel="Track ongoing orders" onPress={()=>router.push("/ongoing-orders")}
+                style={{backgroundColor:theme.surfaceTint,borderRadius:21,padding:18,flexDirection:"row",alignItems:"center",gap:12}}>
+                <View style={{width:44,height:44,alignItems:"center",justifyContent:"center",backgroundColor:theme.surface,borderRadius:15}}>
+                  <Ionicons name="bag-handle-outline" size={22} color={theme.accentText}/>
+                </View>
+                <View style={{flex:1,gap:4}}>
+                  <Text style={{fontFamily:theme.font.displayStrong,fontSize:18,color:theme.text}}>Track your orders</Text>
+                  <Text style={{fontFamily:theme.font.body,fontSize:13,color:theme.textMuted}}>Pickup and delivery updates</Text>
+                </View>
+                <Ionicons name="arrow-forward" size={19} color={theme.accentText}/>
+              </Pressable>}
+              <Pressable accessibilityRole="button" accessibilityLabel="Open learning materials and tutor packages" onPress={()=>router.push('/learning-library')}
+                style={{flexDirection:"row",backgroundColor:theme.surface,borderWidth:1,borderColor:theme.border,borderRadius:17,gap:11,alignItems:"center",padding:16,minHeight:48}}>
+                <Ionicons name="library-outline" size={21} color={theme.accentText}/>
+                <Text style={{flex:1,color:theme.text,fontFamily:theme.font.semibold}}>Learning materials & tutor packages</Text>
+                <Ionicons name="chevron-forward" size={17} color={theme.textMuted}/>
               </Pressable>
             </View>
 
@@ -1540,8 +1559,7 @@ const createStyles = (theme: Theme) =>
     record: {
       backgroundColor: theme.surfaceRaised,
       borderColor: theme.border,
-      borderLeftWidth: 1,
-      borderRightWidth: 1,
+      borderWidth:1,borderRadius:20,marginBottom:12,
       padding: 16,
     },
     recordFirst: {

@@ -23,12 +23,12 @@ import { pickAndUpload } from "@/src/lib/uploads";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   Platform,
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -819,7 +819,7 @@ export default function Alarms() {
               {durationLabel(nextAlarm?.date ?? null, now)}
             </Text>
             {nextAlarm ? (
-              <Text style={styles.nextAlarmDetail}>
+              <Text style={[styles.nextAlarmDetail,{fontFamily:"Caveat_600SemiBold",fontSize:23,lineHeight:30,color:theme.accentText}]}>
                 {displayTime(nextAlarm.alarm.time).clock} {displayTime(nextAlarm.alarm.time).period}
                 {nextAlarm.alarm.label ? ` · ${nextAlarm.alarm.label}` : ""}
               </Text>

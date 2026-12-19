@@ -1,9 +1,33 @@
 export { campusAlarm, localClock, studentZone } from "../../../packages/contracts/src/reminder";
 
-export type CampusSearch = { kind: "products" | "lessons"; query: string };
+export type CampusSearch = { kind: "products" | "lessons"; query: string; cheapest?: boolean; maxNaira?: number; vendor?: string; limit?: number };
 export function campusSearch(prompt: string): CampusSearch | undefined {
   if (prompt.length > 420 || /@|https?:|\d{7}|\b(?:don't|do not|no) (?:show|find|search|suggest|recommend)\b/i.test(prompt)) return;
-  const shopping = /\b(?:buy|purchase|marketplace|shop|store|suggest|recommend|need|want)\b/i.test(prompt);
+  // Catalogue lookups use selected terms, never the student's full prompt.
+  const shopping = /\b(?:buy|purchase|marketplace|shop|store|suggest|recommend|need|want|find|show|looking for|cheap|affordable)\b/i.test(prompt);
+  if (/\b(?:do not|don't|not interested in|never|avoid)\s+(?:want|need|buy|find|show|shop|recommend)\b/i.test(prompt)) return;
+  const explicitCourse = /\b(?:[a-z]{2,4}[ -]?\d{3}|tutorials?|courses?|lessons?|learning|materials?|study|teach)\b/i.test(prompt);
+  const productName = /\b(laptops?|notebook computers?|macbooks?|headphones?|earbuds?|power ?banks?|textbooks?|calculators?|backpacks?|sneakers?|shoes?|shirts?|hoodies?|jeans|stationer(?:y|ies)|school supplies|clothes|clothing|outfits?|fashion|apparel)\b/i.exec(prompt);
+  if (shopping && productName && !explicitCourse && !/\b(?:no|not|never|don't)\b/i.test(prompt)) {
+    const term=productName[1]!.toLowerCase();
+    const query=/^(?:clothes|clothing|outfits?|fashion|apparel)$/.test(term) ? "clothing"
+      : /^(?:stationer|school supplies)/.test(term) ? "stationery"
+      : term.startsWith("notebook") ? "laptop" : term==="jeans" ? term : term.replace(/s$/,"");
+    const max = /(?:\b(?:under|below|within|up to|max(?:imum)?|budget(?: of)?|less than|not more than)\s*(?:is\s*)?|<=?\s*)(?:₦|ngn|n)?\s*([0-9][\d,]*(?:\.\d+)?)\s*(k|m|million|thousand)?\b/i.exec(prompt);
+    const amount = max ? Number(max[1]!.replace(/,/g,"")) * (/^k|thousand/i.test(max[2]??"")?1000:/^m/i.test(max[2]??"")?1e6:1) : 0;
+    const count = /\b([1-6])\s+(?:(?:cheap|affordable|best|different)\s+)?(?:laptops?|options?|items?|products?|vendors?)\b/i.exec(prompt);
+    const vendor = /\bfrom\s+(?:vendor\s+)?([a-z][\w&' -]{1,50})/i.exec(prompt)?.[1]?.split(/\s+(?:under|at|on|for|below|and|within|with|please)\b/i)[0]?.trim();
+    return {kind:"products", query,
+      ...(/\b(?:cheap\w*|affordable|lowest|budget|inexpensive|low price)\b/i.test(prompt)?{cheapest:true}:{}),
+      ...(amount>0 && amount<=1e9 ? {maxNaira:amount,cheapest:true}:{}),
+      ...(count ? {limit:Number(count[1])}:{}),
+      ...(vendor && !/^(a |the |different|any|multiple|local|other|several|my |campus|marketplace|kampusone|vendors?|shops?|stores?)/i.test(vendor) ? {vendor}:{}),
+    };
+  }
+  if (/\b(?:tutorials?|materials?|courses?|lectures?|videos?)\b/i.test(prompt) && !/\b(?:address|password|private|matric)\b/i.test(prompt)) {
+    const department=/\b(computer engineering|electrical engineering|mechanical engineering|civil engineering|computer science|chemical engineering|business administration|microbiology)\b/i.exec(prompt);
+    if (department && !/\b[a-z]{2,4}[ -]?\d{3}\b/i.test(prompt)) return {kind:"lessons",query:department[1]!.toLowerCase()};
+  }
   if (shopping && /\b(?:stationer(?:y|ies)|school supplies)\b/i.test(prompt)) return { kind: "products", query: "stationery" };
   if (/\b(?:shop for|buy|purchase|find me|show me|looking for|need|want)\b/i.test(prompt)
       && /\b(?:clothes|clothing|outfits?|fashion|apparel)\b/i.test(prompt)

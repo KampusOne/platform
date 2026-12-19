@@ -1,3 +1,5 @@
+import { calendarCoverage } from "../src/lib/calendar-coverage";
+import { testDatabaseAdapter } from "./helpers/database";
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
@@ -19,6 +21,15 @@ beforeAll(async () => {
 }, 120000);
 
 describe("admin V2 official calendar and threaded support", () => {
+  it("shows student-visible legacy dates without a version, respecting campus scope", async () => {
+    const live=crypto.randomUUID(), empty=crypto.randomUUID();
+    for (const id of [live, empty]) await db.query("insert into public.universities(id,name,slug,updated_at) values($1,$2,$3,now())",[id,"Calendar "+id,id]);
+    await db.query("insert into app_private.institution_calendar(institution_id,session_year,position,title,starts_on,ends_on,semester,visible) values ($1,2026,1,'Resumption','2026-10-01','2026-10-01','First',true), ($1,2027,1,'Hidden','2027-10-01','2027-10-01','First',false)",[live]);
+    const adapter=testDatabaseAdapter(db);
+    expect((await adapter.execute(calendarCoverage(live))).rows).toMatchObject([{institution_id:live,total:1,session_year:2026}]);
+    expect((await adapter.execute(calendarCoverage(empty))).rows).toMatchObject([{institution_id:empty,total:0,session_year:null}]);
+  });
+
   it("is re-runnable", async () => {
     await expect(db.exec(migration)).resolves.toBeDefined();
     await expect(db.exec(pushMigration)).resolves.toBeDefined();

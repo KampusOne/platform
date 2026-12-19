@@ -114,7 +114,7 @@ test('typing 60 characters keeps the conversation cell renderer and message arra
     '@/src/lib/private-media-cache': {warmMediaUri:()=>''},
     '@/src/components/direct-reactions': {findSticker:()=>undefined},
     '@/src/lib/chat-layout': layout, '@/src/components/visual-system':{useReducedMotionPreference:()=>false}, '@/src/lib/message-links': {}, '@/src/lib/share-content': {}, '@/src/lib/message-upload': {}, '@/src/lib/private-media-download': {}, '@/src/lib/text-retry-coordinator': {}, '@/src/lib/text-transfer': {}, '@/src/lib/api': {api:async()=>{requests++;return response;}},
-    'expo-crypto': {}, 'expo-document-picker': {}, 'expo-image-picker': {}, 'expo-image-manipulator': {},
+    'expo-crypto': {}, 'expo-document-picker': {}, 'expo-image-picker': {}, '@/src/lib/chat-media-editor': {},
   };
   const { default: Screen } = load('mobile/app/conversation.tsx', modules, { setTimeout: time.schedule, clearTimeout: time.cancel });
   const render = () => host.render(Screen);
@@ -243,7 +243,7 @@ test('agent notice gates the first composer once per account and conversation', 
   const host=hookRenderer(), notices=[], values=new Map();
   const modules={
     react:host.react,'react/jsx-runtime':{jsx,jsxs:jsx},
-    'react-native':{Alert:{alert:(title,body,buttons)=>notices.push({title,body,buttons})}},
+    'react-native':{Modal:'Modal',View:'View',ScrollView:'ScrollView',Text:'Text',Pressable:'Pressable'},
     'expo-router':{useFocusEffect:fn=>host.react.useEffect(fn,[fn])},
     '@expo/vector-icons':{},'@/src/lib/appearance':{},
     'expo-linear-gradient':{},'./profile-avatar':{},'./profile-actions':{},'./visual-system':{},
@@ -252,19 +252,20 @@ test('agent notice gates the first composer once per account and conversation', 
     }},
   };
   const {useAgentNotice}=load('mobile/src/components/direct-header.tsx',modules);
-  const render=(account,thread,restricted=true)=>host.render(()=>useAgentNotice(account,thread,restricted));
+  const present=notice=>{if(notice) notices.push(notice)};
+  const render=(account,thread,restricted=true)=>host.render(()=>useAgentNotice(account,thread,restricted,present));
   assert.equal(render('one','thread',false),true);
   await flush();
   assert.equal(notices.length,0);
   assert.equal(render('one','thread'),false);
   await flush();
   assert.match(notices[0].body,/bank account/);
-  notices[0].buttons[0].onPress();
+  notices[0].accept();
   assert.equal(render('one','thread'),true);
   assert.equal(render('two','thread'),false);
   await flush();
   assert.equal(notices.length,2);
-  notices[1].buttons[0].onPress();
+  notices[1].accept();
   render('two','thread');
   render('one','thread'); await flush();
   assert.equal(render('one','thread'),true);

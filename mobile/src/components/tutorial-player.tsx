@@ -12,7 +12,7 @@ import {
 import { useAppearance } from "@/src/lib/appearance";
 import { LessonGestures } from "./lesson-gestures";
 import { LessonSurface } from "./lesson-surface";
-import { PlaybackSlider } from "./playback-slider";
+import { VideoTimeline } from "./video-timeline";
 
 export type Transport = {
   play: () => void;
@@ -135,6 +135,15 @@ export function TutorialPlayer({
   function rotate() {
     setMode(landscape ? "inline" : "landscape");
   }
+  const skip = (direction: -1 | 1) => (
+    <Pressable accessibilityRole="button" accessibilityLabel={direction < 0 ? "Back five seconds" : "Forward five seconds"}
+      disabled={!duration} onPress={() => seek(position + direction * 5)}
+      style={({pressed}) => [styles.skip, { opacity: pressed ? 0.55 : 1 }]}>
+      <Ionicons name="refresh-outline" color="white" size={31}
+        style={{transform:[{scaleX: direction}]}} />
+      <Text style={{position:"absolute", color:"#fff", fontSize:11, fontFamily:theme.font.semibold}}>5</Text>
+    </Pressable>
+  );
   const icon = (
     name: keyof typeof Ionicons.glyphMap,
     accessibilityLabel: string,
@@ -197,7 +206,7 @@ export function TutorialPlayer({
       ) : (
         <>
           {controls && (
-            <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: "#0005" }]} />
+            <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: "#0003" }]} />
           )}
           <LessonGestures
             position={position}
@@ -234,7 +243,8 @@ export function TutorialPlayer({
               </View>
             </View>
           ) : controls ? (
-            <View pointerEvents="box-none" style={styles.center}>
+            <View pointerEvents="box-none" style={[styles.center, { flexDirection: "row", gap: 20 }]}>
+              {skip(-1)}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={playing ? "Pause video" : "Play video"}
@@ -250,6 +260,7 @@ export function TutorialPlayer({
               >
                 <Ionicons name={playing ? "pause" : "play"} color="white" size={30} />
               </Pressable>
+              {skip(1)}
             </View>
           ) : null}
           {controls && (
@@ -277,27 +288,21 @@ export function TutorialPlayer({
                   <Text style={styles.text}>{speed}×</Text>
                 </Pressable>
               </View>
-              <View style={[styles.row, { bottom: full ? 16 : 0, gap: 3, paddingHorizontal: full ? 10 : 0 }]}>
-                <Text style={[styles.text, { fontSize: 11, paddingLeft: 7 }]}>
-                  {playbackTime(position)} / {playbackTime(duration)}
-                </Text>
-                <View style={{ flex: 1, minWidth: 50 }}>
-                  <PlaybackSlider
-                    label="Video position"
-                    step={0.1}
+              <View style={[styles.row, { bottom: full ? 16 : 0, gap: 3, paddingHorizontal: 10, borderRadius:12, backgroundColor:"#0005" }]}>
+                <Text style={[styles.text, styles.clock]}>{playbackTime(position)}</Text>
+                <View style={{ flex: 1, marginHorizontal: 8 }}>
+                  <VideoTimeline
                     value={position}
                     duration={duration}
-                    disabled={!duration}
-                    color="#FF875C"
-                    trackColor="#FFF6"
-                    valueText={playbackTime(position)}
                     onPreview={(v) => {
                       scrub(v);
-                      clearTimeout(idle.current);
+                      if (v !== null) clearTimeout(idle.current);
+                      else wake();
                     }}
                     onSeek={seek}
                   />
                 </View>
+                <Text style={[styles.text, styles.clock]}>{playbackTime(duration)}</Text>
                 {!landscape &&
                   icon(
                     mode === "portrait" ? "contract-outline" : "phone-portrait-outline",
@@ -328,6 +333,8 @@ const styles = StyleSheet.create({
     textShadowColor: "#111",
     textShadowRadius: 3,
   },
+  clock: { fontSize: 11, marginHorizontal: 3, fontVariant: ["tabular-nums"] },
+  skip: { width: 46, height: 46, borderRadius: 23, justifyContent: "center", alignItems: "center", backgroundColor: "#08080885" },
   action: {
     minHeight: 44,
     minWidth: 46,

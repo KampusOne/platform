@@ -30,3 +30,14 @@ describe("Kira private inference",()=>{
     expect(post).toHaveBeenCalledTimes(1);
   });
 });
+it("only routes text to an enabled private Ollama host and preserves the configured fallback",async()=>{
+  const {completeAI}=await import("../src/lib/ai-provider");
+  const settings={...env,KIRA_OLLAMA_ENABLED:"true",AI:{run:vi.fn().mockResolvedValue({response:"fallback"})}};
+  const chat=[{role:"system" as const,content:"Kira"},{role:"user" as const,content:"Explain recursion"}];
+  const input={mode:"study" as const,prompt:"Explain recursion"};
+  const post=vi.fn().mockResolvedValueOnce(Response.json({text:"A function calls itself."})).mockRejectedValue(new Error("offline"));
+  expect((await completeAI(settings,input,chat,undefined,post)).provider).toBe("ollama");
+  expect(post.mock.calls[0][0]).toBe("https://models.example.org/v1/chat");
+  expect((await completeAI(settings,input,chat,undefined,post)).text).toBe("fallback");
+  expect(inferenceEndpoint(env,"chat")).toBeUndefined();
+});

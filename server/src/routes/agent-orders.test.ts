@@ -79,3 +79,29 @@ describe('paid agent order visibility at the API boundary',()=>{
     expect(response.status).toBe(404);expect(stubs.execute.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 });
+
+it('reports fourteen days of paid sales and distinct daily buyers within this campus',async()=>{
+  await db.exec('alter table orders add column buyer_user_id uuid; alter table app_private.order_vendor_allocations add column seller_net_kobo bigint;');
+  await db.query('update orders set buyer_user_id=$1',[orderId(86)]);
+  const response=await app.request('/v1/agents/analytics',{},env);
+  const data=await response.json() as {trend:{customers:number;orders:number;net_kobo:number}[]};
+  expect(response.status,JSON.stringify(data)).toBe(200);
+  expect(data.trend.length).toBe(14);
+  expect(data.trend.at(-1)).toMatchObject({orders:5,customers:1});
+  expect(Number(data.trend.at(-1)?.net_kobo)).toBe(50000);
+});
+
+it('keeps cancelled and cross-campus bookings out of tutor charts',async()=>{
+  const tutor=orderId(300), listing=orderId(301);
+  await db.exec('alter table tutorial_bookings add column student_user_id uuid,add column university_id uuid; alter table tutorial_listings add column university_id uuid,add column is_demo boolean default false;');
+  await db.query("insert into agent_profiles(id,user_id,university_id,agent_type,status) values($1,$2,$3,'TUTOR','ACTIVE')",[tutor,stubs.user.id,uni]);
+  await db.query('insert into tutorial_listings(id,tutor_profile_id,university_id) values($1,$2,$3)',[listing,tutor,uni]);
+  for(const [index,status] of ['CONFIRMED','COMPLETED','CANCELLED','COMPLETED'].entries())
+    await db.query('insert into tutorial_bookings(id,student_user_id,university_id,listing_id,amount_kobo,status,created_at) values($1,$2,$3,$4,120000,$5,now())',[orderId(320+index),orderId(310),index===3?otherUni:uni,listing,status]);
+  const response=await app.request('/v1/agents/tutorials/analytics',{},env);
+  const data=await response.json() as {trend:{customers:number;orders:number;net_kobo:number}[]};
+  expect(response.status,JSON.stringify(data)).toBe(200);
+  expect(data.trend.length).toBe(14);
+  expect(data.trend.at(-1)).toMatchObject({orders:2,customers:1,delivered:1});
+  expect(Number(data.trend.at(-1)?.net_kobo)).toBe(240000);
+});

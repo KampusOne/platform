@@ -1,5 +1,6 @@
 import { useAuth } from "@/src/auth/auth-context";
-import { writeCache } from "@/src/lib/device-cache";
+import { queuePublication } from "@/src/lib/publishing";
+import { readOwnedDraft, writeCache } from "@/src/lib/device-cache";
 import { useOwnedDraftSave } from '@/src/lib/use-owned-draft-save';
 import { useOwnedDraftRestore } from '@/src/lib/use-owned-draft-restore';
 import { restoreListingDraft } from '@/src/lib/form-drafts';
@@ -21,6 +22,7 @@ import { useToast } from "@/src/components/toast";
 import { useAppearance } from "@/src/lib/appearance";
 import { api } from "@/src/lib/api";
 import { pickAndUpload } from "@/src/lib/uploads";
+const pendingListings=new Set<string>();
 export default function CreateListing() {
   const {user}=useAuth(),{role,id}=useLocalSearchParams<{role:string;id?:string}>();
   return <CreateListingForm key={(user?cacheScopeForUser(user):'signed-out')+':'+(role==='TUTOR'?'tutor':'vendor')+':'+(id??'new')}/>;
@@ -63,6 +65,7 @@ function CreateListingForm() {
   const restored=useOwnedDraftRestore<unknown>(draftKey,value=>{
     if(value===null)return;
     const d=restoreListingDraft(value);
+    if(d.requestId && pendingListings.has(d.requestId))return;
     if(editing)editDraft.current=d;
     setName(d.name??'');setDescription(d.description??'');setPrice(d.price??'');setStock(d.stock||'1');setCode(d.code??'');setLocation(d.location??'');setImages(d.images);setCategory(d.category??'');
     createdId.current=editing?null:d.createdId??null;requestId.current=d.requestId??randomUUID();requestPayload.current=d.requestPayload??'';
@@ -135,6 +138,7 @@ function CreateListingForm() {
   const alive = useRef(true), categoryRequest = useRef(0);
   useEffect(() => { alive.current = true; return () => { alive.current = false; categoryRequest.current++; }; }, []);
   const [busy, setBusy] = useState(false);
+  const photoTask=useRef<ReturnType<typeof pickAndUpload>|null>(null);
   const [uploading,setUploading]=useState(false);
   const listingDraft={name,description,price,stock,code,location,image,images,category,createdId:createdId.current,requestId:requestId.current,requestPayload:requestPayload.current,
     ...(editing&&editRevision!==undefined&&editStock!==undefined?{editRevision,editStock}:{})};
@@ -159,7 +163,7 @@ function CreateListingForm() {
   if(tutor&&code.trim().length<2)formHint="Add a course code.";
   else if (!tutor && !categories.length) formHint = categoriesLoading ? "Loading product categories…" : "Load product categories to finish your listing.";
   else if (!tutor && !categories.some(option=>option.id===category)) formHint = "Choose an approved product category.";
-  else if (!tutor && !image) formHint = "Add at least one product photo.";
+  else if (!tutor && !image && !(uploading && !editing)) formHint = "Add at least one product photo.";
   else if (name.trim().length < (tutor?3:2)) formHint = tutor?"Enter a title with at least 3 characters.":"Enter a name with at least 2 characters.";
   else if (description.trim().length < (tutor?20:10)) formHint = tutor?"Add a description with at least 20 characters.":"Add a description with at least 10 characters.";
   else {
@@ -167,22 +171,24 @@ function CreateListingForm() {
     if (!formHint && (!/^\d+$/.test(stock.trim()) || Number(stock) > (tutor ? 500 : 1_000_000) || Number(stock) < (tutor ? 1 : 0))) formHint = tutor ? "Enter 1 to 500 available places." : "Enter a whole stock quantity from 0 to 1,000,000.";
   }
   if(createdId.current)formHint="";
-  const fieldsLocked=pickupBlocked||busy||uploading||!draftReady||Boolean(createdId.current)||editing&&(!editReady||editLoading||editConflict);
+  const fieldsLocked=pickupBlocked||busy||!draftReady||Boolean(createdId.current)||editing&&(!editReady||editLoading||editConflict);
   async function upload() {
     if(uploading||fieldsLocked||images.length>=6)return;
     const operationKey=draftKey;
     setUploading(true);
     try {
-      const file = await pickAndUpload("product");
+      photoTask.current = pickAndUpload("product");
+      const file = await photoTask.current;
       if(alive.current&&currentDraftKey.current===operationKey&&file)setImages(current=>current.includes(file.url)?current:[...current,file.url].slice(0,6));
     } catch (e) {
       if(alive.current&&currentDraftKey.current===operationKey)toast(e instanceof Error ? e.message : "Upload failed", "error");
     } finally {
+      photoTask.current=null;
       if(alive.current&&currentDraftKey.current===operationKey)setUploading(false);
     }
   }
   async function save() {
-    if (pickupBlocked || formLock.current || busy || uploading || !draftReady || formHint || editing&&(!editReady||editLoading||editConflict||!product)) return;
+    if (pickupBlocked || formLock.current || busy || (editing && uploading) || !draftReady || formHint || editing&&(!editReady||editLoading||editConflict||!product)) return;
     const operationKey=draftKey;
     const stillCurrent=()=>alive.current&&currentDraftKey.current===operationKey;
     formLock.current=true;setBusy(true);
@@ -240,24 +246,53 @@ function CreateListingForm() {
       const signature=JSON.stringify(Object.fromEntries(Object.entries(details).filter(([field])=>field!=='pricingPolicyId')));
       if(!createdId.current&&requestPayload.current!==signature){requestId.current=randomUUID();requestPayload.current=signature;}
       body.requestId=requestId.current;
-      await draftSave.persist({...listingDraft,requestId:requestId.current,requestPayload:signature});
+      const snapshot={...listingDraft,requestId:body.requestId,requestPayload:signature};
+      const pendingPhoto = photoTask.current;
+      await draftSave.persist(snapshot);
       if(!stillCurrent())return;
-      const created = createdId.current?{id:createdId.current}:await api<{ id: string }>(path, {
-        method: "POST",
-        body: JSON.stringify(body),
+      let submittedId=createdId.current;
+      let submittedDraft=snapshot;
+      async function replaceSnapshot(next: typeof snapshot | null) {
+        // A later editor may already have saved an entirely new listing here.
+        const latest=await readOwnedDraft<typeof snapshot>(operationKey);
+        if(JSON.stringify(latest)!==JSON.stringify(submittedDraft))return;
+        await draftSave.persist(next);
+        if(next)submittedDraft=next;
+      }
+      queuePublication({
+        title:tutor?"Tutorial session":"Product",
+        run:async(progress,signal)=>{
+          if(pendingPhoto && !tutor){
+            const photo=await pendingPhoto;
+            if(!photo)throw Error("Choose a product photo and try again.");
+            const gallery=Array.from(new Set([...images,photo.url])).slice(0,6);
+            body.imageUrls=gallery;
+            body.imageUrl=gallery[0]!;
+            const {requestId: _,pricingPolicyId: _policy,...submittedFields}=body;
+            await replaceSnapshot({...submittedDraft,images:gallery,image:gallery[0]!,requestPayload:JSON.stringify(submittedFields)});
+          }
+          if(signal.aborted)return;
+          progress(0.45);
+          if(!submittedId){
+            const created=await api<{id:string}>(path,{method:"POST",body:JSON.stringify(body),signal});
+            if(!created?.id)throw Error("The listing could not be confirmed.");
+            submittedId=created.id;
+            if(stillCurrent())createdId.current=created.id;
+          }
+          if(signal.aborted)return;
+          if(tutor){
+            progress(0.78);
+            await replaceSnapshot({...submittedDraft,createdId:submittedId});
+            if(signal.aborted)return;
+            await api(path+"/"+submittedId+"/status",{method:"PATCH",body:JSON.stringify({status:"SUBMITTED"}),signal});
+          }
+          if(!signal.aborted)await replaceSnapshot(null).catch(()=>undefined);
+        },
+        onFailure:()=>{pendingListings.delete(body.requestId);if(stillCurrent())setBusy(false)},
+        onSuccess:()=>{pendingListings.delete(body.requestId)}
       });
-      if(!stillCurrent())return;
-      createdId.current=created.id;
-      await draftSave.persist({...listingDraft,createdId:created.id,requestId:requestId.current,requestPayload:signature});
-      if(!stillCurrent())return;
-      if(tutor)await api(path + "/" + created.id + "/status", {
-        method: "PATCH",
-        body: JSON.stringify({ status: "SUBMITTED" }),
-      });
-      if(!stillCurrent())return;
+      pendingListings.add(body.requestId);
       draftCompleted.current=true;draftSave.discard();
-      await writeCache(draftKey,null);
-      toast(tutor?"Submitted for review":"Product uploaded", "success");
       router.back();
     } catch (e) {
       if(stillCurrent()){
@@ -286,19 +321,16 @@ function CreateListingForm() {
       {draftSave.warning?<Text accessibilityRole="alert" style={{fontFamily:theme.font.body,color:theme.error,lineHeight:21,marginBottom:12}}>{draftSave.warning}</Text>:null}
       {tutor ? <View style={{ padding:16, borderRadius:16, borderWidth:1, borderColor:theme.border,
         backgroundColor:theme.surface, marginBottom:20, gap:6 }}>
-        <Text style={{ fontFamily:theme.font.semibold, color:theme.deepBrand, fontSize:12 }}>
-          TUTOR WORKSPACE · NEW LISTING
-        </Text>
         <Text style={{ fontFamily:theme.font.displayStrong, color:theme.text, fontSize:21 }}>
-          Share your knowledge
+          New session
         </Text>
         <Text style={{ fontFamily:theme.font.body, color:theme.textMuted, lineHeight:20, fontSize:13 }}>
           Describe the tutorial, set your price and submit for approval.
         </Text>
       </View> : null}
       {!tutor ? (
-        <>
-          <View style={{flexDirection:"row",alignItems:"center",gap:10,marginTop:8,marginBottom:10}}>
+        <View style={{padding:14,borderWidth:1,borderColor:theme.border,borderRadius:22,backgroundColor:theme.surface,marginBottom:18}}>
+          <View style={{flexDirection:"row",alignItems:"center",gap:10,marginTop:4,marginBottom:14}}>
             <Text style={{flex:1,fontFamily:theme.font.displayStrong,color:theme.text,fontSize:18}}>Product photos</Text>
             <Text style={{fontFamily:theme.font.medium,color:theme.textMuted,fontSize:13}}>{images.length} / 6</Text>
           </View>
@@ -327,18 +359,22 @@ function CreateListingForm() {
                 </Pressable>
               </View>
             </View>)}
-            {images.length<6 && <Pressable accessibilityRole="button" accessibilityLabel="Add product photo" disabled={fieldsLocked} onPress={()=>void upload()}
-              style={{width:images.length?126:"100%",height:126,borderRadius:15,borderWidth:1,borderStyle:"dashed",borderColor:theme.brandPressed,
+            {images.length<6 && <Pressable accessibilityRole="button" accessibilityLabel="Add product photo" disabled={fieldsLocked||uploading} onPress={()=>void upload()}
+              style={{width:images.length?126:"100%",height:images.length?126:154,borderRadius:17,borderWidth:1,borderStyle:"dashed",borderColor:theme.brandPressed,
                 alignItems:"center",justifyContent:"center",gap:8,backgroundColor:theme.surfaceTint,opacity:fieldsLocked ? 0.55 : 1}}>
               <Ionicons name="camera-outline" size={26} color={theme.brandPressed}/>
               <Text style={{fontFamily:theme.font.semibold,color:theme.brandPressed}}>{uploading?"Uploading…":"Add photo"}</Text>
             </Pressable>}
           </ScrollView>
-          <Text style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:12,lineHeight:18,marginVertical:12}}>Your first photo appears in the shop.</Text>
+          <Text style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:12,lineHeight:18,marginTop:12}}>The first photo is your cover. Use the arrows to reorder images.</Text>
           <ImageViewer uri={photoPreview} label="Product photo preview" onClose={()=>setPhotoPreview(null)}/>
-        </>
+        </View>
       ) : null}
       <Text style={{fontFamily:theme.font.displayStrong,color:theme.text,fontSize:18,marginBottom:10}}>{tutor?"Details":"Product details"}</Text>
+      <View style={{gap:4,marginBottom:17}}>
+        <Text style={{fontFamily:theme.font.displayStrong,color:theme.text,fontSize:21}}>{tutor?"Session details":"Listing details"}</Text>
+        <Text style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:13}}>{tutor?"Let students know what to expect.":"Give buyers enough detail to make a choice."}</Text>
+      </View>
       <ToolField editable={!fieldsLocked}
         label={tutor ? "Tutorial title" : "Product name"}
         value={name}
@@ -434,7 +470,7 @@ function CreateListingForm() {
       {createdId.current ? <Text accessibilityRole="alert" style={{color:theme.textMuted,lineHeight:22,marginBottom:12}}>{editing?'Product saved. Finish to close this form.':'Your listing was created. Retry to finish submitting it for review.'}</Text> : null}
       <ToolButton
         label={busy ? "Saving…" : editing?createdId.current?'Done':'Save changes':createdId.current?"Retry submission":tutor?"Submit for review":"Upload product"}
-        disabled={pickupBlocked || busy || uploading || !draftReady || Boolean(formHint)||editing&&(!editReady||editLoading||editConflict)}
+        disabled={pickupBlocked || busy || (editing && uploading) || !draftReady || Boolean(formHint)||editing&&(!editReady||editLoading||editConflict)}
         onPress={() => void save()}
       />
       {!busy && formHint ? <Text style={{ color: theme.textMuted, lineHeight: 22, marginTop: 10 }}>{formHint}</Text> : null}

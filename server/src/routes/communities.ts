@@ -1,3 +1,4 @@
+import { inboxTag } from "../lib/group-mentions";
 import {studentGroupRoutes} from "./student-groups";
 import {deliverCommunityPush} from "../services/community-push";
 import { Hono } from "hono";
@@ -44,9 +45,9 @@ communityRoutes.get("/", async (c) => {
   const r = await database(c.env).execute(
     sql`select cc.id,cc.name,cc.level_code,cc.admission_year,cc.archived_at,cc.rep_user_id,m.joined_at,m.verified_at,(select count(*)::int from public.community_members where community_id=cc.id) members from public.cohort_communities cc left join public.community_members m on m.community_id=cc.id and m.user_id=${u.id}::uuid where cc.institution_id=${u.universityId}::uuid and (${search}='' or cc.name ilike ${"%" + search + "%"}) order by (m.user_id is not null) desc,cc.admission_year desc,cc.name limit 100`,
   );
-  const groups=await database(c.env).execute(sql`select g.id,g.name,g.kind,g.description,g.keywords,g.avatar_media_id,(g.kind='STUDY_GROUP') members_can_post,
+  const groups=await database(c.env).execute(sql`select g.id,g.name,g.kind,g.description,g.keywords,g.avatar_media_id,tag.post_id tag_post,tag.body tag_body,tag.created_at,(g.kind='STUDY_GROUP') members_can_post,
    case when m.joined_at is null and exists(select 1 from app_private.community_join_requests req where req.group_id=g.id and req.user_id=${u.id}::uuid and req.status='PENDING') then 'pending' end state,
-   null::text level_code,null::timestamptz archived_at,m.joined_at,(select count(*)::int from public.student_group_members where group_id=g.id) members from public.student_groups g left join public.student_group_members m on m.group_id=g.id and m.user_id=${u.id}::uuid where g.institution_id=${u.universityId}::uuid and (${search}='' or g.name ilike ${"%"+search+"%"} or g.description ilike ${"%"+search+"%"} or array_to_string(g.keywords,' ') ilike ${"%"+search+"%"}) order by (m.user_id is not null) desc,(lower(g.name)=lower(${search})) desc,g.created_at desc limit 100`);
+   null::text level_code,null::timestamptz archived_at,m.joined_at,(select count(*)::int from public.student_group_members where group_id=g.id) members from public.student_groups g left join public.student_group_members m on m.group_id=g.id and m.user_id=${u.id}::uuid ${inboxTag(true)} where g.institution_id=${u.universityId}::uuid and (${search}='' or g.name ilike ${"%"+search+"%"} or g.description ilike ${"%"+search+"%"} or array_to_string(g.keywords,' ') ilike ${"%"+search+"%"}) order by (m.user_id is not null) desc,(lower(g.name)=lower(${search})) desc,g.created_at desc limit 100`);
   const origin=(c.env?.PUBLIC_API_ORIGIN??new URL(c.req.url).origin).replace(/\/$/,"");
   return c.json({ rows: [...groups.rows.map(row=>({...row,avatar_url:row.avatar_media_id?`${origin}/v1/media/${row.avatar_media_id}`:null})),...r.rows.map(row=>({...row,kind:"CLASS",avatar_url:null}))] });
 });
@@ -174,6 +175,23 @@ communityRoutes.patch("/:id/announcements/:post", async c => {
     returning a.id,a.body,a.edited_at`));
   if(!saved) throw new AppError(409,"CONFLICT","Only the current course rep can edit their own announcement for five minutes.");
   return c.json(saved);
+});
+communityRoutes.get("/:id/announcements/:post/reactions", async c => {
+  const u = currentUser(c), after = c.req.query("after") ? id(c.req.query("after")!) : null;
+  const results = await database(c.env).execute(sql`
+    select i.user_id,i.emoji,p.display_name,p.profile_image_url avatar_url
+    from public.community_announcements a join public.cohort_communities g on g.id=a.community_id
+    join public.community_members me on me.community_id=g.id and me.user_id=${u.id}::uuid
+    join app_private.announcement_reactions i on i.institution_id=g.institution_id and i.announcement_id=a.id
+    join public.community_members m on m.community_id=g.id and m.user_id=i.user_id
+    join public.profiles p on p.user_id=m.user_id and p.university_id=g.institution_id and p.deleted_at is null
+    where g.id=${id(c.req.param("id"))}::uuid and g.institution_id=${u.universityId}::uuid and g.archived_at is null
+    and a.id=${id(c.req.param("post"))}::uuid and (${after}::uuid is null or i.user_id>${after}::uuid)
+    and not exists(select 1 from public.user_blocks b where
+      (b.blocker_id=me.user_id and b.blocked_id in (a.author_id,m.user_id)) or
+      (b.blocked_id=me.user_id and b.blocker_id in (a.author_id,m.user_id)))
+    order by i.user_id limit 60`);
+  return c.json({people:results.rows});
 });
 communityRoutes.put("/:id/announcements/:post/reaction", async c => {
   const u = currentUser(c);

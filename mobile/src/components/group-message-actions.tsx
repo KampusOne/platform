@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import { View } from "react-native";
 import { canEditMessage, EDIT_WINDOW } from "@/src/lib/chat-layout";
 import { ChatActionPanel, type ChatAction } from "./message-interactions";
@@ -12,12 +12,18 @@ type Entry = {
   created_at: string;
   my_reaction?: string | null;
   content_type?: string;
+  media_id?: string | null;
+  original_name?: string;
+  size_bytes?: number;
+  localAttachment?: string;
+  public_media?: boolean;
 };
 export function GroupMessageActions({
   post,
   mine,
   busy,
   pageY,
+  blurTarget,
   react,
   close,
   edit,
@@ -27,6 +33,7 @@ export function GroupMessageActions({
   mine: boolean;
   busy: boolean;
   pageY: number;
+  blurTarget?: RefObject<View | null>;
   react: (emoji: string | null) => void;
   close: () => void;
   edit?: (() => void) | undefined;
@@ -42,7 +49,7 @@ export function GroupMessageActions({
     return () => clearTimeout(timer);
   }, [post.created_at]);
   const options: ChatAction[] = [...actions];
-  if (edit && mine && !expired)
+  if (edit && mine && !post.media_id && !post.content_type && !expired)
     options.splice(1, 0, {
       key: "edit",
       label: "Edit",
@@ -57,7 +64,10 @@ export function GroupMessageActions({
         mine,
         pageY,
         mediaType: post.content_type || null,
+        mediaName: post.original_name || null,
+        file: post.media_id ? { id: post.media_id, mime: post.content_type || "image/jpeg", public: post.public_media, local: post.localAttachment, name: post.original_name, size: post.size_bytes } : undefined,
       }}
+      {...(blurTarget ? {blurTarget} : {})}
       busy={busy}
       peerName={post.display_name}
       onClose={close}

@@ -15,6 +15,79 @@ type UploadSession = {
   transport?: "proxy"|"direct";
 };
 
+// Selecting a clip starts compression immediately. The composer can be used
+// while it runs. Reuse identical bytes on retries to protect multipart resume.
+const chatVideos = new Map<string, { revision: number; prepared: Promise<string> }>();
+export function stageChatVideo(uri: string, prepared: Promise<string>) {
+  chatVideos.set(uri, { revision: getDeviceCacheRevision(), prepared: prepared.catch(() => uri) });
+  while (chatVideos.size > 32) chatVideos.delete(chatVideos.keys().next().value!);
+}
+
+// The presigned address already authorizes this one part. Keep the API
+// transport (and especially its session headers) out of this request.
+export async function putSignedPart(
+  signed: { url: string; headers: Record<string, string> },
+  bytes: ArrayBuffer,
+  progress: (ratio: number) => void,
+  signal: AbortSignal,
+) {
+  const url = new URL(signed.url);
+  if (url.protocol !== "https:" || !/^[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/i.test(url.hostname)
+    || url.username || url.password || url.port || url.hash
+    || signed.headers?.["Content-Type"] !== "application/octet-stream"
+    || Object.keys(signed.headers).length !== 1) {
+    throw new ApiError(400, "INVALID_UPLOAD_URL", "Storage returned an invalid upload address.");
+  }
+  if (signal.aborted) throw signal.reason ?? new Error("Upload cancelled");
+  const headers = { "Content-Type": "application/octet-stream" };
+  const failure = (status: number) => new ApiError(status,"UPLOAD_FAILED","Storage could not receive this chunk. Retry to resume.");
+  if (typeof XMLHttpRequest === "undefined") {
+    const response = await fetch(signed.url, { method: "PUT", body: bytes, headers, credentials: "omit", redirect:"error", signal });
+    if (!response.ok) throw failure(response.status);
+    return;
+  }
+  await new Promise<void>((resolve,reject) => {
+    const request = new XMLHttpRequest();
+    let finished = false;
+    const settle = (error?: unknown) => {
+      if (finished) return;
+      finished = true;
+      signal.removeEventListener("abort", cancel);
+      request.upload.onprogress = null;
+      if (error) reject(error); else resolve();
+    };
+    const cancel = () => {
+      settle(signal.reason ?? new Error("Upload cancelled"));
+      request.abort();
+    };
+    try {
+      request.open("PUT", signed.url, true);
+      request.withCredentials = false;
+      request.timeout = 120_000;
+      request.setRequestHeader("Content-Type", headers["Content-Type"]);
+      request.upload.onprogress = event => {
+        if (!finished && bytes.byteLength && Number.isFinite(event.loaded))
+          progress(Math.max(0, Math.min(1, event.loaded / bytes.byteLength)));
+      };
+      request.onerror = request.ontimeout = () => settle(failure(0));
+      request.onabort = () => settle(new Error("Upload cancelled"));
+      request.onload = () => {
+        if (request.status < 200 || request.status >= 300) return settle(failure(request.status));
+        if (request.responseURL) {
+          try {
+            const final = new URL(request.responseURL);
+            if (final.origin !== url.origin || final.pathname !== url.pathname) return settle(failure(400));
+          } catch { return settle(failure(400)); }
+        }
+        settle();
+      };
+      signal.addEventListener("abort", cancel, { once:true });
+      if (signal.aborted) cancel();
+      else request.send(bytes);
+    } catch (error) { settle(error); }
+  });
+}
+
 export async function uploadMessageFile(
   userId: string,
   file: { localId?: string; uri: string; name: string; mimeType: string },
@@ -28,6 +101,12 @@ export async function uploadMessageFile(
   function checkOwner(){
     if(signal?.aborted)throw signal.reason??new Error("Upload cancelled");
     if(revision!==getDeviceCacheRevision())throw new Error("Your account changed. Choose the file again.");
+  }
+  const staged = kind === 'message' && file.mimeType === 'video/mp4' ? chatVideos.get(file.uri) : null;
+  if (staged && staged.revision === revision) {
+    const uri = await staged.prepared;
+    checkOwner();
+    if (uri !== file.uri && new File(uri).exists) file = { ...file, uri };
   }
   const source = Platform.OS === "web"
     ? await withRequestDeadline(async readSignal=>{
@@ -103,14 +182,18 @@ export async function uploadMessageFile(
     if (Platform.OS !== 'web') handle = (source as File).open(FileMode.ReadOnly);
     let sent = 0;
     const count = Math.ceil(size / session.chunkBytes);
-    for (let part = 1; part <= count; part += 1) {
+    const inFlight = new Map<number,number>();
+    function report() {
+      onProgress(Math.min(0.995,(sent + [...inFlight.values()].reduce((x,y)=>x+y,0))/size));
+    }
+    async function sendPart(part: number) {
       checkOwner();
       const start = (part - 1) * session.chunkBytes;
       const partSize = Math.min(size, start + session.chunkBytes) - start;
       if (session.parts?.[String(part)]?.size === partSize) {
         sent += partSize;
-        onProgress(sent / size);
-        continue;
+        report();
+        return;
       }
       let bytes: ArrayBuffer;
       if (handle) {
@@ -123,20 +206,23 @@ export async function uploadMessageFile(
       } else {
         bytes = await withRequestDeadline(()=> (source as Blob).slice(start,start+partSize).arrayBuffer(),20000,signal);
       }
+      const updateProgress = (ratio: number) => {
+        if (Number.isFinite(ratio) && !signal?.aborted && revision===getDeviceCacheRevision()) {
+          inFlight.set(part, Math.max(inFlight.get(part) ?? 0, Math.min(1,ratio) * partSize));
+          report();
+        }
+      };
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           checkOwner();
           if(session.transport==='direct'){
             const signed=await api<{url:string;headers:Record<string,string>}>(`/v1/media/message-uploads/${session.id}/parts/${part}/url`,{method:'POST',signal:signal??null});
             checkOwner();
-            const url=new URL(signed.url);
-            if(url.protocol!=='https:'||!/^[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/i.test(url.hostname)||url.username||url.password||url.port)throw new Error('Storage returned an invalid upload address.');
-            const response=await withRequestDeadline(transferSignal=>fetch(signed.url,{method:'PUT',body:bytes,headers:signed.headers,signal:transferSignal}),120_000,signal);
-            if(!response.ok)throw new ApiError(response.status,'UPLOAD_FAILED','Storage could not receive this chunk. Retry to resume.');
+            await withRequestDeadline(transferSignal=>putSignedPart(signed,bytes,updateProgress,transferSignal),120_000,signal);
             checkOwner();
             await api(`/v1/media/message-uploads/${session.id}/parts/${part}/confirm`,{method:'POST',signal:signal??null});
           }else{
-            await api(`/v1/media/message-uploads/${session.id}/parts/${part}`,{method:'PUT',signal:signal??null,body:bytes,headers:{'Content-Type':'application/octet-stream'},timeoutMs:120_000});
+            await api(`/v1/media/message-uploads/${session.id}/parts/${part}`,{method:'PUT',signal:signal??null,body:bytes,headers:{'Content-Type':'application/octet-stream'},timeoutMs:120_000,onUploadProgress: updateProgress});
           }
           break;
         } catch (error) {
@@ -145,8 +231,18 @@ export async function uploadMessageFile(
           await new Promise<void>((resolve,reject)=>{const abort=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);reject(signal?.reason??new Error('Upload cancelled'));};const timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},500*2**attempt);signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();});
         }
       }
+      checkOwner();
+      inFlight.delete(part);
       sent += partSize;
-      onProgress(sent / size);
+      report();
+    }
+    // Reads from the shared native handle are synchronous and bounded to
+    // one part. Wait for both uploads to settle before retrying or closing it.
+    for (let part = 1; part <= count; part += 2) {
+      const batch = [sendPart(part)];
+      if (part < count) batch.push(sendPart(part+1));
+      const results = await Promise.allSettled(batch);
+      for (const r of results) if (r.status === 'rejected') throw r.reason;
     }
     checkOwner();
     const result = await api<{ id: string }>(`/v1/media/message-uploads/${session.id}/complete`, { method: 'POST',signal:signal??null, timeoutMs: 60_000 });

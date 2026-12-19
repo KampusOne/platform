@@ -1,4 +1,5 @@
-import { Pressable,Text,TextInput,View } from "react-native";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
+import { Pressable,Text,View } from "react-native";
 import { BrandSwitch } from "./brand-switch";
 import { useAppearance } from "@/src/lib/appearance";
 export function AcademicAlarmFields({enabled,onEnabled,kind,onKind,date,onDate,end,onEnd}:{enabled:boolean;onEnabled:(v:boolean)=>void;kind:"TEST"|"EXAM";onKind:(v:"TEST"|"EXAM")=>void;date:string;onDate:(v:string)=>void;end:string;onEnd:(v:string)=>void}){

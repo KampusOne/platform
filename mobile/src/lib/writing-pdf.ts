@@ -69,33 +69,95 @@ export function writingPdf(
     const safe = plain(value).replace(/[()\\]/g,"\\$&");
     page += `BT /${bold ? "F2" : "F1"} ${size} Tf ${color} rg ${x} ${y} Td (${safe}) Tj ET\n`;
   }
+  const midnight = "0.24 0.105 0.083", rust = "0.65 0.235 0.135";
+  const peach = "1 0.76 0.55", light = "1 0.946 0.886", white = "1 1 1";
+  const dateLabel = plain(date).slice(0,24);
+  function disk(x:number,y:number,r:number,color:string) {
+    const d=r*0.552285;
+    page += `${color} rg ${x+r} ${y} m ${x+r} ${y+d} ${x+d} ${y+r} ${x} ${y+r} c ${x-d} ${y+r} ${x-r} ${y+d} ${x-r} ${y} c ${x-r} ${y-d} ${x-d} ${y-r} ${x} ${y-r} c ${x+d} ${y-r} ${x+r} ${y-d} ${x+r} ${y} c f\n`;
+  }
+  function line(x:number,y:number,x2:number,y2:number,width:number,color:string) {
+    page += `q ${color} RG ${width} w 1 J ${x} ${y} m ${x2} ${y2} l S Q\n`;
+  }
+  function footer() {
+    box(42,54,511,0.75,rule);
+    text(42,32,"KampusOne   /   Plagiarism Test",9,true,muted);
+    text(342,32,dateLabel,9,false,muted);
+    text(494,32,"Page " + (pages.length + 1),9,true,ink);
+  }
   function begin(section: string) {
     if (page) pages.push(page);
     page = "";
-    box(0,834,595,8,clay);
-    text(42,796,"KampusOne",18,true,clay);
-    text(425,798,section,10,true,muted);
-    box(42,54,511,1,rule);
-    text(42,33,"KampusOne   /   Writing review",9,true,muted);
-    text(360,33,date,9,false,muted);
-    text(495,33,"Page " + (pages.length + 1),9,true,ink);
+    box(42,782,511,0.75,rule);
+    box(42,782,64,2.5,rust);
+    text(42,798,"KampusOne",17,true,rust);
+    text(423,800,section,10,true,muted);
+    footer();
   }
-  begin("WRITING REPORT");
-  text(42,742,"Draft analysis",29,true);
+
+  // A print-safe, local illustration. No network request or document text
+  // leaves the export process, and thin details remain sharp when zoomed.
+  box(0,0,595,842,"1 0.987 0.969");
+  box(0,325,595,517,rust);
+  box(0,325,595,12,peach);
+  text(42,775,"KampusOne",23,true,white);
+  text(437,780,"PLAGIARISM TEST",11,true,light);
+  line(42,747,553,747,0.6,peach);
+  text(39,623,"Writing",64,true,white);
+  text(39,554,"review",64,true,peach);
+  const subtitle = wrap(title.trim() || "Untitled project",14,280);
+  subtitle.slice(0,4).forEach((l,i) => text(43,500 - i*19,l+(i===3&&subtitle.length>4?"...":""),14,false,white));
+  disk(448,392,119,peach);
+  disk(448,392,101,"1 0.825 0.655");
+  page += "q 0.978 0.208 -0.208 0.978 374 300 cm\n";
+  box(5,-7,145,192,midnight);
+  box(0,0,145,192,white);
+  box(0,0,12,192,midnight);
+  for (let j=0; j<9; j++) line(-4,14+20*j,6,14+20*j,3,peach);
+  box(28,154,69,10,rust);
+  for(let j=0;j<6;j++) box(28,126-j*17,j===5?53:95,4,"0.82 0.75 0.69");
+  box(28,91,77,9,peach);
+  box(28,93,66,4,midnight);
+  page += "Q\n";
+  line(479,359,528,308,18,midnight);
+  disk(447,395,54,midnight);
+  disk(447,395,46,"0.99 0.94 0.87");
+  line(424,395,440,380,8,rust);
+  line(440,380,470,412,8,rust);
+  line(354,552,354,576,3,light);
+  line(342,564,366,564,3,light);
+  disk(547,512,5,white);
+  text(43,260,"DOCUMENT OVERVIEW",10,true,rust);
+  [review.words,review.paragraphs,review.sentences,review.total].forEach((n,i)=>{
+    const x=43+129*i;
+    text(x,208,String(n),25,true,midnight);
+    text(x,187,["Words","Body paragraphs","Sentences","Highlights"][i]!,11,false,muted);
+  });
+  line(43,161,551,161,0.8,rule);
+  text(43,130,"How to use this report",13,true,midnight);
+  text(43,108,"Start with the review map, then check each flagged passage against your draft.",11,false,muted);
+  text(43,90,"The last page lists your priorities and suggested changes.",11,false,muted);
+  footer();
+
+  begin("REVIEW MAP");
+  text(42,742,"Draft analysis",29,true,midnight);
   wrap(title || "Untitled project",12,496).slice(0,2).forEach((l,i) => text(43,715 - i*16,l,12,false,muted));
   const style = estimate?.kind === "style" ? estimate : null;
   const metric = estimate?.kind === "style" ? estimate.stylePercentage : estimate?.aiPercentage;
-  const verified = estimate?.provider && estimate.reference && metric !== undefined && Number.isFinite(metric) && metric >= 0 && metric <= 100;
+  const verified = !!estimate && typeof estimate.provider==="string" && !!estimate.provider.trim() &&
+    typeof estimate.reference==="string" && !!estimate.reference.trim() &&
+    (estimate.kind==="style" || estimate.kind==="signed" || estimate.kind===undefined) &&
+    metric !== undefined && Number.isFinite(metric) && metric >= 0 && metric <= 100;
   const local = !verified && review.eligibleWords >= 100;
   const value = verified ? metric : local ? Math.round(1000 * review.patternedWords / review.eligibleWords) / 10 : null;
   box(42,519,511,153,paper);
-  text(60,642,style ? "KIRA    /    AI-STYLE PATTERNS" : verified ? "AI WRITING ESTIMATE" : "ON-DEVICE PATTERN CHECK",10,true,clay);
+  text(60,642,style && verified ? "KIRA    /    STYLE PATTERNS" : verified ? "AI WRITING ESTIMATE" : "ON-DEVICE PATTERN CHECK",10,true,clay);
   if (value !== null) {
     text(59,590,value + "%",36,true,clay);
-    const scope = style ? style.marked + " of " + style.words + " prose words in passages flagged by Kira." :
+    const scope = style && verified ? style.marked + " of " + style.words + " prose words in passages flagged by Kira." :
       verified ? "Estimate from " + estimate!.provider : review.patternedWords + " of " + review.eligibleWords + " words in formulaic sentences.";
     wrap(scope,11,311).slice(0,2).forEach((l,i) => text(208,605 - 15*i,l,11,true));
-    text(208,571,style ? "Passages with 8 or more words. References excluded." : verified ?
+    text(208,571,style && verified ? "Passages with 8 or more words. References excluded." : verified ?
       "Check the provider's criteria before interpreting this figure." : "Sentences with 9 or more words. References excluded.",9,false,muted);
     box(60,551,473,5,rule);
     if (value > 0) box(60,551,473*value/100,5,clay);
@@ -112,7 +174,7 @@ export function writingPdf(
     text(x,455,["Words","Body paragraphs","Sentences","Highlights"][index]!,10,false,muted);
   });
   box(42,431,511,1,rule);
-  text(42,396,"Review map",18,true);
+  text(42,396,"What we checked",18,true,midnight);
   let y = 355;
   for (const area of Object.keys(categories) as ReviewArea[]) {
     const [color, light, description] = categories[area];
@@ -163,12 +225,18 @@ export function writingPdf(
       });
       box(43,top-49,510,1,rule);
     });
+    if(samples.length<=3) {
+      box(42,80,511,86,light);
+      text(58,140,"How to review a match",12,true,rust);
+      text(58,119,"If you copied the passage, use quotation marks and add a reference. For a",11);
+      text(58,102,"paraphrase, explain the idea in your own words and credit the original author.",11);
+    }
   }
 
   const { grouped, rows } = groupFindings(review.allFindings);
   function detailPage() {
     begin("EDITING NOTES");
-    text(42,747,"Revision guide",21,true);
+    text(42,747,"Revision guide",23,true,midnight);
     text(42,725,grouped ? "Similar findings are grouped. The first example and total occurrences are shown."
       : "Highlighted excerpts identify wording to check. Paragraph numbers refer to the body of the draft.",10,false,muted);
     y = 685;
@@ -176,7 +244,7 @@ export function writingPdf(
   for (const [index, {item, count}] of rows.entries()) {
     const sample = wrap(item.excerpt,11,469);
     const advice = wrap(item.advice,10,480);
-    const fix = item.replacement ? wrap("Suggested change: " + item.replacement,11,480) : [];
+    const fix = item.replacement ? wrap("Try \"" + item.replacement + "\"",11,480) : [];
     const height = 50 + sample.length * 15 + advice.length * 14 + fix.length * 16;
     if (index === 0 || y - height < 59) detailPage();
     const [color, light] = categories[item.area];
@@ -191,6 +259,77 @@ export function writingPdf(
     for (const line of fix) { text(45,y,line,11,true,color); y -= 16; }
     y -= 19;
   }
+  if (rows.length && y >= 198) {
+    box(42,80,511,87,light);
+    text(58,140,"Before you apply changes",12,true,rust);
+    text(58,119,"Check the quoted wording in the original document. Keep names, measurements",11);
+    text(58,102,"and direct quotations intact. Check that each new claim has a source.",11);
+  }
+
+  // The final page stays at the end even when a source comparison is attached
+  // and no writing notes are present. Keep authorship, style and overlap apart.
+  begin("SUMMARY");
+  text(42,739,"Your revision plan",29,true,midnight);
+  text(43,711,review.total===0 ? "No writing flags surfaced in this check." :
+    `${review.total} ${review.total===1?"highlight":"highlights"} to check across ${review.paragraphs} body ${review.paragraphs===1?"paragraph":"paragraphs"}.`,12,false,muted);
+  const ai = verified && !style ? metric : null;
+  const coverage = style && verified ? value :
+    review.eligibleWords>=100 ? Math.round(1000 * review.patternedWords / review.eligibleWords) / 10 : null;
+  const source = comparison?.overlap;
+  const exact = !source || source.percent===null ? null :
+    source.covered>0 && source.percent===0 ? "<0.1%" :
+    source.covered<source.total && source.percent===100 ? ">99.9%" : source.percent+"%";
+  box(42,575,511,104,midnight);
+  const metrics = [
+    ["AI WRITING",ai===null?"Unavailable":ai+"%",ai===null?"No provider estimate":"Provider estimate"],
+    ["STYLE PATTERNS",coverage===null?"Unavailable":coverage+"%",style&&verified?"Kira pattern coverage":"Local rule coverage"],
+    ["EXACT WORDING",exact??(source?"Too short":"Unchecked"),source?"One supplied source":"No source supplied"],
+  ] as const;
+  metrics.forEach(([label,metric,context],i)=>{
+    const x=58+i*168;
+    if(i>0)box(x-12,592,0.5,68,"0.52 0.35 0.28");
+    text(x,651,label,9,true,peach);
+    text(x,619,metric,metric.includes("%")?24:19,true,white);
+    text(x,597,context,9,false,light);
+  });
+  const attribution=ai===null?"AI writing estimate unavailable. Style patterns cannot establish who wrote a passage.":
+    "AI estimate from "+estimate!.provider+". A prediction cannot establish authorship.";
+  wrap(attribution,10,504).slice(0,2).forEach((l,i)=>text(43,554-14*i,l,10,false,muted));
+  function heading(number:string,label:string,y:number) {
+    text(43,y,number,12,true,rust);
+    text(78,y,label,16,true,midnight);
+    box(43,y-11,509,0.65,rule);
+  }
+  function note(body:string,y:number,maxLines:number) {
+    const lines=wrap(body,11,470);
+    lines.slice(0,maxLines).forEach((l,i)=>text(78,y-i*15,l+(i===maxLines-1 && lines.length>maxLines?"...":""),11,false,ink));
+  }
+  const areas=Object.keys(categories) as ReviewArea[];
+  const passed=areas.filter(area=>review.counts[area]===0);
+  heading("01","Checks with no flags",499);
+  note(!review.words ? "There was no readable text to check. Check the upload and run the test again." :
+    passed.length ? passed.join(", ")+". Read these sections once more before submission." :
+    "Every category has at least one flag. Check each passage in context before changing it.",467,3);
+  heading("02","Review first",394);
+  const priority=(["Evidence","Patterns","Clarity","Repetition","Tone"] as ReviewArea[])
+    .filter(area=>review.counts[area]>0).slice(0,2);
+  if(!priority.length) note("Read the draft aloud and check that the citations match your reference list.",360,2);
+  priority.forEach((area,i)=>{
+    const example=review.allFindings.find(f=>f.area===area);
+    const location=example?" Start at paragraph "+example.paragraph+".":"";
+    note(area+" ("+review.counts[area]+"). "+categories[area][2]+location,360-i*39,2);
+  });
+  heading("03","Auto fix suggestions",258);
+  const edits=review.allFindings.filter(f=>f.replacement!==undefined);
+  const first=edits[0];
+  if(first){
+    note(`${edits.length} ${edits.length===1?"suggestion is":"suggestions are"} available in the app. In paragraph ${first.paragraph}, change "${first.excerpt}" to "${first.replacement}".`,224,3);
+    note("Use the suggested wording only if it preserves your meaning. Read the whole sentence after each change and run the test again.",166,3);
+  } else {
+    note("No automatic replacements are available. Check the claims and quotations yourself. Keep measurements, names and technical terms accurate.",224,4);
+  }
+  box(42,75,511,42,light);
+  text(55,92,"The test does not search the web or certify academic originality.",11,true,midnight);
   pages.push(page);
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",

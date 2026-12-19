@@ -6,7 +6,8 @@ import { StudyAnswer } from "./study-answer";
 import { richMessage } from "@/src/lib/chat-layout";
 import { LinkPreview } from "./link-preview";
 import { MessageVideoPreview } from "./message-video-preview";
-import { SwipeReply, stickers } from "./group-gestures";
+import { ReactionPeople } from "./reaction-people";
+import { GroupKiraAvatar, SwipeReply, stickers } from "./group-gestures";
 import { LinearGradient } from "expo-linear-gradient";
 import type { GroupPost } from "@/src/lib/student-group-state";
 import { useCallback, useContext, useState, useEffect } from "react";
@@ -392,6 +393,7 @@ export function CircleBubble({
   const { sub, copy, label, t, pale, line, clay, d, ink, soft } = useCampus(),
     { width } = useWindowDimensions(),
     toast = useToast();
+  const [reactors, people] = useState(false);
   const [shown, reveal] = useState(false),
     [long, expand] = useState(false);
   const total = Object.values(p.votes || {}).reduce((a, b) => a + b, 0);
@@ -418,6 +420,7 @@ export function CircleBubble({
       return;
     }
     const name = token.slice(1).toLowerCase();
+    if (name === "all") { toast(countLabel(group.members, "member"), "info"); return; }
     if (name === "kira" && group.kind === "study") {
       router.push("/ai");
       return;
@@ -454,7 +457,7 @@ export function CircleBubble({
           {day}
         </Text>
       )}
-      <SwipeReply disabled={s.active || !!p.sending} onReply={() => (info ? comments(p) : reply())}>
+      <SwipeReply disabled={s.active || !!p.sending} onReply={() => (info && !canReply ? comments(p) : reply())}>
         <Pressable
           accessibilityRole={s.active ? "checkbox" : "button"}
           accessibilityState={{ checked }}
@@ -483,18 +486,7 @@ export function CircleBubble({
             <View style={{ width: 28, marginTop: 2 }}>
               {showAuthor &&
                 (p.is_kira ? (
-                  <View
-                    accessible
-                    accessibilityLabel="Kira"
-                    style={{
-                      marginTop: 12,
-                      marginLeft: 13,
-                      borderRadius: 5,
-                      width: 8,
-                      height: 8,
-                      backgroundColor: clay,
-                    }}
-                  />
+                  <GroupKiraAvatar />
                 ) : (
                   <Pressable
                     accessibilityLabel={"View " + p.display_name}
@@ -562,7 +554,7 @@ export function CircleBubble({
                   </View>
                 </Pressable>
               )}
-              {!info && showAuthor && !p.is_kira && (
+              {!info && showAuthor && (
                 <View style={{ ...row, gap: 6, flexWrap: "wrap" }}>
                   <Text
                     numberOfLines={1}
@@ -622,8 +614,8 @@ export function CircleBubble({
                   <Text
                     style={{
                       ...copy,
-                      fontSize: 15.5,
-                      lineHeight: 22,
+                      fontSize: 14.5,
+                      lineHeight: 20,
                       fontFamily: question || poll ? t.font.semibold : t.font.body,
                     }}
                   >
@@ -636,7 +628,7 @@ export function CircleBubble({
                             accessibilityRole="link"
                             onPress={() => void openTag(v)}
                             onLongPress={hold}
-                            style={{ fontFamily: t.font.semibold, color: clay }}
+                            style={{ fontFamily: t.font.bold, color: clay }}
                           >
                             {v}
                           </Text>
@@ -757,8 +749,9 @@ export function CircleBubble({
                 {reactionEntries.length > 0 && (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="Change reaction"
-                    onPress={hold}
+                    accessibilityLabel="See who reacted"
+                    onPress={()=>people(true)}
+                    onLongPress={hold}
                     hitSlop={4}
                     style={{
                       ...row,
@@ -829,6 +822,7 @@ export function CircleBubble({
           </View>
         </Pressable>
       </SwipeReply>
+      {reactors && <ReactionPeople path={groupBase(group.id,group.legacy)+"/posts/"+p.id+"/reactions"} close={()=>people(false)}/>}
     </View>
   );
 }

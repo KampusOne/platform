@@ -12,7 +12,8 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { router, useFocusEffect } from "expo-router";
+import { BlurTargetView } from "expo-blur";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useAuth } from "@/src/auth/auth-context";
 import { shareContent, shareItem } from "@/src/lib/share-content";
 import { sharedLink, validSharedId } from "@/src/lib/shared-links";
@@ -31,7 +32,7 @@ import { useReducedMotionPreference } from "@/src/components/visual-system";
 import { api, ApiError } from "@/src/lib/api";
 import { normalizeAlarms, syncAlarms, type Alarm } from "@/src/lib/alarms";
 import {
-  CircleAvatar,
+  CircleAvatar, GroupFile,
   CircleBubble,
   countLabel,
   dayLabel,
@@ -73,6 +74,10 @@ export function Thread({
     [thread, filter] = useState<CirclePost>(),
     [panel, show] = useState<"details" | "edit" | "reminder" | "members" | "files" | "requests">(),
     [away, jump] = useState(false);
+  const {post: noticeId} = useLocalSearchParams<{post?:string}>();
+  const [notice, present] = useState<CirclePost>();
+  const displayed = useRef("");
+  const blur = useRef<View>(null);
   const [menu, chooseMessage] = useState<{ id: string; pageY: number }>();
   const [editing, edit] = useState<CirclePost>();
   const [comments, openComments] = useState<CirclePost>();
@@ -175,7 +180,6 @@ export function Thread({
   markVisible.current = (items) => {
     if (
       !active.current ||
-      g?.kind !== "info" ||
       !joined ||
       AppState.currentState !== "active" ||
       panel ||
@@ -190,6 +194,23 @@ export function Thread({
     ids.forEach((value) => seen.current.add(value));
     void groupAction(base, "/seen", { ids }).catch(() => ids.forEach((value) => seen.current.delete(value)));
   };
+  useEffect(()=>{
+    if (!joined || !noticeId || !validSharedId(noticeId) || displayed.current===noticeId) return;
+    let current=true;
+    const display = (post?:CirclePost)=>{
+      if(!current) return;
+      displayed.current=noticeId;
+      if(!post) { toast("This message is no longer available.","info"); return; }
+      present(post);
+      markVisible.current([post]);
+    };
+    const found=posts.find(p=>p.id===noticeId);
+    if (found) display(found);
+    else void readThread(target,legacy,{post:noticeId,knownMember:true})
+      .then(res=>display(res.posts.find(p=>p.id===noticeId)))
+      .catch(()=>{if(current)toast("Couldn’t open this message. Try again.","error");});
+    return ()=>{current=false;};
+  },[joined,noticeId,target,legacy,posts,toast]);
   const viewability = useRef({ minimumViewTime: 500, viewAreaCoveragePercentThreshold: 35 }).current;
   const onVisible = useCallback(
     ({ viewableItems }: { viewableItems: { item: CirclePost }[] }) =>
@@ -351,6 +372,12 @@ export function Thread({
       data={data}
       busy={busy}
       owner={owner}
+      manage={g && g.owner===user?.id ? change => void run(async()=>{
+        await groupAction(base,"/ownership",change);
+        show(undefined);
+        if(change.action==="delete"){toast("Group deleted","success");exit();}
+        else {toast("Ownership transferred","success"); await load(undefined,true);}
+      }) : undefined}
       invite={invite}
       study={study}
       files={() => show("files")}
@@ -450,6 +477,7 @@ export function Thread({
             style={{ flex: 1, maxWidth: 650, width: "100%", alignSelf: "center" }}
             behavior={Platform.OS === "ios" ? "padding" : undefined}
           >
+            <BlurTargetView style={{flex:1}} ref={blur}>
             <View
               style={{
                 ...row,
@@ -818,9 +846,11 @@ export function Thread({
                   }}
                 />
               ))}
+            </BlurTargetView>
             {menu && focusedMessage && joined && g && (
               <GroupMessageActions
                 key={focusedMessage.id}
+                blurTarget={blur}
                 post={focusedMessage}
                 busy={busy}
                 mine={focusedMessage.author === user?.id && !focusedMessage.is_kira}
@@ -946,6 +976,20 @@ export function Thread({
                 onClose={() => openComments(undefined)}
                 onUpdated={() => void load()}
               />
+            )}
+            {notice && joined && g && (
+              <CirclePanel title="Message" close={()=>present(undefined)}>
+                <View style={{backgroundColor:t.surface,borderRadius:18,padding:15,gap:10}}>
+                  <Text style={{...label,color:clay}}>{notice.display_name}</Text>
+                  {!!notice.media_id && <GroupFile post={notice} hold={()=>{}}/>}
+                  {!!notice.body && <Text selectable style={{fontFamily:t.font.body,color:ink,fontSize:15,lineHeight:22}}>{notice.body}</Text>}
+                  <Text style={sub}>{new Date(notice.created_at).toLocaleString()}</Text>
+                </View>
+                <Action icon="arrow-undo-outline" text={readonly?"Comment":"Reply"} onPress={()=>{
+                  present(undefined);
+                  if(readonly)openComments(notice); else respond(notice);
+                }}/>
+              </CirclePanel>
             )}
             {panel === "members" && joined && g && (
               <CirclePanel title="Members" close={() => show(undefined)}>

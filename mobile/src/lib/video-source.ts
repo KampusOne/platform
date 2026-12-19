@@ -57,3 +57,16 @@ export function composerClipFrame(width: number, aspect?: number) {
   const compact = Math.min(330, width / collapsedRatio, full * 0.85);
   return { compact, full, collapsedRatio };
 }
+
+/** A video reel follows the authorized feed. Appending a new page must leave
+ * the current item in place even if ranking changed in the meantime. */
+export function appendVideoPage<T extends { id: string }>(current: T[], incoming: T[]) {
+  const seen = new Set(current.map(post => post.id));
+  const next = [...current];
+  for (const post of incoming) {
+    if (!post?.id || seen.has(post.id) || !postVideoSource(post)) continue;
+    seen.add(post.id);
+    next.push(post);
+  }
+  return next;
+}

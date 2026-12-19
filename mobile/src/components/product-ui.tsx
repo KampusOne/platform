@@ -5,6 +5,7 @@ import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "@/src/lib/haptics";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   AccessibilityInfo,
   Animated,
@@ -14,7 +15,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   type TextInputProps,
   useWindowDimensions,
   View,
@@ -124,11 +124,12 @@ export function SearchField({
 }) {
   const { theme, styles } = useThemeStyles(createStyles);
 
+  const editor = useRef<TextInput>(null);
   const [focused, setFocused] = useState(false);
   return (
-    <View style={[styles.search, focused && styles.searchFocused]}>
+    <Pressable accessible={false} onPress={()=>editor.current?.focus()} style={[styles.search, focused && styles.searchFocused]}>
       <Ionicons color={theme.accentText} name="search-outline" size={22} />
-      <TextInput
+      <TextInput ref={editor}
         accessibilityLabel={placeholder}
         autoCapitalize="none"
         autoFocus={autoFocus}
@@ -169,7 +170,7 @@ export function SearchField({
           <Ionicons color={theme.accentText} name="options-outline" size={19} />
         </Pressable>
       ) : null}
-    </View>
+    </Pressable>
   );
 }
 

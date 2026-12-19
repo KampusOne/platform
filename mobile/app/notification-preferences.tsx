@@ -1,6 +1,7 @@
+import { Ionicons } from "@expo/vector-icons";
 import Constants from "expo-constants";
 import { useEffect, useState } from "react";
-import { Linking, Platform, Text, View } from "react-native";
+import { AppState, Linking, NativeModules, Platform, Text, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { SettingsPage, Disclosure } from "@/src/components/settings-layout";
 import { ToolButton } from "@/src/components/toolkit";
@@ -33,6 +34,12 @@ const choices = [
   ["campusUpdates", "Important campus updates"],
   ["orders", "Orders, courses and payments"],
 ] as const;
+const alertSections = [
+  {title:"Conversations",icon:"chatbubbles-outline",keys:["messages","mentions","replies"]},
+  {title:"Social",icon:"heart-outline",keys:["likes","comments","commentLikes","reposts","quotes","follows","profilePosts"]},
+  {title:"Campus",icon:"school-outline",keys:["classReminders","announcements","newsletter","campusUpdates"]},
+  {title:"Purchases",icon:"bag-handle-outline",keys:["orders"]},
+] as const;
 type DeliveryStatus = {
   devices: { active: number; registered: number } | null;
   queue: { state: string; last_error_code: string | null; count: number }[];
@@ -62,6 +69,20 @@ export default function NotificationPreferences() {
   >(Platform.OS === "web" ? "unavailable" : "checking");
   const [pushMessage, setPushMessage] = useState("");
   const [quiet,setQuiet] = useState<string[]>([]);
+  const [limitedCalls, setLimitedCalls] = useState(false);
+  useEffect(() => {
+    if (Platform.OS !== "android" || !user?.id || !NativeModules.KampusVoice?.fullScreenAlerts) return;
+    let current = true;
+    const inspect = async () => {
+      const allowed = await NativeModules.KampusVoice.fullScreenAlerts(user.id).catch(() => null);
+      if (current) setLimitedCalls(allowed === false);
+    };
+    void inspect();
+    const listener = AppState.addEventListener("change", state => {
+      if (state === "active") void inspect();
+    });
+    return () => { current = false; listener.remove(); };
+  }, [user?.id]);
   const [pushBusy, setPushBusy] = useState(false);
   const [delivery, setDelivery] = useState<DeliveryStatus | null>(null);
   const load = () =>
@@ -95,7 +116,7 @@ export default function NotificationPreferences() {
           setPushMessage("Notifications are off for this phone.");
           return;
         }
-        const ids=new Set<string>(Object.values(PUSH_CHANNEL));
+        const ids=new Set<string>([...Object.values(PUSH_CHANNEL), "kampus-voice-ring-v1"]);
         const registeredChannels=await Notifications.getNotificationChannelsAsync();
         setQuiet(registeredChannels.filter(channel=>ids.has(channel.id) &&
           (channel.importance < Notifications.AndroidImportance.HIGH || !channel.enableVibrate || !channel.sound)
@@ -164,6 +185,16 @@ export default function NotificationPreferences() {
             onPress={()=>void Linking.sendIntent("android.settings.APP_NOTIFICATION_SETTINGS",[
               {key:"android.provider.extra.APP_PACKAGE",value:Constants.expoConfig?.android?.package ?? "app.kampusone.mobile"}
             ]).catch(()=>Linking.openSettings()).catch(()=>toast("Open notifications in Android settings.","error"))}/>}
+          {limitedCalls && (
+            <View style={{ gap: 8, paddingVertical: 8 }}>
+              <Text style={{ fontFamily: theme.font.medium, color: theme.text, lineHeight: 20 }}>
+                Android limits full-screen calls while your phone is locked.
+              </Text>
+              <ToolButton secondary label="Review full-screen call alerts"
+                onPress={() => void NativeModules.KampusVoice.openCallAlertSettings()
+                  .catch(() => toast("Review full-screen alerts in Android settings.", "error"))} />
+            </View>
+          )}
           {delivery && !delivery.policy.push_enabled ? (
             <Text
               style={{ fontFamily: theme.font.body, color: theme.textMuted, lineHeight: 20, marginTop: 6 }}
@@ -207,48 +238,37 @@ export default function NotificationPreferences() {
         <ScreenSkeleton variant="list" compact />
       ) : (
         <>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 4 }}>
-            <Text style={{ flex: 1, color: theme.textMuted }}>Activity</Text>
-            <Text style={{ width: 52, color: theme.textMuted, textAlign: "center" }}>In app</Text>
-            <Text style={{ width: 52, color: theme.textMuted, textAlign: "center" }}>Phone</Text>
-          </View>
-          {choices
-            .filter(([key]) => section !== "messages" || key === "messages")
-            .map(([key, title]) => (
-              <View
-                key={key}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 12,
-                  minHeight: 64,
-                  paddingVertical: 8,
-                  borderBottomWidth: 1,
-                  borderBottomColor: theme.border,
-                }}
-              >
-                <Text style={{ flex: 1, fontFamily: theme.font.medium, color: theme.text, fontSize: 15 }}>
-                  {title}
-                </Text>
-                <BrandSwitch
-                  label={title + ": in-app"}
-                  value={channels[key].in_app_enabled}
-                  disabled={busy}
-                  onValueChange={(value) => void save(key, "in_app_enabled", value)}
-                />
-                <BrandSwitch
-                  label={title + ": phone push"}
-                  value={channels[key].push_enabled}
-                  disabled={busy}
-                  onValueChange={(value) => void save(key, "push_enabled", value)}
-                />
+          {alertSections.map(group=>{
+            const rows=choices.filter(([key])=>(group.keys as readonly string[]).includes(key) && (section!=="messages" || key==="messages"));
+            if(!rows.length) return null;
+            return <View key={group.title} style={{marginTop:18,gap:8}}>
+              <View style={{flexDirection:"row",alignItems:"center",gap:7,paddingHorizontal:12}}>
+                <Ionicons name={group.icon} size={17} color={theme.accentText}/>
+                <Text accessibilityRole="header" style={{flex:1,fontFamily:theme.font.bold,fontSize:14,color:theme.text}}>{group.title}</Text>
+                {["In app","Phone"].map(label=><Text key={label} style={{width:52,fontFamily:theme.font.medium,fontSize:12,textAlign:"center",color:theme.textMuted}}>{label}</Text>)}
               </View>
-            ))}
+              <View style={{borderColor:theme.border,borderWidth:1,borderRadius:20,paddingHorizontal:12,backgroundColor:theme.surface}}>
+                {rows.map(([key,title],index)=>(
+                  <View key={key} style={{flexDirection:"row",alignItems:"center",gap:7,minHeight:56,paddingVertical:5,
+                    borderTopWidth:index===0?0:1,borderTopColor:theme.border}}>
+                    <Text style={{flex:1,fontFamily:theme.font.medium,fontSize:14,lineHeight:19,color:theme.text}}>{title}</Text>
+                    <BrandSwitch label={title+", in app"} value={channels[key].in_app_enabled} disabled={busy}
+                      onValueChange={value=>void save(key,"in_app_enabled",value)}/>
+                    <BrandSwitch label={title+", phone push"} value={channels[key].push_enabled} disabled={busy}
+                      onValueChange={value=>void save(key,"push_enabled",value)}/>
+                  </View>
+                ))}
+              </View>
+            </View>;
+          })}
         </>
       )}
-      <Text style={{ color: theme.textMuted, lineHeight: 22, marginTop: 14 }}>
-        Security notices stay on. Phone alerts need device permission.
-      </Text>
+      <View style={{marginTop:18,flexDirection:"row",alignItems:"center",gap:12,padding:14,backgroundColor:theme.surfaceMuted,borderRadius:17}}>
+        <Ionicons name="shield-checkmark-outline" color={theme.textMuted} size={20}/>
+        <Text style={{flex:1,color:theme.textMuted,fontFamily:theme.font.body,fontSize:13,lineHeight:19}}>
+          Security notices stay on. Phone alerts need device permission.
+        </Text>
+      </View>
     </SettingsPage>
   );
 }

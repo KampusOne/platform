@@ -538,3 +538,31 @@ describe('agent-owned bank removal',()=>{
     expect((await db.query('select status,bank_details_envelope,account_last4 from app_private.payout_account_setups where id=$1',[uuid(554)])).rows[0]).toEqual({status:'SUPERSEDED',bank_details_envelope:null,account_last4:'6789'});
   });
 });
+
+describe('two reviewed withdrawal destinations',()=>{
+  it('selects only a reviewed account and keeps the current one linked when deleting the other',async()=>{
+    env.BACHS_PRICED_CHECKOUT_ENABLED='false';
+    env.PAYSTACK_SECRET_KEY='sk_live_test-fixture-only';
+    const fetch=provider();
+    await db.query("update app_private.payout_account_setups set status='SUPERSEDED' where agent_profile_id=$1",[profile]);
+    await db.query("update public.agent_applications set bank_status='VERIFIED',bank_provider='PAYSTACK',bank_recipient_code='RCP_first',bank_account_last4='9988' where id=$1",[application]);
+    await db.exec("update app_private.request_rate_limits set window_started_at=now()-interval '2 days',blocked_until=null where scope='PAYOUT_ACCOUNT'");
+    await db.query("insert into app_private.payout_account_setups(id,user_id,agent_profile_id,application_id,institution_id,request_hash,status,bank_code,bank_name,account_name,account_last4,recipient_code,provider_mode) values($1,$2,$3,$4,$5,'first-account','APPROVED','058','Test bank','ADA TEST','9988','RCP_first','live')",[uuid(560),owner,profile,application,school]);
+    await payload(await request('/resolve','POST',{...details(561),saveMode:'add'}),201);
+    const profileAfterAdd=(await payload(await request(''))).profiles[0];
+    expect(profileAfterAdd.selected_id).toBe(uuid(560));
+    expect(profileAfterAdd.accounts).toHaveLength(2);
+    expect(JSON.stringify(profileAfterAdd)).not.toContain('RCP_first');
+    await payload(await request('/'+uuid(561)+'/select','POST'),409);
+    await payload(await request('/'+uuid(560)+'/select','POST',{},foreign),404);
+    const calls=fetch.mock.calls.length;
+    await payload(await request('/resolve','POST',{...details(562),accountNumber:'1234567890',saveMode:'add'}),409);
+    expect(fetch.mock.calls).toHaveLength(calls);
+    await payload(await request('/'+uuid(561)+'/review','POST',{decision:'APPROVED',reason:'Independent ownership evidence confirmed for the verified person.',ownershipConfirmed:true},reviewer));
+    expect((await payload(await request(''))).profiles[0].selected_id).toBe(uuid(560));
+    await payload(await request('/'+uuid(561)+'/select','POST'));
+    expect((await payload(await request(''))).profiles[0].selected_id).toBe(uuid(561));
+    await payload(await request('/'+uuid(560),'DELETE'));
+    expect((await payload(await request(''))).profiles[0].selected_id).toBe(uuid(561));
+  });
+});

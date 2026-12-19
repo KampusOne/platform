@@ -1,5 +1,6 @@
 import {audioDirection,chapterCount,chapterSources,type AudioPlan} from "@/src/lib/kira-audio";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   BackHandler,
   Keyboard,
@@ -9,7 +10,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
   type ScrollView,
 } from "react-native";

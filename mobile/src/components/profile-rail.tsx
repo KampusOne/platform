@@ -6,6 +6,7 @@ import { useAppearance } from "@/src/lib/appearance";
 import { useReducedMotionPreference } from "./visual-system";
 
 export function useProfileRail(scope: string) {
+  const pull = useRef(new Animated.Value(0)).current;
   const measuredScope = useRef(scope);
   const threshold = useRef(Infinity);
   const lastOffset = useRef(0);
@@ -32,10 +33,12 @@ export function useProfileRail(scope: string) {
     update();
   }, [scope, update]);
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    lastOffset.current = event.nativeEvent.contentOffset.y;
+    const y = event.nativeEvent.contentOffset.y;
+    if (lastOffset.current < 0 || y < 0) pull.setValue(Math.min(1, Math.max(0, -y / 72)));
+    lastOffset.current = y;
     update();
-  }, [update]);
-  return { collapsed, measure, onScroll };
+  }, [pull, update]);
+  return { collapsed, measure, onScroll, pull };
 }
 
 /** Buttons float over the cover. Identity fades in once the bio has left the viewport. */
@@ -80,3 +83,32 @@ const s = StyleSheet.create({
     flexDirection: "row", alignItems: "center", gap: 8 },
   button: { width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center", backgroundColor: "#130D0A78" },
 });
+
+/** A soft-focus copy of the actual cover comes forward while refreshing.
+ * Keep the original mounted, so its cached image and tap target stay intact. */
+export function ProfileRefresh({ active, cover, pull }: {
+  active: boolean;
+  cover?: string | null | undefined;
+  pull: Animated.Value;
+}) {
+  const reduced = useReducedMotionPreference();
+  const fade = useRef(new Animated.Value(0)).current;
+  const [show, setShow] = useState(active);
+  useEffect(() => {
+    if (reduced) return;
+    if (active) setShow(true);
+    const transition = Animated.timing(fade, {
+      toValue: active ? 1 : 0, duration: active ? 110 : 280, useNativeDriver: true,
+    });
+    transition.start(({finished}) => { if (finished && !active) setShow(false); });
+    return () => transition.stop();
+  }, [active, fade, reduced]);
+  if (reduced) return null;
+  const amount = Animated.add(fade, pull).interpolate({inputRange:[0,1],outputRange:[0,1],extrapolate:"clamp"});
+  return <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
+    opacity: amount, transform: [{ scale: amount.interpolate({ inputRange: [0,1], outputRange: [1,1.12] }) }],
+  }]}>
+    {show && !!cover && <Image accessible={false} source={{uri:cover}} blurRadius={12} style={StyleSheet.absoluteFill}/>}
+    <LinearGradient colors={["#FFFFFF24","#FFF1E892"]} style={StyleSheet.absoluteFill}/>
+  </Animated.View>;
+}

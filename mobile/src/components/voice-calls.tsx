@@ -1,6 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  Animated,
   AppState,
+  Easing,
   DeviceEventEmitter,
   Modal,
   NativeModules,
@@ -26,6 +28,7 @@ import { selectionAsync } from "@/src/lib/haptics";
 import {
   VoiceEngine,
   callLabel,
+  callPortrait,
   type Frame,
   type NativeVoice,
   type VoiceKind,
@@ -100,7 +103,7 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
           : null;
         if (event && event.recipient === uid) {
           if (event.action === "return" && engine.room?.id === event.room) {
-            engine.minimize(false);
+            await engine.notificationControl("return", event.room);
             return;
           }
           if (event.action === "leave" && engine.room?.id === event.room) {
@@ -167,7 +170,11 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
     }
     const changes = DeviceEventEmitter.addListener("KampusVoice", (event: string) => {
       if (!active || !current) return;
-      if (event === "pulse") void engine.pulse();
+      if (event.startsWith("control:")) {
+        const [, action, id] = event.split(":");
+        if (action && id) void engine.notificationControl(action, id);
+      }
+      else if (event === "pulse") void engine.pulse();
       else if (event === "reconnecting" || event === "connected") engine.connection(event === "connected");
       else if (event === "lost" || event === "failed") void engine.leave("Call disconnected.");
       else void reconcile();
@@ -175,11 +182,16 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
     const focus = AppState.addEventListener("change", (s) => {
       if (s === "active") void (active ? reconcile() : checkPilot());
     });
+    // Android may restore focus from the notification shade without an AppState transition.
+    const restored = AppState.addEventListener("focus", () => {
+      if (active && engine.room) void reconcile();
+    });
     void checkPilot();
     return () => {
       current = false;
       changes.remove();
       focus.remove();
+      restored.remove();
       unsubscribe?.();
       engine.dispose();
     };
@@ -199,7 +211,11 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
   );
 }
 
-export function VoiceCallAction({ kind, threadId }: { kind: VoiceKind; threadId?: string | undefined }) {
+export function VoiceCallAction({ kind, threadId, imageUrl }: {
+  kind: VoiceKind;
+  threadId?: string | undefined;
+  imageUrl?: string | null | undefined;
+}) {
   const controller = useContext(Calls);
   const { theme: t } = useAppearance();
   const [allowed, show] = useState(false);
@@ -244,7 +260,7 @@ export function VoiceCallAction({ kind, threadId }: { kind: VoiceKind; threadId?
     if (working || full) return;
     void selectionAsync();
     setWorking(true);
-    void controller.engine.start(kind, threadId, randomUUID()).finally(() => setWorking(false));
+    void controller.engine.start(kind, threadId, randomUUID(), imageUrl ?? null).finally(() => setWorking(false));
   };
   const openHistory = () => {
     void selectionAsync();
@@ -433,184 +449,175 @@ function CallHistory({ kind, threadId, close }: { kind: VoiceKind; threadId: str
   );
 }
 
+function CallPortrait({ name, imageUrl, size, animate }: {
+  name: string;
+  imageUrl: string | null;
+  size: number;
+  animate: boolean;
+}) {
+  const motion = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!animate) return;
+    const pulse = Animated.loop(Animated.timing(motion, {
+      toValue: 1, duration: 1900, easing: Easing.out(Easing.quad), isInteraction: false, useNativeDriver: true,
+    }));
+    pulse.start();
+    return () => { pulse.stop(); motion.setValue(0); };
+  }, [motion, animate]);
+  return (
+    <View style={s.halo}>
+      {animate && <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, s.pulse, {
+        transform: [{ scale: motion.interpolate({ inputRange: [0, 1], outputRange: [1, 1.45] }) }],
+        opacity: motion.interpolate({ inputRange: [0, 0.2, 1], outputRange: [0, 0.45, 0] }),
+      }]} />}
+      <ProfileAvatar name={name} imageUrl={imageUrl} size={size} />
+    </View>
+  );
+}
+
 function CallSurface({ frame, me, engine }: { frame: Frame; me: string; engine: VoiceEngine }) {
   const { theme: t, isDark } = useAppearance();
   const insets = useSafeAreaInsets();
   const { height, width } = useWindowDimensions();
   const quiet = useReducedMotionPreference();
   const [now, setNow] = useState(Date.now);
-  const { room, muted, speaker, minimized, incoming, connected } = frame;
+  const { room, muted, speaker, minimized, incoming, connected, reconnecting } = frame;
   useEffect(() => {
     if (!connected) return;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
+    const resume = AppState.addEventListener("change", (state) => {
+      if (state === "active") setNow(Date.now());
+    });
+    return () => { clearInterval(timer); resume.remove(); };
   }, [connected]);
   const own = room.participants.find((p) => p.id === me);
-  const peer = room.participants.find((p) => p.id !== me);
+  const portrait = callPortrait(frame, me);
   const group = room.kind === "group";
   const label = callLabel(frame, now);
   const colors = useMemo<readonly [string, string, string]>(
-    () => (isDark ? ["#402720", "#281D1A", "#201715"] : ["#FFFBF4", "#F5D3BB", "#EAA77E"]),
+    () => (isDark ? ["#623623", "#442119", "#1B1312"] : ["#A64C28", "#983211", "#68221D"]),
     [isDark],
   );
-  const small = height < 665;
+  const small = height - insets.top - insets.bottom < 630;
   const end = () => void engine.leave();
   const speakerToggle = () => void engine.toggle("speaker");
   const muteToggle = () => void engine.toggle("muted");
+  const status = reconnecting || !connected ? label : muted ? label + "  ·  Muted" : label;
   if (minimized && !incoming)
     return (
-      <View
-        style={{
-          backgroundColor: t.canvas,
-          paddingHorizontal: 12,
-          paddingTop: Math.max(10, insets.top + 6),
-          paddingBottom: 8,
-        }}
-      >
+      <View style={{
+        backgroundColor: t.canvas, paddingHorizontal: 10,
+        paddingTop: Math.max(8, insets.top + 4), paddingBottom: 4,
+      }}>
         <View style={s.mini}>
           <Pressable
             style={s.open}
             accessibilityRole="button"
             onPress={() => engine.minimize(false)}
-            accessibilityLabel="Return to voice call"
+            accessibilityLabel={"Return to voice call with " + room.title}
           >
-            {group ? (
-              <Ionicons name="people" size={27} color="#fff" />
-            ) : (
-              <ProfileAvatar name={room.title} size={38} imageUrl={peer?.imageUrl} />
+            {group ? <Ionicons name="people" size={27} color="#fff" /> : (
+              <ProfileAvatar name={room.title} size={42} imageUrl={portrait} />
             )}
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text numberOfLines={1} style={{ fontFamily: t.font.semibold, color: "#FFF" }}>
+            <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+              <Text numberOfLines={1} style={{ fontFamily: t.font.bold, color: "#FFF", fontSize: 14 }}>
                 {room.title}
               </Text>
-              <Text style={[s.time, { fontSize: 13, color: "#F3CDB2" }]}>{label}</Text>
+              <Text numberOfLines={1} style={[s.time, { fontSize: 13, color: "#FFE4D5" }]}>{status}</Text>
             </View>
           </Pressable>
-          {connected ? (
-            <Button
-              icon={speaker ? "volume-high" : "volume-medium-outline"}
-              active={speaker}
-              label="Speaker"
-              onPress={speakerToggle}
-              mini
-            />
-          ) : null}
-          <Button icon="call" danger label="Hang up" onPress={end} mini />
+          {connected && width >= 360 && (
+            <Button icon={muted ? "mic-off" : "mic-outline"} active={muted}
+              label={muted ? "Unmute" : "Mute"} onPress={muteToggle} mini />
+          )}
+          {connected && (
+            <Button icon={speaker ? "volume-high" : "volume-medium-outline"} active={speaker}
+              label="Speaker" onPress={speakerToggle} mini />
+          )}
+          <Button icon="call" danger label={group ? "Leave call" : "Hang up"} onPress={end} mini />
         </View>
       </View>
     );
+
   return (
     <Modal
       animationType={quiet ? "none" : "fade"}
       statusBarTranslucent
       navigationBarTranslucent
       visible
-      onRequestClose={() => {
-        if (!incoming) engine.minimize(true);
-      }}
+      onRequestClose={() => { if (!incoming) engine.minimize(true); }}
     >
       <LinearGradient
-        colors={colors}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={{ flex: 1, paddingTop: insets.top + 10, paddingBottom: insets.bottom + 25 }}
+        colors={colors} start={{ x: 0, y: 0 }} end={{ x: 0.8, y: 1 }}
+        style={{ flex: 1, paddingTop: insets.top + 10, paddingBottom: insets.bottom + (small ? 14 : 32) }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", marginHorizontal: 16 }}>
-          {incoming ? (
-            <View style={{ width: 44 }} />
-          ) : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Minimize call"
+        <LinearGradient
+          pointerEvents="none" style={StyleSheet.absoluteFill}
+          colors={["rgba(255,230,201,0.22)", "transparent", "rgba(82,19,12,0.18)"]}
+          start={{ x: 0.08, y: 0.88 }} end={{ x: 0.72, y: 0.55 }}
+        />
+        <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 16 }}>
+          {incoming ? <View style={{ width: 44 }} /> : (
+            <Pressable accessibilityRole="button" accessibilityLabel="Minimize call"
               onPress={() => engine.minimize(true)}
-              style={[s.round, { width: 44, height: 44, backgroundColor: t.surfaceGlassStrong }]}
-            >
-              <Ionicons name="chevron-down" color={t.text} size={25} />
+              style={[s.round, { width: 44, height: 44, backgroundColor: "#FFFFFF28" }]}>
+              <Ionicons name="contract-outline" color="#FFF" size={23} />
             </Pressable>
           )}
-          <Text
-            style={{
-              flex: 1,
-              textAlign: "center",
-              color: t.textMuted,
-              fontSize: 14,
-              fontFamily: t.font.medium,
-            }}
-          >
-            {group ? "Group voice call" : "KampusOne voice call"}
+          <Text numberOfLines={1} style={{ flex: 1, textAlign: "center", color: "#FFECE1", fontSize: 14, fontFamily: t.font.medium }}>
+            {group ? "Group voice call" : "KampusOne"}
           </Text>
           <View style={{ width: 44 }} />
         </View>
-        <ScrollView
+        <ScrollView style={{ flex: 1 }}
           contentContainerStyle={{ flexGrow: 1, alignItems: "center", justifyContent: "center", padding: 16 }}
         >
-          {!group ? (
-            <View style={s.halo}>
-              <ProfileAvatar name={room.title} imageUrl={peer?.imageUrl} size={small ? 90 : 126} />
-            </View>
-          ) : null}
-          <Text
-            numberOfLines={2}
-            style={{
-              color: t.text,
-              textAlign: "center",
-              fontFamily: t.font.displayStrong,
-              fontSize: small ? 25 : 30,
-              marginTop: 16,
-            }}
-          >
-            {room.title}
-          </Text>
-          <Text style={[s.time, { color: t.textMuted, marginTop: 8, marginBottom: 18 }]}>{label}</Text>
-          {group ? (
-            <View style={s.people}>
-              {room.participants.map((p) => (
-                <View
-                  key={p.id}
-                  style={{
-                    alignItems: "center",
-                    paddingVertical: 10,
-                    paddingHorizontal: 3,
-                    width: Math.max(86, (width - 42) / 3),
-                    gap: 7,
-                  }}
-                >
-                  <ProfileAvatar name={p.name} imageUrl={p.imageUrl} size={small ? 52 : 68} />
-                  <Text numberOfLines={1} style={{ fontFamily: t.font.semibold, color: t.text, fontSize: 13 }}>
-                    {p.id === me ? "You" : p.name}
-                  </Text>
-                  <Ionicons
-                    name={(p.id === me ? muted : p.muted) ? "mic-off" : "mic"}
-                    color={t.textMuted}
-                    size={15}
-                  />
-                </View>
-              ))}
-            </View>
-          ) : null}
-          {group ? (
-            <Text style={{ color: t.textMuted, fontFamily: t.font.medium }}>
-              {room.participants.length} of 6{room.full ? "  ·  Full" : ""}
-            </Text>
-          ) : null}
+          {!group && <CallPortrait name={room.title} imageUrl={portrait} size={small ? 92 : 128}
+            animate={!quiet && (!connected || reconnecting)} />}
+          <Text numberOfLines={2} style={{
+            color: "#FFF", textAlign: "center", fontFamily: t.font.displayStrong,
+            fontSize: small ? 24 : 29, marginTop: 22,
+          }}>{room.title}</Text>
+          <Text style={[s.time, { fontFamily: t.font.semibold, fontSize: connected && !reconnecting ? 30 : 18,
+            marginTop: 10, marginBottom: 18 }]}>{label}</Text>
+          {group && (
+            <>
+              <View style={s.people}>
+                {room.participants.map((p) => {
+                  const quietMic = p.id === me ? muted : p.muted;
+                  return (
+                    <View key={p.id} style={[s.participant, { width: Math.max(84, Math.min(135, (width - 40) / 3)) }]}>
+                      <View>
+                        <ProfileAvatar name={p.name} imageUrl={p.imageUrl} size={small ? 52 : 68} />
+                        <View style={[s.mic, { backgroundColor: quietMic ? "#B72720" : "#2E5647" }]}>
+                          <Ionicons name={quietMic ? "mic-off" : "mic"} color="#FFF" size={13}
+                            accessibilityLabel={quietMic ? "Muted" : "Microphone on"} />
+                        </View>
+                      </View>
+                      <Text numberOfLines={1} style={{ fontFamily: t.font.semibold, color: "#FFF", fontSize: 13 }}>
+                        {p.id === me ? "You" : p.name}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+              <Text style={{ color: "#FFECE1", fontFamily: t.font.medium, marginTop: 10 }}>
+                {room.participants.length} of 6{room.full ? "  ·  Full" : ""}
+              </Text>
+            </>
+          )}
         </ScrollView>
-        {!incoming && !group && own ? (
-          <View style={[s.self, { backgroundColor: t.surfaceGlassStrong, marginBottom: small ? 14 : 30 }]}>
-            <ProfileAvatar name={own.name} imageUrl={own.imageUrl} size={small ? 42 : 55} />
-            <Text style={{ fontFamily: t.font.medium, color: t.text, fontSize: 12 }}>
-              You {muted ? " · Muted" : ""}
-            </Text>
+        {!incoming && !group && own && (
+          <View style={[s.self, { marginBottom: small ? 14 : 32, paddingVertical: small ? 11 : 18 }]}>
+            <ProfileAvatar name={own.name} imageUrl={own.imageUrl} size={small ? 40 : 54} />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+              {muted && <Ionicons name="mic-off" size={13} color="#FFF" />}
+              <Text style={{ fontFamily: t.font.semibold, color: "#FFF", fontSize: 12 }}>You</Text>
+            </View>
           </View>
-        ) : null}
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-evenly",
-            gap: 8,
-            marginHorizontal: 24,
-          }}
-        >
+        )}
+        <View style={s.controls}>
           {incoming ? (
             <>
               <Button icon="call" label="Decline" danger onPress={end} />
@@ -618,21 +625,11 @@ function CallSurface({ frame, me, engine }: { frame: Frame; me: string; engine: 
             </>
           ) : (
             <>
-              <Button
-                icon={speaker ? "volume-high" : "volume-medium-outline"}
-                disabled={!connected}
-                active={speaker}
-                label="Speaker"
-                onPress={speakerToggle}
-              />
+              <Button icon={speaker ? "volume-high" : "volume-medium-outline"}
+                disabled={!connected} active={speaker} label="Speaker" onPress={speakerToggle} />
               <Button icon="call" danger label={group ? "Leave" : "End"} onPress={end} />
-              <Button
-                icon={muted ? "mic-off" : "mic-outline"}
-                active={muted}
-                disabled={!connected}
-                label={muted ? "Unmute" : "Mute"}
-                onPress={muteToggle}
-              />
+              <Button icon={muted ? "mic-off" : "mic-outline"} active={muted}
+                disabled={!connected} label={muted ? "Unmute" : "Mute"} onPress={muteToggle} />
             </>
           )}
         </View>
@@ -651,11 +648,12 @@ type ButtonProps = {
   onPress: () => void;
 };
 function Button({ label, icon, danger, positive, active, disabled, mini, onPress }: ButtonProps) {
-  const { theme: t, isDark } = useAppearance();
+  const { theme: t } = useAppearance();
   return (
     <Pressable
       disabled={disabled}
       accessibilityLabel={label}
+      accessibilityState={{ disabled: !!disabled, selected: !!active }}
       accessibilityRole="button"
       onPress={() => {
         void selectionAsync();
@@ -667,30 +665,28 @@ function Button({ label, icon, danger, positive, active, disabled, mini, onPress
         style={[
           s.round,
           {
-            height: mini ? 44 : 62,
-            width: mini ? 44 : 62,
+            height: mini ? 44 : 68,
+            width: mini ? 44 : 68,
             backgroundColor: danger
-              ? "#C7352E"
+              ? "#DC332E"
               : positive
-                ? "#236D4B"
+                ? "#168552"
                 : active
                   ? "#FFF"
                   : mini
                     ? "#554741"
-                    : isDark
-                      ? "rgba(255,255,255,0.16)"
-                      : "rgba(66,36,19,0.23)",
+                    : "rgba(255,255,255,0.17)",
           },
         ]}
       >
         <Ionicons
           name={icon}
-          color={active ? "#231B16" : danger || positive || mini ? "#FFF" : t.text}
+          color={active ? "#231B16" : "#FFF"}
           size={mini ? 20 : 26}
           style={danger ? { transform: [{ rotate: "135deg" }] } : undefined}
         />
       </View>
-      {!mini ? <Text style={{ fontFamily: t.font.semibold, color: t.text, fontSize: 13 }}>{label}</Text> : null}
+      {!mini ? <Text style={{ fontFamily: t.font.semibold, color: "#FFF", fontSize: 13 }}>{label}</Text> : null}
     </Pressable>
   );
 }
@@ -708,12 +704,12 @@ const s = StyleSheet.create({
   },
   mini: {
     borderRadius: 32,
-    backgroundColor: "#261F1C",
+    backgroundColor: "#24211F",
     alignItems: "center",
     flexDirection: "row",
     gap: 8,
     padding: 8,
-    paddingLeft: 14,
+    paddingLeft: 10,
     elevation: 3,
   },
   open: { flexDirection: "row", gap: 12, alignItems: "center", flex: 1, minHeight: 44 },
@@ -724,13 +720,18 @@ const s = StyleSheet.create({
     padding: 9,
     backgroundColor: "rgba(255,255,255,0.28)",
   },
+  pulse: { borderRadius: 90, borderColor: "#FFE7CB", borderWidth: 2 },
+  participant: { alignItems: "center", paddingVertical: 12, paddingHorizontal: 4, gap: 9 },
+  mic: { position: "absolute", bottom: -2, right: -2, padding: 4, borderRadius: 12, borderColor: "#FFFFFF80", borderWidth: 1 },
+  controls: { flexDirection: "row", alignItems: "center", justifyContent: "space-evenly", gap: 6, marginHorizontal: 14 },
   people: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", maxWidth: "100%" },
-  time: { fontSize: 18, fontFamily: "Inter_500Medium", fontVariant: ["tabular-nums"] },
+  time: { color: "#FFF", fontSize: 18, fontFamily: "Inter_500Medium", fontVariant: ["tabular-nums"] },
   self: {
     alignSelf: "flex-end",
     marginRight: 26,
     paddingHorizontal: 14,
-    paddingVertical: 19,
+    backgroundColor: "#421C17AA",
+    borderColor: "#FFFFFF44", borderWidth: StyleSheet.hairlineWidth,
     gap: 12,
     borderRadius: 23,
     alignItems: "center",

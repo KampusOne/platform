@@ -17,12 +17,12 @@ import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   Modal,
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   type TextInputProps,
   useWindowDimensions,
   View,

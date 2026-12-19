@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
-import { View, Text, TextInput, Pressable, type ScrollView } from "react-native";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
+import { View, Text, Pressable, type ScrollView } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";

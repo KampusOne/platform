@@ -1,5 +1,9 @@
 import { stagedVideoPost } from "@/src/lib/video-handoff";
 import {useSignedMedia} from '@/src/lib/signed-media';
+import { LessonGestures } from "@/src/components/lesson-gestures";
+import { VideoStage } from "@/src/components/video-stage";
+import { VideoTimeline } from "@/src/components/video-timeline";
+import { LinearGradient } from "expo-linear-gradient";
 import { useEvent } from "expo";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
@@ -22,9 +26,9 @@ import { useAppearance } from "@/src/lib/appearance";
 import { ProfileAvatar } from "@/src/components/profile-avatar";
 import { VerifiedBadge } from "@/src/components/verified-badge";
 import { PostLinkDialog } from "@/src/components/post-menu";
-import { validPostId, sharePostLink } from "@/src/lib/feed-posts";
+import { validPostId, sharePostLink, wasPostDeleted } from "@/src/lib/feed-posts";
 import { compactCount } from "@/src/lib/feed-time";
-import { safeCount, type FeedComment, type SocialFeedPost } from "@/src/lib/feed-social";
+import { safeCount, type FeedComment, type SocialFeedPost, type FeedPage } from "@/src/lib/feed-social";
 import {
   readVideoPlaybackSession,
   writeVideoPlaybackSession,
@@ -34,7 +38,7 @@ import { ReplyComposer } from "@/src/components/reply-composer";
 import { useAuth } from "@/src/auth/auth-context";
 import { createVideoPlaybackLifecycle } from "@/src/lib/video-playback-lifecycle";
 import { createNativeMediaLifetime } from "@/src/lib/native-media-lifetime";
-import { postVideoSource, cachedVideoSource } from "@/src/lib/video-source";
+import { postVideoSource, cachedVideoSource, appendVideoPage, FAST_VIDEO_BUFFER_OPTIONS } from "@/src/lib/video-source";
 
 const speeds = [1, 1.25, 1.5, 2] as const;
 // Expo's web VideoView maps styles directly to DOM CSS. Keep this unregistered
@@ -90,10 +94,13 @@ export default function VideoViewerScreen() {
     muted?: string;
     url?: string;
   }>();
-  const id = validPostId(params.id) ? params.id : "";
-  const requestedPosition = Math.max(0, Number(params.position ?? 0) || 0);
-  const requestedMuted = params.muted !== "0";
-  const requestedVideoUrl = trustedVideoUrl(
+  const originalId = validPostId(params.id) ? params.id : "";
+  const [selection, select] = useState<{ original: string; id: string; muted: boolean } | null>(null);
+  const currentSelection = selection?.original === originalId ? selection : undefined;
+  const id = currentSelection?.id ?? originalId;
+  const requestedPosition = currentSelection ? 0 : Math.max(0, Number(params.position ?? 0) || 0);
+  const requestedMuted = currentSelection?.muted ?? (params.muted !== "0");
+  const requestedVideoUrl = currentSelection ? "" : trustedVideoUrl(
     typeof params.url === "string" ? params.url : undefined,
   );
   const [post, setPost] = useState<SocialFeedPost | null>(() => {
@@ -111,16 +118,27 @@ export default function VideoViewerScreen() {
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentRefresh, setCommentRefresh] = useState(0);
   const [composer, setComposer] = useState<FeedComment | null | undefined>(undefined);
+  const replying = composer !== undefined;
   const [copyId, setCopyId] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
   const [position, setPosition] = useState(requestedPosition);
   const [duration, setDuration] = useState(0);
   const [speed, setSpeed] = useState<(typeof speeds)[number]>(1);
-  const [trackWidth, setTrackWidth] = useState(0);
+  const [scrub, setScrub] = useState<number | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [waiting, setWaiting] = useState(false);
+  const reel = useRef<SocialFeedPost[]>([]);
+  const cursor = useRef<string | null | undefined>(undefined);
+  const fetching = useRef<Promise<void> | null>(null);
+  const moving = useRef(false);
+  const lastDirection = useRef(1);
+  const reelGeneration = useRef(0);
   const playbackSnapshot = useRef({ position: requestedPosition, muted: requestedMuted });
   const videoRef = useRef<VideoView>(null);
   const focused = useRef(false);
   const shouldResume = useRef(true);
+  const replyingRef = useRef(replying);
+  replyingRef.current = replying;
   const appActive = useRef(AppState.currentState === "active");
   const lifecycle = useRef(createVideoPlaybackLifecycle());
   const initialSeek = useRef<{ version: number; position: number } | null>(null);
@@ -131,8 +149,13 @@ export default function VideoViewerScreen() {
 
   // Expo's web replaceAsync calls play() itself and discards the browser promise.
   // Initialising a web player with its source avoids that implicit autoplay.
-  const player = useVideoPlayer(Platform.OS === "web" ? mediaSource || null : null, (instance) => {
-    instance.loop = false;
+  // Seed a native player directly with the feed's warm signed URI. Creating
+  // an empty player and replacing its source delays first-frame rendering.
+  const seed = useRef(mediaSource ? cachedVideoSource(mediaSource) : null);
+  const installed = useRef(seed.current?.uri ?? "");
+  const player = useVideoPlayer(Platform.OS === "web" ? mediaSource || null : seed.current, (instance) => {
+    instance.loop = true;
+    if (Platform.OS !== "web") instance.bufferOptions = FAST_VIDEO_BUFFER_OPTIONS;
     instance.muted = requestedMuted;
     instance.playbackRate = 1;
   });
@@ -151,15 +174,21 @@ export default function VideoViewerScreen() {
   const isPlaying = playingEvent?.isPlaying ?? player.playing;
   const isMuted = mutedEvent?.muted ?? player.muted;
   const status = statusEvent?.status ?? player.status;
-  const playerError = statusEvent?.error;
+  useEffect(() => {
+    setWaiting(false);
+    if (status === "error" || status === "readyToPlay" && replacementComplete) return;
+    const timer = setTimeout(() => setWaiting(true), 8000);
+    return () => clearTimeout(timer);
+  }, [id, replacementComplete, status, retry]);
   const playIfReady = useCallback(() => {
     if (!lifetime.isActive()) return;
-    if (!lifecycle.current.canPlay({ focused: focused.current, active: appActive.current, wantsToPlay: shouldResume.current, status: player.status })) return;
+    if (!lifecycle.current.canPlay({ focused: focused.current, active: appActive.current, wantsToPlay: shouldResume.current && !replyingRef.current, status: player.status })) return;
     const version = lifecycle.current.currentVersion();
     const start = initialSeek.current;
     try {
       if (start?.version === version) {
-        player.currentTime = Math.max(0, start.position);
+        const target = player.duration > 0 && start.position >= player.duration - 0.12 ? 0 : Math.max(0, start.position);
+        if (Math.abs(player.currentTime - target) > 0.12) player.currentTime = target;
         initialSeek.current = null;
       }
       if (Platform.OS === "web") {
@@ -178,6 +207,87 @@ export default function VideoViewerScreen() {
       setNotice("This video could not play. Try again.");
     }
   }, [player, lifetime]);
+
+  useEffect(() => {
+    if (!lifetime.isActive()) return;
+    if (replying) player.pause();
+    else playIfReady();
+  }, [replying, playIfReady, lifetime, player]);
+
+  // Fetch only metadata, never stream unseen clips. Swipe through the same
+  // authorized timeline, lazily continuing past pages with no playable items.
+  async function extendReel() {
+    if (fetching.current) return fetching.current;
+    if (cursor.current === null) return;
+    const generation = reelGeneration.current;
+    const token = cursor.current;
+    const path = "/v1/student/feed?limit=20&q=&order=ranked" + (token ? "&cursor=" + encodeURIComponent(token) : "");
+    const pending = api<FeedPage>(path).then(page => {
+      if (generation !== reelGeneration.current) return;
+      const incoming = (page.posts || []).filter(p => validPostId(p.id) && !wasPostDeleted(p.id));
+      reel.current = appendVideoPage(reel.current, incoming);
+      cursor.current = page.nextCursor && page.nextCursor !== token ? page.nextCursor : null;
+    }).finally(() => {
+      if (generation === reelGeneration.current) fetching.current = null;
+    });
+    fetching.current = pending;
+    return pending;
+  }
+  useEffect(() => {
+    reel.current = [];
+    cursor.current = undefined;
+    fetching.current = null;
+    moving.current = false;
+    return () => { reelGeneration.current++; };
+  }, [originalId, profile?.id]);
+  useEffect(() => {
+    if (post?.id !== id || !postVideoSource(post)) return;
+    if (!reel.current.some(item => item.id === id)) reel.current.unshift(post);
+    if (reel.current.findIndex(item => item.id === id) >= reel.current.length - 2)
+      void extendReel().catch(() => {});
+  }, [post?.id, originalId, profile?.id]);
+
+  async function stepVideo(direction: 1 | -1) {
+    if (moving.current || busy || !post || !lifetime.isActive()) return;
+    const generation = reelGeneration.current;
+    moving.current = true;
+    try {
+      const next = () => {
+        const index = reel.current.findIndex(item => item.id === post.id);
+        if (index < 0) return;
+        for (let i = index + direction; i >= 0 && i < reel.current.length; i += direction) {
+          const candidate = reel.current[i];
+          if (candidate && !wasPostDeleted(candidate.id)) return candidate;
+        }
+      };
+      let item = next();
+      for (let pages = 0; !item && direction > 0 && pages < 3 && cursor.current !== null; pages++) {
+        await extendReel();
+        if (generation !== reelGeneration.current || !lifetime.isActive() || !focused.current) return;
+        item = next();
+      }
+      if (!item) {
+        setNotice(direction < 0 ? "First video" : cursor.current ? "Swipe again to find more videos." : "No more videos right now.");
+        return;
+      }
+      const muted = player.muted;
+      writeVideoPlaybackSession(post.id, player.currentTime, muted);
+      player.pause();
+      setPosition(readVideoPlaybackSession(item.id)?.position || 0);
+      setDuration(0);
+      setScrub(null);
+      setNotice("");
+      setPerson(null);
+      setReplacementComplete(false);
+      setPost(item);
+      lastDirection.current = direction;
+      select({ original: originalId, id: item.id, muted });
+    } catch {
+      if (generation === reelGeneration.current) setNotice("Couldn’t load more videos. Swipe again to retry.");
+    } finally {
+      if (generation === reelGeneration.current) moving.current = false;
+    }
+  }
 
   useEffect(() => {
     let live = true;
@@ -211,7 +321,7 @@ export default function VideoViewerScreen() {
       })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [id]);
+  }, [id, retry]);
 
   useEffect(() => {
     if (!lifetime.isActive()) return;
@@ -224,7 +334,9 @@ export default function VideoViewerScreen() {
     player.pause();
     shouldResume.current = true;
     initialSeek.current = { version, position: startAt };
-    const replace = Platform.OS === "web" ? Promise.resolve() : player.replaceAsync(cachedVideoSource(mediaSource));
+    const same = installed.current === mediaSource && player.status !== "error";
+    installed.current = mediaSource;
+    const replace = Platform.OS === "web" || same ? Promise.resolve() : player.replaceAsync(cachedVideoSource(mediaSource));
     void replace.then(() => {
       if (!lifetime.isActive() || !lifecycle.current.completeSource(version)) return;
       player.muted = startMuted;
@@ -232,12 +344,16 @@ export default function VideoViewerScreen() {
       setReplacementComplete(true);
       playIfReady();
     }).catch(() => {
-      if (lifetime.isActive() && version === lifecycle.current.currentVersion()) setError("This video could not load. Try opening it again.");
+      if (lifetime.isActive() && version === lifecycle.current.currentVersion()) {
+        installed.current = "";
+        setError("This video could not load. Try opening it again.");
+      }
     });
     return () => { lifecycle.current.invalidate(version); lifetime.run(() => player.pause()); };
   }, [
     player,
     mediaSource,
+    retry,
     playbackKey,
     requestedMuted,
     requestedPosition,
@@ -248,7 +364,7 @@ export default function VideoViewerScreen() {
 
   useEffect(() => {
     const update = () => {
-      if (!lifetime.isActive()) return;
+      if (!lifetime.isActive() || !replacementComplete) return;
       const nextPosition = Number(player.currentTime);
       const nextDuration = Number(player.duration);
       if (Number.isFinite(nextPosition)) {
@@ -262,12 +378,12 @@ export default function VideoViewerScreen() {
       if (Number.isFinite(nextDuration)) setDuration(Math.max(0, nextDuration));
     };
     update();
-    const timer = setInterval(update, 250);
+    const timer = setInterval(update, 160);
     return () => {
       clearInterval(timer);
-      if (post?.id) writeVideoPlaybackSession(post.id, playbackSnapshot.current.position, playbackSnapshot.current.muted);
+      if (post?.id && replacementComplete) writeVideoPlaybackSession(post.id, playbackSnapshot.current.position, playbackSnapshot.current.muted);
     };
-  }, [player, post?.id, lifetime]);
+  }, [player, post?.id, lifetime, replacementComplete]);
 
   useFocusEffect(useCallback(() => {
     focused.current = true;
@@ -299,7 +415,7 @@ export default function VideoViewerScreen() {
     return () => clearTimeout(timer);
   }, [notice]);
 
-  const progress = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
+  const elapsed = scrub ?? position;
   const description = useMemo(() => {
     if (!post) return "";
     return post.body || post.summary || post.title || "";
@@ -326,9 +442,9 @@ export default function VideoViewerScreen() {
     setSpeed(next);
   }
 
-  function seekFromTrack(locationX: number) {
-    if (!lifetime.isActive() || !replacementComplete || player.status !== "readyToPlay" || !trackWidth || !duration) return;
-    const next = Math.max(0, Math.min(duration, (locationX / trackWidth) * duration));
+  function seek(nextPosition: number) {
+    if (!lifetime.isActive() || !replacementComplete || !duration) return;
+    const next = Math.max(0, Math.min(duration, nextPosition));
     player.currentTime = next;
     setPosition(next);
     if (post?.id) writeVideoPlaybackSession(post.id, next, player.muted);
@@ -439,12 +555,20 @@ export default function VideoViewerScreen() {
         <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/feed")} style={styles.headerButton}>
           <Ionicons name="arrow-back" color="#FFFFFF" size={27} />
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="Video options" onPress={() => setMenuOpen(true)} style={styles.headerButton}>
-          <Ionicons name="ellipsis-vertical" color="#FFFFFF" size={25} />
+        <View style={{flexDirection:"row",gap:8}}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Next video" onPress={() => void stepVideo(1)} style={styles.headerButton}>
+          <Ionicons name="chevron-down-outline" color="#FFFFFF" size={24} />
         </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Use native full screen" onPress={() => void videoRef.current?.enterFullscreen()} style={styles.headerButton}>
+          <Ionicons name="expand-outline" size={20} color="#FFFFFF" />
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Video options" onPress={() => setMenuOpen(true)} style={styles.headerButton}>
+          <Ionicons name="ellipsis-vertical" color="#FFFFFF" size={23} />
+        </Pressable>
+        </View>
       </View>
 
-      <View style={styles.mediaStage}>
+      <VideoStage id={id} direction={lastDirection.current} style={[styles.mediaStage, commentsOpen && { flex: 0, height: "40%" }]}>
         <VideoView
           ref={videoRef}
           accessibilityLabel="Post video"
@@ -453,44 +577,52 @@ export default function VideoViewerScreen() {
           playsInline
           contentFit="contain"
           surfaceType="textureView"
-          style={videoSurfaceStyle}
+          style={{...videoSurfaceStyle,opacity:replacementComplete ? 1 : 0}}
         />
-        {!replacementComplete || status === "loading" || status === "idle" ? <View pointerEvents="none" style={styles.videoState}><Text style={[styles.videoStateText, { fontFamily: theme.font.medium }]}>Loading video…</Text></View> : null}
-        {status === "error" ? <View pointerEvents="none" style={styles.videoState}><Ionicons name="alert-circle-outline" color="#FFFFFF" size={28} /><Text style={[styles.videoStateText, { fontFamily: theme.font.medium }]}>{playerError?.message || "This video could not play."}</Text></View> : null}
-        <Pressable accessibilityRole="button" accessibilityLabel={clean ? "Show video details" : "Hide video details"}
-          onPress={() => setClean(value => !value)} style={StyleSheet.absoluteFill} />
-        <View style={styles.playbackOverlay}>
-          <Pressable
-            accessibilityRole="adjustable"
-            accessibilityLabel="Video progress"
-            onLayout={(event) => setTrackWidth(event.nativeEvent.layout.width)}
-            onPress={(event) => seekFromTrack(event.nativeEvent.locationX)}
-            style={styles.progressTouch}
-          >
-            <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${progress * 100}%` as `${number}%` }]} /></View>
-          </Pressable>
-          <View style={styles.controls}>
-            <Pressable accessibilityRole="button" accessibilityLabel={isPlaying ? "Pause video" : "Play video"} accessibilityState={{ disabled: !isPlaying && (!replacementComplete || status !== "readyToPlay") }} disabled={!isPlaying && (!replacementComplete || status !== "readyToPlay")} onPress={togglePlayback} style={styles.controlButton}>
-              <Ionicons name={isPlaying ? "pause" : "play"} size={31} color="#FFFFFF" />
-            </Pressable>
-            <Text style={[styles.remaining, { fontFamily: theme.font.medium }]}>-{formatClock(Math.max(0, duration - position))}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={"Playback speed " + String(speed) + " times"} onPress={cycleSpeed} style={styles.controlButton}>
-              <Text style={[styles.speed, { fontFamily: theme.font.semibold }]}>{speed}x</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel={isMuted ? "Unmute video" : "Mute video"} onPress={() => { if (!lifetime.isActive()) return; player.muted = !isMuted; writeVideoPlaybackSession(post.id, position, !isMuted); }} style={styles.controlButton}>
-              <Ionicons name={isMuted ? "volume-mute-outline" : "volume-high-outline"} size={25} color="#FFFFFF" />
-            </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel="Use native full screen" onPress={() => void videoRef.current?.enterFullscreen()} style={styles.controlButton}>
-              <Ionicons name="expand-outline" size={25} color="#FFFFFF" />
+        <LessonGestures key={id} position={position} duration={duration} playing={isPlaying} rate={speed}
+          onSeek={seek} onRate={rate => lifetime.run(() => { player.playbackRate = rate; })}
+          onSwipeUp={() => void stepVideo(1)} onSwipeDown={() => void stepVideo(-1)}
+          onTap={() => setClean(value => !value)} />
+        {status === "error" || waiting ? (
+          <View pointerEvents="box-none" style={styles.videoState}>
+            <Text style={[styles.videoStateText, { fontFamily: theme.font.medium }]}>{waiting ? "This video is taking longer than usual." : "This video couldn’t play."}</Text>
+            <Pressable accessibilityRole="button" onPress={() => { installed.current = ""; setRetry(x => x + 1); }} style={styles.followButton}>
+              <Text style={styles.followText}>Try again</Text>
             </Pressable>
           </View>
-        </View>
-      </View>
+        ) : !isPlaying && replacementComplete && status === "readyToPlay" && !commentsOpen ? (
+          <Pressable accessibilityLabel="Resume video" accessibilityRole="button" onPress={togglePlayback}
+            style={{ width: 62, height: 62, borderRadius: 31, backgroundColor: "#10101095", alignItems: "center", justifyContent: "center" }}>
+            <Ionicons name="play" size={32} color="#fff" />
+          </Pressable>
+        ) : null}
+        {!clean && !commentsOpen && <LinearGradient pointerEvents="none" colors={["transparent","#0006","#000D"]}
+          style={{position:"absolute",left:0,right:0,bottom:0,height:"42%"}} />}
+        {!commentsOpen && <View style={styles.playbackOverlay}>
+          <View style={styles.controls}>
+            <Pressable accessibilityRole="button" accessibilityLabel={isPlaying ? "Pause video" : "Play video"}
+              disabled={!isPlaying && (!replacementComplete || status !== "readyToPlay")} onPress={togglePlayback} style={styles.controlButton}>
+              <Ionicons name={isPlaying ? "pause" : "play"} size={24} color="#FFFFFF" />
+            </Pressable>
+            <Text style={[styles.remaining, {fontFamily: theme.font.medium}]}>{formatClock(elapsed)}</Text>
+            <View style={{flex:1, marginHorizontal:10}}>
+              <VideoTimeline value={elapsed} duration={duration} onSeek={seek} onPreview={setScrub} />
+            </View>
+            <Text style={[styles.remaining, {fontFamily:theme.font.medium}]}>{formatClock(duration)}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={"Playback speed " + String(speed) + " times"} onPress={cycleSpeed} style={styles.controlButton}>
+              <Text style={[styles.speed,{fontFamily:theme.font.semibold}]}>{speed}×</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel={isMuted ? "Unmute video" : "Mute video"} onPress={() => { if (!lifetime.isActive()) return; player.muted = !isMuted; writeVideoPlaybackSession(post.id, position, !isMuted); }} style={styles.controlButton}>
+              <Ionicons name={isMuted ? "volume-mute-outline" : "volume-high-outline"} size={22} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        </View>}
+      </VideoStage>
 
-      {!clean && <View style={styles.meta}>
+      {!clean && !commentsOpen && <View pointerEvents="box-none" style={styles.meta}>
         <View style={styles.authorRow}>
           <Pressable accessibilityRole="button" disabled={!post.source_user_id} onPress={() => post.source_user_id && router.push({ pathname: "/student-profile", params: { id: post.source_user_id } })} style={styles.authorIdentity}>
-            <ProfileAvatar name={post.source_name} imageUrl={post.source_image_url} size={48} />
+            <ProfileAvatar name={post.source_name} imageUrl={post.source_image_url} size={36} />
             <View style={styles.authorCopy}>
               <View style={styles.nameRow}>
                 <Text numberOfLines={1} style={[styles.authorName, { fontFamily: theme.font.semibold }]}>{post.source_name}</Text>
@@ -506,7 +638,7 @@ export default function VideoViewerScreen() {
           ) : null}
         </View>
 
-        {description ? <Text numberOfLines={2} style={[styles.description, { fontFamily: theme.font.body }]}>{description}</Text> : null}
+        {description ? <Text pointerEvents="none" numberOfLines={2} style={[styles.description, { fontFamily: theme.font.body }]}>{description}</Text> : null}
 
         <View style={styles.actions}>
           <Pressable accessibilityRole="button" accessibilityLabel={String(safeCount(post.comment_count)) + " comments"} onPress={() => setCommentsOpen(true)} style={styles.actionButton}>
@@ -535,22 +667,22 @@ export default function VideoViewerScreen() {
       <Modal visible={menuOpen} transparent animationType="fade" onRequestClose={() => setMenuOpen(false)}>
         <View style={styles.modalRoot}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close video options" onPress={() => setMenuOpen(false)} style={StyleSheet.absoluteFill} />
-          <View style={styles.menu}>
-            <Text style={[styles.menuTitle, { fontFamily: theme.font.semibold }]}>Video options</Text>
-            <Pressable accessibilityRole="button" onPress={() => { setMenuOpen(false); void toggleBookmark(); }} style={styles.menuRow}><Ionicons name={post.bookmarked ? "bookmark" : "bookmark-outline"} color={theme.text} size={21} /><Text style={[styles.menuText, { fontFamily: theme.font.medium }]}>{post.bookmarked ? "Remove from saved" : "Save video post"}</Text></Pressable>
-            <Pressable accessibilityRole="button" onPress={() => { setMenuOpen(false); void share(); }} style={styles.menuRow}><Ionicons name="share-social-outline" color={theme.text} size={21} /><Text style={[styles.menuText, { fontFamily: theme.font.medium }]}>Share post</Text></Pressable>
-            <Pressable accessibilityRole="button" onPress={() => { setMenuOpen(false); router.push({ pathname: "/post", params: { id: post.id } }); }} style={styles.menuRow}><Ionicons name="reader-outline" color={theme.text} size={21} /><Text style={[styles.menuText, { fontFamily: theme.font.medium }]}>Open full post</Text></Pressable>
+          <View style={[styles.menu, {backgroundColor:theme.surface,borderColor:theme.border}]}>
+            <Text style={[styles.menuTitle, { color: theme.text, fontFamily: theme.font.semibold }]}>Video options</Text>
+            <Pressable accessibilityRole="button" onPress={() => { setMenuOpen(false); void toggleBookmark(); }} style={styles.menuRow}><Ionicons name={post.bookmarked ? "bookmark" : "bookmark-outline"} color={theme.text} size={21} /><Text style={[styles.menuText, { color: theme.text, fontFamily: theme.font.medium }]}>{post.bookmarked ? "Remove from saved" : "Save video post"}</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={() => { setMenuOpen(false); void share(); }} style={styles.menuRow}><Ionicons name="share-social-outline" color={theme.text} size={21} /><Text style={[styles.menuText, { color: theme.text, fontFamily: theme.font.medium }]}>Share post</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={() => { setMenuOpen(false); router.push({ pathname: "/post", params: { id: post.id } }); }} style={styles.menuRow}><Ionicons name="reader-outline" color={theme.text} size={21} /><Text style={[styles.menuText, { color: theme.text, fontFamily: theme.font.medium }]}>Open full post</Text></Pressable>
             <Pressable accessibilityRole="button" onPress={() => setMenuOpen(false)} style={styles.menuRow}><Ionicons name="close-outline" color={theme.textMuted} size={21} /><Text style={[styles.menuText, { color: theme.textMuted, fontFamily: theme.font.medium }]}>Close</Text></Pressable>
           </View>
         </View>
       </Modal>
-      <Modal visible={commentsOpen} transparent animationType="slide" onRequestClose={() => setCommentsOpen(false)}>
+      <Modal visible={commentsOpen && !replying} transparent animationType="slide" onRequestClose={() => setCommentsOpen(false)}>
         <View style={styles.commentsBackdrop}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close comments" onPress={() => setCommentsOpen(false)} style={StyleSheet.absoluteFill} />
-          <SafeAreaView style={styles.commentsSheet}>
+          <SafeAreaView edges={["bottom"]} style={[styles.commentsSheet,{ backgroundColor: theme.surface }]}>
             <View style={styles.sheetHandle} />
             <View style={styles.commentsHeader}>
-              <Text style={[styles.commentsTitle, { fontFamily: theme.font.semibold }]}>Replies</Text>
+              <Text style={[styles.commentsTitle, { color: theme.text, fontFamily: theme.font.semibold }]}>Replies</Text>
               <Pressable accessibilityRole="button" accessibilityLabel="Close replies" onPress={() => setCommentsOpen(false)} style={styles.commentsClose}>
                 <Ionicons name="close" size={22} color={theme.text} />
               </Pressable>
@@ -563,9 +695,9 @@ export default function VideoViewerScreen() {
                 onReply={(comment) => setComposer(comment)}
               />
             </ScrollView>
-            <Pressable accessibilityRole="button" accessibilityLabel="Post your reply" onPress={() => setComposer(null)} style={styles.replyBar}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Post your reply" onPress={() => setComposer(null)} style={[styles.replyBar, { backgroundColor:theme.surfaceMuted,borderColor:theme.border }]}>
               <ProfileAvatar name={profile?.display_name ?? "You"} imageUrl={profile?.profile_image_url} size={32} />
-              <Text style={[styles.replyPlaceholder, { fontFamily: theme.font.body }]}>Post your reply</Text>
+              <Text style={[styles.replyPlaceholder, { color: theme.textMuted, fontFamily: theme.font.body }]}>Post your reply</Text>
               <Ionicons name="chatbubble-outline" size={20} color={theme.deepBrand} />
             </Pressable>
           </SafeAreaView>
@@ -661,22 +793,9 @@ const styles = StyleSheet.create({
     bottom: 0,
     backgroundColor: "rgba(0,0,0,.52)",
   },
-  progressTouch: {
-    minHeight: 20,
-    justifyContent: "flex-end",
-  },
-  progressTrack: {
-    height: 3,
-    backgroundColor: "rgba(255,255,255,.28)",
-    overflow: "hidden",
-  },
-  progressFill: {
-    height: "100%",
-    backgroundColor: "#FFFFFF",
-  },
   controls: {
-    minHeight: 52,
-    paddingHorizontal: 19,
+    minHeight: 48,
+    paddingHorizontal: 6,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -689,20 +808,16 @@ const styles = StyleSheet.create({
   },
   remaining: {
     color: "#FFFFFF",
-    fontSize: 14,
+    fontVariant: ["tabular-nums"],
+    fontSize: 11,
   },
   speed: {
     color: "#FFFFFF",
     fontSize: 14,
   },
   meta: {
-    position: "absolute", left: 0, right: 0, bottom: 84,
-    marginHorizontal: 12, borderRadius: 22,
-    paddingHorizontal: 20,
-    paddingTop: 8,
-    paddingBottom: 8,
-    gap: 6,
-    backgroundColor: "rgba(12,10,10,0.56)",
+    position: "absolute", left: 0, right: 0, bottom: 54,
+    paddingHorizontal: 14, paddingBottom: 4, gap: 5,
   },
   authorRow: {
     flexDirection: "row",
@@ -737,13 +852,13 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   followButton: {
-    minHeight: 42,
-    minWidth: 94,
+    minHeight: 38,
+    minWidth: 80,
     paddingHorizontal: 16,
     borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#29231F",
+    backgroundColor: "#FFFFFF35",
   },
   followingButton: {
     borderWidth: 1,
@@ -774,14 +889,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 5,
-    backgroundColor: "transparent",
+    backgroundColor: "#FFFFFF1E", borderRadius: 22, marginRight: 5,
   },
   iconAction: {
-    minWidth: 46,
+    minWidth: 44,
     height: 44,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "transparent",
+    backgroundColor: "#FFFFFF1E", borderRadius: 22, marginLeft: 3,
   },
   actionCount: {
     color: "#FFFFFF",
@@ -841,10 +956,10 @@ const styles = StyleSheet.create({
   commentsBackdrop: {
     flex: 1,
     justifyContent: "flex-end",
-    backgroundColor: "rgba(0,0,0,.42)",
+    backgroundColor: "transparent",
   },
   commentsSheet: {
-    height: "76%",
+    height: "60%",
     width: "100%",
     maxWidth: 620,
     alignSelf: "center",

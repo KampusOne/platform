@@ -4,6 +4,7 @@ import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
 import { router, usePathname } from "expo-router";
 import { useState, type ReactNode } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -11,7 +12,6 @@ import {
   RefreshControl,
   StyleSheet,
   Text,
-  TextInput,
   type TextInputProps,
   useWindowDimensions,
   View,

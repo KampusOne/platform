@@ -21,11 +21,11 @@ const root = new URL('../', import.meta.url).pathname;
 function nativeHarness(file, exported = 'default') {
   const passive = [], layout = [], timers = [], routeListeners = [], appListeners = [];
   const cleanups = [];
-  let released = false, afterReleaseAccesses = 0, handle = null, playerCreates = 0, tree;
+  let replacements = 0, released = false, afterReleaseAccesses = 0, handle = null, playerCreates = 0, tree;
   let stateCursor = 0, refCursor = 0;
   const stateSlots = [], refs = [];
   const values = { playing: false, muted: true, status: 'readyToPlay', currentTime: 4, duration: 25, videoTrack: null, availableVideoTracks: [],
-    pause() {}, play() {}, seekBy() {}, replaceAsync: () => Promise.resolve() };
+    pause() {}, play() {}, seekBy() {}, replaceAsync: () => { replacements++; return Promise.resolve(); } };
   const player = new Proxy(values, {
     get(target, key) {
       if (released) { afterReleaseAccesses++; throw new Error('Cannot use shared object that was already released'); }
@@ -66,6 +66,7 @@ function nativeHarness(file, exported = 'default') {
     'react-native-safe-area-context': { SafeAreaView: noop },
     '@expo/vector-icons': { Ionicons: noop },
     'expo-status-bar': { StatusBar: noop },
+    'expo-linear-gradient': { LinearGradient: noop },
     'expo-router': { useLocalSearchParams: () => ({ id: '8ea652a5-7061-4b16-a0cb-609f24470de4', url: 'https://api.kampusone.app/v1/media/8ea652a5-7061-4b16-a0cb-609f24470de4' }),
       useFocusEffect: (fn) => passive.push(fn), router: { canGoBack: () => true, back() {}, replace() {}, push() {} } },
     '@/src/auth/auth-context': { useAuth: () => ({ profile: null }) },
@@ -121,6 +122,8 @@ function nativeHarness(file, exported = 'default') {
     tree: () => tree,
     handle: () => handle,
     playerCreates: () => playerCreates,
+    replacements: () => replacements,
+    loop: () => values.loop,
   };
 }
 
@@ -133,6 +136,10 @@ test('feed video unregistration and delayed viewability events never access a re
 
 test('full-screen video source, timer and focus cleanup never read a released player', async () => {
   const harness = nativeHarness('mobile/app/video.tsx');
+  if (!process.env.NATIVE_MEDIA_SOURCE_REF) {
+    assert.equal(harness.loop(),true);
+    assert.equal(harness.replacements(),0,"no second source load for a warm player");
+  }
   assert.doesNotThrow(() => harness.unmount());
   await Promise.resolve();
   assert.doesNotThrow(() => harness.staleCallbacks());

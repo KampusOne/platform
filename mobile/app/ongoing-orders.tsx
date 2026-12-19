@@ -7,22 +7,13 @@ import { useAuth } from "@/src/auth/auth-context";
 import { ContentReveal } from "@/src/components/content-reveal";
 import { ScreenSkeleton } from "@/src/components/skeleton";
 import { ToolButton, ToolPage } from "@/src/components/toolkit";
-import { api } from "@/src/lib/api";
+import { api, ApiError } from "@/src/lib/api";
 import { useAppearance } from "@/src/lib/appearance";
 import { useLiveRefresh } from "@/src/lib/live-updates";
 import { orderDate, orderStages, orderStatusLabel } from "@/src/lib/order-presentation";
 import { cacheScopeForUser } from "@/src/lib/request-policy";
 
-type ActiveOrder = {
-  id: string;
-  status: string;
-  fulfilment_mode: string;
-  total_kobo: number;
-  vendor_name: string;
-  created_at: string;
-  updated_at: string;
-};
-type OrderPage = { orders: ActiveOrder[]; hasMore: boolean };
+import { purchasePage, type OrderPage } from "@/src/lib/open-orders";
 const naira = new Intl.NumberFormat("en-NG", {
   style: "currency",
   currency: "NGN",
@@ -54,7 +45,10 @@ function Orders({ page, navigate }: { page: number; navigate: (page: number) => 
       const request = ++generation.current;
       if (manual) setRefreshing(true);
       try {
-        const row = await api<OrderPage>(path, { cache: "no-store", timeoutMs: 9_000 });
+        const row = await api<OrderPage>(path, { cache: "no-store", timeoutMs: 9_000 }).catch(async e => {
+          if (!(e instanceof ApiError) || e.status !== 404 || request !== generation.current) throw e;
+          return purchasePage(await api("/v1/student/purchases", { cache: "no-store" }), page);
+        });
         if (request !== generation.current) return;
         if (!Array.isArray(row?.orders)) throw Error("Order tracking is unavailable.");
         setResult(row);
@@ -104,9 +98,11 @@ function Orders({ page, navigate }: { page: number; navigate: (page: number) => 
       {!result && !error && <ScreenSkeleton variant="dashboard" />}
       {result && !result.orders.length && (
         <ContentReveal style={{ alignItems: "center", paddingVertical: 44, gap: 14 }}>
-          <Ionicons name="bag-check-outline" size={38} color={theme.accentText} />
+          <LinearGradient colors={[theme.surfaceTint, theme.surface]} style={{borderRadius:31,width:84,height:84,justifyContent:"center",alignItems:"center",borderWidth:1,borderColor:theme.border}}>
+            <Ionicons name="bag-check-outline" size={38} color={theme.accentText} />
+          </LinearGradient>
           <Text style={{ fontFamily: theme.font.displayStrong, fontSize: 21, color: theme.text }}>
-            No ongoing orders
+            {page === 1 ? "No ongoing orders" : "No more orders"}
           </Text>
           <Text
             style={{
@@ -117,8 +113,9 @@ function Orders({ page, navigate }: { page: number; navigate: (page: number) => 
               lineHeight: 21,
             }}
           >
-            Your next pickup or delivery will appear here.
+            {page === 1 ? "Your next pickup or delivery will appear here." : "Go back to see your earlier orders."}
           </Text>
+          {page === 1 && <ToolButton label="Browse the marketplace" onPress={() => router.push("/store")} />}
           <ToolButton secondary label="View purchases" onPress={() => router.push("/purchases")} />
         </ContentReveal>
       )}

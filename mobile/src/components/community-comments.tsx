@@ -1,3 +1,5 @@
+import { BlurTargetView } from "expo-blur";
+import { ReactionPeople } from "./reaction-people";
 import { useEffect, useCallback, useMemo, useRef, useState } from "react";
 import {
   AppState,
@@ -76,6 +78,8 @@ export function CommunityComments({
     [parent, reply] = useState<Comment>(),
     [photo, attach] = useState<UploadedFile>(),
     [deleting, confirm] = useState<Comment>();
+  const blur=useRef<View>(null);
+  const [reactors, people]=useState<string>();
   const [held, hold] = useState<{ id: string; pageY: number }>();
   const [editing, edit] = useState<Comment>();
   const [height, resize] = useState(44);
@@ -207,6 +211,7 @@ export function CommunityComments({
           behavior={Platform.OS === "ios" ? "padding" : undefined}
           style={{ flex: 1, width: "100%", maxWidth: 620, alignSelf: "center" }}
         >
+          <BlurTargetView style={{flex:1}} ref={blur}>
           <View style={{ ...row, paddingHorizontal: 8, paddingVertical: 6 }}>
             <Action
               icon="arrow-back"
@@ -332,7 +337,8 @@ export function CommunityComments({
                             key={emoji}
                             accessibilityRole="button"
                             accessibilityLabel={emoji + " · " + count + " reactions"}
-                            onPress={(event) => {
+                            onPress={()=>people(c.id)}
+                            onLongPress={(event) => {
                               Keyboard.dismiss();
                               hold({ id: c.id, pageY: event.nativeEvent.pageY });
                             }}
@@ -509,10 +515,13 @@ export function CommunityComments({
               </View>
             </View>
           )}
+          </BlurTargetView>
+          {reactors && <ReactionPeople key={reactors} path={path+"/"+reactors+"/reactions"} close={()=>people(undefined)}/>}
           {selected && held && (
             <GroupMessageActions
               key={selected.id}
-              post={selected}
+              post={{ ...selected, public_media:true }}
+              blurTarget={blur}
               mine={selected.author_user_id === user?.id}
               pageY={held.pageY}
               busy={busy}

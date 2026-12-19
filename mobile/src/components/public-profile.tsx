@@ -1,3 +1,4 @@
+import { ProfileRefresh } from "./profile-rail";
 import { type ReactNode, useState, useRef, useEffect } from "react";
 import { Animated, Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -12,13 +13,14 @@ import { useCampus, row } from "./campus-ui";
 import { useReducedMotionPreference } from "./visual-system";
 import { Reveal } from "./kira-design";
 
-const banner = 140;
+const banner = 132;
 const inset = 18;
 const portrait = 80;
 const overlap = 37;
 
 type Metric = { label: string; value: string | number; onPress?: () => void };
 type Props = {
+  refresh?: { active: boolean; pull: Animated.Value };
   name: string;
   cover: string | null;
   avatar: string | null;
@@ -44,7 +46,7 @@ export function PublicProfileSkeleton({ business = false }: { business?: boolean
   return <View accessibilityLabel="Loading profile" accessibilityState={{ busy: true }}>
     <SkeletonBlock height={banner} radius={0} />
     <View style={{ paddingHorizontal: inset, gap: 13 }}>
-      <View style={{ ...row, alignItems: "flex-end", marginTop: -overlap, justifyContent: "space-between" }}>
+      <View style={{ ...row, alignItems: "flex-end", marginTop: -overlap - 21, justifyContent: "space-between" }}>
         <View style={{ backgroundColor: t.surface, padding: 4, borderRadius: business ? 20 : 44 }}>
           <SkeletonBlock width={portrait} height={portrait} radius={business ? 16 : 36} />
         </View>
@@ -103,16 +105,17 @@ export function PublicProfileHeader(props: Props) {
   const message = business ? "Contact agent" : "Message";
   const canView = Boolean(avatar && !isStudentAvatar(avatar));
   return <Reveal>
-    <View style={{ height: banner }}>
+    <View style={{ height: banner, overflow:"hidden" }}>
       {cover ? <Pressable accessibilityRole="button" accessibilityLabel="View cover photo"
         onPress={() => setImage({ uri: cover, label: name + "’s cover photo" })}>
         <MediaImage uri={cover} accessibilityLabel={name + " cover"} resizeMode="cover" style={{ width: "100%", height: banner }} />
       </Pressable> : <ProfileCoverGradient />}
+      {props.refresh && <ProfileRefresh cover={cover} {...props.refresh} />}
       {props.menu ? <View style={{ position: "absolute", top: 10, right: 13 }}>{props.menu}</View> : null}
     </View>
-    <View style={{ marginTop: -overlap, paddingHorizontal: inset, paddingBottom: 12, gap: 8 }} pointerEvents="box-none">
+    <View style={{ marginTop: -overlap - 21, paddingHorizontal: inset, paddingBottom: 12, gap: 8 }} pointerEvents="box-none">
       <LinearGradient pointerEvents="none" colors={business ? [pale, t.surface] : [t.surface, t.surface]} start={{x:0,y:0}} end={{x:0.55,y:0.85}}
-        style={{ position: "absolute", left: 0, right: 0, top: overlap, bottom: 0 }} />
+        style={{ position: "absolute", left: 0, right: 0, top: overlap, bottom: 0, borderTopLeftRadius:28, borderTopRightRadius:28 }} />
       <View pointerEvents="box-none" style={{ ...row, justifyContent: "space-between", flexWrap: "wrap", alignItems: "flex-end" }}>
         <Pressable accessibilityRole={canView ? "button" : "image"} accessibilityLabel={canView ? "View profile photo" : name}
           disabled={!canView} onPress={() => setImage({ uri: avatar!, label: name + "’s profile photo" })}

@@ -2,6 +2,7 @@ import { createContext, useContext, useRef, useEffect, useMemo, type ReactNode }
 import { Animated, PanResponder, View, Text, Pressable } from "react-native";
 import { selectionAsync } from "@/src/lib/haptics";
 
+import { KiraMark } from "./kira-mark";
 import { ProfileAvatar } from "./profile-avatar";
 export const ReducedGroupMotion = createContext(false);
 import { useCampus, row } from "./campus-ui";
@@ -57,6 +58,10 @@ export function SwipeReply({
     </Animated.View>
   );
 }
+export function GroupKiraAvatar() {
+  const { pale, clay } = useCampus();
+  return <View accessible accessibilityLabel="Kira" style={{width:28,height:28,borderRadius:14,alignItems:"center",justifyContent:"center",backgroundColor:pale}}><KiraMark size={19} color={clay}/></View>;
+}
 export function GroupTyping({
   actor,
   kira,
@@ -79,6 +84,7 @@ export function GroupTyping({
       accessibilityLabel={(actor?.display_name || "Kira") + " is typing"}
       style={{ ...row, paddingHorizontal: 15, paddingVertical: 5, gap: 7 }}
     >
+      {kira && <><GroupKiraAvatar/><Text style={sub}>Kira</Text></>}
       {!kira && <ProfileAvatar name={actor?.display_name || "Member"} imageUrl={actor?.avatar_url} size={24} />}
       {actor && (
         <Text style={{ ...sub, flexShrink: 1, fontSize: 12 }} numberOfLines={1}>

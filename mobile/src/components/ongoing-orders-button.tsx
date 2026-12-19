@@ -3,7 +3,8 @@ import { Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
 import { useAuth } from "@/src/auth/auth-context";
-import { api } from "@/src/lib/api";
+import { purchasePage } from "@/src/lib/open-orders";
+import { api, ApiError } from "@/src/lib/api";
 import { useAppearance } from "@/src/lib/appearance";
 import { useLiveRefresh } from "@/src/lib/live-updates";
 import { cacheScopeForUser } from "@/src/lib/request-policy";
@@ -19,7 +20,10 @@ export function OngoingOrdersButton() {
     if (!scope) return;
     const request = ++generation.current;
     try {
-      const { count } = await api<{ count: number }>(path, { cache: "no-store", timeoutMs: 8_000 });
+      const { count } = await api<{ count: number }>(path, { cache: "no-store", timeoutMs: 8_000 }).catch(async e => {
+        if (!(e instanceof ApiError) || e.status !== 404 || request !== generation.current) throw e;
+        return purchasePage(await api("/v1/student/purchases", {cache: "no-store"}));
+      });
       if (request === generation.current && Number.isSafeInteger(count)) setBadge({ scope, count });
     } catch {
       /* Keep the shortcut available so the order screen can offer retry. */

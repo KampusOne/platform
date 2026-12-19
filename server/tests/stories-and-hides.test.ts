@@ -102,6 +102,9 @@ beforeAll(async () => {
   await db.exec(
     readFileSync(new URL("../../database/neon/migrations/20261219031500_story_replies.sql", import.meta.url), "utf8"),
   );
+  await db.exec(
+    readFileSync(new URL("../../database/neon/migrations/20261219160000_story_presentation.sql", import.meta.url), "utf8"),
+  );
   await db.query("insert into universities values ($1),($2)", [campus, other]);
   for (const user of [author, reader, outsider, visitor]) {
     await db.query("insert into users(id) values ($1)", [user]);
@@ -133,6 +136,33 @@ describe("direct stories", () => {
     expect(await (await request("/v1/stories/" + id, reader)).json()).toMatchObject({ palette: "mint", soundtrack: "dawn" });
     expect((await request("/v1/stories", author, { ...data, soundtrack: "walk" })).status).toBe(409);
     await request("/v1/stories/" + id, author, undefined, "DELETE");
+  });
+
+  it("returns the same white canvas and typography to both accounts, refuses untrusted styles and replay drift", async () => {
+    const id = crypto.randomUUID(), path = "/v1/stories/" + id;
+    const presentation = {background:"paper",face:"script",ink:"black",size:"medium",position:"middle",plate:false};
+    const data = { id, kind: "STORY", body: "🎓", palette: "paper", presentation };
+    for (const invalid of [{...presentation,face:"bogus"},{...presentation,url:"https://example.com"}])
+      expect((await request("/v1/stories",author,{...data,presentation:invalid})).status).toBe(400);
+    expect((await request("/v1/stories",author,data)).status).toBe(201);
+    expect((await request("/v1/stories",author,data)).status).toBe(201);
+    for(const person of [author,reader]) expect(await (await request(path,person)).json()).toMatchObject({presentation,replies:true});
+    expect((await request("/v1/stories",author,{...data,presentation:{...presentation,background:"glow"}})).status).toBe(409);
+    await request(path,author,undefined,"DELETE");
+  });
+
+  it("preserves the chosen gradient, music and positioned caption with private media after a retry", async () => {
+    const id = crypto.randomUUID(), path = "/v1/stories/" + id;
+    const presentation = {background:"glow",face:"serif",ink:"blue",size:"small",position:"top",plate:true};
+    const data = {id,kind:"STORY",body:"On campus",mediaId:photo,soundtrack:"drift",presentation};
+    for (let attempt=0;attempt<2;attempt++) expect((await request("/v1/stories",author,data)).status).toBe(201);
+    const story = await (await request(path,reader)).json() as {photoUrl:string};
+    expect(story).toMatchObject({body:data.body,soundtrack:"drift",presentation});
+    expect(story.photoUrl).toContain(path+"/photo?access=");
+    expect((await request(path,outsider)).status).toBe(404);
+    expect((await request(path,visitor)).status).toBe(404);
+    expect((await request(path,author,undefined,"DELETE")).status).toBe(200);
+    expect((await request(story.photoUrl)).status).toBe(404);
   });
 
   it("paginates viewers and likes independently, including tied view times", async () => {

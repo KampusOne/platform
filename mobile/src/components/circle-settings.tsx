@@ -1,3 +1,4 @@
+import { GroupOwnerTools, type OwnerChange } from "./group-owner-tools";
 import { groupBase } from "@/src/lib/group-study";
 import { groupAction } from "@/src/lib/group-thread";
 import { Entrance } from "./chat-surface";
@@ -126,6 +127,7 @@ export function CircleDetails({
   members,
   inbox,
   notifications,
+  manage,
   owner,
 }: {
   data: CircleData;
@@ -141,6 +143,7 @@ export function CircleDetails({
   members: () => void;
   inbox: () => void;
   notifications: (enabled: boolean) => void;
+  manage: ((d: OwnerChange) => void) | undefined;
   owner: boolean;
 }) {
   const { group: g, requests } = data,
@@ -150,43 +153,23 @@ export function CircleDetails({
   return (
     <>
       <Entrance>
-        <View style={{ backgroundColor: t.surface, borderRadius: 25, overflow: "hidden", paddingBottom: 18 }}>
-          <CircleCover group={g} height={126} />
-          <View
-            style={{
-              marginTop: -46,
-              borderRadius: 26,
-              padding: 5,
-              backgroundColor: t.surface,
-              alignSelf: "center",
-            }}
-          >
-            <CircleAvatar group={g} size={78} />
-          </View>
-          <View style={{ paddingHorizontal: 15, gap: 7, paddingTop: 7 }}>
-            <Text
-              accessibilityRole="header"
-              style={{ ...title, textAlign: "center", fontSize: 25, lineHeight: 30 }}
-            >
-              {g.name}
-            </Text>
-            <Text style={{ ...copy, textAlign: "center" }}>
-              {groupKind(g)} · {countLabel(g.members, "member")}
-            </Text>
-            <View style={{ ...row, justifyContent: "center", gap: 5 }}>
-              <Ionicons name={g.private ? "lock-closed-outline" : "globe-outline"} size={14} color={clay} />
-              <Text style={sub}>
-                {g.private ? (g.manual ? "Invite and approval" : "Invite only") : "Public"}
-              </Text>
+        <View style={{backgroundColor:t.surface,borderRadius:24,overflow:"hidden"}}>
+          <CircleCover group={g} height={146}/>
+          <View style={{paddingHorizontal:18,paddingBottom:16,gap:8}}>
+            <View style={{...row,alignItems:"flex-end",justifyContent:"space-between",marginTop:-38}}>
+              <View style={{backgroundColor:t.surface,borderRadius:32,padding:4}}><CircleAvatar group={g} size={78}/></View>
+              {joined && <View style={{...row,gap:8}}>
+                <Action variant="soft" icon="share-social-outline" hint="Invite by link" disabled={busy} onPress={invite}/>
+                {owner && <Action variant="soft" icon="settings-outline" hint="Group settings" disabled={busy} onPress={edit}/>}
+              </View>}
             </View>
-            {joined && (
-              <View style={{ ...row, flexWrap: "wrap", justifyContent: "center", marginTop: 7 }}>
-                <Action icon="share-social-outline" text="Invite by link" disabled={busy} onPress={invite} />
-                {owner && (
-                  <Action icon="create-outline" text="Edit" variant="soft" disabled={busy} onPress={edit} />
-                )}
-              </View>
-            )}
+            <Text style={{...sub,color:clay,fontFamily:t.font.bold,letterSpacing:1.4,fontSize:10}}>{groupKind(g).toUpperCase()}</Text>
+            <Text accessibilityRole="header" style={{...title,fontSize:26,lineHeight:31}}>{g.name}</Text>
+            <View style={{...row,gap:6}}>
+              <Ionicons name={g.private?"lock-closed-outline":"globe-outline"} size={15} color={clay}/>
+              <Text style={sub}>{g.private ? g.manual?"Invite and approval":"Invite only" : g.manual ? "Public · approval required" : "Public"} · {countLabel(g.members,"member")}</Text>
+            </View>
+            {joined && owner && <Action text="Edit profile and settings" icon="create-outline" variant="soft" onPress={edit} disabled={busy}/>}
           </View>
         </View>
       </Entrance>
@@ -218,12 +201,12 @@ export function CircleDetails({
         </View>
       ) : (
         <>
+          <GroupOwnerTools group={g} all={members} manage={manage} busy={busy}/>
           <View
             style={{ borderRadius: 18, backgroundColor: t.surface, paddingHorizontal: 14, paddingVertical: 4 }}
           >
             {(
               [
-                { name: "Members", icon: "people-outline", open: members },
                 { name: "Media and documents", icon: "images-outline", open: files },
               ] as const
             ).map((item) => (
@@ -235,7 +218,7 @@ export function CircleDetails({
                   minHeight: 57,
                   opacity: pressed ? 0.6 : 1,
                   borderBottomColor: line,
-                  borderBottomWidth: item.name === "Members" ? 0.6 : 0,
+                  borderBottomWidth: 0.6,
                 })}
                 onPress={item.open}
               >
@@ -243,7 +226,7 @@ export function CircleDetails({
                   <Ionicons name={item.icon} size={20} color={clay} />
                 </View>
                 <Text style={{ ...label, flex: 1 }}>{item.name}</Text>
-                {item.name === "Members" && <Text style={sub}>{g.members}</Text>}
+
                 <Ionicons name="chevron-forward" size={16} color={clay} />
               </Pressable>
             ))}
@@ -344,6 +327,7 @@ export function EditCircle({
   const [name, rename] = useState(g.name),
     [description, describe] = useState(g.description),
     [guidelines, rules] = useState(g.guidelines || "");
+  const [privateMode, visibility] = useState(!!g.private);
   const [manual, approve] = useState(g.manual),
     [cover, setCover] = useState(g.cover_media_id ?? null),
     [avatar, setAvatar] = useState(g.avatar_media_id ?? null);
@@ -355,13 +339,13 @@ export function EditCircle({
     if (!user) return;
     const photo = await pickPhoto(forCover ? "cover" : "avatar");
     if (!photo) return;
-    const mediaId = g.private
+    const mediaId = privateMode
       ? await uploadMessageFile(user.id, { uri: photo.uri, name: photo.name, mimeType: photo.type }, () => {})
       : (await uploadPreparedPhoto("post", photo)).id;
     if (forCover) setCover(mediaId);
     else setAvatar(mediaId);
   }
-  const preview = { ...g, avatar_media_id: avatar, cover_media_id: cover };
+  const preview = { ...g, private:privateMode, avatar_media_id: avatar, cover_media_id: cover };
   return (
     <CirclePanel
       embedsPicker
@@ -449,7 +433,18 @@ export function EditCircle({
         placeholder="What should new members know?"
         editable={!busy}
       />
-      {g.private && (
+      {!g.legacy && g.kind!=="chat" && <>
+        <View style={row}>
+          <View style={{flex:1}}><Text style={label}>Private {g.kind==="info"?"community":"group"}</Text>
+            <Text style={sub}>{privateMode ? "Only people with an invite can join." : "Anyone at your university can join and read the history."}</Text>
+          </View>
+          <Switch accessibilityLabel="Private group" disabled={busy} value={privateMode} onValueChange={value=>{
+            visibility(value); setAvatar(null); setCover(null); approve(value);
+          }} trackColor={{true:clay,false:line}} />
+        </View>
+        {privateMode!==!!g.private && <Text style={sub}>Changing visibility resets the invite and profile pictures. Choose new pictures before saving or add them later.</Text>}
+      </>}
+      {privateMode && (
         <View style={row}>
           <View style={{ flex: 1 }}>
             <Text style={label}>Approve new requests</Text>
@@ -480,7 +475,7 @@ export function EditCircle({
                 name,
                 description,
                 guidelines,
-                ...(g.legacy ? { membersCanPost: g.kind === "study" } : { manual }),
+                ...(g.legacy ? { membersCanPost: g.kind === "study" } : { manual, ...(privateMode!==!!g.private?{private:privateMode}:{}) }),
                 avatarMediaId: avatar,
                 coverMediaId: cover,
               },

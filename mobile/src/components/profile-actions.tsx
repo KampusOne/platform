@@ -1,7 +1,8 @@
 import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
 import { KeyboardModal as Modal } from '@/src/components/keyboard-viewport';
 import { useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
+import { Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { api, clearApiCache } from "@/src/lib/api";

@@ -12,7 +12,8 @@ import * as Clipboard from "expo-clipboard";
 import { Narration } from "@/src/components/kira-narration";
 import { KiraVoiceInput } from "@/src/components/kira-voice-input";
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
-import { Image, KeyboardAvoidingView, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
+import { Image, KeyboardAvoidingView, Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { randomUUID } from "expo-crypto";
@@ -626,7 +627,7 @@ function AccountAI() {
           <Image accessibilityLabel={card.title} source={{uri: thumbnail}} resizeMode="cover"
             style={{ width: "100%", aspectRatio: 16 / 9, borderRadius: 10, backgroundColor: theme.surfaceMuted }} />
         ) : !video ? (
-          <View style={{ width: 50, height: portrait ? 66 : 50, borderRadius: portrait ? 8 : 14,
+          <View style={{ width: 65, height: portrait ? 82 : 65, borderRadius: portrait ? 8 : 14,
             overflow: "hidden", backgroundColor: theme.surfaceTint, alignItems: "center", justifyContent: "center" }}>
             <Ionicons name={portrait ? "book-outline" : card.kind === "tutor" ? "school-outline" : card.kind === "vendor" ? "storefront-outline" : "bag-outline"}
               size={21} color={theme.accentText} />
@@ -634,6 +635,8 @@ function AccountAI() {
           </View>
         ) : null}
         <View style={video ? undefined : { flex: 1 }}>
+          {!video && <Text numberOfLines={1} style={{fontFamily:theme.font.semibold,fontSize:10,letterSpacing:1,color:theme.accentText,marginBottom:4}}>
+            {portrait?"COURSE MATERIAL":card.kind==="tutor"?"TUTORIAL":card.kind==="vendor"?"CAMPUS STORE":"IN STOCK"}</Text>}
           <Text numberOfLines={3} style={{ ...text, fontFamily: theme.font.semibold, fontSize: 15 }}>{card.title}</Text>
           <Text numberOfLines={2} style={{ ...muted, marginTop: 3 }}>{card.subtitle}</Text>
           {video && card.description ? <Text numberOfLines={3} style={{...muted, marginTop: 7}}>{card.description}</Text> : null}

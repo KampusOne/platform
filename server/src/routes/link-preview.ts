@@ -9,7 +9,7 @@ import type { Bindings, Variables } from "../types";
 
 export const previewRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 // Use only the public Workers internet fetcher, never a service binding, arbitrary
-// local resolver, or redirects. Don't visit login, invitation or signed links.
+// local resolver, or unchecked redirects. Don't visit login, invitation or signed links.
 export function publicPage(raw: string, base?: URL) {
   try {
     const url = new URL(raw, base);
@@ -30,24 +30,35 @@ function clean(raw: string) {
 export function pageMeta(html: string, base: URL) {
   const fields = new Map<string, string>();
   for (const [tag] of html.matchAll(/<meta\b[^>]{0,3000}>/gi)) {
-    const key = /\b(?:name|property)\s*=\s*["'](og:title|og:image|twitter:image|twitter:title)["']/i.exec(tag)?.[1]?.toLowerCase();
+    const key = /\b(?:name|property)\s*=\s*["'](og:title|og:description|description|og:image(?::(?:url|secure_url))?|twitter:image(?::src)?|twitter:title|twitter:description)["']/i.exec(tag)?.[1]?.toLowerCase();
     const value = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
-    if (key && value) fields.set(key, value[1] ?? value[2] ?? "");
+    if (key && value && !fields.has(key)) fields.set(key, value[1] ?? value[2] ?? "");
   }
   const title = clean(fields.get("og:title") || fields.get("twitter:title") || /<title[^>]*>([^<]{1,512})<\/title>/i.exec(html)?.[1] || "");
-  const raw = fields.get("og:image") || fields.get("twitter:image");
-  return { title, image: raw ? publicPage(raw.replace(/&amp;/g,"&"), base) : null };
+  const description = clean(fields.get("og:description") || fields.get("twitter:description") || fields.get("description") || "");
+  const raw = fields.get("og:image:secure_url") || fields.get("og:image") || fields.get("og:image:url") ||
+    fields.get("twitter:image") || fields.get("twitter:image:src");
+  return { title, description, image: raw ? publicPage(raw.replace(/&amp;/g,"&"), base) : null };
 }
-async function read(url: URL, image: boolean, signal: AbortSignal) {
+async function read(url: URL, image: boolean, signal: AbortSignal, hops=0):
+  Promise<{mime:string;bytes:Uint8Array;finalUrl:URL}|null> {
   const res = await fetch(url.href, { redirect: "manual", signal, headers: {
     Accept: image ? "image/jpeg, image/png, image/webp" : "text/html", "User-Agent": "KampusOne-LinkPreview/1.0"
   } });
+  // Redirects must pass the same private-host and secret-query checks.
+  if (res.status>=300 && res.status<400) {
+    await res.body?.cancel();
+    const location = res.headers.get("location");
+    const next = location && publicPage(location,url);
+    if (!next || hops >= 2 || next.href === url.href) return null;
+    return read(next,image,signal,hops+1);
+  }
   const mime = (res.headers.get("content-type") || "").split(";")[0]!.trim().toLowerCase();
   if (!res.ok || !res.body || !(image ? /^image\/(jpeg|png|webp)$/.test(mime) : mime === "text/html")) {
     await res.body?.cancel();
     return null;
   }
-  const cap = image ? 224 * 1024 : 80 * 1024;
+  const cap = image ? 512 * 1024 : 80 * 1024;
   const reader = res.body.getReader(), bytes = new Uint8Array(cap);
   let used = 0;
   try {
@@ -60,7 +71,7 @@ async function read(url: URL, image: boolean, signal: AbortSignal) {
       if (used >= cap && !image) break;
     }
   } finally { await reader.cancel().catch(() => {}); }
-  return { mime, bytes: bytes.subarray(0, used) };
+  return { mime, finalUrl:url, bytes: bytes.subarray(0, used) };
 }
 previewRoutes.post("/", requireAuth, async c => {
   const {url} = await input(c, z.object({url: z.string().max(2048)}).strict());
@@ -73,11 +84,11 @@ previewRoutes.post("/", requireAuth, async c => {
   const signal = AbortSignal.timeout(4000);
   const document = await read(page, false, signal).catch(() => null);
   if (!document) return c.json({});
-  const {title,image} = pageMeta(new TextDecoder().decode(document.bytes),page);
+  const {title,description,image} = pageMeta(new TextDecoder().decode(document.bytes),document.finalUrl);
   // Proxy small thumbnails, so opening a DM never sends a reader's IP to an image host.
   const thumb = image && await read(image,true,signal).catch(() => null);
-  if (!thumb) return c.json({ title });
+  if (!thumb) return c.json({ title, description });
   let binary = "";
   for (let i=0; i<thumb.bytes.length; i+=8192) binary += String.fromCharCode(...thumb.bytes.subarray(i,i+8192));
-  return c.json({title, thumbnail:"data:" + thumb.mime + ";base64," + btoa(binary)});
+  return c.json({title, description, thumbnail:"data:" + thumb.mime + ";base64," + btoa(binary)});
 });

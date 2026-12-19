@@ -1,3 +1,4 @@
+import { FocusedAttachment, type FocusFile } from "./focused-attachment";
 import { useToast } from "./toast";
 import { startsReplySwipe, completesReplySwipe } from "@/src/lib/swipe-reply";
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
@@ -165,6 +166,7 @@ export type MessageActionTarget = {
   mine: boolean;
   body: string;
   mediaType?: string | null;
+  file?: FocusFile | undefined;
   mediaName?: string | null;
   myReaction?: MessageReaction | null;
   pinned?: boolean;
@@ -235,7 +237,7 @@ export function MessageActionOverlay({
   }, [target?.id, target?.createdAt]);
   if (!target) return null;
   const menu: ChatAction[] = [
-    ...(target.mine && !target.forwarded && !target.missedCall && canEditMessage(target.createdAt, Math.max(now, Date.now()))
+    ...(target.mine && !target.file && !target.mediaType && !target.forwarded && !target.missedCall && canEditMessage(target.createdAt, Math.max(now, Date.now()))
       ? [{ key: "edit", label: "Edit", icon: "create-outline" as const, action: () => onEdit(target) }]
       : []),
     {
@@ -372,6 +374,7 @@ export function ChatActionPanel({
   const reveal = useRef(new Animated.Value(0)).current;
   const reduceOverlayMotion = useReducedMotionPreference();
   const { height } = useWindowDimensions();
+  const [focusHeight, measure] = useState(100);
   const safe = useSafeAreaInsets();
   // Leave room for all eight actions beneath the reaction row and quoted text.
   const inset = Math.max(safe.top + 10, Math.min(target.pageY - 132, height - 600 - safe.bottom));
@@ -431,7 +434,7 @@ export function ChatActionPanel({
             intensity={42}
             tint="default"
             blurTarget={blurTarget}
-            {...(Platform.OS === "android" ? { blurMethod: "dimezisBlurViewSdk31Plus" as const } : {})}
+            {...(Platform.OS === "android" ? { blurMethod: "dimezisBlurView" as const } : {})}
             style={StyleSheet.absoluteFill}
           />
         )}
@@ -455,19 +458,20 @@ export function ChatActionPanel({
         ]}
       >
         {children}
-        <View style={[styles.focusBubble, target.mine ? styles.focusBubbleMine : styles.focusBubbleOther]}>
+        <View onLayout={event => measure(event.nativeEvent.layout.height)} style={[styles.focusBubble, target.file && { width: "100%", maxWidth: "100%", paddingHorizontal: 10 }, target.mine ? styles.focusBubbleMine : styles.focusBubbleOther]}>
           {target.forwarded ? (
             <View style={styles.forwardedLabel}>
               <Ionicons name="arrow-redo-outline" size={13} color={target.mine ? "#FFFFFF" : theme.textMuted} />
               <Text style={[styles.forwardedText, target.mine && styles.forwardedTextMine]}>Forwarded</Text>
             </View>
           ) : null}
-          <Text
-            numberOfLines={height < 500 ? 1 : 3}
+          {target.file && <FocusedAttachment key={target.file.id} file={target.file} mine={target.mine} />}
+          {(!target.file || (target.body.trim() && !["Picture", "Video", "Voice note", "Attachment", "Document", target.mediaName].includes(target.body))) ? <Text
+            numberOfLines={target.file || height < 500 ? 1 : 3}
             style={[styles.focusText, target.mine && styles.focusTextMine]}
           >
             {messagePreview(target)}
-          </Text>
+          </Text> : null}
           <Text style={[styles.focusOwner, target.mine && styles.focusTextMine]}>
             {target.mine ? "You" : peerName}
           </Text>
@@ -475,7 +479,7 @@ export function ChatActionPanel({
 
         <ScrollView
           keyboardShouldPersistTaps="handled"
-          style={[styles.actionMenu, { maxHeight: Math.max(74, available - 188) }]}
+          style={[styles.actionMenu, { maxHeight: Math.max(55, available - focusHeight - 78) }]}
         >
           {commands.map((item) => (
             <Pressable
@@ -554,7 +558,7 @@ const createStyles = (theme: Theme) =>
       justifyContent: "center",
     },
     reactionButtonSelected: { backgroundColor: theme.surfaceMuted },
-    reactionEmoji: { fontSize: 27 },
+    reactionEmoji: { fontSize: 23 },
     focusBubble: {
       maxWidth: 275,
       borderRadius: 18,

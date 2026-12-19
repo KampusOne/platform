@@ -39,6 +39,7 @@ function harness(path, name, api, extra = {}) {
     const exports = Object.fromEntries(component.map(key => [key, key]));
     mocks['@/src/components/' + file] ??= exports; mocks['./' + file] ??= exports;
   }
+  mocks["@/src/components/responsive-input"]={ResponsiveInput:"TextInput"};
   const screen = load(path, mocks);
   const render = () => host.render(() => { tree = screen[name](); while (typeof tree.type === 'function') tree = tree.type(tree.props); return tree; });
   const nodes = value => Array.isArray(value) ? value.flatMap(nodes) : value && typeof value === 'object' ? [value, ...nodes(value.props?.children), ...nodes(value.props?.action)] : [];

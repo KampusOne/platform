@@ -10,6 +10,7 @@ type Controls = {
   onSeek: (seconds: number) => void;
   onRate: (rate: number) => void;
   onTap: () => void;
+  sample?: () => { position: number; duration: number };
   onSwipeDown?: () => void;
   onSwipeUp?: () => void;
 };
@@ -42,6 +43,7 @@ export function LessonGestures(props: Controls) {
     [],
   );
   function begin(e: GestureResponderEvent) {
+    clearTimeout(hold.current);
     const { pageX: x, pageY: y, locationX } = e.nativeEvent;
     start.current = { x, y, side: locationX < width.current / 2 ? -1 : 1 };
     clearTimeout(single.current);
@@ -50,7 +52,7 @@ export function LessonGestures(props: Controls) {
       clearTimeout(fade.current);
       held.current = latest.current.rate;
       latest.current.onRate(2);
-      show("2×  ▸▸");
+      show("2×");
     }, 370);
   }
   function move(e: GestureResponderEvent) {
@@ -68,7 +70,7 @@ export function LessonGestures(props: Controls) {
       show("");
       taps.current = null;
     }
-    if (!p || cancel) return;
+    if (!p || cancel) { taps.current = null; return; }
     const dx = e.nativeEvent.pageX - p.x,
       dy = e.nativeEvent.pageY - p.y;
     if (Math.abs(dy) >= 48 && Math.abs(dy) > Math.abs(dx) * 1.25) {
@@ -78,7 +80,8 @@ export function LessonGestures(props: Controls) {
       return;
     }
     if (fast || Math.hypot(dx, dy) > 14) return;
-    const action = seekBurst(taps.current, p.side, Date.now(), props.position, props.duration);
+    const clock = latest.current.sample?.() ?? latest.current;
+    const action = seekBurst(taps.current, p.side, Date.now(), clock.position, clock.duration);
     taps.current = action;
     if (action.taps === 1) {
       single.current = setTimeout(() => {
@@ -94,6 +97,8 @@ export function LessonGestures(props: Controls) {
   }
   return (
     <View
+      collapsable={false}
+      onTouchEnd={event => event.stopPropagation()}
       style={{...StyleSheet.absoluteFill, ...(Platform.OS === "web" ? {touchAction: "none"} : {})}}
       onLayout={(e) => (width.current = e.nativeEvent.layout.width)}
       onStartShouldSetResponder={() => true}
@@ -101,14 +106,14 @@ export function LessonGestures(props: Controls) {
       onResponderMove={move}
       onResponderRelease={(e) => finish(e)}
       onResponderTerminate={(e) => finish(e, true)}
-      onResponderTerminationRequest={() => false}
+      onResponderTerminationRequest={() => !props.onSwipeDown && !props.onSwipeUp}
     >
       {!!message && (
         <View
           pointerEvents="none"
           style={{
             position: "absolute",
-            top: "25%",
+            top: "14%",
             alignSelf: "center",
             borderRadius: 16,
             paddingVertical: 7,

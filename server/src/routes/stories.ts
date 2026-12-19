@@ -107,10 +107,19 @@ storyRoutes.post("/", requireAuth, async (c) => {
         video: z.literal(true).optional(),
         palette: z.enum(["paper", "apricot", "mint", "sky"]).optional(),
         soundtrack: z.enum(["dawn", "walk", "drift"]).optional(),
+        presentation: z.object({
+          background: z.enum(["paper","ink","cream","apricot","mint","sky","rose","lagoon","sunset","ember","night","tropical","glow","orchid","ocean","lime"]),
+          face: z.enum(["classic","bold","script","serif","mono"]),
+          ink: z.enum(["auto","white","black","peach","gold","aqua","blue","pink"]),
+          size: z.enum(["small","medium","large"]),
+          position: z.enum(["top","middle","bottom"]),
+          plate: z.boolean(),
+        }).strict().optional(),
       })
       .strict()
       .refine((value) => Boolean(value.body || value.mediaId)),
   );
+  const presentation = data.presentation ? JSON.stringify(data.presentation) : null;
   let duration: number | null = null;
   if (data.video) {
     const media = firstRow(
@@ -131,9 +140,9 @@ storyRoutes.post("/", requireAuth, async (c) => {
   // Client-generated IDs keep a lost-response retry from extending the expiry.
   const saved = firstRow(
     await database(c.env).execute(sql`
-    insert into app_private.stories as stored (id,institution_id,author_id,kind,body,media_id,duration_ms,palette,soundtrack)
+    insert into app_private.stories as stored (id,institution_id,author_id,kind,body,media_id,duration_ms,palette,soundtrack${presentation ? sql`,presentation` : sql``})
     select ${data.id}::uuid,p.university_id,p.user_id,${data.kind},${data.body},${data.mediaId ?? null}::uuid,${duration}::int,
-      ${data.palette ?? null},${data.soundtrack ?? null}
+      ${data.palette ?? null},${data.soundtrack ?? null}${presentation ? sql`,${presentation}::jsonb` : sql``}
     from public.profiles p join public.users u on u.id=p.user_id and u.status='ACTIVE'
     where p.user_id=${user.id}::uuid and p.university_id=${university}::uuid and p.deleted_at is null
       and (${data.mediaId ?? null}::uuid is null or exists(
@@ -152,6 +161,7 @@ storyRoutes.post("/", requireAuth, async (c) => {
         and stored.media_id is not distinct from excluded.media_id
         and stored.palette is not distinct from excluded.palette
         and stored.soundtrack is not distinct from excluded.soundtrack
+        and (to_jsonb(stored)->'presentation') is not distinct from (to_jsonb(excluded)->'presentation')
     returning id,expires_at
   `),
   );
@@ -189,14 +199,14 @@ storyRoutes.get("/:id", requireAuth, async (c) => {
     university = campus(user),
     story = id(c.req.param("id"));
   const row = firstRow(
-    await database(c.env).execute<{ body: string; photo: boolean; palette: string | null; soundtrack: string | null; video: boolean; expires_at: string }>(sql`
-    select s.body,s.palette,s.soundtrack,s.duration_ms is not null as video,s.expires_at,s.media_id is not null as photo
+    await database(c.env).execute<{ body: string; photo: boolean; palette: string | null; presentation: unknown; soundtrack: string | null; video: boolean; expires_at: string }>(sql`
+    select s.body,s.palette,s.soundtrack,to_jsonb(s)->'presentation' as presentation,s.duration_ms is not null as video,s.expires_at,s.media_id is not null as photo
     ${visibleStories(user.id, university)} and s.id=${story}::uuid
   `),
   );
   if (!row) throw unavailable();
   const photoUrl = row.photo ? await mediaUrl(c.env, c.req.url, user.id, university, story) : null;
-  return c.json({ body: row.body, photoUrl, video: row.video, palette: row.palette, soundtrack: row.soundtrack, expiresAt: row.expires_at, serverTime: Date.now() });
+  return c.json({ body: row.body, photoUrl, replies: true, presentation: row.presentation, video: row.video, palette: row.palette, soundtrack: row.soundtrack, expiresAt: row.expires_at, serverTime: Date.now() });
 });
 
 // Loading or prefetching a story is not a view. Clients confirm display after

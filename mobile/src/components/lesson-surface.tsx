@@ -13,7 +13,8 @@ function FileSurface({ url, label, transport, report }: SurfaceProps) {
   const player = useVideoPlayer(url, (p) => {
     p.loop = false;
     p.muted = false;
-    p.timeUpdateEventInterval = 0.16;
+    p.timeUpdateEventInterval = 0.12;
+    p.bufferOptions = { minBufferForPlayback: 0.35, preferredForwardBufferDuration: 6, prioritizeTimeOverSizeThreshold: true };
   });
   useEffect(() => {
     const size = player.videoTrack?.size ?? player.availableVideoTracks[0]?.size;
@@ -28,6 +29,19 @@ function FileSurface({ url, label, transport, report }: SurfaceProps) {
       state = { ...state, ...update };
       report(state);
     };
+    // Certain Android decoders stop emitting timeUpdate after a network handoff.
+    // Probe the actual playback head only while samples are missing.
+    let probe: ReturnType<typeof setTimeout> | undefined;
+    const watchClock = () => {
+      clearTimeout(probe);
+      if (!state.playing) return;
+      probe = setTimeout(() => {
+        const position = player.currentTime;
+        if (Number.isFinite(position)) sync({ position });
+        watchClock();
+      }, 480);
+    };
+    watchClock();
     let pausedSeek: ReturnType<typeof setTimeout> | undefined;
     transport.current = {
       play: () => player.play(),
@@ -52,8 +66,8 @@ function FileSurface({ url, label, transport, report }: SurfaceProps) {
           duration: Number.isFinite(duration) && duration > 0 ? duration : state.duration,
         });
       }),
-      player.addListener("playingChange", ({ isPlaying }) => sync({ playing: isPlaying })),
-      player.addListener("timeUpdate", ({ currentTime }) => sync({ position: currentTime })),
+      player.addListener("playingChange", ({ isPlaying }) => { sync({ playing: isPlaying }); watchClock(); }),
+      player.addListener("timeUpdate", ({ currentTime }) => { if (Number.isFinite(currentTime)) sync({ position: currentTime }); watchClock(); }),
       player.addListener("sourceLoad", ({ duration, availableVideoTracks }) => {
         const size = player.videoTrack?.size ?? availableVideoTracks[0]?.size;
         sync({
@@ -70,6 +84,7 @@ function FileSurface({ url, label, transport, report }: SurfaceProps) {
     report(state);
     return () => {
       transport.current = null;
+      clearTimeout(probe);
       clearTimeout(pausedSeek);
       events.forEach((e) => e.remove());
     };
@@ -78,6 +93,7 @@ function FileSurface({ url, label, transport, report }: SurfaceProps) {
     <VideoView
       accessibilityLabel={label}
       player={player}
+      surfaceType="textureView"
       nativeControls={false}
       fullscreenOptions={{ enable: false }}
       contentFit="contain"
@@ -98,10 +114,11 @@ const attach = `(function(){
      return;
    }
    clearInterval(find);
-   video.controls=false;video.playsInline=true;
+   video.controls=false;video.playsInline=true;video.loop=false;
    let provider=false;
    function sync(){if(provider)return; window.ReactNativeWebView.postMessage(JSON.stringify({
      width:video.videoWidth,height:video.videoHeight,position:video.currentTime,duration:Number.isFinite(video.duration)?video.duration:0,playing:!video.paused&&!video.ended,status:video.error?'error':'ready'}))}
+   const tick=setInterval(()=>{if(!video.isConnected||provider){clearInterval(tick);return} if(!video.paused&&video.readyState>1)sync()},350);
    ['loadedmetadata','resize','durationchange','timeupdate','playing','play','pause','seeked','error','ended'].forEach(name=>video.addEventListener(name,sync));
    window.handleLesson=function(command,value){
      if(command==='play')video.play().catch(()=>{ provider=true;video.controls=true; window.ReactNativeWebView.postMessage('provider'); });

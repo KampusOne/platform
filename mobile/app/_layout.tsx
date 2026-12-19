@@ -1,3 +1,4 @@
+import { PublicationNotices } from "@/src/components/upload-activity";
 import { VoiceCalls } from "@/src/components/voice-calls";
 import { PaymentRecovery } from "@/src/components/payment-recovery";
 import { LiveUpdates } from "@/src/components/live-updates";
@@ -95,7 +96,7 @@ export default function RootLayout() {
 
   return (
     <AuthProvider>
-      <StartupProvider><ToastProvider><VoiceCalls><LiveUpdates/><PaymentRecovery/><AlarmSync/><NotificationBootstrap /><AutoStreak />
+      <StartupProvider><ToastProvider><VoiceCalls><PublicationNotices/><LiveUpdates/><PaymentRecovery/><AlarmSync/><NotificationBootstrap /><AutoStreak />
         <StatusBar style={isDark ? "light" : "dark"} />
         <ScreenVisitTracker />
         <ForegroundUsageTracker/>

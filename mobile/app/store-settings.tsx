@@ -136,7 +136,8 @@ function StoreForm() {
       { label: "Share current pickup position", icon: "locate-outline", onPress: () => void sharePickupPosition(), disabled: busy || !vendorProfileId || !savedPickupPlace },
     ]} />}>
       {loading ? <ScreenSkeleton variant="list" compact /> : loadError ? <Text accessibilityRole="alert" style={{ color: theme.error }}>{loadError}</Text> : <>
-      <View style={{flexDirection:"row",alignItems:"center",gap:8,paddingVertical:14}}>
+      <View style={{backgroundColor:theme.surface,borderRadius:20,borderWidth:1,borderColor:theme.border,padding:15,paddingBottom:0,marginBottom:16}}>
+      <View style={{flexDirection:"row",alignItems:"center",gap:8,paddingBottom:18}}>
         <Text style={{flex:1,fontFamily:theme.font.displayStrong,fontSize:20,color:theme.text}}>Store details</Text>
         <Text style={{fontFamily:theme.font.semibold,fontSize:12,color:storeStatus==="APPROVED"?theme.success:theme.brandPressed}}>
           {storeStatus.replaceAll("_"," ").toLowerCase().replace(/^./,c=>c.toUpperCase())}
@@ -163,7 +164,9 @@ function StoreForm() {
         placeholder="Mon–Fri 8am–6pm, Sat 10am–4pm"
       />
       {fieldError('hours')}
-      <Text style={{fontFamily:theme.font.displayStrong,fontSize:20,color:theme.text,marginVertical:12}}>Pickup details</Text>
+      </View>
+      <View style={{backgroundColor:theme.surface,borderRadius:20,borderWidth:1,borderColor:theme.border,padding:15,marginBottom:16}}>
+      <Text style={{fontFamily:theme.font.displayStrong,fontSize:20,color:theme.text,marginBottom:6}}>Pickup details</Text>
       <Text style={{color:theme.textMuted,fontFamily:theme.font.body,lineHeight:19,fontSize:13,marginBottom:12}}>
         Save your store address and choose a map point so riders can collect orders.
       </Text>
@@ -189,17 +192,16 @@ function StoreForm() {
         multiline
       />
       {fieldError('instructions')}
-      {vendorProfileId && savedPickupPlace && <View style={{gap:6,marginBottom:10,padding:13,backgroundColor:theme.surface,borderRadius:15}}>
+      {vendorProfileId && savedPickupPlace && <View style={{gap:6,marginBottom:10,padding:13,backgroundColor:theme.surfaceTint,borderRadius:15}}>
         <Text style={{color:theme.text,fontFamily:theme.font.semibold}}>Rider pickup</Text>
         <Text style={{color:theme.textMuted,fontFamily:theme.font.body,fontSize:13,lineHeight:20}}>Share your current position from Store options. After two minutes, riders see the saved map point again.</Text>
         {!!locationStatus && <Text accessibilityRole="alert" style={{color:theme.textMuted,fontFamily:theme.font.body,lineHeight:20}}>{locationStatus}</Text>}
       </View>}
+      </View>
       <View
         style={{
-          gap: 12,
-          marginTop: 12,
-          paddingTop: 16,
-          borderTopWidth: 1,
+          gap: 12,marginBottom:16,padding:15,borderRadius:20,
+          borderWidth:1,backgroundColor:theme.surface,
           borderColor: theme.border,
         }}
       >

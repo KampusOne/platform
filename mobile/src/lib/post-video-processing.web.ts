@@ -176,3 +176,7 @@ export async function compactPostVideo(file:{uri:string;durationMs?:number|undef
   if(file.durationMs && file.durationMs>maxMs)throw Error(`Trim the video to ${maxMs/1000} seconds or less.`);
   return file.uri;
 }
+
+export async function compactChatVideo(file: { uri: string }) {
+  return file.uri;
+}

@@ -31,7 +31,7 @@ export function seekBurst(
     side,
     at,
     origin: last.origin,
-    target: boundedTime(last.target + 10 * side, duration),
+    target: boundedTime(last.target + 5 * side, duration),
     taps: last.taps + 1,
   };
 }

@@ -13,6 +13,8 @@ export type StoryDetail = {
   serverTime?: number;
   receivedAt?: number;
   palette?: "paper" | "apricot" | "mint" | "sky" | null;
+  presentation?: import("./story-appearance").Presentation | null;
+  replies?: boolean;
   soundtrack?: "dawn" | "walk" | "drift" | null;
 };
 
@@ -110,4 +112,14 @@ export function warmStory(story: Story, mine: boolean) {
     const expires = expiresLocally(detail, story.expires_at);
     if (expires > Date.now()) return prefetchReplay(detail.photoUrl, "image", expires);
   }).catch(() => {});
+}
+
+/** The original service accepts only plain DMs. It never returned palette or
+ * reply capabilities. Do not copy the private caption or a signed URL into
+ * those messages. Newer services check the reference at insertion and read. */
+export function storyReplyPayload(detail: StoryDetail, storyId: string, intent: {id:string;body:string}) {
+  if (detail.replies || Object.prototype.hasOwnProperty.call(detail, "palette")) {
+    return {...intent, storyId};
+  }
+  return {id:intent.id,body:"Story reply · " + intent.body};
 }

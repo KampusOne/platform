@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { KiraMark } from "@/src/components/kira-mark";
 import { DayCards } from "@/src/components/day-cards";
 import { HomeTimetable } from "@/src/components/home-timetable";
 import { useReducedMotionPreference } from "@/src/components/visual-system";
@@ -32,7 +33,7 @@ export default function TodayScreen() {
   const { dashboards, courseRep } = useDashboardLinks();
   const { theme, isDark, styles } = useThemeStyles(createStyles);
   const { top, bottom } = useSafeAreaInsets();
-  const { height, fontScale } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
   const reduced = useReducedMotionPreference();
   const dockSpace = Math.max(bottom, 8) + 86;
   const available = height - top - dockSpace;
@@ -126,9 +127,10 @@ export default function TodayScreen() {
   const rowHeight = Math.round((compact ? 83 : 91) * Math.max(1, fontScale));
   const openTimetable = () => router.push("/timetable");
   return (
+    <View style={{flex:1}}>
     <ScrollView
       style={{ flex: 1, backgroundColor: isDark ? "#000000" : "#FFFFFF" }}
-      contentContainerStyle={[styles.content, { paddingBottom: dockSpace }]}
+      contentContainerStyle={[styles.content, { paddingBottom: dockSpace + 76 }]}
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
@@ -202,6 +204,17 @@ export default function TodayScreen() {
         {courseRep && <CourseRepShortcut />}
       </View>
     </ScrollView>
+    <Pressable accessibilityRole="button" accessibilityLabel="Open Kira" onPress={()=>router.push("/ai")}
+      style={({pressed})=>({
+        position:"absolute", bottom:dockSpace+8, right:Math.max(18,18+(width-540)/2),
+        width:54,height:54,borderRadius:27,alignItems:"center",justifyContent:"center",
+        backgroundColor:isDark?"#BD5330":theme.deepBrand, elevation:4,
+        shadowColor:"#6D301F",shadowOffset:{width:0,height:4},shadowRadius:9,shadowOpacity:.19,
+        transform:[{scale:pressed ? .96 : 1}],
+      })}>
+      <KiraMark size={30} color="#FFFFFF" />
+    </Pressable>
+    </View>
   );
 }
 

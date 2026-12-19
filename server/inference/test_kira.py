@@ -64,3 +64,22 @@ class AdapterTest(TestCase):
             clip=kira.synthesize("alba","Exam review")
         self.assertTrue(clip.startswith(b"ID3") or clip[:1]==b"\xff")
         self.assertGreater(len(clip),128)
+
+class LocalChatTest(TestCase):
+    def test_chat_is_private_and_locked_to_configured_model(self):
+        token="s"*32
+        auth={"Authorization":"Bearer "+token}
+        client=TestClient(kira.app)
+        turns={"messages":[{"role":"system","content":"Kira"},{"role":"user","content":"Explain CPU scheduling"}]}
+        with mock.patch.dict(os.environ,KIRA_INFERENCE_SECRET=token,KIRA_OLLAMA_ENABLED="true",KIRA_OLLAMA_MODEL="qwen3:4b"), mock.patch.object(kira.httpx,"Client") as factory:
+            post = factory.return_value.__enter__.return_value.post
+            self.assertEqual(client.post("/v1/chat",json=turns).status_code,401)
+            self.assertEqual(client.post("/v1/chat",headers=auth,json={**turns,"model":"x"}).status_code,422)
+            post.return_value.json.return_value={"done":True,"message":{"content":"A ready queue holds runnable tasks."}}
+            response=client.post("/v1/chat",headers=auth,json=turns)
+            self.assertEqual(response.status_code,200)
+            self.assertIn("ready queue",response.json()["text"])
+            self.assertEqual(post.call_args.args[0],"http://127.0.0.1:11434/api/chat")
+            self.assertEqual(post.call_args.kwargs["json"]["model"],"qwen3:4b")
+            post.return_value.json.return_value={"done":True,"done_reason":"length","message":{"content":"half"}}
+            self.assertEqual(client.post("/v1/chat",headers=auth,json=turns).status_code,502)

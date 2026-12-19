@@ -1,6 +1,7 @@
 import { KeyboardModal as Modal } from '@/src/components/keyboard-viewport';
 import { useState } from 'react';
-import { FlatList, Pressable, Text, TextInput, View } from 'react-native';
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
+import { FlatList, Pressable, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppearance } from '@/src/lib/appearance';

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Animated, Easing, Pressable, Text, View } from "react-native";
+import { Modal, ScrollView, Animated, Easing, Pressable, Text, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
@@ -138,7 +138,7 @@ export function DirectHeader({
         </Animated.View>
       </Pressable>
       {threadId && <View style={{ marginTop: 8, width: 42 }}>
-        <VoiceCallAction kind="direct" threadId={threadId} />
+        <VoiceCallAction kind="direct" threadId={threadId} imageUrl={imageUrl} />
       </View>}
       <View style={{ marginTop: 8, width: 42 }}>
         {userId && <ProfileActions userId={userId} name={name} onChanged={onChanged} />}
@@ -221,7 +221,29 @@ export function DirectTyping({ name, imageUrl }: Person) {
 
 // Persist only a boolean, isolated by account + conversation. This acknowledgement
 // doesn't bypass the server's content or suspension rules.
-export function useAgentNotice(userId: string | undefined, threadId: string, restricted: boolean) {
+type Reminder = { title: string; body: string; accept(): void };
+export function AgentNotice({ reminder }: { reminder: Reminder | null }) {
+  const {theme} = useAppearance();
+  const reduced = useReducedMotionPreference();
+  if (!reminder) return null;
+  return <Modal transparent visible animationType={reduced ? "none" : "fade"} onRequestClose={()=>{router.canGoBack()?router.back():router.replace("/messages")}}>
+    <View style={{flex:1,backgroundColor:"rgba(22,14,11,.45)",alignItems:"center",justifyContent:"center",padding:24}}>
+      <View accessibilityViewIsModal style={{width:"100%",maxWidth:400,maxHeight:"88%",backgroundColor:theme.surface,borderRadius:26,overflow:"hidden"}}>
+        <ScrollView contentContainerStyle={{gap:14,padding:23}}>
+          <View style={{width:48,height:48,borderRadius:16,backgroundColor:theme.surfaceTint,alignItems:"center",justifyContent:"center"}}>
+            <Ionicons name="shield-checkmark-outline" size={25} color={theme.accentText}/>
+          </View>
+          <Text accessibilityRole="header" style={{color:theme.text,fontFamily:theme.font.displayStrong,fontSize:22}}>{reminder.title}</Text>
+          <Text style={{color:theme.textMuted,fontFamily:theme.font.body,fontSize:15,lineHeight:23}}>{reminder.body}</Text>
+          <Pressable accessibilityRole="button" onPress={reminder.accept} style={({pressed})=>({marginTop:6,minHeight:49,backgroundColor:theme.deepBrand,borderRadius:15,justifyContent:"center",alignItems:"center",opacity:pressed?.75:1})}>
+            <Text style={{color:"#fff",fontFamily:theme.font.bold,fontSize:15}}>Got it</Text>
+          </Pressable>
+        </ScrollView>
+      </View>
+    </View>
+  </Modal>;
+}
+export function useAgentNotice(userId: string | undefined, threadId: string, restricted: boolean, present: (reminder: Reminder | null) => void) {
   const key = restricted && userId ? `settings.${userId}.agent-notice.${threadId}` : "";
   const [acknowledged, setAcknowledged] = useState("");
   useFocusEffect(
@@ -237,26 +259,22 @@ export function useAgentNotice(userId: string | undefined, threadId: string, res
             setAcknowledged(key);
             return;
           }
-          Alert.alert(
-            "Chatting with an agent",
-            "Keep payments and contact inside KampusOne. Sharing a phone or bank account number removes the message and pauses this chat for 3 days.",
-            [
-              {
-                text: "Got it",
-                onPress: () => {
-                  if (!live) return;
-                  setAcknowledged(key);
-                  void secureSnapshots.write(key, true, 365 * 86400_000).catch(() => undefined);
-                },
-              },
-            ],
-            { cancelable: false },
-          );
+          present({
+            title:"Chatting with an agent",
+            body:"Keep payments and contact inside KampusOne. Sharing a phone or bank account number removes the message and pauses this chat for 3 days.",
+            accept: () => {
+              if (!live) return;
+              present(null);
+              setAcknowledged(key);
+              void secureSnapshots.write(key, true, 365 * 86400_000).catch(() => undefined);
+            }
+          });
         });
       return () => {
         live = false;
+        present(null);
       };
-    }, [key, acknowledged]),
+    }, [key, acknowledged, present]),
   );
   return !key || acknowledged === key;
 }

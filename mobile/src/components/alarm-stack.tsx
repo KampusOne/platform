@@ -53,7 +53,7 @@ export function AlarmStack({
     }
     const a = Animated.timing(progress, {
       toValue: open ? 1 : 0,
-      duration: open ? 310 : 220,
+      duration: open ? 265 : 195,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: false,
     });
@@ -150,6 +150,7 @@ export function AlarmStack({
           style={{
             overflow: "hidden",
             height: height ? Animated.multiply(progress, height) : undefined,
+            transform:[{translateY:progress.interpolate({inputRange:[0,1],outputRange:[-12,0]})}],
             opacity: progress,
           }}
         >

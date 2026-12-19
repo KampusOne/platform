@@ -117,11 +117,13 @@ export async function signalVoice(
   const devices = await database(env).execute<{
     token: string;
     caller: string;
+    avatar: string | null;
     receipt: string | null;
     channels: unknown;
     preferences: unknown;
   }>(sql`
     select d.native_token token,coalesce(a.display_name,a.username,'Student') caller,
+      case when a.profile_image_url ~ '^k1:avatar:([1-9]|[12][0-9]|3[01])$' then a.profile_image_url end avatar,
       p.settings->'notificationChannels' channels,p.settings->'notificationPreferences' preferences,
       (select ring_receipt from app_private.voice_rooms where id=${room}::uuid and peer=d.user_id) receipt
     from app_private.push_devices d join public.profiles p on p.user_id=d.user_id and p.deleted_at is null
@@ -142,6 +144,7 @@ export async function signalVoice(
         recipient: to,
         expires: String(expires),
         caller: d.caller.slice(0, 80),
+        ...(!stop && d.avatar ? { avatar: d.avatar } : {}),
         ...(d.receipt && env.PUBLIC_API_ORIGIN ? { receipt: d.receipt, origin: env.PUBLIC_API_ORIGIN } : {}),
       });
       if (!sent) console.warn("voice.push_failed");

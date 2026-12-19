@@ -1,6 +1,6 @@
 import { warmMediaUri } from "@/src/lib/private-media-cache";
 import { DirectSelectionBar, selectDirectItem } from "@/src/components/direct-selection";
-import { DirectHeader, DirectTyping, useAgentNotice } from "@/src/components/direct-header";
+import { DirectHeader, DirectTyping, AgentNotice, useAgentNotice } from "@/src/components/direct-header";
 import { useTypingPulse } from "@/src/lib/group-typing";
 import { secureSnapshots } from "@/src/lib/secure-snapshots.native-adapter";
 import { useLiveRefresh } from "@/src/lib/live-updates";
@@ -34,7 +34,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import * as Crypto from "expo-crypto";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
-import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
+import { ReactionPeople } from "@/src/components/reaction-people";
+import { prepareChatMedia } from "@/src/lib/chat-media-editor";
 import { BlurTargetView } from "expo-blur";
 import { DirectSticker, findSticker, ReactionTray, localGif } from "@/src/components/direct-reactions";
 import { MessageVoice, VoicePlayback } from "@/src/components/message-voice";
@@ -665,6 +666,7 @@ export default function ConversationScreen() {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const holdMessage = useCallback((id: string) => selectDirectItem(setSelected, id, true), []);
   const selecting = selected.size > 0;
+  const [reactors, seeReactions] = useState<string>();
   const [actionTarget, setActionTarget] = useState<MessageActionTarget | null>(null);
   const [forwardTarget, setForwardTarget] = useState<Message | null>(null);
   const [forwardThreads, setForwardThreads] = useState<ForwardThread[]>([]);
@@ -703,7 +705,7 @@ export default function ConversationScreen() {
     let active = true;
     draftChannel.ready = false;
     setCompact(false);
-    setActionTarget(null); edit(undefined); resizeComposer(44);
+    setActionTarget(null); seeReactions(undefined); edit(undefined); resizeComposer(44);
     initialScrollDone.current = false; atBottom.current = true;
     readBoundary.current = "";
     setSelected(new Set());
@@ -923,16 +925,6 @@ export default function ConversationScreen() {
           if (size && size > 15 * 1024 * 1024) throw new Error("Choose a GIF up to 15 MB.");
           preparedType = "image/gif";
           fileName ||= "picture.gif";
-        } else if (kind === "image") {
-          const context = ImageManipulator.manipulate(uri);
-          if (Math.max(asset.width, asset.height) > 1440) context.resize(asset.width >= asset.height ? { width: 1440 } : { height: 1440 });
-          try {
-            const rendered = await context.renderAsync();
-            try { uri = (await rendered.saveAsync({ format: SaveFormat.JPEG, compress: 0.78 })).uri; }
-            finally { rendered.release(); }
-          } finally { context.release(); }
-          preparedType = "image/jpeg";
-          fileName = `picture-${Crypto.randomUUID()}.jpg`;
         }
         return {
           localId: Crypto.randomUUID(),
@@ -944,11 +936,13 @@ export default function ConversationScreen() {
         };
       };
       const files:DraftMedia[]=[];
-      // Avoid decoding ten camera originals at once on lower-memory devices.
-      for (let i=0;i<picked.assets.length;i+=2) {
+      // Editors share one native presentation surface. Open them sequentially.
+      for (const asset of picked.assets) {
         if (!currentConversation()) return;
-        files.push(...await Promise.all(picked.assets.slice(i,i+2).map(prepare)));
+        const edited = asset.mimeType === "image/gif" ? asset : await prepareChatMedia(asset, picked.assets.length===1 || asset.type==="video");
+        if (edited && currentConversation()) files.push(await prepare(edited));
       }
+      if (!files.length) return;
       addSelectedMedia(files);
     } catch (caught) {
       if (!currentConversation()) return;
@@ -1335,6 +1329,7 @@ export default function ConversationScreen() {
       body: message.body,
       mediaType: message.media_type,
       mediaName: message.media_name,
+      file: message.media_id ? {id: message.media_id, mime: message.media_type || "application/octet-stream", name: message.media_name, size: message.size_bytes, local: localPreviews.get(message.media_id)} : undefined,
       myReaction: message.my_reaction,
       pinned: message.pinned,
       forwarded: Boolean(message.forwarded_from_message_id),
@@ -1342,7 +1337,7 @@ export default function ConversationScreen() {
       createdAt: message.created_at,
       pageY,
     });
-  }, []);
+  }, [localPreviews]);
 
   async function reactToMessage(target: MessageActionTarget, reaction: MessageReaction | null) {
     if (messageActionBusy) return;
@@ -1495,7 +1490,8 @@ export default function ConversationScreen() {
   const chatSuspended=Boolean(data?.thread.contactPolicy?.suspended_until && Date.parse(data.thread.contactPolicy.suspended_until)>Date.now());
   const canSend = !data?.thread.padi_waiting && !chatSuspended && !tutorExpired && (data?.thread.status === "ACCEPTED" || (data?.thread.status === "REQUESTED" && !incoming && !data.thread.request_sent && data.messages.length === 0));
   const canAttach = data?.thread.status === "ACCEPTED";
-  const acknowledged = useAgentNotice(user?.id,id, Boolean(canSend && data?.thread.contactPolicy?.restricted));
+  const [agentReminder, setAgentReminder] = useState<Parameters<Parameters<typeof useAgentNotice>[3]>[0]>(null);
+  const acknowledged = useAgentNotice(user?.id,id, Boolean(canSend && data?.thread.contactPolicy?.restricted), setAgentReminder);
   const {typing,onTyping} = useTypingPulse(id, 'direct', Boolean(data && !selecting && data.thread.status!=="DECLINED"), sync);
   const locked = !acknowledged || sending || voiceSending || actionBusy || messageActionBusy || !draftReady;
   const peerName = data?.profile?.display_name || "Conversation";
@@ -1648,14 +1644,14 @@ export default function ConversationScreen() {
             ) : null}
           </View>
           {item.reactions?.length ? (
-            <View style={[styles.reactionSummary, mine && styles.reactionSummaryMine]}>
+            <Pressable accessibilityRole="button" accessibilityLabel="See who reacted" onPress={() => seeReactions(item.id)} onLongPress={event => hold(item,event.nativeEvent.pageY)} hitSlop={5} style={[styles.reactionSummary, mine && styles.reactionSummaryMine]}>
               {item.reactions.slice(0, 4).map((reaction) => (
                 <View key={reaction.reaction} style={[styles.reactionChip, item.my_reaction === reaction.reaction && styles.reactionChipMine]}>
                   <Text style={styles.reactionChipEmoji}>{reaction.reaction}</Text>
                   {reaction.count > 1 ? <Text style={styles.reactionCount}>{reaction.count}</Text> : null}
                 </View>
               ))}
-            </View>
+            </Pressable>
           ) : null}
           {endGroup || item.edited_at || item.pinned || pendingTextState?.id === item.id ? <View style={[styles.messageMeta, mine && styles.messageMetaMine]}>
             {item.pinned ? <Ionicons name="pin" size={11} color={theme.textFaint} /> : null}
@@ -1918,6 +1914,7 @@ export default function ConversationScreen() {
             message.id === receipt.id ? { ...message, body: receipt.body, edited_at: receipt.edited_at } : message) }));
           void sync();
         }} />}
+      {reactors && data?.messages.some(m=>m.id===reactors&&!m.unsent_at) && <ReactionPeople key={reactors} path={`/v1/messages/threads/${id}/messages/${reactors}/reactions`} close={()=>seeReactions(undefined)}/>}
       <MessageActionOverlay
         target={actionTarget && data?.messages.some(m => m.id === actionTarget.id && !m.unsent_at) ? actionTarget : null}
         peerName={peerName}
@@ -1931,7 +1928,7 @@ export default function ConversationScreen() {
         onSelect={target => { setActionTarget(null); setSelected(new Set([target.id])); }}
         onEdit={target => {
           setActionTarget(null);
-          if (target.missedCall) return;
+          if (target.missedCall || target.file || target.mediaType) return;
           if (canSend && canAttach) edit(messageRows.find(message => message.id === target.id));
           else setError("Editing is unavailable until this chat is active.");
         }}
@@ -2041,6 +2038,7 @@ export default function ConversationScreen() {
           </View>
         </View>
       </Modal>
+      {agentReminder && <AgentNotice reminder={agentReminder}/>}
     </SafeAreaView>
   );
 }
@@ -2076,7 +2074,7 @@ const createStyles = (theme: Theme) => StyleSheet.create({
   bubble: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 19, minHeight: 40, maxWidth: "100%" },
   bubbleMine: { backgroundColor: theme.deepBrand, borderBottomRightRadius: 6 },
   bubbleOther: { backgroundColor: theme.surfaceRaised, borderBottomLeftRadius: 6 },
-  messageText: { color: theme.text, fontFamily: theme.font.body, fontSize: 16, lineHeight: 22, flexShrink: 1, maxWidth: "100%" },
+  messageText: { color: theme.text, fontFamily: theme.font.body, fontSize: 14.5, lineHeight: 20, flexShrink: 1, maxWidth: "100%" },
   messageTextMine: { color: "#FFFFFF" },
   messageMeta: { flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 3 },
   messageMetaMine: { justifyContent: "flex-end" },
@@ -2128,7 +2126,7 @@ const createStyles = (theme: Theme) => StyleSheet.create({
   selectionRemove: { position: "absolute", right: 4, top: 4, width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.65)" },
   composerBar: { minHeight: 46, flexDirection: "row", alignItems: "flex-end", gap: 6 },
   plusButton: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: theme.surfaceMuted },
-  composerInput: { flex: 1, minHeight: 44, maxHeight: 132, textAlignVertical: "top", paddingHorizontal: 15, paddingVertical: 10, color: theme.text, fontFamily: theme.font.body, fontSize: 16, lineHeight: 22 },
+  composerInput: { flex: 1, minHeight: 44, maxHeight: 132, textAlignVertical: "top", paddingHorizontal: 15, paddingVertical: 10, color: theme.text, fontFamily: theme.font.body, fontSize: 15, lineHeight: 21 },
   sendButton: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: theme.deepBrand },
   sendDisabled: { backgroundColor: theme.peach, opacity: 0.72 },
   requestDock: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 8, backgroundColor: theme.canvas, gap: 10 },

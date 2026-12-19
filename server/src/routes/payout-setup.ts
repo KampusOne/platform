@@ -48,18 +48,24 @@ payoutSetupRoutes.get("/", async (c) => {
     display_name: string;
     university_id: string;
     bank_status: string;
+    selected_id: string | null;
   }>(
-    sql`select p.id,p.agent_type,p.display_name,p.university_id,a.bank_status from public.agent_profiles p join public.agent_applications a on a.id=p.application_id where p.user_id=${user.id}::uuid and p.university_id=${user.universityId}::uuid and p.status='ACTIVE' and a.status='APPROVED' order by p.created_at`,
+    sql`select p.id,p.agent_type,p.display_name,p.university_id,a.bank_status,
+      (select s.id from app_private.payout_account_setups s where s.application_id=a.id and s.agent_profile_id=p.id and s.user_id=p.user_id
+       and s.institution_id=p.university_id and s.status='APPROVED' and a.bank_status='VERIFIED' and s.recipient_code=a.bank_recipient_code
+       and s.provider=a.bank_provider order by s.created_at desc limit 1) as selected_id
+       from public.agent_profiles p join public.agent_applications a on a.id=p.application_id where p.user_id=${user.id}::uuid and p.university_id=${user.universityId}::uuid and p.status='ACTIVE' and a.status='APPROVED' order by p.created_at`,
   );
   const records = await db.execute<
     Record<string, unknown> & { agent_profile_id: string }
   >(
-    sql`select distinct on(agent_profile_id) ${accountFields} from app_private.payout_account_setups where user_id=${user.id}::uuid and institution_id=${user.universityId}::uuid and status not in('SUPERSEDED','FAILED') order by agent_profile_id,created_at desc`,
+    sql`select ${accountFields} from app_private.payout_account_setups where user_id=${user.id}::uuid and institution_id=${user.universityId}::uuid and status not in('SUPERSEDED','FAILED') order by agent_profile_id,created_at desc`,
   );
   return c.json({
     profiles: profiles.rows.map((profile) => ({
       ...profile,
-      account:
+      accounts: records.rows.filter(account => account.agent_profile_id === profile.id),
+      account: records.rows.find(account => account.agent_profile_id===profile.id && account.id===profile.selected_id) ??
         records.rows.find(
           (account) => account.agent_profile_id === profile.id,
         ) ?? null,
@@ -90,15 +96,14 @@ payoutSetupRoutes.delete('/:id', async c => {
         and not app_private.payout_setup_has_pending(s.agent_profile_id)
         and not exists(select 1 from app_private.payout_account_setups r where r.agent_profile_id=s.agent_profile_id and r.status='RESOLVING')
         and exists(select 1 from public.agent_profiles p where p.id=s.agent_profile_id and p.user_id=${user.id}::uuid and p.university_id=${user.universityId}::uuid and p.status='ACTIVE')
-        and s.id=(select r.id from app_private.payout_account_setups r where r.agent_profile_id=s.agent_profile_id and r.status not in ('SUPERSEDED','FAILED') order by r.created_at desc,r.id desc limit 1)
-      returning s.id,s.application_id,s.institution_id
+      returning s.id,s.application_id,s.institution_id,s.recipient_code
     ), unlinked as (
       update public.agent_applications a set bank_status='PENDING',bank_provider=null,bank_recipient_code=null,bank_account_name=null,bank_account_last4=null,updated_at=now()
-      from removed where a.id=removed.application_id returning a.id
+      from removed where a.id=removed.application_id and (a.bank_recipient_code is null or a.bank_recipient_code=removed.recipient_code) returning a.id
     ), audited as (
       insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,request_id,outcome,metadata)
       select ${user.id}::uuid,removed.institution_id,'payout.account_removed','payout_account',removed.id::text,${c.get('requestId') ?? null},'succeeded','{}'::jsonb from removed returning id
-    ) select id from removed where exists(select 1 from unlinked) and exists(select 1 from audited)`,
+    ) select id from removed where exists(select 1 from audited)`,
     // Clear the secret after revocation in a separate statement: approved-bank
     // immutability protects financial history until the status is revoked.
     client`update app_private.payout_account_setups set bank_details_envelope=null where id=${id.data}::uuid and user_id=${user.id}::uuid and institution_id=${user.universityId}::uuid and status='SUPERSEDED'`,
@@ -107,6 +112,39 @@ payoutSetupRoutes.delete('/:id', async c => {
   // Historical masked receipts remain valid; this destination cannot be used
   // for another withdrawal and its encrypted account number is erased.
   return c.json({ deleted: true });
+});
+// Selecting a reviewed destination never approves it. The existing payout
+// procedure checks the linked recipient again under the same agent lock.
+payoutSetupRoutes.post("/:id/select", async c => {
+  const user=currentUser(c), id=z.string().uuid().safeParse(c.req.param("id"));
+  if(!id.success) throw new AppError(400,"BAD_REQUEST","Choose a saved bank account.");
+  const mode=requirePayoutProvider(c.env), provider=bachsAgentProvider(c.env)?"BACHS":"PAYSTACK";
+  const owner=firstRow(await database(c.env).execute<{agent_profile_id:string;application_id:string}>(sql`
+    select s.agent_profile_id,s.application_id from app_private.payout_account_setups s
+    join public.agent_profiles p on p.id=s.agent_profile_id and p.application_id=s.application_id
+    where s.id=${id.data}::uuid and s.user_id=${user.id}::uuid and s.institution_id=${user.universityId}::uuid
+    and p.user_id=s.user_id and p.university_id=s.institution_id and p.status='ACTIVE'`));
+  if(!owner) throw new AppError(404,"NOT_FOUND","Saved account not found.");
+  await requireAgentIdentity(c.env, owner.application_id);
+  const client=sqlClient(c.env);
+  const results=await client.transaction([
+    client`select id from public.agent_profiles where id=${owner.agent_profile_id}::uuid for update`,
+    client`with selected as (
+      update public.agent_applications a set bank_status='VERIFIED',bank_provider=s.provider,
+       bank_recipient_code=s.recipient_code,bank_account_name=s.account_name,bank_account_last4=s.account_last4,updated_at=now()
+      from app_private.payout_account_setups s join public.agent_profiles p on p.id=s.agent_profile_id
+      where a.id=s.application_id and p.application_id=a.id and a.status='APPROVED' and p.status='ACTIVE'
+       and s.id=${id.data}::uuid and s.agent_profile_id=${owner.agent_profile_id}::uuid and s.user_id=${user.id}::uuid
+       and s.institution_id=${user.universityId}::uuid and s.user_id=p.user_id and s.institution_id=p.university_id
+       and s.status='APPROVED' and s.provider_mode=${mode} and s.provider_mode='live' and s.provider=${provider}
+       and s.recipient_code is not null and not app_private.payout_setup_has_pending(p.id)
+       and not exists(select 1 from app_private.payout_account_setups r where r.agent_profile_id=p.id and r.status='RESOLVING')
+      returning s.id,s.institution_id
+    ) insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,request_id,outcome,metadata)
+    select ${user.id}::uuid,institution_id,'payout.account_selected','payout_account',id::text,${c.get("requestId")??null},'succeeded','{}'::jsonb from selected returning id`
+  ]);
+  if(!results[1]?.length) throw new AppError(409,"CONFLICT","Choose an approved bank after any pending withdrawal finishes.");
+  return c.json({selectedId:id.data});
 });
 payoutSetupRoutes.get("/banks", async (c) => {
   const user = currentUser(c);
@@ -155,6 +193,8 @@ payoutSetupRoutes.post("/resolve", async (c) => {
       bankCode: z.string().regex(/^[0-9]{3,20}$/),
       accountNumber: z.string().regex(/^[0-9]{10}$/),
       requestId: z.string().uuid(),
+      saveMode: z.enum(["add","replace"]).optional(),
+      replaceId: z.string().uuid().optional(),
       authorizedAccount: z.literal(true),
     }),
   );
@@ -216,6 +256,15 @@ payoutSetupRoutes.post("/resolve", async (c) => {
       "CONFLICT",
       "Wait for your pending payout to be resolved before changing its destination.",
     );
+  // Legacy clients have one change button. Refuse ambiguous replacement if two are saved.
+  const saved = (await db.execute<{id:string;request_hash:string}>(sql`
+    select id,request_hash from app_private.payout_account_setups where agent_profile_id=${d.agentProfileId}::uuid
+    and user_id=${user.id}::uuid and institution_id=${user.universityId}::uuid
+    and status not in('SUPERSEDED','FAILED','RESOLVING') order by created_at desc`)).rows;
+  const replaceId=d.saveMode==="add" ? null : d.saveMode==="replace" ? d.replaceId ?? null : saved.length===1 ? saved[0]!.id : null;
+  if((d.saveMode==="replace" && !replaceId) || (replaceId && !saved.some(row=>row.id===replaceId))
+      || (!replaceId && saved.length>=2) || saved.some(row=>row.id!==replaceId && row.request_hash===hash))
+    throw new AppError(409,"CONFLICT","Review your saved accounts. Choose a different bank or replace one of the two saved accounts.");
   const rate = firstRow(
     await db.execute<{ allowed: boolean }>(
       sql`select app_private.consume_request_rate_limit('PAYOUT_ACCOUNT',${user.id},5,86400,86400) allowed`,
@@ -252,9 +301,18 @@ payoutSetupRoutes.post("/resolve", async (c) => {
     // payout was reserved while the external bank request was in flight.
     await client.transaction([
       client`select id from public.agent_profiles where id=${d.agentProfileId}::uuid for update`,
-      client`update app_private.payout_account_setups set status=${status},bank_details_envelope=${envelope?JSON.stringify(envelope):null}::jsonb,bank_name=${resolved.bankName},account_name=${resolved.name},account_last4=${resolved.last4},recipient_code=${resolved.recipientCode},name_match=${match},updated_at=now() where id=${d.requestId}::uuid and status='RESOLVING' and exists(select 1 from public.agent_profiles p join public.agent_applications a on a.id=p.application_id where p.id=${d.agentProfileId}::uuid and p.status='ACTIVE' and a.status='APPROVED') and not app_private.payout_setup_has_pending(${d.agentProfileId}::uuid)`,
-      client`update app_private.payout_account_setups set status='SUPERSEDED',updated_at=now() where agent_profile_id=${d.agentProfileId}::uuid and id<>${d.requestId}::uuid and status not in('RESOLVING','FAILED','SUPERSEDED') and exists(select 1 from app_private.payout_account_setups where id=${d.requestId}::uuid and status=${status}) and not app_private.payout_setup_has_pending(${d.agentProfileId}::uuid)`,
-      client`update public.agent_applications set bank_status='PENDING',bank_provider=${bachs?'BACHS':'PAYSTACK'},bank_recipient_code=null,bank_account_name=${resolved.name},bank_account_last4=${resolved.last4},updated_at=now() where id=${profile.application_id}::uuid and exists(select 1 from app_private.payout_account_setups where id=${d.requestId}::uuid and status=${status})`,
+      client`update app_private.payout_account_setups set status=${status},bank_details_envelope=${envelope?JSON.stringify(envelope):null}::jsonb,bank_name=${resolved.bankName},account_name=${resolved.name},account_last4=${resolved.last4},recipient_code=${resolved.recipientCode},name_match=${match},updated_at=now() where id=${d.requestId}::uuid and status='RESOLVING'
+      and (select count(*) from app_private.payout_account_setups r where r.agent_profile_id=${d.agentProfileId}::uuid
+        and r.status not in('SUPERSEDED','FAILED','RESOLVING') and r.id is distinct from ${replaceId}::uuid and r.request_hash<>${hash})<2
+      and not exists(select 1 from app_private.payout_account_setups r where r.agent_profile_id=${d.agentProfileId}::uuid
+        and r.status not in('SUPERSEDED','FAILED','RESOLVING') and r.id is distinct from ${replaceId}::uuid and r.request_hash=${hash})
+      and (${replaceId}::uuid is null or exists(select 1 from app_private.payout_account_setups r where r.agent_profile_id=${d.agentProfileId}::uuid and r.id=${replaceId}::uuid and r.status not in('SUPERSEDED','FAILED','RESOLVING')))
+      and exists(select 1 from public.agent_profiles p join public.agent_applications a on a.id=p.application_id where p.id=${d.agentProfileId}::uuid and p.status='ACTIVE' and a.status='APPROVED') and not app_private.payout_setup_has_pending(${d.agentProfileId}::uuid)`,
+      client`update app_private.payout_account_setups set status='SUPERSEDED',updated_at=now() where agent_profile_id=${d.agentProfileId}::uuid and id=${replaceId}::uuid and status not in('RESOLVING','FAILED','SUPERSEDED') and exists(select 1 from app_private.payout_account_setups where id=${d.requestId}::uuid and status=${status}) and not app_private.payout_setup_has_pending(${d.agentProfileId}::uuid)`,
+      client`update public.agent_applications set bank_status='PENDING',bank_provider=${bachs?'BACHS':'PAYSTACK'},bank_recipient_code=null,bank_account_name=${resolved.name},bank_account_last4=${resolved.last4},updated_at=now() where id=${profile.application_id}::uuid
+       and (bank_recipient_code is null or bank_recipient_code=(select recipient_code from app_private.payout_account_setups where id=${replaceId}::uuid))
+       and exists(select 1 from app_private.payout_account_setups where id=${d.requestId}::uuid and status=${status})`,
+      client`update app_private.payout_account_setups set bank_details_envelope=null where id=${replaceId}::uuid and user_id=${user.id}::uuid and institution_id=${user.universityId}::uuid and status='SUPERSEDED'`,
       client`insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,request_id,outcome,metadata) select ${user.id}::uuid,${profile.university_id}::uuid,'payout.account_resolved','payout_account',${d.requestId},${c.get("requestId") ?? null},'succeeded',${JSON.stringify({ nameMatch: match, providerMode })}::jsonb where exists(select 1 from app_private.payout_account_setups where id=${d.requestId}::uuid and status=${status})`,
     ]);
     const account = await accountById(c.env, d.requestId);
@@ -405,10 +463,10 @@ payoutSetupRoutes.post("/:id/review", async (c) => {
   update app_private.payout_account_setups s set status=${d.decision},review_note=${reason},reviewed_by=${user.id}::uuid,reviewed_at=now(),updated_at=now()
   where s.id=${id.data}::uuid and s.status in('PENDING_REVIEW','PENDING_PROVIDER') and (${d.decision}='REJECTED' or s.recipient_code is not null) and not app_private.payout_setup_has_pending(s.agent_profile_id) and exists(select 1 from public.agent_profiles p join public.agent_applications a on a.id=p.application_id where p.id=s.agent_profile_id and p.status='ACTIVE' and a.status='APPROVED') returning *
  ), linked as (
-  update public.agent_applications a set bank_status=${verified ? "VERIFIED" : d.decision === "REJECTED" ? "REJECTED" : "PENDING"},bank_provider=reviewed.provider,bank_recipient_code=case when ${verified} then reviewed.recipient_code else null end,bank_account_name=reviewed.account_name,bank_account_last4=reviewed.account_last4,updated_at=now() from reviewed where a.id=reviewed.application_id returning a.id
+  update public.agent_applications a set bank_status=${verified ? "VERIFIED" : d.decision === "REJECTED" ? "REJECTED" : "PENDING"},bank_provider=reviewed.provider,bank_recipient_code=case when ${verified} then reviewed.recipient_code else null end,bank_account_name=reviewed.account_name,bank_account_last4=reviewed.account_last4,updated_at=now() from reviewed where a.id=reviewed.application_id and a.bank_recipient_code is null returning a.id
  ), audited as (
   insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,request_id,outcome,metadata) select ${user.id}::uuid,reviewed.institution_id,'payout.account_reviewed','payout_account',reviewed.id::text,${c.get("requestId") ?? null},'succeeded',${JSON.stringify({ decision: d.decision, reason, consentConfirmed:d.ownershipConfirmed===true||d.confirmed===true,ownershipConfirmed: d.ownershipConfirmed === true, providerMode: account.provider_mode })}::jsonb from reviewed returning id
- ) select reviewed.id from reviewed where exists(select 1 from linked) and exists(select 1 from audited)`,
+ ) select reviewed.id from reviewed where exists(select 1 from audited)`,
   ]);
   if (!reviewed[1]?.length)
     throw new AppError(

@@ -45,9 +45,9 @@ test("academic controls cannot reuse departments or programmes across universiti
   assert.equal(admissionChoices(2026).at(-1).id, "1950");
   assert.equal(graduationChoices("2027", 2026)[0].id, "2027");
 });
-test("thirty offline portraits use stable identifiers, filters and valid PNG payloads", () => {
-  assert.equal(portraits.length, 30);
-  assert.equal(new Set(portraits.map((row) => row.source.uri)).size, 30);
+test("thirty-one offline portraits use stable identifiers, filters and valid PNG payloads", () => {
+  assert.equal(portraits.length, 31);
+  assert.equal(new Set(portraits.map((row) => row.source.uri)).size, 31);
   for (const [i, row] of portraits.entries()) {
     assert.equal(row.id, i + 1);
     assert.equal(studentAvatarId("k1:avatar:" + row.id, "Ada"), row.id);
@@ -58,7 +58,7 @@ test("thirty offline portraits use stable identifiers, filters and valid PNG pay
   }
   for (const key of ["gender", "tone", "personality"])
     assert.ok(new Set(portraits.map((p) => p[key])).size >= 2);
-  for (const invalid of ["k1:avatar:0", "k1:avatar:31", "k1:avatar:1.png", "https://example.org/1"])
+  for (const invalid of ["k1:avatar:0", "k1:avatar:32", "k1:avatar:1.png", "https://example.org/1"])
     assert.equal(isStudentAvatar(invalid), false);
   assert.equal(studentAvatarId(undefined, "Ada"), studentAvatarId(null, " ada "));
 });

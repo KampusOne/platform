@@ -162,7 +162,7 @@ export default function Notifications() {
       if (revision === getDeviceCacheRevision()) setMarking(false);
     }
   }
-  async function open(n: Notice) {
+  async function open(n: Notice, profile = false) {
     const revision = getDeviceCacheRevision();
     if (pendingReads.current.has(n.id)) return;
     const wasUnread = !n.read_at;
@@ -179,7 +179,9 @@ export default function Notifications() {
           timeoutMs: 8000,
         })
       : null;
-    if (n.path?.startsWith("/") && !n.path.startsWith("//")) {
+    if (profile && n.actor_user_id) {
+      router.push({pathname:"/student-profile",params:{id:n.actor_user_id}});
+    } else if (n.path?.startsWith("/") && !n.path.startsWith("//")) {
       try {
         router.push(n.path as Href);
       } catch {
@@ -236,7 +238,8 @@ export default function Notifications() {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 10,
+          gap: 8,
+          flexWrap:"wrap",
           borderBottomWidth: 1,
           borderBottomColor: theme.border,
         }}
@@ -288,6 +291,8 @@ export default function Notifications() {
         <ContentReveal key={tab}>
           {dated.map(({ n, group, time }, index) => {
             const path = n.path ?? "";
+            const actor = n.actor_user_id ? (n.actor_name || "Student") : null;
+            const title = actor && n.title.startsWith(actor + " ") ? n.title.slice(actor.length).trim() : n.title;
             const icon = path.startsWith("/support")
               ? "chatbubbles-outline"
               : path.includes("order") || path.includes("purchase")
@@ -306,8 +311,8 @@ export default function Notifications() {
                     accessibilityRole="header"
                     style={{
                       marginTop: index ? 22 : 16,
-                      marginBottom: 5,
-                      fontSize: 18,
+                      marginBottom: 8,
+                      fontSize: 17,
                       color: theme.text,
                       fontFamily: theme.font.displayStrong,
                     }}
@@ -315,27 +320,13 @@ export default function Notifications() {
                     {group}
                   </Text>
                 )}
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={[!n.read_at ? "Unread" : "", n.title, n.body, time]
-                    .filter(Boolean)
-                    .join(". ")}
-                  onPress={() => void open(n)}
-                  style={({ pressed }) => ({
-                    paddingVertical: 15,
-                    flexDirection: "row",
-                    gap: 13,
-                    borderBottomWidth: 1,
-                    borderColor: theme.border,
-                    opacity: pressed ? 0.65 : 1,
-                  })}
-                >
-                  {n.actor_user_id ? (
-                    <ProfileAvatar
-                      name={n.actor_name || "Student"}
-                      imageUrl={n.actor_profile_image_url}
-                      size={43}
-                    />
+                <View style={{paddingVertical:12,paddingHorizontal:10,flexDirection:"row",alignItems:"flex-start",gap:12,
+                  marginBottom:5,borderRadius:18,backgroundColor:n.read_at?"transparent":theme.surfaceTint}}>
+                  {actor ? (
+                    <Pressable accessibilityRole="link" accessibilityLabel={"View "+actor+"’s profile"} hitSlop={5}
+                      onPress={()=>void open(n,true)}>
+                      <ProfileAvatar name={actor} imageUrl={n.actor_profile_image_url} size={44}/>
+                    </Pressable>
                   ) : (
                     <View
                       style={{
@@ -354,29 +345,25 @@ export default function Notifications() {
                       />
                     </View>
                   )}
-                  <View style={{ flex: 1, gap: 5 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                      <Text
-                        numberOfLines={2}
-                        style={{
-                          flex: 1,
-                          fontFamily: n.read_at ? theme.font.medium : theme.font.bold,
-                          fontSize: 14,
-                          lineHeight: 20,
-                          color: theme.text,
-                        }}
-                      >
-                        {n.title}
-                      </Text>
-                      <Text style={{ fontFamily: theme.font.medium, fontSize: 11, color: theme.textMuted }}>
-                        {time}
-                      </Text>
-                      {!n.read_at && (
-                        <View
-                          style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: theme.brand }}
-                        />
+                  <View style={{flex:1,gap:3}}>
+                    <View style={{flexDirection:"row",gap:8,alignItems:"center"}}>
+                      {actor ? (
+                        <Pressable accessibilityRole="link" accessibilityLabel={"Open profile for "+actor} hitSlop={{top:5,bottom:2}}
+                          onPress={()=>void open(n,true)} style={{flexShrink:1}}>
+                          <Text numberOfLines={1} style={{fontFamily:theme.font.bold,fontSize:14,color:theme.text}}>{actor}</Text>
+                        </Pressable>
+                      ) : (
+                        <Pressable onPress={()=>void open(n)} accessibilityRole="button" style={{flex:1}}>
+                          <Text numberOfLines={2} style={{fontFamily:theme.font.bold,fontSize:14,color:theme.text}}>{title}</Text>
+                        </Pressable>
                       )}
+                      <Text style={{marginLeft:"auto",fontFamily:theme.font.medium,fontSize:11,color:theme.textMuted}}>{time}</Text>
+                      {!n.read_at && <View style={{width:7,height:7,borderRadius:4,backgroundColor:theme.brand}}/>}
                     </View>
+                    <Pressable accessibilityRole="button" onPress={()=>void open(n)}
+                      accessibilityLabel={[!n.read_at?"Unread":"",n.title,n.body,time].filter(Boolean).join(". ")}
+                      style={({pressed})=>({opacity:pressed?0.62:1,gap:4,minHeight:actor?30:0})}>
+                      {!!actor && <Text style={{fontFamily:theme.font.medium,color:theme.text,fontSize:14,lineHeight:20}}>{title}</Text>}
                     {!!n.body && (
                       <Text
                         numberOfLines={n.path ? 3 : undefined}
@@ -397,20 +384,36 @@ export default function Notifications() {
                         Open conversation
                       </Text>
                     )}
+                    </Pressable>
                   </View>
-                </Pressable>
+                </View>
               </View>
             );
           })}
         </ContentReveal>
       )}
-      {nextCursor && (
-        <ToolButton
-          secondary
-          label={moreBusy ? "Loading…" : "Older notifications"}
-          disabled={moreBusy}
-          onPress={() => void loadMore()}
-        />
+      {ready && !error && (
+        <View style={{paddingTop:8,paddingBottom:18,alignItems:"center",gap:8}}>
+          {nextCursor ? (
+            <Pressable accessibilityRole="button" accessibilityState={{busy:moreBusy}} disabled={moreBusy}
+              style={{flexDirection:"row",alignItems:"center",gap:5,justifyContent:"center",minHeight:46,paddingHorizontal:16,
+                backgroundColor:theme.surfaceMuted,borderRadius:18}} onPress={()=>void loadMore()}>
+              <Text style={{fontFamily:theme.font.semibold,color:theme.text,fontSize:14}}>{moreBusy?"Loading…":"Older notifications"}</Text>
+              <Ionicons name="chevron-down" size={16} color={theme.text}/>
+            </Pressable>
+          ) : dated.length > 0 ? (
+            <View style={{flexDirection:"row",alignItems:"center",gap:9,paddingTop:6}}>
+              <View style={{height:1,width:34,backgroundColor:theme.border}}/>
+              <Text style={{fontFamily:theme.font.medium,fontSize:12,color:theme.textMuted}}>End of updates</Text>
+              <View style={{height:1,width:34,backgroundColor:theme.border}}/>
+            </View>
+          ) : null}
+          <Pressable accessibilityRole="button" onPress={()=>router.push("/notification-preferences")}
+            style={{minHeight:44,alignItems:"center",flexDirection:"row",gap:7}}>
+            <Ionicons name="options-outline" size={17} color={theme.accentText}/>
+            <Text style={{fontFamily:theme.font.semibold,color:theme.accentText,fontSize:13}}>Manage alerts</Text>
+          </Pressable>
+        </View>
       )}
     </ToolPage>
   );

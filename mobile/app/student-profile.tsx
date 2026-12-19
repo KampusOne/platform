@@ -138,9 +138,9 @@ export default function StudentProfile(){
       <Text style={{...label,color:theme.textMuted,lineHeight:20,textAlign:"center",marginTop:7,maxWidth:330}}>You can’t view this profile, their posts, store, services, or contact them unless they unblock you.</Text>
     </View>:null}
     {!person&&!loading&&!blockedByTarget?<View style={{padding:24,paddingTop:78,gap:15}}><Text accessibilityRole="alert" style={label}>{error||"This profile is not available."}</Text>{button("Retry",()=>void load())}</View>:null}
-    {person?<FlatList onScroll={rail.onScroll} scrollEventThrottle={24} data={posts} keyExtractor={post=>post.id} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={()=>{clearApiCache();void load(true);}}/>}
+    {person?<FlatList onScroll={rail.onScroll} scrollEventThrottle={24} data={posts} keyExtractor={post=>post.id} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl colors={[theme.deepBrand]} tintColor={theme.accentText} refreshing={refreshing} onRefresh={()=>{clearApiCache();void load(true);}}/>}
       ListHeaderComponent={<View>
-        <View onLayout={rail.measure}><PublicProfileHeader key={person.user_id} avatar={person.profile_image_url} cover={person.cover_image_url}
+        <View onLayout={rail.measure}><PublicProfileHeader refresh={{active:refreshing,pull:rail.pull}} key={person.user_id} avatar={person.profile_image_url} cover={person.cover_image_url}
           name={person.display_name} owner={Boolean(data?.isOwner)} biography={person.biography}
           messaging={messaging} pending={following} followed={person.followed}
           onMessage={() => void message()} onEdit={() => router.push("/account-edit")} onFollow={() => void toggleFollow()}

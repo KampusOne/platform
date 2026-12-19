@@ -88,7 +88,7 @@ accountRoutes.post("/profile-code", async (c) => {
   return c.json({ status: "sent" });
 });
 accountRoutes.put("/avatar", async (c) => {
-  const { avatarId } = await input(c, z.object({ avatarId: z.number().int().min(1).max(30) }).strict());
+  const { avatarId } = await input(c, z.object({ avatarId: z.number().int().min(1).max(31) }).strict());
   const profileImage = "k1:avatar:" + avatarId;
   await database(c.env).execute(sql`
     update public.profiles set profile_image_url=${profileImage}, updated_at=now()

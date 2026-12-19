@@ -28,6 +28,7 @@ import {
 } from "@/src/lib/student-setup";
 import { ProfileAvatar } from "@/src/components/profile-avatar";
 import { AvatarPicker } from "@/src/components/avatar-picker";
+import { portraits } from "@/src/lib/student-portraits";
 import { studentAvatarId } from "@/src/lib/student-avatars";
 
 const steps = [
@@ -654,8 +655,8 @@ function OnboardingForm() {
               <Ionicons name="chevron-forward" size={18} color={theme.accentText} />
             </Pressable>
             <View style={styles.levels} accessibilityRole="radiogroup" accessibilityLabel="Avatar style">
-              {["Female", "Male"].map((style, index) => {
-                const checked = !!avatarId && (avatar - 1) % 2 === index;
+              {["Female", "Male"].map((style) => {
+                const checked = !!avatarId && portraits[avatar - 1]?.gender === style;
                 return (
                   <Pressable key={style} accessibilityRole="radio" accessibilityState={{ checked }}
                     style={[styles.level, { flex: 1, minHeight: 44 }, checked && { backgroundColor: theme.deepBrand }]}

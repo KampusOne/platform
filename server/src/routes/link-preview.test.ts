@@ -11,3 +11,9 @@ it("extracts titles and resolves relative thumbnails, ignoring unsafe image sour
   expect(meta.image?.href).toBe("https://campus.edu.ng/image.jpg");
   expect(pageMeta('<meta property="og:image" content="file:///tmp/x">',base).image).toBeNull();
 });
+it("keeps the first Open Graph image and reads description and alternative thumbnail fields", () => {
+  const base=new URL("https://campus.edu.ng/news/story");
+  const meta=pageMeta('<meta name="description" content="Find books &amp; courses"><meta property="twitter:image:src" content="first.webp"><meta name="twitter:image:src" content="other.webp">',base);
+  expect(meta.description).toBe("Find books & courses");
+  expect(meta.image?.href).toBe("https://campus.edu.ng/news/first.webp");
+});

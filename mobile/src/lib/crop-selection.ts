@@ -38,3 +38,17 @@ export function resizeFreeCrop(box:CropBox,dx:number,dy:number,corner:Corner,wid
  const y2=top?box.y+box.height:clamp(box.y+box.height+dy,y1+Math.min(32,box.height),height);
  return{x:x1,y:y1,width:x2-x1,height:y2-y1};
 }
+
+/** Pinch around the centre of the current frame, preserving even a custom ratio. */
+export function pinchCrop(box: CropBox, distanceRatio: number, width: number, height: number): CropBox {
+  if (!(distanceRatio > 0) || !Number.isFinite(distanceRatio)) return box;
+  const maxScale = Math.min(width / box.width, height / box.height);
+  const minScale = Math.min(maxScale, Math.max(44 / box.width, 44 / box.height));
+  const scale = clamp(1 / distanceRatio, minScale, maxScale);
+  const w = box.width * scale, h = box.height * scale;
+  return {
+    width: w, height: h,
+    x: clamp(box.x + (box.width - w) / 2, 0, width - w),
+    y: clamp(box.y + (box.height - h) / 2, 0, height - h),
+  };
+}

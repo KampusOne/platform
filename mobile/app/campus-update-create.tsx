@@ -1,3 +1,5 @@
+import { queuePublication } from "@/src/lib/publishing";
+import { draftAcknowledgement } from "@/src/lib/device-cache";
 import { useRef, useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
@@ -113,9 +115,7 @@ function UpdateForm({ owner }: { owner: string }) {
         );
       await draftSave.persist(draft);
       if (revision !== getDeviceCacheRevision() || !isDeviceCacheOwner(owner)) return;
-      const result = await api<{ id: string }>("/v1/student/feed/activity", {
-        method: "POST",
-        body: JSON.stringify({
+      const payload = JSON.stringify({
           requestId: draft.requestId,
           category: draft.kind,
           title: draft.title,
@@ -125,12 +125,19 @@ function UpdateForm({ owner }: { owner: string }) {
             ? { deadline: when.toISOString(), opportunityType: draft.opportunityType ?? "OTHER" }
             : { venue: draft.venue, startsAt: when.toISOString() }),
           ...(draft.link.trim() ? { registrationUrl: draft.link.trim() } : {}),
-        }),
+        });
+      const acknowledged = draftAcknowledgement(key);
+      queuePublication({
+        title: draft.kind === "OPPORTUNITY" ? "Opportunity" : "Sports update",
+        run: async (_, signal) => {
+          const result = await api<{id:string}>("/v1/student/feed/activity", {method:"POST",body:payload,signal});
+          if (!result?.id) throw Error("Your post was not confirmed. Retry to check.");
+        },
+        onSuccess: acknowledged,
       });
-      if (revision !== getDeviceCacheRevision() || !isDeviceCacheOwner(owner)) return;
       draftSave.discard();
-      await writeCache(key, null);
-      router.replace({ pathname: "/post", params: { id: result.id } });
+      if (router.canGoBack()) router.back();
+      else router.replace("/(tabs)/feed");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Your update could not publish. Your draft is kept.");
     } finally {

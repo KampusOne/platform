@@ -63,14 +63,16 @@ export function AvatarPicker({
     reduced = useReducedMotionPreference();
   const { width } = useWindowDimensions();
   const [filter, setFilter] = useState({ gender: "", tone: "", personality: "" });
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [selected, setSelected] = useState(1);
   useEffect(() => {
     if (visible) {
+      setFiltersOpen(false);
       setSelected(studentAvatarId(imageUrl, name));
       setFilter({ gender: "", tone: "", personality: "" });
     }
   }, [visible, name, imageUrl]);
-  const shown = portraits.filter((item) =>
+  const shown = [...portraits].reverse().filter((item) =>
     categories.every((key) => !filter[key] || item[key] === filter[key]),
   );
   const size = Math.floor((Math.min(width, 530) - 64) / 4);
@@ -102,7 +104,7 @@ export function AvatarPicker({
             maxWidth: 530,
             alignSelf: "center",
             backgroundColor: theme.canvas,
-            maxHeight: "94%",
+            maxHeight: "86%",
             borderTopLeftRadius: 26,
             borderTopRightRadius: 26,
             padding: 16,
@@ -112,16 +114,21 @@ export function AvatarPicker({
             <Image
               accessible={false}
               source={current.source}
-              style={{ width: 64, height: 64, borderRadius: 32 }}
+              style={{ width: 56, height: 56, borderRadius: 28 }}
             />
             <View style={{ flex: 1, gap: 3 }}>
               <Text style={{ ...text, fontFamily: theme.font.displayStrong, fontSize: 22 }}>
-                Choose an avatar
+                Profile picture
               </Text>
               <Text accessibilityLiveRegion="polite" style={{ ...text, color: theme.textMuted }}>
-                {current.name} · {current.personality}
+                {current.name}
               </Text>
             </View>
+            <Pressable accessibilityLabel="Filter avatars" accessibilityRole="button" accessibilityState={{expanded:filtersOpen}}
+              onPress={() => setFiltersOpen(value => !value)}
+              style={{width:42,height:42,justifyContent:"center",alignItems:"center",backgroundColor:filtersOpen ? theme.surfaceTint : theme.surfaceMuted,borderRadius:21}}>
+              <Ionicons name="options-outline" size={20} color={theme.text} />
+            </Pressable>
             <Pressable
               disabled={busy}
               accessibilityRole="button"
@@ -137,7 +144,7 @@ export function AvatarPicker({
             style={{ flexShrink: 1 }}
             contentContainerStyle={{ paddingBottom: 8 }}
           >
-            {filters.map(({ key, values }) => (
+            {filtersOpen && filters.map(({ key, values }) => (
               <View key={key} style={{ gap: 4 }}>
                 <Text style={{ ...text, fontSize: 12, color: theme.textMuted }}>{labels[key]}</Text>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
@@ -177,27 +184,12 @@ export function AvatarPicker({
                 </View>
               </View>
             ))}
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                minHeight: 45,
-              }}
-            >
-              <Text style={{ ...text, color: theme.textMuted }}>
-                {shown.length === 1 ? "1 avatar" : shown.length + " avatars"}
-              </Text>
-              {shown.length < 30 && (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setFilter({ gender: "", tone: "", personality: "" })}
-                  style={{ minHeight: 44, justifyContent: "center" }}
-                >
-                  <Text style={{ ...text, color: theme.accentText }}>Clear filters</Text>
-                </Pressable>
-              )}
-            </View>
+            {shown.length < portraits.length && (
+              <Pressable accessibilityRole="button" onPress={() => setFilter({ gender: "", tone: "", personality: "" })}
+                style={{ minHeight: 44, justifyContent: "center" }}>
+                <Text style={{ ...text, color: theme.accentText }}>Clear filters · {shown.length} shown</Text>
+              </Pressable>
+            )}
             {shown.length === 0 && <Text style={text}>No matches. Try fewer filters.</Text>}
             <View accessibilityRole="radiogroup" style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
               {shown.map((item) => (
@@ -214,14 +206,14 @@ export function AvatarPicker({
                   style={{
                     padding: 2,
                     borderWidth: 2,
-                    borderRadius: 16,
+                    borderRadius: size / 2,
                     borderColor: item.id === selected ? theme.accentText : "transparent",
                   }}
                 >
                   <Image
                     accessible={false}
                     source={item.source}
-                    style={{ width: size - 8, height: size - 8, borderRadius: 12 }}
+                    style={{ width: size - 8, height: size - 8, borderRadius: size / 2 }}
                   />
                   {item.id === selected && (
                     <Ionicons
@@ -251,7 +243,7 @@ export function AvatarPicker({
               alignItems: "center",
               justifyContent: "center",
               borderRadius: 16,
-              backgroundColor: "#A8462E",
+              backgroundColor: theme.deepBrand,
             }}
           >
             <Text style={{ ...text, color: "#fff" }}>{busy ? "Saving…" : "Use this avatar"}</Text>

@@ -19,7 +19,8 @@ import { DraftRecovery } from "@/src/components/draft-recovery";
 import { useOwnedDraftRestore } from "@/src/lib/use-owned-draft-restore";
 import { useOwnedDraftSave } from "@/src/lib/use-owned-draft-save";
 import { draftRecord, draftString, draftRows, draftIdentifier, draftFormatError } from "@/src/lib/draft-fields";
-import { getDeviceCacheRevision } from "@/src/lib/device-cache";
+import { queuePublication } from "@/src/lib/publishing";
+import { readOwnedDraft, getDeviceCacheRevision } from "@/src/lib/device-cache";
 
 const subjects = [
   "General studies",
@@ -38,6 +39,8 @@ const subjects = [
   "Study skills",
 ];
 type Part = { mediaId: string; title: string };
+const publishingMaterials = new Set<string>();
+type Transfer = { start():Promise<Part[]>; notify?:(progress:number)=>void };
 const formats = [
   { value: "VIDEO", name: "Video", icon: "videocam-outline" },
   { value: "PDF", name: "PDF", icon: "document-text-outline" },
@@ -68,6 +71,7 @@ function PublishEditor() {
     [access, setAccess] = useState("FREE"),
     [price, setPrice] = useState(""),
     [cover, setCover] = useState<string | null>(null);
+  const [transfer, setTransfer]=useState<Transfer|null>(null);
   const [parts, setParts] = useState<Part[]>([]),
     [uploading, setUploading] = useState(false),
     [busy, setBusy] = useState(false),
@@ -108,6 +112,7 @@ function PublishEditor() {
     (value) => {
       if (value === null) return;
       const d = restore(value);
+      if(publishingMaterials.has(d.request.key))return;
       setTitle(d.title);
       setDescription(d.description);
       setCourseCode(d.courseCode);
@@ -124,7 +129,7 @@ function PublishEditor() {
   const saved = useOwnedDraftSave(
     draftKey,
     { title, description, courseCode, kind, subject, access, price, cover, parts, request: request.current },
-    restored.ready,
+    restored.ready && !busy,
   );
   async function choose(asCover = false) {
     if (picking.current || uploading || busy || !user || !restored.ready) return;
@@ -154,9 +159,20 @@ function PublishEditor() {
       if (result.canceled || !current()) return;
       if (parts.length + result.assets.length > 30) throw Error("A playlist can contain up to 30 files.");
       const added = new Set(parts.map((part) => part.mediaId));
-      for (let n = 0; n < result.assets.length; n++) {
-        if (!current()) return;
-        const file = result.assets[n]!;
+      const completed:Part[]=[];
+      let inflight: Promise<Part[]>|null=null;
+      const task: Transfer={
+        start(){
+          if(!inflight)inflight=sendFiles().catch(error=>{inflight=null;throw error});
+          return inflight;
+        }
+      };
+      const assets=result.assets;
+      const owner=user.id;
+      async function sendFiles(){
+      for (let n = completed.length; n < assets.length; n++) {
+        if (revision!==getDeviceCacheRevision())throw Error("Session changed.");
+        const file = assets[n]!;
         if ((file.size ?? 0) > (selectedKind === "VIDEO" ? 500 : 100) * 1024 * 1024)
           throw new Error(
             "Choose videos up to 500 MB and documents or audio up to 100 MB. Completed uploads are kept.",
@@ -178,30 +194,35 @@ function PublishEditor() {
             "application/octet-stream",
         };
         const update = (value: number) => {
+          task.notify?.((n+value)/assets.length);
           if (current())
             setProgress(
-              "File " + (n + 1) + " of " + result.assets.length + " · " + Math.round(value * 100) + "%",
+              "File " + (n + 1) + " of " + assets.length + " · " + Math.round(value * 100) + "%",
             );
         };
         update(0);
         const id =
           selectedKind === "VIDEO"
-            ? await uploadTutorialVideo(user.id, source, update)
-            : await uploadMessageFile(user.id, source, update, "resource");
-        if (!current()) return;
+            ? await uploadTutorialVideo(owner, source, update)
+            : await uploadMessageFile(owner, source, update, "resource");
+        if (revision!==getDeviceCacheRevision())throw Error("Session changed.");
         if (added.has(id)) throw Error("This file is already in your playlist. Your other files are kept.");
         added.add(id);
-        setParts((current) => [
-          ...current,
-          { mediaId: id, title: learningTitle(file.name, "Part " + added.size).slice(0, 180) },
-        ]);
+        const part={mediaId:id,title:learningTitle(file.name,"Part "+added.size).slice(0,180)};
+        completed.push(part);
+        if(current())setParts(existing=>[...existing,part]);
       }
+      return completed;
+      }
+      setTransfer(task);
+      await task.start();
     } catch (caught) {
       if (current())
         setError(caught instanceof Error ? caught.message : "Upload failed. Your completed files are kept.");
     } finally {
       picking.current = false;
       if (current()) {
+        setTransfer(null);
         setUploading(false);
         setProgress("");
       }
@@ -215,7 +236,7 @@ function PublishEditor() {
   }
   async function publish() {
     const revision = getDeviceCacheRevision();
-    if (lock.current || picking.current || uploading || !parts.length || !restored.ready) return;
+    if (lock.current || (!transfer && (picking.current || uploading || !parts.length)) || !restored.ready) return;
     lock.current = true;
     setBusy(true);
     setError("");
@@ -234,7 +255,7 @@ function PublishEditor() {
       if (access === "PAID" && body.priceKobo <= 0) throw Error("Set a price above zero or choose Free.");
       const signature = JSON.stringify(body);
       if (request.current.signature !== signature) request.current = { key: randomUUID(), signature };
-      await saved.persist({
+      const snapshot = {
         title,
         description,
         courseCode,
@@ -245,17 +266,38 @@ function PublishEditor() {
         cover,
         parts,
         request: request.current,
-      });
+      };
+      await saved.persist(snapshot);
       if (!mounted.current || revision !== getDeviceCacheRevision()) return;
-      const result = await api<{ id: string }>("/v1/agents/learning-publish", {
-        method: "POST",
-        body: JSON.stringify({ ...body, requestId: request.current.key }),
+      const key = snapshot.request.key;
+      queuePublication({
+        title:"Learning material",
+        run:async(progress,signal)=>{
+          let activeDraft=snapshot;
+          if(transfer){
+            transfer.notify=value=>progress(value*0.85);
+            const uploaded=await transfer.start();
+            if(signal.aborted)return;
+            body.parts=[...parts,...uploaded.filter(file=>!parts.some(item=>item.mediaId===file.mediaId))];
+            activeDraft={...snapshot,parts:body.parts,request:{key,signature:JSON.stringify(body)}};
+            if(JSON.stringify(await readOwnedDraft(draftKey,revision))===JSON.stringify(snapshot))await saved.persist(activeDraft);
+          }
+          progress(0.9);
+          if(signal.aborted)return;
+          const result=await api<{id:string}>("/v1/agents/learning-publish",{
+            method:"POST",signal,body:JSON.stringify({...body,requestId:key})
+          });
+          if(!result?.id)throw Error("Could not confirm this material. Check your dashboard.");
+          if(!signal.aborted && JSON.stringify(await readOwnedDraft(draftKey,revision).catch(()=>null))===JSON.stringify(activeDraft))
+            await saved.persist(null).catch(()=>undefined);
+        },
+        onSuccess:()=>{publishingMaterials.delete(key)},
+        onFailure:()=>{publishingMaterials.delete(key)}
       });
-      if (!mounted.current || revision !== getDeviceCacheRevision()) return;
+      publishingMaterials.add(key);
       saved.discard();
-      await saved.persist(null).catch(() => undefined);
-      if (!mounted.current || revision !== getDeviceCacheRevision()) return;
-      router.replace({ pathname: "/learning-preview", params: { id: result.id } });
+      if(router.canGoBack())router.back();
+      else router.replace({pathname:"/agent",params:{role:"TUTOR"}});
     } catch (caught) {
       setError(
         caught instanceof Error
@@ -294,10 +336,9 @@ function PublishEditor() {
             </Text>
           )}
           <ToolButton
-            label={busy ? "Publishing…" : uploading ? progress || "Preparing upload…" : "Publish material"}
+            label={busy ? "Publishing…" : transfer ? "Publish in background" : "Publish material"}
             disabled={
-              disabled ||
-              !parts.length ||
+              busy || (!transfer && (uploading || !parts.length)) ||
               title.trim().length < 3 ||
               description.trim().length < 10 ||
               parts.some((part) => !part.title.trim())

@@ -16,7 +16,7 @@ vi.mock('../src/services/community-push',()=>({deliverCommunityPush:async()=>({}
 const app=new Hono().route('/communities',communityRoutes).route('/groups',studentGroupRoutes).route('/calendar',calendarRoutes).route('/learning',learningRoutes).route('/student',studentRoutes);
 app.onError((e,c)=>c.json({error:e.message},e instanceof AppError?e.status:500));
 const req=(path:string,method='GET',body?:unknown,user=owner)=>app.request(path,{method,headers:{'x-user':user,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
-beforeAll(async()=>{db=await createTestDatabase();for(const file of ["20261217183000_campus_tools.sql","20261217224001_circle_threads.sql","20261218090001_group_study.sql", "20261218150001_announcement_threads.sql", "20261219020000_chat_edits.sql"])await db.exec(readFileSync(new URL("../../database/neon/migrations/"+file,import.meta.url),"utf8"));for(const [i,uni] of [campus,otherCampus].entries())await db.query("insert into public.universities(id,name,slug,updated_at) values($1,$2,$3,now())",[uni,'Group campus '+i,'group-campus-'+i]);for(const [i,user] of [owner,member,nonmember,foreign].entries()){await db.query("insert into public.users(id,email,password_hash,updated_at) values($1,$2,'test-only',now())",[user,'groups'+i+'@example.invalid']);await db.query("insert into public.profiles(id,user_id,university_id,username,display_name,updated_at) values(gen_random_uuid(),$1,$2,$3,$4,now())",[user,user===foreign?otherCampus:campus,'groupuser'+i,'Group person '+i]);}},60000);
+beforeAll(async()=>{db=await createTestDatabase();for(const file of ["20261217183000_campus_tools.sql","20261217224001_circle_threads.sql","20261218090001_group_study.sql", "20261218150001_announcement_threads.sql", "20261219020000_chat_edits.sql", "20261219170100_study_presence.sql"])await db.exec(readFileSync(new URL("../../database/neon/migrations/"+file,import.meta.url),"utf8"));for(const [i,uni] of [campus,otherCampus].entries())await db.query("insert into public.universities(id,name,slug,updated_at) values($1,$2,$3,now())",[uni,'Group campus '+i,'group-campus-'+i]);for(const [i,user] of [owner,member,nonmember,foreign].entries()){await db.query("insert into public.users(id,email,password_hash,updated_at) values($1,$2,'test-only',now())",[user,'groups'+i+'@example.invalid']);await db.query("insert into public.profiles(id,user_id,university_id,username,display_name,updated_at) values(gen_random_uuid(),$1,$2,$3,$4,now())",[user,user===foreign?otherCampus:campus,'groupuser'+i,'Group person '+i]);}},60000);
 afterAll(async()=>db?.close());
 describe('student communities and private study groups',()=>{
  it('creates creator admin idempotently, enforces membership/tenant and permits study members to post',async()=>{
@@ -207,4 +207,26 @@ it("limits class reactions to members and five-minute announcement edits to the 
   expect((await req(path+'/reaction','PUT',{emoji:null},member)).status).toBe(200);
   await db.query("update public.community_announcements set created_at=now()-interval '5 minutes' where id=$1",[post]);
   expect((await req(path,'PATCH',{body:"Too late"})).status).toBe(409);
+});
+
+
+it("transfers ownership only to current same-campus members and deduplicates admin mentions",async()=>{
+  const name="Group transfer";
+  const made=await req("/groups","POST",{kind:"COMMUNITY",name,requestId:crypto.randomUUID()});
+  const group=(await made.json()).group;
+  const base="/groups/"+group.id;
+  expect((await req(base+"/members","POST",{username:"groupuser1"})).status).toBe(201);
+  const draft={requestId:crypto.randomUUID(),title:"Meeting",body:"@all please join."};
+  const created=await req(base+"/posts","POST",draft);
+  expect(created.status).toBe(201);
+  const id=(await created.json()).post.id;
+  expect((await req(base+"/posts","POST",draft)).status).toBe(201);
+  expect((await db.query("select path from public.in_app_notifications where dedupe_key=$1",["community-post:"+id+":"+member])).rows)
+    .toEqual([{path:"/community?id="+group.id+"&kind=COMMUNITY&post="+id}]);
+  expect((await req(base+"/ownership","POST",{action:"transfer",member:nonmember})).status).toBe(403);
+  expect((await req(base+"/ownership","POST",{action:"transfer",member:foreign})).status).toBe(403);
+  expect((await req(base+"/ownership","POST",{action:"transfer",member})).status).toBe(200);
+  expect((await req(base+"/join","DELETE",{},member)).status).toBe(409);
+  expect((await req(base+"/ownership","POST",{action:"delete",name})).status).toBe(403);
+  expect((await req(base+"/ownership","POST",{action:"delete",name},member)).status).toBe(200);
 });

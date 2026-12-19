@@ -53,3 +53,10 @@ describe("local reminder times and shop requests", () => {
     expect(campusSearch("I want to shop for clothes")).toEqual({kind:"products",query:"clothing"});
   });
 });
+it("separates laptop budgets, named shops and uploaded lessons from conversation text",()=>{
+  expect(campusSearch("I am looking for a laptop with cheap and affordable pricing")).toEqual({kind:"products",query:"laptop",cheapest:true});
+  expect(campusSearch("Show me 3 laptops from Benin Tech under ₦240,000")).toEqual({kind:"products",query:"laptop",limit:3,cheapest:true,maxNaira:240000,vendor:"Benin Tech"});
+  expect(campusSearch("Find a laptop below 250k from different vendors")).toEqual({kind:"products",query:"laptop",cheapest:true,maxNaira:250000});
+  expect(campusSearch("Find any uploaded tutorial for computer engineering courses")).toEqual({kind:"lessons",query:"computer engineering"});
+  expect(campusSearch("I don't want a cheap laptop")).toBeUndefined();
+});

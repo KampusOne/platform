@@ -111,16 +111,92 @@ function ExamTimetableForm({onViewClasses}:{onViewClasses?:()=>void}){
   {draftSave.warning?<Text accessibilityRole="alert" style={{...body,color:theme.error,marginBottom:12}}>{draftSave.warning}</Text>:null}
   {!editing&&scheduleLoading&&!schedule?<Text style={{...body,color:theme.textMuted,marginBottom:12}}>Loading your saved exams…</Text>:null}
   {!editing&&scheduleError?<View style={{padding:16,gap:8,borderRadius:16,backgroundColor:theme.surfaceMuted,marginBottom:16}}><Text accessibilityRole="alert" style={{...body,color:theme.error}}>Your saved exams could not load. {scheduleError}</Text><ToolButton secondary label="Retry saved exams" disabled={scheduleLoading} onPress={()=>void loadSchedule()}/></View>:null}
-  <View style={{padding:22,borderRadius:24,backgroundColor:theme.surfaceTint,gap:12,marginBottom:20}}><View style={{flexDirection:'row',alignItems:'center',gap:12}}><View style={{padding:12,borderRadius:18,backgroundColor:theme.surface}}><Ionicons name="school-outline" size={28} color={theme.deepBrand}/></View><Text style={{...body,fontFamily:theme.font.displayStrong,fontSize:24,lineHeight:30,flex:1,minWidth:0,color:theme.text}}>Your papers, in order</Text></View><Text style={{...body,color:theme.textMuted}}>During your exam period, this schedule replaces classes. Your first paper each day gets alarms 2 hours, 1 hour, 30 minutes and 15 minutes before it starts.</Text></View>
-  {!editing?<><ToolButton label={schedule?.exams.length?'Replace exam timetable':'Upload exam timetable'} disabled={!restored.ready||busy} onPress={()=>{draftSave.begin();setStage(null);setError('');setEditing(true);}}/>{schedule?.exams.map((paper,index)=><View key={paper.id} style={{marginTop:14,padding:20,borderRadius:20,borderWidth:1,borderColor:theme.border,backgroundColor:theme.surface,gap:7}}><Text style={{...body,color:theme.deepBrand,fontFamily:theme.font.semibold}}>{paper.date} · {paper.starts_at}–{paper.ends_at}</Text><Text style={{...body,fontFamily:theme.font.displayStrong,fontSize:20}}>{paper.course_code||paper.title}</Text>{paper.course_code?<Text style={body}>{paper.title}</Text>:null}{paper.venue?<Text style={{...body,color:theme.textMuted}}>{paper.venue}</Text>:null}{index===0||schedule.exams[index-1]?.date!==paper.date?<View style={{flexDirection:'row',gap:6,alignItems:'center'}}><Ionicons name={paper.alarms_disabled?'checkmark-circle-outline':'alarm-outline'} size={17} color={theme.deepBrand}/><Text style={{...body,fontSize:12,color:theme.deepBrand}}>{paper.alarms_disabled?'Awareness confirmed · alarms off today':'First paper · four exam alarms'}</Text></View>:null}</View>)}<ToolButton secondary label="View class timetable" onPress={()=>onViewClasses?onViewClasses():router.push('/timetable')}/></>:<>
-   <ToolButton secondary label={file?file.name:'Choose photo, PDF or text'} disabled={busy||!restored.ready} onPress={()=>void attach()}/><Text style={{...body,fontSize:12,color:theme.textMuted,marginVertical:10}}>PDF or text up to 100 MB · photos up to 8 MB</Text>
+  {!editing ? <>
+    {!scheduleLoading && !scheduleError && !schedule?.exams.length && (
+      <View style={{alignItems:'center',paddingHorizontal:16,paddingTop:35,paddingBottom:28,gap:12}}>
+        <View style={{width:105,height:102,justifyContent:'center',alignItems:'center',marginBottom:11}}>
+          <View style={{position:'absolute',width:86,height:88,borderRadius:23,backgroundColor:theme.surfaceTint,transform:[{rotate:'-14deg'}]}}/>
+          <View style={{width:76,height:83,borderRadius:19,backgroundColor:theme.surface,borderWidth:1,borderColor:theme.border,alignItems:'center',justifyContent:'center',transform:[{rotate:'8deg'}]}}>
+            <Ionicons name="calendar-outline" size={42} color={theme.accentText}/>
+          </View>
+          <View style={{position:'absolute',bottom:3,right:0,width:34,height:34,borderRadius:17,alignItems:'center',justifyContent:'center',backgroundColor:theme.deepBrand}}>
+            <Ionicons name="add" size={22} color="#fff"/>
+          </View>
+        </View>
+        <Text accessibilityRole="header" style={{...body,fontFamily:theme.font.displayStrong,fontSize:26,lineHeight:31,textAlign:"center"}}>
+          Ready for <Text style={{fontFamily:"Caveat_600SemiBold",fontSize:34,lineHeight:41,color:theme.accentText}}>exams?</Text>
+        </Text>
+        <Text style={{...body,color:theme.textMuted,textAlign:"center",maxWidth:275,fontSize:15,lineHeight:23}}>
+          Upload your exam timetable if you have it with you. You can also add each paper by hand.
+        </Text>
+      </View>
+    )}
+    {!!schedule?.exams.length && <View style={{gap:7,paddingVertical:20}}>
+      <Text style={{...body,fontFamily:theme.font.displayStrong,fontSize:26,lineHeight:33}}>
+        {schedule.exams.length} {schedule.exams.length===1 ? "paper" : "papers"}
+      </Text>
+      <Text style={{...body,color:theme.textMuted}}>Your exam schedule replaces classes during the exam period.</Text>
+    </View>}
+    <ToolButton label={schedule?.exams.length?'Replace exam timetable':'Upload exam timetable'} disabled={!restored.ready||busy} onPress={()=>{draftSave.begin();setStage(null);setError('');setEditing(true);}}/>
+    {schedule?.exams.map((paper,index)=>{
+      const first=index===0||schedule.exams[index-1]?.date!==paper.date;
+      const date=new Date(paper.date+"T12:00:00Z");
+      return <View key={paper.id} style={{flexDirection:'row',gap:15,paddingVertical:19,borderBottomColor:theme.border,borderBottomWidth:1}}>
+        <View style={{width:56,alignItems:"center"}}>
+          {first && <View style={{backgroundColor:theme.surfaceTint,paddingVertical:10,width:56,alignItems:"center",borderRadius:16}}>
+            <Text style={{...body,fontSize:11,lineHeight:15,color:theme.accentText,fontFamily:theme.font.semibold}}>{date.toLocaleDateString("en-NG",{month:"short",timeZone:"UTC"}).toUpperCase()}</Text>
+            <Text style={{...body,fontSize:24,lineHeight:30,fontFamily:theme.font.displayStrong}}>{date.getUTCDate()}</Text>
+          </View>}
+        </View>
+        <View style={{flex:1,gap:4}}>
+          <Text style={{...body,color:theme.accentText,fontFamily:theme.font.semibold}}>{paper.starts_at} – {paper.ends_at}</Text>
+          <Text style={{...body,fontFamily:theme.font.displayStrong,fontSize:19,lineHeight:24}}>{paper.course_code||paper.title}</Text>
+          {paper.course_code?<Text style={body}>{paper.title}</Text>:null}
+          {!!paper.venue && <Text style={{...body,color:theme.textMuted}}>{paper.venue}</Text>}
+          {first && <View style={{flexDirection:'row',gap:6,alignItems:'center'}}>
+            <Ionicons name={paper.alarms_disabled?'checkmark-circle-outline':'alarm-outline'} size={16} color={theme.accentText}/>
+            <Text style={{...body,flex:1,fontSize:12,color:theme.accentText}}>{paper.alarms_disabled?'Alarms off today':'First paper · four exam alarms'}</Text>
+          </View>}
+        </View>
+      </View>;
+    })}
+    <View style={{marginTop:14}}><ToolButton secondary label="View class timetable" onPress={()=>onViewClasses?onViewClasses():router.push('/timetable')}/></View>
+    <View style={{flexDirection:'row',alignItems:'flex-start',gap:10,marginTop:24,padding:16,borderRadius:18,backgroundColor:theme.surfaceTint}}>
+      <Ionicons name="alarm-outline" size={20} color={theme.accentText}/>
+      <Text style={{...body,flex:1,fontSize:13,lineHeight:20}}>
+        Reminders start 2 hours before your first paper each day, then at 1 hour, 30 minutes and 15 minutes.
+      </Text>
+    </View>
+  </> : <>
+    <View style={{gap:6,paddingVertical:16}}>
+      <Text style={{...body,color:theme.accentText,fontSize:12,fontFamily:theme.font.semibold,letterSpacing:1}}>{papers.length ? "02   REVIEW" : "01   IMPORT"}</Text>
+      <Text style={{...body,fontFamily:theme.font.displayStrong,fontSize:25,lineHeight:32}}>
+        {papers.length ? "Check your papers" : "Add your schedule"}
+      </Text>
+      <Text style={{...body,color:theme.textMuted}}>{papers.length ? "Open any paper to correct its details before saving." : "Upload a file or paste the dates below."}</Text>
+    </View>
+    <Pressable accessibilityRole="button" accessibilityLabel={file?"Change exam timetable file":"Choose photo, PDF or text"}
+      disabled={busy||!restored.ready} onPress={()=>void attach()}
+      style={({pressed})=>({gap:9,alignItems:"center",paddingHorizontal:14,paddingVertical:23,
+        backgroundColor:theme.surfaceTint,borderColor:theme.accentText,borderWidth:1.5,borderRadius:21,
+        borderStyle:"dashed",marginBottom:16,opacity:pressed||busy ? .65 : 1})}>
+      <View style={{padding:12,backgroundColor:theme.surface,borderRadius:17}}>
+        <Ionicons name={file?"document-text-outline":"cloud-upload-outline"} size={29} color={theme.accentText}/>
+      </View>
+      <Text numberOfLines={2} style={{...body,fontFamily:theme.font.semibold,textAlign:"center",fontSize:16}}>
+        {file?file.name:"Choose a photo, PDF or text file"}
+      </Text>
+      <Text style={{...body,textAlign:"center",fontSize:12,lineHeight:18,color:theme.textMuted}}>
+        {file?"Tap to replace":"PDF or text up to 100 MB  ·  Photos up to 8 MB"}
+      </Text>
+    </Pressable>
    {canReadPhoto(file) && !papers.length && <View style={{gap:6,marginBottom:10}}>
      <ToolButton secondary label="Read photo on this phone" disabled={busy||!restored.ready} onPress={()=>void readPhoto()}/>
      <Text style={{...body,fontSize:12,color:theme.textMuted}}>Add the text to your draft and detach the photo. Check the dates before you continue.</Text>
    </View>}
    {file && <ToolButton secondary label="Remove attachment" disabled={busy||!restored.ready} onPress={()=>{changed();setFile(undefined);setStage(null);}}/>}
    <ToolField label="Timetable text" editable={!busy&&restored.ready} multiline value={text} onChangeText={value=>{setText(value);changed();}} maxLength={20000} placeholder="CSC 201 · 2026-11-05 · 09:00–11:00 · Main hall"/>
-   <ToolField label="Courses and instructions (optional)" editable={!busy&&restored.ready} multiline value={notes} onChangeText={value=>{setNotes(value);changed();}} maxLength={2000} placeholder="Exclude courses I do not offer. Add MTH 201 on 6 November 2026, 09:00–11:00."/>
+   <ToolField label="Courses and instructions (optional)" editable={!busy&&restored.ready} multiline value={notes} onChangeText={value=>{setNotes(value);changed();}} maxLength={2000} placeholder="Only include my 200 level courses"/>
    {!!text.trim() && !notes.trim() && !file && !papers.length && <View style={{gap:6,marginVertical:10}}>
      <ToolButton secondary label="Review on this phone" disabled={busy||!restored.ready} onPress={reviewHere}/>
      <Text style={{...body,fontSize:12,color:theme.textMuted}}>Use one exam per line, like MTH201 2026-11-05 09:00–11:00 Main hall. Use Read exam timetable for Kira to interpret other formats.</Text>

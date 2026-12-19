@@ -13,6 +13,7 @@ import {
   subscribeVideoEdit,
 } from "@/src/lib/video-edit-session";
 import { MAX_POST_VIDEO_DURATION_MS } from "@/src/lib/video-trim-range";
+import { getPostVideoDurationMs } from "@/src/lib/post-video-processing";
 import { videoDimensions } from "@/src/lib/media-downloads";
 
 function fileUri(path: string) {
@@ -45,13 +46,25 @@ export function VideoEditorHost() {
         const active = getVideoEdit();
         if (!active || opened.current !== active.id) return;
         opened.current = null;
+        const uri = fileUri(outputPath);
+        if (uri === active.video.uri && active.video.type === "video/mp4") {
+          finishVideoEdit(active.id, active.video);
+          return;
+        }
+        const [dimensions, actualDuration] = await Promise.all([
+          videoDimensions(uri, active.video),
+          getPostVideoDurationMs(uri).catch(() => duration > 0 ? duration : endTime - startTime),
+        ]);
+        if (actualDuration > (active.video.maxDurationMs ?? MAX_POST_VIDEO_DURATION_MS)) {
+          failVideoEdit(active.id, new Error("The edited video exceeds the duration limit. Use a shorter clip or a faster speed."));
+          return;
+        }
         finishVideoEdit(active.id, {
-          ...await videoDimensions(fileUri(outputPath),active.video),
+          ...dimensions,
           uri: fileUri(outputPath),
           name: "post-trimmed.mp4",
           type: "video/mp4",
-          durationMs:
-            duration > 0 ? duration : Math.max(1_000, endTime - startTime),
+          durationMs: actualDuration,
         });
       },
     );
@@ -129,7 +142,7 @@ export function VideoEditorHost() {
         autoplay: true,
         fullScreenModalIOS: true,
         enableHapticFeedback: true,
-        enableEditTools: false,
+        enableEditTools: true,
         enablePreciseTrimming: true,
         saveToPhoto: false,
         removeAudio: false,
@@ -141,8 +154,8 @@ export function VideoEditorHost() {
         cancelButtonText: "Cancel",
         saveButtonText: "Done",
         cancelTrimmingButtonText: "Cancel trimming",
-        trimmingText: "Preparing video…",
-        headerText: "Trim video",
+        trimmingText: "Saving edits",
+        headerText: "Edit video",
         headerTextSize: 17,
         durationFormat: "mm:ss",
         theme: isDark ? "dark" : "light",

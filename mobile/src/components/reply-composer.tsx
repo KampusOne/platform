@@ -1,3 +1,6 @@
+import { postVideoSource } from "@/src/lib/video-source";
+import { ReplyVideo } from "./reply-video";
+import { queuePublication } from "@/src/lib/publishing";
 import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
 import { KeyboardModal as Modal } from '@/src/components/keyboard-viewport';
 import { InlineLoading } from "@/src/components/skeleton";
@@ -48,6 +51,7 @@ export function ReplyComposer({ post, parent, initialPhoto, replyPath, onClose, 
   const authorImage = parent ? parent.author_image_url : post.source_image_url;
   const authorVerified = parent ? parent.author_verified : post.source_verified;
   const postText = getFeedPostText(post);
+  const video = postVideoSource(post);
   const contextBody = parent ? parent.body : [postText.title, ...postText.paragraphs].filter(Boolean).join("\n");
   const ownName = profile?.display_name || "You";
   const ownImage = (profile as (typeof profile & { profile_image_url?: string | null }))?.profile_image_url;
@@ -66,8 +70,23 @@ export function ReplyComposer({ post, parent, initialPhoto, replyPath, onClose, 
     if (!canSend || lock.current) return;
     lock.current = true; setBusy(true); setError("");
     try {
-      const result = await api<{ comment: FeedComment }>(replyPath ?? commentsPath(post.id), { method: "POST", body: JSON.stringify({ body: draft.body.trim(), requestId: draft.requestId, ...(draft.photo ? { mediaId: draft.photo.id } : {}), ...(parent ? { parentCommentId: parent.id } : {}) }) });
-      if (alive.current) { drafts.delete(key); onSent(replyPath ? undefined : result.comment); onClose(); }
+      const payload = JSON.stringify({ body: draft.body.trim(), requestId: draft.requestId,
+        ...(draft.photo ? { mediaId: draft.photo.id } : {}), ...(parent ? { parentCommentId: parent.id } : {}) });
+      queuePublication({
+        title: "Reply",
+        run: async (_, signal) => {
+          const result = await api<{ comment: FeedComment }>(replyPath ?? commentsPath(post.id),
+            { method: "POST", body: payload, signal });
+          if (!replyPath && !result.comment?.id) throw Error("Your reply was not confirmed. Retry to check.");
+          if (!signal.aborted) {
+            if (drafts.get(key)?.requestId === draft.requestId) drafts.delete(key);
+            onSent(replyPath ? undefined : result.comment);
+          }
+        },
+        onFailure: () => { if (!drafts.has(key)) keep(key,draft); },
+      });
+      drafts.delete(key);
+      onClose();
     } catch (caught) { if (alive.current) setError(caught instanceof Error ? caught.message : "Your reply was not confirmed. Your draft is still here; try again."); }
     finally { lock.current = false; if (alive.current) setBusy(false); }
   }
@@ -79,14 +98,15 @@ export function ReplyComposer({ post, parent, initialPhoto, replyPath, onClose, 
           <Pressable accessibilityRole="button" accessibilityLabel="Close reply, keep draft" disabled={busy} onPress={close} style={styles.icon}><Ionicons name="close" color={theme.text} size={26} /></Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="Post reply" accessibilityState={{ disabled: !canSend, busy: busy && !uploading }} disabled={!canSend} onPress={() => void send()} style={[styles.send, !canSend && styles.disabled]}>{busy && !uploading ? <InlineLoading size="small" color="#FFFFFF" /> : <Text style={styles.sendText}>Reply</Text>}</Pressable>
         </View>
+        {video ? <ReplyVideo url={video} postId={post.id} /> : null}
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content} style={styles.scroller}>
           {parent ? <Text style={styles.conversation}>In {post.source_name}’s conversation</Text> : null}
           <View style={styles.context}>
             <View style={styles.avatarRail}><ProfileAvatar name={authorName} imageUrl={authorImage} size={38} /><View style={styles.threadLine} /></View>
             <View style={styles.contextCopy}>
               <View style={styles.nameRow}><Text numberOfLines={1} style={styles.name}>{authorName}</Text>{authorVerified ? <VerifiedBadge kind={parent ? parent.author_badge_kind : post.source_badge_kind} size={13} /> : null}<Text style={styles.muted}>·</Text><RelativeTime value={parent?.created_at ?? post.published_at} style={styles.muted} /></View>
-              {contextBody ? <Text style={styles.contextBody}>{contextBody}</Text> : null}
-              {(parent ? parent.image_url : post.image_url) ? <Image accessible accessibilityLabel="Original attachment" source={{ uri: (parent ? parent.image_url : post.image_url)! }} style={styles.contextPhoto} resizeMode="cover" /> : null}
+              {contextBody ? <Text numberOfLines={video ? 2 : undefined} style={styles.contextBody}>{contextBody}</Text> : null}
+              {(parent ? parent.image_url : !video && post.image_url) ? <Image accessible accessibilityLabel="Original attachment" source={{ uri: (parent ? parent.image_url : post.image_url)! }} style={styles.contextPhoto} resizeMode="cover" /> : null}
               <Text style={styles.replying}>Replying to <Text style={styles.replyingName}>{authorName}</Text></Text>
             </View>
           </View>

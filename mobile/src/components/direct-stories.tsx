@@ -1,8 +1,11 @@
 import { useReplayUri } from "@/src/lib/media-replay";
 import { openingMedia, openingStory, prepareStory, warmStory } from "@/src/lib/story-session";
-import { StoryStylePicker, palettes, type Palette, type Soundtrack } from "./story-style";
+import { StoryStylePicker, textFaces, type Soundtrack } from "./story-style";
+import { originalStyle, storyCanvas, storyFontSize, type Presentation } from "@/src/lib/story-appearance";
+import { queuePublication } from "@/src/lib/publishing";
+import { requestPhotoEdit } from "@/src/lib/photo-edit-session";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Platform, Image, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { AppState, Platform, Image, Pressable, StyleSheet, Text, TextInput, View, KeyboardAvoidingView, useWindowDimensions } from "react-native";
 import { StoryViewer, StoryVideo } from "./story-viewer";
 import { useReducedMotionPreference } from "./visual-system";
 import { compactPostVideo, getPostVideoDurationMs } from "@/src/lib/post-video-processing";
@@ -19,7 +22,7 @@ import { ProfileAvatar } from "./profile-avatar";
 import { api, ApiError } from "@/src/lib/api";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { useLiveRefresh } from "@/src/lib/live-updates";
-import { prepareJpeg, uploadStoryPhoto } from "@/src/lib/uploads";
+import { prepareJpeg } from "@/src/lib/uploads";
 import { getDeviceCacheRevision } from "@/src/lib/device-cache";
 
 export type Story = {
@@ -39,7 +42,7 @@ export type Story = {
   created_at: string;
   expires_at: string;
 };
-type Attachment = { video: boolean; uri: string; uploadId: string; mediaId?: string };
+type Attachment = { video: boolean; uri: string; uploadId: string; width: number; height: number; durationMs?: number };
 type StoryList = { stories: Story[]; serverTime: number };
 const storyError = (caught: unknown) => {
   if (caught instanceof ApiError && caught.status === 404)
@@ -280,10 +283,7 @@ function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean })
           userId={userId}
           gallery={composing === "gallery"}
           close={() => setComposing(null)}
-          posted={() => {
-            setComposing(null);
-            void refresh();
-          }}
+          posted={() => void refresh()}
         />
       )}
       {group && current && (
@@ -341,16 +341,17 @@ function StoryComposer({
   userId: string;
   gallery: boolean;
 }) {
-  const { styles, theme, isDark } = useThemeStyles(createStyles);
+  const { styles, theme } = useThemeStyles(createStyles);
+  const { width,height } = useWindowDimensions();
   const reduced = useReducedMotionPreference();
   const [kind, setKind] = useState<Story["kind"]>("STORY");
   const [body, setBody] = useState("");
-  const [palette, setPalette] = useState<Palette>("paper");
+  const [presentation, setPresentation] = useState<Presentation>(originalStyle);
   const [track, setTrack] = useState<Soundtrack | null>(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const intent = useRef({ signature: "", id: "" });
+  const input = useRef<TextInput>(null);
   const revision = useRef(getDeviceCacheRevision()).current;
   const active = useRef(true);
   const picked = useRef(false);
@@ -393,6 +394,7 @@ function StoryComposer({
           uri: item.uri,
           type: item.mimeType ?? "video/mp4",
           name: "story.mp4",
+          width: item.width, height: item.height,
           durationMs,
           maxDurationMs: 60_000,
         };
@@ -403,197 +405,164 @@ function StoryComposer({
         if (edited.type !== "video/mp4") throw Error("Choose an MP4 video up to one minute long.");
         if (Platform.OS === "web" && (item.fileSize ?? 0) > 50 * 1024 * 1024 && edited === clip)
           throw Error("Choose a video up to 50 MB.");
-        const uri = await compactPostVideo({ ...edited, width: item.width, height: item.height }, 60_000);
-        if (valid()) setFile({ uri, video: true, uploadId });
+        if (valid()) setFile({uri:edited.uri, durationMs:edited.durationMs, width:edited.width ?? item.width, height:edited.height ?? item.height, video:true, uploadId});
       } else {
         const saved = await prepareJpeg(item, 1440, 0.8);
-        if (valid()) setFile({ uri: saved.uri, video: false, uploadId });
+        if (valid()) setFile({ ...saved, video: false, uploadId });
       }
+      if (valid() && !file) setPresentation(previous=>({...previous,plate:true,position:"bottom",size:"small"}));
     } catch (caught) {
       setError(storyError(caught));
     } finally {
       setBusy("");
+      locked.current = false;
+    }
+  }
+
+  async function editAttachment() {
+    if (!file || locked.current || !valid()) return;
+    locked.current = true;
+    setBusy("Editing…");
+    setError("");
+    try {
+      const uploadId = Crypto.randomUUID();
+      if (file.video) {
+        const clip = await requestVideoEdit({
+          ...file, name:"story.mp4", type:"video/mp4", durationMs:file.durationMs!, maxDurationMs:60_000,
+        });
+        if (clip && valid()) setFile({video:true,uri:clip.uri,durationMs:clip.durationMs,width:clip.width ?? file.width,height:clip.height ?? file.height,uploadId});
+      } else {
+        const image = await requestPhotoEdit("post",file);
+        if (image && valid()) setFile({...image,video:false,uploadId});
+      }
+    } catch (caught) {
+      if (valid()) setError(storyError(caught));
+    } finally {
+      if (valid()) setBusy("");
       locked.current = false;
     }
   }
 
   const canPost = !busy && Boolean(body.trim() || file);
-  async function share() {
+  function share() {
     if (locked.current || !canPost || !valid()) return;
     locked.current = true;
-    setBusy("Sharing…");
     setError("");
     try {
-      const signature = JSON.stringify([kind, body.trim(), file?.uploadId, palette, track]);
-      if (intent.current.signature !== signature) intent.current = { signature, id: Crypto.randomUUID() };
-      let mediaId = file?.mediaId;
-      if (file && !mediaId) {
-        mediaId = file.video
-          ? await uploadMessageFile(
-              userId,
-              { uri: file.uri, name: "story.mp4", mimeType: "video/mp4", localId: file.uploadId },
-              (progress) => setBusy(`Sharing · ${Math.floor(progress * 100)}%`),
-              "message",
-              file.uploadId,
-            )
-          : await uploadStoryPhoto(file.uri, revision);
-        if (!valid()) return;
-        setFile({ ...file, mediaId });
-      }
-      if (!valid()) return;
-      setBusy("Sharing…");
-      await api("/v1/stories", {
-        method: "POST",
-        body: JSON.stringify({
-          id: intent.current.id,
-          kind,
-          body: body.trim(),
-          mediaId,
-          video: file?.video || undefined,
-          palette: palette === "paper" ? undefined : palette,
-          soundtrack: track ?? undefined,
-        }),
+      // Freeze this publication before the editor closes. Reuse both IDs if the
+      // confirmation is lost. A later composer has its own independent draft.
+      const id = Crypto.randomUUID();
+      let mediaId: string | undefined;
+      queuePublication({
+        title: kind === "MILESTONE" ? "Milestone" : "Story",
+        async run(progress,signal) {
+          const check = () => {
+            if (signal.aborted || revision !== getDeviceCacheRevision()) throw Error("Story cancelled.");
+          };
+          check();
+          if (file && !mediaId) {
+            const uri = file.video ? await compactPostVideo(file,60_000) : file.uri;
+            check();
+            progress(0.08);
+            mediaId = await uploadMessageFile(userId,{
+              uri,localId:file.uploadId,name:file.video?"story.mp4":"story.jpg",mimeType:file.video?"video/mp4":"image/jpeg",
+            },fraction=>progress(0.08+fraction*0.82),"message",undefined,signal);
+          }
+          check();
+          const data = {id,kind,body:body.trim(),mediaId,video:file?.video || undefined};
+          const palette = ["paper","mint","sky","apricot"].includes(presentation.background) ? presentation.background : undefined;
+          const post = (payload:object) => api("/v1/stories",{method:"POST",signal,body:JSON.stringify(payload)});
+          try {
+            await post({...data,palette,soundtrack:track ?? undefined,presentation});
+          } catch (error) {
+            // Older servers validate a strict body. Never silently strip a
+            // custom design or soundtrack, or retry a possibly committed post.
+            if (!(error instanceof ApiError && error.status===400 && error.code==="BAD_REQUEST" &&
+                (error.details?.fields || error.message.includes("missing or invalid")))) throw error;
+            check();
+            const classic = file ? !body.trim() || (presentation.position==="bottom" && presentation.plate &&
+              presentation.size==="small" && presentation.face==="bold" && presentation.ink==="auto")
+              : presentation.position==="middle" && !presentation.plate && presentation.size==="medium" &&
+                presentation.face==="bold" && presentation.ink==="auto";
+            if (!palette || !classic) throw Error("This story design needs the updated story service. Retry after the update.");
+            try {
+              await post({...data,palette:palette==="paper"?undefined:palette,soundtrack:track??undefined});
+            } catch (legacyError) {
+              if ((track || palette!=="paper") && legacyError instanceof ApiError && legacyError.status===400)
+                throw Error("Music and colours need the updated story service. Your story hasn't been posted.");
+              throw legacyError;
+            }
+          }
+        },
+        onSuccess:posted,
       });
-      if (valid()) posted();
+      close();
     } catch (caught) {
-      setError(storyError(caught));
-    } finally {
-      setBusy("");
       locked.current = false;
+      setError(storyError(caught));
     }
   }
 
+  const canvas = storyCanvas(presentation,null,!!file);
+  const button = (label:string, icon:keyof typeof Ionicons.glyphMap, action:()=>void) => (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={!!busy} onPress={action}
+      style={({pressed})=>[styles.tool,pressed && {opacity:0.6}]}>
+      <Ionicons name={icon} color={theme.text} size={21}/>
+    </Pressable>
+  );
   return (
-    <Modal
-      visible
-      animationType={reduced ? "none" : "slide"}
-      onRequestClose={() => {
-        if (!busy) close();
-      }}
-      onShow={() => {
-        if (gallery && !picked.current) {
-          picked.current = true;
-          void pick();
-        }
-      }}
-    >
-      <LinearGradient colors={isDark ? ["#2B1C19", "#131112", "#080808"] : ["#fff", "#fff"]} style={styles.full}>
+    <Modal visible animationType={reduced ? "none" : "slide"} onRequestClose={()=>{if(!busy)close();}}
+      onShow={()=>{
+        if (gallery && !picked.current) {picked.current=true; void pick();}
+      }}>
+      <KeyboardAvoidingView style={{flex:1,backgroundColor:theme.surface}} behavior={Platform.OS==="ios"?"padding":undefined}>
         <SafeAreaView style={styles.full}>
           <View style={styles.toolbar}>
-            <Pressable
-              accessibilityLabel="Close story editor"
-              hitSlop={10}
-              disabled={Boolean(busy)}
-              onPress={close}
-            >
-              <Ionicons name="close" color={theme.text} size={27} />
+            {button("Close story editor","close",close)}
+            <Pressable accessibilityRole="button" accessibilityLabel="Switch between story and milestone" onPress={()=>setKind(k=>k==="STORY"?"MILESTONE":"STORY")}
+              style={{flexDirection:"row",alignItems:"center",minHeight:44,gap:6,flex:1,justifyContent:"center"}}>
+              <Ionicons name={kind==="STORY"?"albums-outline":"trophy-outline"} size={17} color={theme.text}/>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={{fontFamily:theme.font.bold,color:theme.text,fontSize:16,flexShrink:1}}>{kind==="STORY"?"Story":"Milestone"}</Text>
+              <Ionicons name="swap-vertical-outline" size={14} color={theme.textMuted}/>
             </Pressable>
-            <Text accessibilityRole="header" style={styles.name}>
-              Your story
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              disabled={!canPost}
-              style={[styles.share, !canPost && { opacity: 0.5 }]}
-              onPress={() => void share()}
-            >
+            <Pressable accessibilityRole="button" accessibilityState={{disabled:!canPost}} disabled={!canPost}
+              style={[styles.share,!canPost&&{opacity:0.46}]} onPress={share}>
               <Text style={styles.shareText}>Share</Text>
             </Pressable>
           </View>
-          <ScrollView contentContainerStyle={styles.editor} keyboardShouldPersistTaps="handled">
-            <View style={styles.options}>
-              {(["STORY", "MILESTONE"] as const).map((value) => (
-                <Pressable
-                  key={value}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: kind === value }}
-                  disabled={Boolean(busy)}
-                  onPress={() => setKind(value)}
-                  style={[styles.option, kind === value && { backgroundColor: theme.surfaceTint }]}
-                >
-                  <Ionicons
-                    name={value === "STORY" ? "albums-outline" : "trophy-outline"}
-                    color={kind === value ? theme.accentText : theme.textMuted}
-                    size={18}
-                  />
-                  <Text style={[styles.copy, kind === value && { color: theme.accentText }]}>
-                    {value === "STORY" ? "Story" : "Milestone"}
-                  </Text>
-                </Pressable>
-              ))}
+          <LinearGradient colors={canvas.background} start={{x:0,y:0}} end={{x:1,y:1}} style={styles.canvas}>
+            {file && (file.video ? <StoryVideo uri={file.uri} paused={!!busy} preview /> :
+              <Image source={{uri:file.uri}} style={StyleSheet.absoluteFill} resizeMode="contain" fadeDuration={0}/>)}
+            <Pressable accessibilityLabel="Add story text" onPress={()=>input.current?.focus()} style={StyleSheet.absoluteFill}/>
+            <View pointerEvents="box-none" style={{flex:1,padding:16,justifyContent:canvas.position,alignItems:"center"}}>
+              <TextInput ref={input} multiline maxLength={400} value={body} onChangeText={setBody}
+                placeholder={file?"Add a caption…":kind==="STORY"?"Tap to type":"What are you celebrating?"}
+                placeholderTextColor={file ? canvas.text : canvas.secondary} accessibilityLabel="Story text"
+                selectionColor={theme.peach} textAlign="center" textAlignVertical="center"
+                style={{fontFamily:textFaces[presentation.face],fontSize:storyFontSize(presentation,body.length,width,height),
+                  color:canvas.text,maxHeight:"100%",maxWidth:"100%",minWidth:"48%",minHeight:48,paddingVertical:7,paddingHorizontal:12,
+                  borderRadius:12,backgroundColor:canvas.plate}}/>
             </View>
-            {file && (
-              <View style={[styles.preview, { backgroundColor: palette === "paper" ? theme.surface : palettes[palette][1] }]}>
-                {file.video ? (
-                  <StoryVideo uri={file.uri} paused={Boolean(busy)} preview />
-                ) : (
-                  <Image source={{ uri: file.uri }} style={StyleSheet.absoluteFill} resizeMode="contain" />
-                )}
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Remove attachment"
-                  disabled={Boolean(busy)}
-                  onPress={() => setFile(null)}
-                  style={styles.remove}
-                >
-                  <Ionicons name="close-circle" color="#fff" size={29} />
-                </Pressable>
-              </View>
-            )}
-            <LinearGradient colors={palette === "paper" && isDark ? [theme.surface, theme.surfaceMuted] : palettes[palette]}
-              style={{ width: "100%", borderRadius: 20, padding: 14, borderColor: theme.border, borderWidth: StyleSheet.hairlineWidth }}>
-            <TextInput
-              multiline
-              maxLength={400}
-              accessibilityLabel="Story text"
-              editable={!busy}
-              value={body}
-              onChangeText={setBody}
-              placeholder={
-                file ? "Add a caption…" : kind === "STORY" ? "What’s happening?" : "What are you celebrating?"
-              }
-              placeholderTextColor={palette === "paper" ? theme.textFaint : "#66504A"}
-              selectionColor={theme.peach}
-              style={[styles.input, (file || body.length > 120) && styles.caption, palette !== "paper" && { color: "#312522" }]}
-            />
-            </LinearGradient>
-            <StoryStylePicker palette={palette} track={track} disabled={!!busy} onPalette={setPalette} onTrack={setTrack} />
-            <View style={styles.options}>
-              <Pressable
-                accessibilityRole="button"
-                disabled={Boolean(busy)}
-                onPress={() => void pick(true)}
-                style={styles.option}
-              >
-                <Ionicons name="camera-outline" size={22} color={theme.text} />
-                <Text style={styles.copy}>Camera</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                disabled={Boolean(busy)}
-                onPress={() => void pick()}
-                style={styles.option}
-              >
-                <Ionicons name="images-outline" size={20} color={theme.text} />
-                <Text style={styles.copy}>Gallery</Text>
-              </Pressable>
-            </View>
-            {busy && (
-              <Text accessibilityLiveRegion="polite" style={styles.detail}>
-                {busy}
-              </Text>
-            )}
-            {error && (
-              <Text accessibilityRole="alert" style={[styles.detail, { color: theme.error }]}>
-                {error}
-              </Text>
-            )}
-            <Text style={styles.detail}>
-              Visible for 24 hours to mutual followers and people in accepted chats at your university.
-            </Text>
-          </ScrollView>
+            {!!busy && <Text accessibilityLiveRegion="polite" style={[styles.detail,{color:canvas.ink,padding:10}]}>{busy}</Text>}
+          </LinearGradient>
+          <View style={styles.tools}>
+            {button("Choose from gallery","images-outline",()=>void pick())}
+            {button("Take a photo or video","camera-outline",()=>void pick(true))}
+            {file && Platform.OS!=="web" && button(file.video?"Trim video":"Crop photo",file.video?"cut-outline":"crop-outline",()=>void editAttachment())}
+            {file && button("Remove attachment","trash-outline",()=>{setFile(null);setPresentation(prev=>({...prev,plate:false,position:"middle"}));})}
+            <View style={{flex:1}}/>
+            <Pressable accessibilityRole="button" accessibilityLabel={"Text position, "+presentation.position}
+              onPress={()=>setPresentation(prev=>({...prev,position:prev.position==="middle"?"bottom":prev.position==="bottom"?"top":"middle"}))}
+              style={{minHeight:44,flexDirection:"row",alignItems:"center",gap:4}}>
+              <Ionicons name="swap-vertical-outline" color={theme.text} size={16}/>
+              <Text style={{color:theme.text,fontFamily:theme.font.semibold,textTransform:"capitalize",fontSize:13}}>{presentation.position}</Text>
+            </Pressable>
+          </View>
+          <StoryStylePicker value={presentation} track={track} disabled={!!busy} onChange={setPresentation} onTrack={setTrack}/>
+          {error ? <Text accessibilityRole="alert" style={[styles.detail,{color:theme.error}]}>{error}</Text> :
+            <Text style={styles.detail}>24 hours · Mutual followers and accepted chats on campus</Text>}
         </SafeAreaView>
-      </LinearGradient>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -630,49 +599,12 @@ const createStyles = (theme: Theme) =>
     hint: { width: 185, gap: 5, alignItems: "flex-start" },
     label: { color: "#fff", fontFamily: theme.font.medium, fontSize: 12, lineHeight: 17 },
     full: { flex: 1 },
-    toolbar: { paddingHorizontal: 18, paddingVertical: 14, alignItems: "center", flexDirection: "row", gap: 12 },
+    toolbar: { paddingHorizontal: 12, paddingVertical: 7, alignItems: "center", flexDirection: "row", gap: 6 },
     name: { fontFamily: theme.font.displayStrong, color: theme.text, fontSize: 22, flex: 1 },
     share: { backgroundColor: theme.deepBrand, paddingVertical: 11, paddingHorizontal: 20, borderRadius: 30 },
     shareText: { fontFamily: theme.font.bold, color: "#fff" },
-    editor: { alignItems: "center", padding: 18, gap: 16, flexGrow: 1 },
-    options: { flexDirection: "row", gap: 6, justifyContent: "center", flexWrap: "wrap" },
-    option: {
-      flexDirection: "row",
-      gap: 8,
-      alignItems: "center",
-      paddingHorizontal: 17,
-      minHeight: 44,
-      borderWidth: 1,
-      borderColor: theme.border,
-      borderRadius: 24,
-    },
-    copy: { fontFamily: theme.font.semibold, fontSize: 14, color: theme.text },
-    preview: {
-      aspectRatio: 9 / 16,
-      width: "100%",
-      maxWidth: 245,
-      backgroundColor: "#161313",
-      overflow: "hidden",
-      borderRadius: 20,
-    },
-    remove: { position: "absolute", top: 10, right: 10, backgroundColor: "#18141388", borderRadius: 24 },
-    input: {
-      fontSize: 27,
-      fontFamily: theme.font.displayStrong,
-      color: theme.text,
-      flexGrow: 1,
-      width: "100%",
-      minHeight: 120,
-      textAlign: "center",
-      textAlignVertical: "center",
-    },
-    caption: { fontFamily: theme.font.medium, fontSize: 17, minHeight: 56 },
-    detail: {
-      fontSize: 12,
-      lineHeight: 18,
-      fontFamily: theme.font.medium,
-      textAlign: "center",
-      maxWidth: 360,
-      color: theme.textMuted,
-    },
+    canvas:{flex:1,marginHorizontal:10,overflow:"hidden",borderRadius:24,borderWidth:StyleSheet.hairlineWidth,borderColor:theme.border},
+    tools:{flexDirection:"row",alignItems:"center",paddingHorizontal:14,gap:4,paddingTop:6},
+    tool:{width:42,height:42,justifyContent:"center",alignItems:"center",borderRadius:21,backgroundColor:theme.surfaceMuted},
+    detail:{fontSize:11,lineHeight:15,fontFamily:theme.font.medium,textAlign:"center",color:theme.textMuted,paddingVertical:5,paddingHorizontal:12},
   });

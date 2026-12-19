@@ -27,7 +27,7 @@ export function groupStudyRoutes(legacy: boolean) {
     const { u, group, db } = await access(c);
     const scope = sql`${column}=${group}::uuid and institution_id=${u.universityId}::uuid`;
     await db.execute(sql`update public.student_group_study_sessions set ended_at=started_at+interval '12 hours'
-    where ${scope} and ended_at is null and started_at<=now()-interval '12 hours'`);
+    where ${scope} and ended_at is null and (started_at<=now()-interval '12 hours' or last_seen_at<now()-interval '90 seconds')`);
     const visible = sql`with m as (select * from app_private.study_roster r where legacy=${legacy} and
      group_id=${group}::uuid and institution_id=${u.universityId}::uuid and not exists(
        select 1 from public.user_blocks b where (b.blocker_id=r.user_id and b.blocked_id=${u.id}::uuid)
@@ -69,12 +69,13 @@ export function groupStudyRoutes(legacy: boolean) {
         })
         .strict(),
     );
+    const presence = c.req.query("presence") === "1";
     const client = sqlClient(c.env);
     const result = await client.transaction([
       client`select pg_advisory_xact_lock(hashtextextended(${u.id + "-study"},0))`,
-      client`update public.student_group_study_sessions set ended_at=started_at+interval '12 hours' where user_id=${u.id}::uuid and ended_at is null and started_at<=now()-interval '12 hours'`,
-      client`insert into public.student_group_study_sessions(group_id,circle_id,institution_id,user_id,request_id,goal_minutes)
-       select ${legacy ? group : null}::uuid,${legacy ? null : group}::uuid,institution_id,user_id,${d.requestId}::uuid,${d.goalMinutes}
+      client`update public.student_group_study_sessions set ended_at=started_at+interval '12 hours' where user_id=${u.id}::uuid and ended_at is null and (started_at<=now()-interval '12 hours' or last_seen_at<now()-interval '90 seconds')`,
+      client`insert into public.student_group_study_sessions(group_id,circle_id,institution_id,user_id,request_id,goal_minutes,last_seen_at)
+       select ${legacy ? group : null}::uuid,${legacy ? null : group}::uuid,institution_id,user_id,${d.requestId}::uuid,${d.goalMinutes},case when ${presence}::boolean then now() end
        from app_private.study_roster r where r.group_id=${group}::uuid and r.legacy=${legacy} and r.institution_id=${u.universityId}::uuid and user_id=${u.id}::uuid
        and not exists(select 1 from public.student_group_study_sessions where user_id=${u.id}::uuid and ended_at is null)
        on conflict(user_id,request_id) do nothing`,
@@ -88,6 +89,21 @@ export function groupStudyRoutes(legacy: boolean) {
         "End your other active session or reopen the group to start a new one.",
       );
     return c.json({ active }, 201);
+  });
+  // A short disconnect may recover. Once the lease lapses the next read,
+  // stop, or start closes the record at the last confirmed pulse.
+  routes.post("/:id/study/pulse", async (c) => {
+    const { u, group, db } = await access(c);
+    const { sessionId } = await input(c, z.object({ sessionId: z.string().uuid() }).strict());
+    const changed = firstRow(
+      await db.execute(sql`update public.student_group_study_sessions set last_seen_at=now()
+        where id=${sessionId}::uuid and user_id=${u.id}::uuid
+          and ${column}=${group}::uuid and institution_id=${u.universityId}::uuid
+          and ended_at is null and started_at>now()-interval '12 hours'
+          and (last_seen_at is null or last_seen_at>=now()-interval '90 seconds')
+        returning id`),
+    );
+    return c.json({ active: !!changed });
   });
   routes.post("/:id/study/stop", async (c) => {
     const { u, group, db } = await access(c);

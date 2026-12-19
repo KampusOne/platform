@@ -29,6 +29,7 @@ function photoSheet() {
   const dependencies = {
     react: host.react,
     "react/jsx-runtime": { jsx, jsxs: jsx },
+    "@/src/components/responsive-input":{ResponsiveInput:"TextInput"},
     "react-native": {
       Animated: { Value: class {} },
       View: "View",

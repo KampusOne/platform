@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { VoiceEngine, callLabel } from "../src/lib/voice-engine.ts";
+import { VoiceEngine, callLabel, callPortrait, callPhase } from "../src/lib/voice-engine.ts";
 import { invalidationTargets } from "../src/lib/request-policy.ts";
 const room = {
   id: "r",
@@ -15,10 +15,14 @@ const room = {
 };
 function setup({ mic = true, respond } = {}) {
   const commands = [],
+    banners = [],
+    invites = [],
     actions = [],
     labels = [];
   let frame = null;
   const native = {
+    invite: (...args) => invites.push(args),
+    presentation: (id, phase, muted, since, image) => banners.push({ id, phase, muted, since, image }),
     prepare: async (id) => {
       actions.push("prepare:" + id);
     },
@@ -57,7 +61,7 @@ function setup({ mic = true, respond } = {}) {
     toast: (text) => labels.push(text),
     refresh: () => {},
   });
-  return { engine, commands, actions, labels, frame: () => frame };
+  return { engine, commands, actions, labels, banners, invites, frame: () => frame };
 }
 test("calling never opens a microphone before acceptance and passes stay out of the view state", async () => {
   const { engine, commands, actions, frame } = setup();
@@ -142,4 +146,73 @@ test("busy calls surface the reason and call controls never invalidate all messa
   assert.match(labels[0], /another call/);
   assert.equal(frame(), null);
   assert.deepEqual(invalidationTargets("/v1/voice/action"), []);
+});
+test("dialing shows the DM photo and waits for a ring receipt before switching status", async () => {
+  const { engine, frame, banners } = setup({
+    respond: (cmd) => cmd.op === "start" ? { room } : { room: { ...room, status: "ringing" } },
+  });
+  await engine.start("direct", "t", "key", "k1:avatar:31");
+  assert.equal(callPortrait(frame(), "a"), "k1:avatar:31");
+  assert.equal(banners.at(-1).phase, "calling");
+  assert.equal(banners.at(-1).image, "k1:avatar:31");
+  await engine.pulse(true);
+  assert.equal(callPhase(frame()), "ringing");
+  assert.equal(banners.at(-1).phase, "ringing");
+  assert.equal(frame().connected, false);
+  await engine.leave();
+});
+test("notification controls keep the room and timer, reject stale actions and hang up without opening the app", async () => {
+  const { engine, frame, actions, banners, commands } = setup();
+  await engine.start("direct", "t", "key");
+  await engine.pulse(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  const since = frame().since;
+  engine.minimize(true);
+  await engine.notificationControl("leave", "old-room");
+  await engine.notificationControl("return", "old-room");
+  assert.equal(frame().minimized, true);
+  await engine.notificationControl("mute", "r");
+  await engine.notificationControl("mute", "r");
+  assert.equal(actions.filter((a) => a === "mute:true").length, 1);
+  assert.equal(banners.at(-1).muted, true);
+  assert.equal(frame().minimized, true);
+  engine.connection(false);
+  assert.equal(banners.at(-1).phase, "reconnecting");
+  engine.connection(true);
+  assert.equal(banners.at(-1).phase, "active");
+  assert.equal(banners.at(-1).since, since);
+  await engine.notificationControl("return", "r");
+  assert.equal(frame().minimized, false);
+  await engine.notificationControl("unmute", "r");
+  assert.equal(frame().muted, false);
+  engine.minimize(true);
+  await engine.notificationControl("leave", "r");
+  assert.equal(frame(), null);
+  assert.equal(commands.at(-1).op, "leave");
+  assert.equal(actions.filter((a) => a === "stop:r").length, 1);
+});
+test("ongoing controls cannot act on an unanswered invite", async () => {
+  const { engine, frame, actions, banners } = setup();
+  await engine.incoming("t", "r");
+  await engine.notificationControl("mute", "r");
+  await engine.notificationControl("leave", "r");
+  assert.equal(frame().incoming, true);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(banners, []);
+  await engine.leave();
+});
+test("a foreground invite never includes a photo URL and ignores stale or mismatched rooms", async () => {
+  const inbound = { ...room, status: "ringing", starter: "b",
+    participants: [{ id: "b", name: "Student", imageUrl: "https://example.org/photo" }] };
+  const pending = setup({ respond: () => ({ room: inbound }) });
+  await pending.engine.incoming("t", "another-room");
+  assert.equal(pending.frame(), null);
+  await pending.engine.incoming("t", "r");
+  await pending.engine.incoming("t", "r");
+  assert.deepEqual(pending.invites, [["r", "t", "a", "Student", room.expires, ""]]);
+  assert.equal(callPortrait(pending.frame(), "a"), "https://example.org/photo");
+  const expired = setup({ respond: () => ({ room: { ...inbound, expires: 1 } }) });
+  await expired.engine.incoming("t", "r");
+  assert.deepEqual(expired.invites, []);
+  assert.equal(expired.frame(), null);
 });

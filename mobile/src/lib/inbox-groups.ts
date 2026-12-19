@@ -12,6 +12,8 @@ export type JoinedGroup = {
   author?: string;
   created_at?: string;
   last_seen?: string;
+  tag_post?: string | null;
+  tag_body?: string | null;
 };
 const groupLabels = {
   chat: "Group chat", study: "Study group", info: "Info community",
@@ -41,8 +43,8 @@ export function groupThreads(groups: JoinedGroup[], me: string) {
   return groups.filter(g => g.state === "joined" || !!g.joined_at).map(group => ({
     id: "group:" + group.kind + ":" + group.id,
     group, display_name: group.name,
-    last_message: [groupLabels[group.kind], group.body || group.description].filter(Boolean).join(" · "),
-    unread_count: group.author && group.author !== me && group.created_at &&
+    last_message: group.tag_body || [groupLabels[group.kind], group.body || group.description].filter(Boolean).join(" · "),
+    unread_count: group.tag_post || group.author && group.author !== me && group.created_at &&
       (!group.last_seen || Date.parse(group.created_at) > Date.parse(group.last_seen)) ? 1 : 0,
     updated_at: group.created_at || group.joined_at || "",
     status: "ACTIVE",

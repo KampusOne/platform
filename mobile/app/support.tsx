@@ -1,4 +1,6 @@
+import { ToolButton, ToolPage, ToolField } from "@/src/components/toolkit";
 import { useState, useRef, useCallback } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   BackHandler,
   Keyboard,
@@ -6,7 +8,6 @@ import {
   Platform,
   Pressable,
   Text,
-  TextInput,
   View,
   type ScrollView,
 } from "react-native";
@@ -52,6 +53,8 @@ function Conversation({ name, initial, inbox }: { name: string; initial: string 
   const preset = supportTopic(category);
   const { t, ink, paper, muted, clay, pale, d, line, soft } = useInk();
   const reduced = useReducedMotionPreference();
+  const [subject, setSubject] = useState("");
+  const [guided, setGuided] = useState(false);
   const [topic, assign] = useState<Topic | undefined>(preset);
   const [lines, append] = useState<Line[]>([]),
     [text, type] = useState(""),
@@ -129,6 +132,7 @@ function Conversation({ name, initial, inbox }: { name: string; initial: string 
     request(false);
     fail("");
     show(false);
+    setGuided(false);
   }
   async function submit() {
     if (sending.current || !review || !draft.length) return;
@@ -177,6 +181,34 @@ function Conversation({ name, initial, inbox }: { name: string; initial: string 
   const copy = { fontFamily: t.font.body, fontSize: 14, lineHeight: 21, color: ink };
   const small = { fontFamily: t.font.medium, fontSize: 12, lineHeight: 17, color: muted };
   const row = { flexDirection: "row" as const, alignItems: "center" as const, gap: 8 };
+  if (!history && !guided) {
+    async function sendRequest() {
+      if (sending.current || subject.trim().length < 3 || text.trim().length < 5) return;
+      sending.current = true;
+      wait(true);
+      fail("");
+      Keyboard.dismiss();
+      try {
+        attempt.current = supportAttempt(attempt.current, text);
+        const result = await api<{id:string}>(endpoint, {
+          method:"POST", body:JSON.stringify({category:preset ?? "ACCOUNT",subject:subject.trim(),...attempt.current})
+        });
+        if (!supportTicketId(result.id)) throw Error("Check My tickets before trying again. Delivery couldn’t be confirmed.");
+        type(""); setSubject(""); attempt.current = null;
+        expand(result.id); show(true);
+      } catch (e) { fail(e instanceof Error ? e.message : "Could not send your request."); }
+      finally { sending.current = false; wait(false); }
+    }
+    return <ToolPage title="Help & support" action={<Pressable accessibilityRole="button" onPress={()=>show(true)} style={{...row,minHeight:44}}>
+      <Ionicons name="ticket-outline" color={clay} size={18}/><Text style={{...small,color:clay,fontFamily:t.font.bold}}>My tickets</Text>
+    </Pressable>}>
+      <ToolField label="Subject" maxLength={160} value={subject} editable={!busy} onChangeText={value=>{setSubject(value);attempt.current=null}}/>
+      <ToolField label="How can we help?" maxLength={4000} value={text} editable={!busy} onChangeText={type} multiline/>
+      {!!error && <Text accessibilityRole="alert" style={{...copy,color:t.error,marginBottom:10}}>{error}</Text>}
+      <ToolButton label={busy ? "Sending…" : "Send request"} disabled={busy || subject.trim().length < 3 || text.trim().length < 5} onPress={()=>void sendRequest()}/>
+      <ToolButton secondary label="Ask the support guide" disabled={busy} onPress={()=>{setGuided(true);fail("");attempt.current=null}}/>
+    </ToolPage>;
+  }
   const hero = !history && !lines.length && !review;
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: paper }}>

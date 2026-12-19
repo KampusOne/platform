@@ -21,6 +21,8 @@ export type Frame = {
   speaker: boolean;
   minimized: boolean;
   since: number;
+  // The invitee is not seated until acceptance. Keep the existing DM portrait for dialing.
+  previewImage: string | null;
 };
 export type Reply = {
   room?: VoiceRoom;
@@ -45,6 +47,8 @@ export type NativeVoice = {
   prepare: (id: string, thread: string, user: string, title: string) => Promise<boolean>;
   connect: (id: string, url: string, token: string) => Promise<boolean>;
   confirm: (id: string) => Promise<number>;
+  invite?: (id: string, thread: string, user: string, caller: string, expires: number, avatar: string) => void;
+  presentation?: (id: string, state: string, muted: boolean, since: number, avatar: string) => void;
   stop: (id: string) => Promise<number>;
   mute: (id: string, on: boolean) => Promise<boolean>;
   speaker: (id: string, on: boolean) => Promise<boolean>;
@@ -79,6 +83,15 @@ export function callLabel(frame: Frame, now: number) {
   const elapsed = Math.max(0, Math.floor((now - frame.since) / 1000));
   return String(Math.floor(elapsed / 60)).padStart(2, "0") + ":" + String(elapsed % 60).padStart(2, "0");
 }
+export function callPortrait(frame: Frame, me: string) {
+  if (frame.room.kind !== "direct") return null;
+  return frame.room.participants.find((member) => member.id !== me)?.imageUrl ?? frame.previewImage;
+}
+export function callPhase(frame: Frame) {
+  if (frame.reconnecting) return "reconnecting";
+  if (frame.room.status !== "active") return frame.room.status;
+  return frame.connected ? "active" : "connecting";
+}
 function scope(room: VoiceRoom) {
   return { kind: room.kind, threadId: room.threadId, roomId: room.id };
 }
@@ -102,13 +115,22 @@ export class VoiceEngine {
   get room() {
     return this.frame?.room;
   }
+  private present() {
+    const frame = this.frame;
+    if (!frame || frame.incoming || this.disposed) return;
+    this.deps.native.presentation?.(
+      frame.room.id, callPhase(frame), frame.muted, frame.since,
+      frame.room.kind === "group" ? "group" : callPortrait(frame, this.deps.user) ?? "",
+    );
+  }
   private update(change: Partial<Frame>) {
     if (this.frame && !this.disposed) {
       this.frame = { ...this.frame, ...change };
       this.deps.update(this.frame);
+      this.present();
     }
   }
-  private setRoom(room: VoiceRoom, incoming: boolean) {
+  private setRoom(room: VoiceRoom, incoming: boolean, previewImage: string | null = null) {
     this.frame = {
       room,
       incoming,
@@ -118,6 +140,7 @@ export class VoiceEngine {
       speaker: false,
       minimized: false,
       since: Date.now() - room.seconds * 1000,
+      previewImage,
     };
     this.deps.update(this.frame);
   }
@@ -134,7 +157,7 @@ export class VoiceEngine {
     const code = out.error || out.result || "unavailable";
     return messages[code] || messages.unavailable!;
   }
-  async start(kind: VoiceKind, threadId: string, requestId: string) {
+  async start(kind: VoiceKind, threadId: string, requestId: string, previewImage: string | null = null) {
     if (this.frame) {
       this.minimize(false);
       return;
@@ -153,7 +176,7 @@ export class VoiceEngine {
         this.deps.toast(this.failure(out));
         return;
       }
-      await this.prepare(out.room);
+      await this.prepare(out.room, previewImage);
     } catch {
       if (!this.disposed) this.deps.toast("Could not start the call. Check your connection and try again.");
     } finally {
@@ -165,7 +188,14 @@ export class VoiceEngine {
     this.action = true;
     try {
       const out = await this.deps.send({ op: "ring", kind: "direct", threadId, roomId });
-      if (!this.disposed && out.room && out.room.status === "ringing") this.setRoom(out.room, true);
+      const room = out.room;
+      if (!this.disposed && room && room.status === "ringing" && room.id === roomId && room.threadId === threadId && room.expires > Date.now()) {
+        this.setRoom(room, true);
+        // A foreground inbox event may win the race with FCM. Android deduplicates by room.
+        const image = room.participants.find((p) => p.id === room.starter)?.imageUrl;
+        this.deps.native.invite?.(room.id, room.threadId, this.deps.user, room.title, room.expires,
+          image?.startsWith("k1:avatar:") ? image : "");
+      }
     } finally {
       this.action = false;
     }
@@ -195,8 +225,8 @@ export class VoiceEngine {
       this.action = false;
     }
   }
-  private async prepare(room: VoiceRoom) {
-    this.setRoom(room, false);
+  private async prepare(room: VoiceRoom, previewImage: string | null = null) {
+    this.setRoom(room, false, previewImage);
     this.used = 0;
     this.lastTick = 0;
     const at = ++this.sequence;
@@ -206,6 +236,7 @@ export class VoiceEngine {
         void this.deps.native.stop(room.id).catch(() => {});
         return;
       }
+      this.present();
       if (room.status === "active") await this.connect(room);
     } catch {
       if (this.sequence === at) await this.leave("Could not start call audio.");
@@ -270,6 +301,16 @@ export class VoiceEngine {
   connection(online: boolean) {
     this.nativeRecovering = !online;
     this.update({ reconnecting: !online });
+  }
+  // Ongoing notification actions must also work while the activity is paused.
+  // Ignore stale buttons after another room starts or the account changes.
+  async notificationControl(action: string, id: string) {
+    const frame = this.frame;
+    if (!frame || frame.incoming || this.disposed || id !== frame.room.id) return;
+    if (action === "leave") await this.leave();
+    if (action === "return") this.minimize(false);
+    if ((action === "mute" && !frame.muted) || (action === "unmute" && frame.muted))
+      await this.toggle("muted");
   }
   async toggle(key: "muted" | "speaker") {
     if (!this.frame?.connected || this.disposed) return;

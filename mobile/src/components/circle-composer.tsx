@@ -1,4 +1,5 @@
-import { GroupTyping } from "./group-gestures";
+import { prepareChatMedia } from "@/src/lib/chat-media-editor";
+import { GroupTyping, GroupKiraAvatar } from "./group-gestures";
 import { ReactionTray, localGif } from "./direct-reactions";
 import { MessageVoice } from "./message-voice";
 import { confirmedGroupPost, inputHeight } from "@/src/lib/chat-layout";
@@ -66,9 +67,10 @@ export function CircleComposer({
     latest = useRef(sent),
     live = useRef(true);
   latest.current = sent;
-  const tag = isStudy && !form ? tagAtCursor(text, cursor) : undefined,
+  const tag = !form ? tagAtCursor(text, cursor) : undefined,
     kira = isStudy && !form && mentionsKira(text);
-  const suggestKira = tag !== undefined && "kira".startsWith(tag.toLowerCase());
+  const suggestAll = tag !== undefined && "all".startsWith(tag.toLowerCase());
+  const suggestKira = isStudy && tag !== undefined && "kira".startsWith(tag.toLowerCase());
   useEffect(() => {
     live.current = true;
     return () => {
@@ -86,7 +88,7 @@ export function CircleComposer({
             if (active)
               setMembers(
                 result.members
-                  .filter((m) => m.username && m.username.toLowerCase() !== "kira" && m.user_id !== user?.id)
+                  .filter((m) => m.username && !["kira","all"].includes(m.username.toLowerCase()) && m.user_id !== user?.id)
                   .slice(0, 3),
               );
           })
@@ -145,8 +147,8 @@ export function CircleComposer({
     if (kind === "video") {
       const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["videos"] });
       if (result.canceled || !stillHere()) return;
-      const video = result.assets[0];
-      if (!video) return;
+      const video = result.assets[0] && await prepareChatMedia(result.assets[0]);
+      if (!video || !stillHere()) return;
       if ((video.fileSize || 0) > 500 * 1024 * 1024) throw Error("Choose a video up to 500 MB.");
       attach({
         name: video.fileName || "Video.mp4",
@@ -336,8 +338,11 @@ export function CircleComposer({
           }}
         />
       )}
-      {tag !== undefined && (suggestKira || !!members.length) && (
+      {tag !== undefined && (suggestKira || suggestAll || !!members.length) && (
         <View style={{ backgroundColor: t.surface, borderRadius: 14, paddingHorizontal: 10 }}>
+          {suggestAll && <Pressable disabled={busy} accessibilityRole="button" accessibilityLabel="Mention everyone" style={{...row,minHeight:44}} onPress={()=>mention("all")}>
+            <Ionicons name="people-outline" size={23} color={clay}/><Text style={label}>@all</Text><Text style={sub}>Everyone in this group</Text>
+          </Pressable>}
           {suggestKira && (
             <Pressable
               disabled={busy}
@@ -346,7 +351,7 @@ export function CircleComposer({
               style={{ ...row, minHeight: 40 }}
               onPress={() => mention("Kira")}
             >
-              <View style={{ height: 7, width: 7, borderRadius: 4, backgroundColor: clay }} />
+              <GroupKiraAvatar/>
               <Text style={label}>@Kira</Text>
               <Text style={sub}>AI tutor</Text>
             </Pressable>
@@ -425,9 +430,9 @@ export function CircleComposer({
             gap: 0,
             flex: 1,
             borderRadius: 23,
-            borderWidth: 1,
+            borderWidth: recording ? 0 : 1,
             borderColor: line,
-            backgroundColor: t.surface,
+            backgroundColor: recording ? "transparent" : t.surface,
             alignItems: "flex-end",
           }}
         >
@@ -483,7 +488,7 @@ export function CircleComposer({
                 textAlignVertical: "top",
                 paddingVertical: 11,
                 paddingRight: 10,
-                fontSize: 16,
+                fontSize: 15, lineHeight: 21,
               }}
             />
           )}

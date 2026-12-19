@@ -44,7 +44,7 @@ type Source = {
   width?: number | undefined;
   height?: number | undefined;
 };
-const maxUploadBytes = 50 * 1024 * 1024;
+const postLimit = 50 * 1024 * 1024;
 const preparedVideos = new WeakMap<Source, Promise<string>>();
 
 // Share the prepared path on retry so a failed chunk resumes the very same
@@ -52,23 +52,32 @@ const preparedVideos = new WeakMap<Source, Promise<string>>();
 export function compactPostVideo(file: Source, maxMs: number) {
   const existing = preparedVideos.get(file);
   if (existing) return existing;
-  const pending = prepareClip(file, maxMs);
+  const pending = prepareClip(file, maxMs, postLimit);
   preparedVideos.set(file, pending);
   void pending.catch(() => preparedVideos.delete(file));
   return pending;
 }
-async function prepareClip(file: Source, maxMs: number) {
+// Keep the full private attachment allowance. Extremely long recordings are
+// sent directly to avoid delaying their first chunk on slower devices.
+export async function compactChatVideo(file: Source) {
+  if (!file.durationMs || file.durationMs > 180_000) return file.uri;
+  return prepareClip(file, 180_000, 500 * 1024 * 1024);
+}
+
+async function prepareClip(file: Source, maxMs: number, maxUploadBytes: number) {
   const source = new File(file.uri);
   const size = source.size;
   if (!source.exists || !size) throw Error("This video is unavailable. Choose it again.");
   const duration = file.durationMs ?? (await getPostVideoDurationMs(file.uri));
   if (duration > maxMs) throw Error(`Trim the video to ${maxMs / 1000} seconds or less.`);
-  if (size < 12 * 1024 * 1024 || (size <= maxUploadBytes && (size * 8000) / duration < 3_000_000)) return file.uri;
+  if (!Number.isFinite(duration) || duration <= 0) throw Error("Choose a playable video.");
+  const bitrate = (size * 8000) / duration;
+  if (size <= maxUploadBytes && (size < 4 * 1024 * 1024 || bitrate < 2_800_000)) return file.uri;
   try {
     const result = await withRequestDeadline(
       () =>
         compress(file.uri, {
-          bitrate: 2_100_000,
+          bitrate: Math.min(2_100_000, Math.round(bitrate * 0.54)),
           ...(file.width && file.height && Math.max(file.width, file.height) > 1280
             ? file.width > file.height
               ? { width: 1280 }
@@ -77,7 +86,7 @@ async function prepareClip(file: Source, maxMs: number) {
           removeAudio: false,
           outputExt: "mp4",
         }),
-      75_000,
+      Math.min(90_000, Math.max(15_000, duration * 1.25)),
     );
     if (result.outputPath) {
       const uri = fileUri(result.outputPath);
@@ -90,6 +99,6 @@ async function prepareClip(file: Source, maxMs: number) {
   } catch {
     // A busy or unsupported device codec must not block an eligible original.
   }
-  if (size > maxUploadBytes) throw Error("Choose a shorter clip. Your video must fit within 50 MB.");
+  if (size > maxUploadBytes) throw Error(`Choose a shorter clip. Your video must fit within ${maxUploadBytes / 1024 / 1024} MB.`);
   return file.uri;
 }

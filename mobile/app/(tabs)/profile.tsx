@@ -1,3 +1,5 @@
+import { UploadActivity } from "@/src/components/upload-activity";
+import { ProfileRefresh } from "@/src/components/profile-rail";
 import { ProfileRail, useProfileRail } from "@/src/components/profile-rail";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ImageViewer } from "@/src/components/image-viewer";
@@ -209,7 +211,7 @@ function MyProfile() {
   const [academicState, setAcademicState] = useState<ResourceState>("idle");
   const [purchasesState, setPurchasesState] = useState<ResourceState>("idle");
   const [feedState, setFeedState] = useState<ResourceState>("idle");
-  const [activeTab, setActiveTab] = useState<Tab>("Posts");
+  const [activeTab, setActiveTab] = useState<Tab>("Overview");
   const [refreshing, setRefreshing] = useState(false);
   const rail = useProfileRail(user?.id ?? "");
   const isTimeline = activeTab === "Posts" || activeTab === "Reposts";
@@ -403,7 +405,7 @@ function MyProfile() {
   const purchasesKnown =
     purchasesState === "ready" || purchasesState === "stale";
   const feedKnown = feedState === "ready" || feedState === "stale";
-  const activities = useMemo(() => {
+  const transactions = useMemo(() => {
     const rows = [
       ...(purchases?.tutorialBookings ?? []).map((booking) => ({
         id: `booking-${booking.id}`,
@@ -427,9 +429,9 @@ function MyProfile() {
       })),
     ];
     return rows
-      .filter((activity) => !dismissedActivityIds.includes(activity.id))
       .sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
-  }, [dismissedActivityIds, purchases]);
+  }, [purchases]);
+  const activities = transactions.filter((activity) => !dismissedActivityIds.includes(activity.id));
 
   async function removeActivity(activity: ActivityItem) {
     if (!user?.id) return;
@@ -565,6 +567,7 @@ function MyProfile() {
             <ProfileCoverGradient />
           )}
           <View pointerEvents="none" style={styles.coverShade} />
+          <ProfileRefresh cover={profile?.cover_image_url} active={refreshing} pull={rail.pull} />
         </View>
 
         <View style={styles.identity}>
@@ -602,6 +605,7 @@ function MyProfile() {
             <Text style={{ color: theme.text, fontFamily: theme.font.semibold, fontSize: 13 }}>Edit profile</Text>
           </Pressable>
           <Text style={styles.username}>@{profile?.username ?? "student"}</Text>
+          <UploadActivity />
           {profile?.biography ? <Text style={styles.bio}>{profile.biography}</Text> : null}
           <View accessibilityLabel="Profile social counts" style={styles.socialCounts}>
             <Pressable
@@ -678,7 +682,7 @@ function MyProfile() {
       {profile || sessionProfile ? (
         <>
             <ScrollView contentContainerStyle={styles.tabs} horizontal showsHorizontalScrollIndicator={false}>
-              {(["Posts", "Overview", "Reposts", "Activity", "Classes", "Transactions"] as const).map((tab) => (
+              {(["Overview", "Posts", "Reposts", "Activity", "Classes", "Transactions"] as const).map((tab) => (
                 <Pressable
                   accessibilityRole="tab"
                   accessibilityState={{ selected: activeTab === tab }}
@@ -900,21 +904,20 @@ function MyProfile() {
           ) : null}
           {activeTab === "Transactions" ? (
             <View style={styles.tabPanel}>
-              <EmptyResult
-                actionLabel="View bookings and orders"
-                body={
-                  purchasesKnown
-                    ? "Track tutorial bookings, store orders, delivery codes and payment status."
-                    : "Transaction totals are unavailable right now. Open Purchases to retry."
-                }
-                icon="receipt-outline"
-                onAction={() => router.push("/purchases")}
-                title={
-                  purchasesKnown
-                    ? `${safeArrayLength(purchases?.orders) + safeArrayLength(purchases?.tutorialBookings)} transactions`
-                    : "Transactions unavailable"
-                }
-              />
+              {purchasesState === "idle" ? <ListSkeleton count={3} /> : (
+                <View style={styles.section}>
+                  <View style={{flexDirection:"row", alignItems:"center", justifyContent:"space-between",gap:8}}>
+                    <Text style={{color:theme.text,fontFamily:theme.font.displayStrong,fontSize:19,flex:1}}>Purchases</Text>
+                    <Pressable style={styles.orderLink} accessibilityRole="link" accessibilityLabel="View bookings and orders" onPress={()=>router.push("/purchases")}>
+                      <Text style={styles.orders}>View all</Text>
+                      <Ionicons name="arrow-forward" size={14} color={theme.accentText}/>
+                    </Pressable>
+                  </View>
+                  <ActivityList activities={transactions} preview={false} reduced={reducedMotion}
+                    emptyMessage={purchasesKnown ? "You have no orders or tutorial bookings yet." : "Couldn’t load your transactions. Pull down to retry."} />
+                </View>
+              )}
+              {!!dashboards.length && <WithdrawalList key={user?.id}/>}
             </View>
           ) : null}
 
@@ -975,6 +978,41 @@ function Meta({
 
 const previewSize = 2;
 
+function WithdrawalList() {
+  const { theme, styles } = useThemeStyles(createStyles);
+  type Receipt = { id:string; agent_profile_id?:string; amount_kobo:number|string; status:string; requested_at:string; returned_to_wallet?:boolean };
+  const [receipts,setReceipts]=useState<Receipt[]>();
+  const [error,setError]=useState("");
+  useFocusEffect(useCallback(()=>{
+    const controller=new AbortController();
+    setError("");
+    void api<{payoutRequests:Receipt[]}>("/v1/agents/earnings",{signal:controller.signal,cache:"no-store"})
+      .then(result=>{
+        if(!Array.isArray(result.payoutRequests))throw Error("Withdrawal history unavailable.");
+        if(!controller.signal.aborted)setReceipts(result.payoutRequests);
+      }).catch(()=>{if(!controller.signal.aborted)setError("Couldn’t load withdrawals. Open Earnings to retry.")});
+    return ()=>controller.abort();
+  },[]));
+  return <View style={styles.section}>
+    <Pressable accessibilityRole="link" onPress={()=>router.push("/earnings")} style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",minHeight:44}}>
+      <Text style={{fontFamily:theme.font.displayStrong,fontSize:19,color:theme.text}}>Withdrawals</Text>
+      <Text style={styles.orders}>Earnings →</Text>
+    </Pressable>
+    {!!error && <Text accessibilityRole="alert" style={styles.quietState}>{error}</Text>}
+    {!error && !receipts && <ListSkeleton count={2}/>}
+    {!error && !receipts?.length && receipts && <Text style={styles.quietState}>You haven’t requested a withdrawal yet.</Text>}
+    {receipts?.map(row=><Pressable key={row.id} accessibilityRole="link" onPress={()=>router.push({pathname:"/earnings",params:{profileId:row.agent_profile_id??""}})}
+      style={{flexDirection:"row",alignItems:"center",gap:12,paddingVertical:12}}>
+      <View style={styles.activityIcon}><Ionicons name="wallet-outline" size={20} color={theme.accentText}/></View>
+      <View style={styles.activityCopy}>
+        <Text style={styles.activityTitle}>{row.returned_to_wallet?"Returned to wallet":row.status.replaceAll("_"," ").toLowerCase().replace(/^./,c=>c.toUpperCase())}</Text>
+        <Text style={styles.activityDetail}>{safeActivityDate(row.requested_at)}</Text>
+      </View>
+      <Text style={styles.amount}>{activityAmount(row.amount_kobo)}</Text>
+    </Pressable>)}
+  </View>;
+}
+
 function ActivityList({
   activities,
   emptyMessage,
@@ -986,7 +1024,7 @@ function ActivityList({
   emptyMessage?: string | undefined;
   preview: boolean;
   reduced: boolean;
-  onRemove: (activity: ActivityItem) => void;
+  onRemove?: (activity: ActivityItem) => void;
 }) {
   const { theme, styles } = useThemeStyles(createStyles);
   const [selected, setSelected] = useState<ActivityItem | null>(null);
@@ -1004,7 +1042,7 @@ function ActivityList({
       <View style={styles.activityEmpty}>
         <Ionicons
           color={theme.accentText}
-          name={emptyMessage ? "cloud-offline-outline" : "time-outline"}
+          name={emptyMessage?.includes("load") ? "cloud-offline-outline" : "time-outline"}
           size={24}
         />
         <Text style={styles.quietState}>{emptyMessage ?? "Your bookings and orders will appear here."}</Text>
@@ -1050,7 +1088,7 @@ function ActivityList({
             </Text>
           )}
         </Pressable>
-        <Pressable
+        {onRemove && <Pressable
           accessibilityLabel={`Activity options for ${activity.title}`}
           accessibilityRole="button"
           onPress={() => {
@@ -1060,7 +1098,7 @@ function ActivityList({
           style={({ pressed }) => [styles.activityMore, pressed && styles.pressed]}
         >
           <Ionicons color={theme.textMuted} name="ellipsis-vertical" size={16} />
-        </Pressable>
+        </Pressable>}
       </View>
     );
   }
@@ -1109,7 +1147,7 @@ function ActivityList({
                 if (!selected) return;
                 const activity = selected;
                 setSelected(null);
-                onRemove(activity);
+                onRemove?.(activity);
               }}
               style={({ pressed }) => [styles.activityDelete, pressed && styles.pressed]}
             >
@@ -1129,7 +1167,7 @@ const createStyles = (theme: Theme) =>
     profileTop: { position: "relative" },
     cover: {
       backgroundColor: theme.sand,
-      height: 140,
+      height: 132,
       overflow: "hidden",
       position: "relative",
     },
@@ -1145,7 +1183,10 @@ const createStyles = (theme: Theme) =>
     identity: {
       backgroundColor: theme.canvas === "#000000" ? theme.canvas : theme.surface,
       paddingHorizontal: 18,
-      paddingTop: 59,
+      borderTopLeftRadius: 28,
+      borderTopRightRadius: 28,
+      marginTop: -21,
+      paddingTop: 56,
       paddingBottom: 8,
     },
     avatarWrap: {

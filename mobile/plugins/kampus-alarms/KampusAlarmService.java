@@ -65,6 +65,9 @@ public class KampusAlarmService extends Service {
       Intent screen = new Intent(this,KampusAlarmActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
       PendingIntent ringScreen = PendingIntent.getActivity(this,73411,screen,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
       Notification.Builder alert=builder(CHANNEL).setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle(title).setContentText(detail).setCategory(Notification.CATEGORY_ALARM).setOngoing(true).setVisibility(Notification.VISIBILITY_PUBLIC).setContentIntent(ringScreen).setFullScreenIntent(ringScreen,true);
+      // Present the alarm controls with the start of audio, including when the activity is paused.
+      if (Build.VERSION.SDK_INT >= 31) alert.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+      else if (Build.VERSION.SDK_INT < 26) alert.setPriority(Notification.PRIORITY_MAX);
       if (!classAlarm) alert.addAction(new Notification.Action.Builder(null, "Snooze", action("snooze")).build());
       Notification notification=alert.addAction(new Notification.Action.Builder(null, classAlarm ? "Got it" : "Dismiss", action("dismiss")).build()).build();
       if(Build.VERSION.SDK_INT>=29)startForeground(NOTIFICATION_ID,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);else startForeground(NOTIFICATION_ID,notification);

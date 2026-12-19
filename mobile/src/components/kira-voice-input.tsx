@@ -57,6 +57,7 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
   const id=useRef(randomUUID()),alive=useRef(true),locked=useRef(false),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),durationRef=useRef(0);
   const live=useRef<{id:string;started:number;finish?:"send"|"draft"}|null>(null);
   const liveFailed=useRef(false);
+  const latestSpeech=useRef("");
   const [listening,listen]=useState(false),[interim,showInterim]=useState("");
   const transcriptView=useRef<ScrollView>(null);
   const transcriptHandlers=useRef({onTranscript,onSendTranscript});
@@ -72,7 +73,7 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
         setState(v=>({...v,durationMillis:Date.now()-session.started,metering:Math.min(0,event.level*4-54)}));
         return;
       }
-      if (event.kind==="text"){showInterim(event.text??"");return;}
+      if (event.kind==="text"){latestSpeech.current=event.text??"";showInterim(latestSpeech.current);return;}
       if(timer.current)clearTimeout(timer.current);
       live.current=null; listen(false);setWorking(false);showInterim("");
       setState(v=>({...v,isRecording:false,durationMillis:0}));
@@ -80,9 +81,10 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
         liveFailed.current=true;
         setError(event.text?"Dictation stopped. Review your draft.":"Live dictation is unavailable. Tap the mic again to record for transcription.");
       }
-      if(event.text) {
-        if(session.finish==="send"&&event.kind==="done") void transcriptHandlers.current.onSendTranscript(event.text);
-        else transcriptHandlers.current.onTranscript(event.text);
+      const transcript = event.text || latestSpeech.current;
+      if(transcript) {
+        if(event.text && session.finish==="send"&&event.kind==="done") void transcriptHandlers.current.onSendTranscript(event.text);
+        else transcriptHandlers.current.onTranscript(transcript);
       }
     });
     return ()=>{sub.remove();if(live.current)dictation.finish(live.current.id,true);live.current=null;};
@@ -93,6 +95,17 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
     if(timer.current)clearTimeout(timer.current);
     session.finish=intent;
     setWorking(true);
+    // Some Android speech packs never send a terminal result after stop.
+    // Recover partial text as an editable draft without auto-sending it.
+    timer.current=setTimeout(()=>{
+      if (!alive.current || live.current!==session) return;
+      live.current=null;
+      dictation.finish(session.id,true);
+      setWorking(false);listen(false);showInterim("");
+      setState(v=>({...v,isRecording:false,durationMillis:0}));
+      if(latestSpeech.current)transcriptHandlers.current.onTranscript(latestSpeech.current);
+      setError(latestSpeech.current?"Review your transcript before sending.":"I couldn't hear that. Please try again.");
+    },5000);
     dictation.finish(session.id,false);
   }
   const recordingLimit=Math.max(1000,maxRecordingMs);
@@ -139,6 +152,7 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
       if(!permission.granted)throw new Error('Allow microphone access in your phone settings to record a question.');
       if(dictation&&!liveFailed.current){
         const key=randomUUID();
+        latestSpeech.current="";showInterim("");
         live.current={id:key,started:Date.now()};
         const started=await dictation.start(key).catch(()=>false);
         if(!alive.current){dictation.finish(key,true);return;}

@@ -27,7 +27,8 @@ function fixture({width=393,initialCart={},params={},fillRecipient=true,riderEna
  const modules={
   '@/src/components/ongoing-orders-button': {OngoingOrdersButton:"OngoingOrdersButton"},
   'react':react,'react/jsx-runtime':jsx,
-  'react-native':{View:'View',Text:'Text',Pressable:'Pressable',TextInput:'TextInput',FlatList:'FlatList',Image:'Image',KeyboardAvoidingView:'KeyboardAvoidingView',Keyboard:{dismiss(){}},Alert:{alert:(...args)=>alerts.push(args)},BackHandler:{addEventListener:()=>({remove(){}})},Platform:{OS:'android'},Animated:{Value:class{stopAnimation(){}setValue(){}interpolate(){return 0;}},timing:()=>({start(){},stop(){}}),View:'Animated.View'},Easing:{cubic:0,out:()=>0},StyleSheet:{create:s=>s,absoluteFill:{position:'absolute'},hairlineWidth:1},useWindowDimensions:()=>({width,height:800,fontScale:1.4})},
+  "@/src/components/responsive-input":{ResponsiveInput:"TextInput"},
+    'react-native':{View:'View',Text:'Text',Pressable:'Pressable',TextInput:'TextInput',FlatList:'FlatList',Image:'Image',KeyboardAvoidingView:'KeyboardAvoidingView',Keyboard:{dismiss(){}},Alert:{alert:(...args)=>alerts.push(args)},BackHandler:{addEventListener:()=>({remove(){}})},Platform:{OS:'android'},Animated:{Value:class{stopAnimation(){}setValue(){}interpolate(){return 0;}},timing:()=>({start(){},stop(){}}),View:'Animated.View'},Easing:{cubic:0,out:()=>0},StyleSheet:{create:s=>s,absoluteFill:{position:'absolute'},hairlineWidth:1},useWindowDimensions:()=>({width,height:800,fontScale:1.4})},
   'react-native-safe-area-context':{SafeAreaView:'SafeAreaView',useSafeAreaInsets:()=>({top:20,bottom:24})},
   'expo-router':{router,useLocalSearchParams:()=>params,useFocusEffect:fn=>host.react.useEffect(fn,[fn])},'expo-crypto':{randomUUID},
   '@/src/auth/auth-context':{useAuth:()=>({user:{id:owner,universityId:'A',roles:['STUDENT'],operatorRoles:[]}})},

@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Text, TextInput, View } from 'react-native';
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
+import { Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { ToolPage, ToolButton } from '@/src/components/toolkit';
 import { useAppearance } from '@/src/lib/appearance';

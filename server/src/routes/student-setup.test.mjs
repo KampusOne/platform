@@ -141,7 +141,9 @@ it("allows ordinary bio and avatar updates while protecting identity edits and i
   await setupAge(22);
   const data = { firstName: "Ada", lastName: "Ojo", username: "ada", biography: "Here to learn" };
   expect((await send("/account/profile", data)).status).toBe(200);
-  expect((await send("/account/avatar", { avatarId: 31 }, "PUT")).status).toBe(400);
+  expect((await send("/account/avatar", { avatarId: 32 }, "PUT")).status).toBe(400);
+  expect((await send("/account/avatar", { avatarId: 31 }, "PUT")).status).toBe(200);
+  expect(await profile()).toMatchObject({ profile_image_url: "k1:avatar:31" });
   expect((await send("/account/avatar", { avatarId: 2 }, "PUT")).status).toBe(200);
   expect((await send("/account/profile", { ...data, firstName: "Ama" })).status).toBe(403);
   const verificationCode = await code("IDENTITY");

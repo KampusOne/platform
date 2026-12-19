@@ -128,7 +128,7 @@ export const onboardingProfileSchema = z.object({
     .regex(/^[1-9]00$/),
   matriculationNumber: z.string().trim().min(3).max(40).nullish(),
   parentalConsent: z.boolean().optional(),
-  avatarId: z.number().int().min(1).max(30).optional(),
+  avatarId: z.number().int().min(1).max(31).optional(),
   graduationYear: z.number().int().min(2020).max(2200),
 });
 

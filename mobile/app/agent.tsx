@@ -5,7 +5,8 @@ import {shareAgentLocation} from '@/src/lib/agent-location';
 import { BrandSwitch } from "@/src/components/brand-switch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { Alert, AppState, Linking, Pressable, Text, View, TextInput } from "react-native";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
+import { Alert, AppState, Linking, Pressable, Text, View } from "react-native";
 import { Ionicons } from '@expo/vector-icons';
 import { MediaImage } from '@/src/components/media-image';
 import { RetryIconButton } from '@/src/components/retry-icon-button';
@@ -234,6 +235,11 @@ function AccountAgentDashboard() {
     const tab = item.status === "AVAILABLE" ? "AVAILABLE" : ["RESERVED","PICKED_UP"].includes(item.status) ? "ACTIVE" : "HISTORY";
     return tab === rideTab;
   });
+  const withdraw = profile && !temporarilySuspended ? <Pressable accessibilityRole="button" accessibilityLabel="Withdraw earnings"
+    onPress={()=>router.push({pathname:"/earnings",params:{profileId:profile.id}})}
+    style={({pressed})=>({minHeight:42,alignItems:"center",justifyContent:"center",paddingHorizontal:14,borderRadius:14,backgroundColor:pressed?"#FFE4D5":"#FFF9F1"})}>
+    <Text style={{color:"#642F1D",fontFamily:theme.font.bold,fontSize:13}}>Withdraw</Text>
+  </Pressable> : null;
   const tutorMaterials=items.filter(item=>!!item.resource_type).length;
   return (
     <ToolPage
@@ -269,7 +275,10 @@ function AccountAgentDashboard() {
       {!caps.ready ? <ScreenSkeleton variant="list" compact /> : <>
       {role==="TUTOR" && profile ? <View style={{marginTop:8,marginBottom:14,backgroundColor:'#233B3E',borderRadius:22,overflow:'hidden'}}>
         <View style={{paddingHorizontal:18,paddingVertical:20,gap:14}}>
-          <Text style={{color:'#FFF9F1',fontFamily:theme.font.displayStrong,fontSize:24}}>{profile.display_name}</Text>
+          <View style={{flexDirection:"row",alignItems:"center",gap:10}}>
+            <Text style={{flex:1,color:"#FFF9F1",fontFamily:theme.font.displayStrong,fontSize:23}}>{profile.display_name}</Text>
+            {withdraw}
+          </View>
           {ready && !loadError ? <View style={{flexDirection:'row'}}>
             {([
               ['Materials',tutorMaterials],['Sessions',items.length-tutorMaterials],['Published',items.filter(item=>item.status==='PUBLISHED').length]
@@ -285,7 +294,7 @@ function AccountAgentDashboard() {
         <View style={{flexDirection:'row',paddingHorizontal:6,paddingVertical:8,backgroundColor:'#182D30'}}>
           {[
             {label:'Learners',icon:'people-outline',onPress:()=>router.push('/tutor-learners')},
-            {label:'Earnings',icon:'wallet-outline',onPress:()=>router.push('/earnings')},
+            {label:'Earnings',icon:'wallet-outline',onPress:()=>router.push({pathname:"/earnings",params:{profileId:profile?.id??""}})},
             {label:'New session',icon:'calendar-outline',onPress:()=>router.push({pathname:'/agent-create',params:{role:'TUTOR'}})},
           ].map((action,index)=>
             <Pressable key={action.label} accessibilityRole="button" disabled={index===2&&temporarilySuspended} onPress={action.onPress}
@@ -296,7 +305,7 @@ function AccountAgentDashboard() {
         </View>
       </View> : profile ? (
         <View style={{marginTop:8,marginBottom:16,borderRadius:20,overflow:"hidden",borderColor:theme.border,borderWidth:1,backgroundColor:theme.surface}}>
-          <View style={{padding:17,gap:6,backgroundColor:seller?"#673322":"#203936"}}>
+          <View style={{padding:17,gap:6,backgroundColor:seller?"#542B20":"#203936"}}>
             <View style={{flexDirection:"row",alignItems:"center",gap:12}}>
               <View style={{flex:1,gap:5}}>
                 <Text style={{fontFamily:theme.font.displayStrong,color:"white",fontSize:22}}>{profile.display_name}</Text>
@@ -305,6 +314,7 @@ function AccountAgentDashboard() {
                     online ? "Online for deliveries" : "Offline"}
                 </Text>}
               </View>
+              {seller && withdraw}
               {seller ? <Pressable accessibilityRole="button" accessibilityLabel="View public store profile" onPress={()=>router.push({pathname:"/student-service",params:{id:profile.id}})}
                 style={{minWidth:44,minHeight:44,borderRadius:22,backgroundColor:"rgba(255,255,255,.14)",alignItems:"center",justifyContent:"center"}}>
                 <Ionicons name="storefront-outline" size={22} color="white"/>
@@ -319,7 +329,7 @@ function AccountAgentDashboard() {
             {[
               seller ? {label:"Orders",icon:"receipt-outline",go:()=>router.push("/vendor-orders")} :
                 {label:"Location",icon:"locate-outline",go:()=>void refreshPosition(),disabled:busy||temporarilySuspended},
-              {label:"Earnings",icon:"wallet-outline",go:()=>router.push("/earnings")},
+              {label:"Earnings",icon:"wallet-outline",go:()=>router.push({pathname:"/earnings",params:{profileId:profile?.id??""}})},
               {label:"Profile",icon:"person-outline",go:()=>router.push({pathname:"/business-profile-edit",params:{id:profile.id}}),disabled:temporarilySuspended},
               {label:"Bank",icon:"card-outline",go:()=>router.push({pathname:"/bank-account",params:{profileId:profile.id}})},
             ].map(action=><Pressable key={action.label} accessibilityRole="button" accessibilityLabel={action.label} onPress={action.go} disabled={action.disabled}
@@ -365,7 +375,7 @@ function AccountAgentDashboard() {
           body="Your workspaces appear here once your agent application is approved."
         />
       )}
-      {role==='VENDOR'?<VendorAnalytics/>:null}
+      {(role==="VENDOR"||role==="TUTOR") && profile && <VendorAnalytics key={profile.id} tutor={role==="TUTOR"}/>}
       {role === "RIDER" && ridesSuspended ? (
         <View style={{ paddingVertical: 16 }}>
           <Text style={{ color: theme.text, fontFamily: theme.font.semibold }}>
@@ -374,7 +384,7 @@ function AccountAgentDashboard() {
           </Text>
           <ToolButton
             label="Pay your commission"
-            onPress={() => router.push("/earnings")}
+            onPress={() => router.push({pathname:"/earnings",params:{profileId:profile?.id??""}})}
           />
         </View>
       ) : null}
@@ -443,16 +453,16 @@ function AccountAgentDashboard() {
           <View
             key={(item.resource_type?'resource:':'listing:')+item.id}
             style={{
-              paddingVertical: role === "VENDOR" ? 11 : 18,
-              borderBottomWidth: 1,
+              paddingVertical: 12, paddingHorizontal:12,backgroundColor:theme.surface,
+              marginTop:10,borderRadius:17,borderWidth:1,
               borderColor: theme.border,
               ...(role === "RIDER" ? {paddingHorizontal:15,backgroundColor:theme.surface,marginBottom:14,borderRadius:18,borderWidth:1} : {}),
             }}
           >
             {role==='VENDOR'||role==='TUTOR'?<View style={{flexDirection:'row',alignItems:'center',gap:4}}>
               <Pressable accessibilityRole="button" accessibilityLabel={`Open ${item.name??item.title??'listing'}`} disabled={Boolean(item.resource_type)&&!['PUBLISHED','DRAFT','REJECTED'].includes(item.status)} onPress={()=>openListing(item)} style={{flex:1,minWidth:0,flexDirection:'row',alignItems:'center',gap:12,paddingVertical:2}}>
-              {item.cover_url||item.image_urls?.[0]||item.image_url?<MediaImage uri={item.cover_url||item.image_urls?.[0]||item.image_url!} accessibilityLabel={`${item.name??item.title??'Listing'} cover photo`} resizeMode="cover" style={{width:72,height:role==="TUTOR"&&item.resource_type?96:72,borderRadius:12}}/>:
-                <View accessibilityLabel={role==='VENDOR'?'No product photo':'No cover photo'} style={{width:72,height:role==="TUTOR"&&item.resource_type?96:72,borderRadius:12,backgroundColor:theme.surfaceMuted,alignItems:'center',justifyContent:'center'}}><Ionicons name={role==='VENDOR'?'image-outline':item.resource_type==='VIDEO'?'play-circle-outline':item.resource_type==='AUDIOBOOK'?'headset-outline':item.resource_type?'document-text-outline':'school-outline'} size={25} color={theme.textMuted}/></View>}
+              {item.cover_url||item.image_urls?.[0]||item.image_url?<MediaImage uri={item.cover_url||item.image_urls?.[0]||item.image_url!} accessibilityLabel={`${item.name??item.title??'Listing'} cover photo`} resizeMode="cover" style={{width:78,height:role==="TUTOR"&&item.resource_type?96:78,borderRadius:13}}/>:
+                <View accessibilityLabel={role==='VENDOR'?'No product photo':'No cover photo'} style={{width:78,height:role==="TUTOR"&&item.resource_type?96:78,borderRadius:13,backgroundColor:theme.surfaceMuted,alignItems:'center',justifyContent:'center'}}><Ionicons name={role==='VENDOR'?'image-outline':item.resource_type==='VIDEO'?'play-circle-outline':item.resource_type==='AUDIOBOOK'?'headset-outline':item.resource_type?'document-text-outline':'school-outline'} size={25} color={theme.textMuted}/></View>}
               <View style={{flex:1,minWidth:0,gap:6}}>
                 <Text numberOfLines={2} style={{fontFamily:theme.font.semibold,color:theme.text,fontSize:16}}>{item.name??item.title}</Text>
                 <Text numberOfLines={1} style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:12}}>{statusLabel(item.status)}{item.resource_type?' · '+(item.resource_type==='PAST_QUESTION'?'Past questions':item.resource_type==='AUDIOBOOK'?'Audiobook':item.resource_type==='NOTE'?'Notes':item.resource_type==='VIDEO'?'Video':item.resource_type):role==='TUTOR'?' · Session':item.stock_quantity!=null?' · '+(item.stock_quantity===0?'Sold out':item.stock_quantity+' in stock'):''}</Text>

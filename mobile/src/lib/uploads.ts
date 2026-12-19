@@ -266,16 +266,16 @@ async function preparePostVideoAsset(
     asset.uri,
     asset.duration ?? undefined,
   );
-  return requestVideoEdit({
+  const clip = {
     uri: asset.uri,
-    name: asset.fileName ?? "post-video",
+    name: asset.fileName ?? "post-video.mp4",
     type,
     durationMs,
-    ...await videoDimensions(asset.uri, {
-      width: asset.width,
-      height: asset.height,
-    }),
-  });
+    ...await videoDimensions(asset.uri, { width: asset.width, height: asset.height }),
+  };
+  // The composer already offers Edit. Open it automatically only when the
+  // chosen clip requires a cut or conversion to fit the upload contract.
+  return durationMs <= 90_000 && type === "video/mp4" ? clip : requestVideoEdit(clip);
 }
 
 export async function pickPostMedia(
@@ -365,7 +365,7 @@ export async function editPostMedia(
       ...await videoDimensions(file.uri, file),
     });
     requireUploadSession(revision);
-    return video?{...video,ownerRevision:revision}:null;
+    return video && video.uri !== file.uri ? { ...video, ownerRevision: revision } : null;
   }
 
   if (!file.width || !file.height)

@@ -57,11 +57,84 @@ export function groupEngagementRoutes(legacy: boolean) {
     and a.deleted_at is null and not exists(select 1 from app_private.circle_hidden h where h.message_id=a.id and h.user_id=m.user_id)`;
     return { u, db, group, posts };
   }
+  async function reactors(c: Context<Env>, discussion: boolean) {
+    const { db, u, posts, group } = scope(c);
+    const post = id(c.req.param("post") || "");
+    const after = c.req.query("after") ? id(c.req.query("after")!) : null;
+    const reactions = discussion ? sql`
+      join ${table} d on d.post_id=p.id and p.info and d.group_id=${group}::uuid
+        and d.institution_id=${u.universityId}::uuid and d.id=${id(c.req.param("comment") || "")}::uuid
+        and ${allowed(u.id,sql`d.author_user_id`)}
+      join app_private.discussion_reactions i on i.comment_id=d.id and i.institution_id=d.institution_id`
+      : sql`join app_private.group_interactions i on i.post_id=p.id`;
+    const rows = await db.execute(sql`
+      select i.user_id,i.emoji,f.display_name,f.profile_image_url avatar_url
+      from (${posts}) p ${reactions}
+      join public.profiles f on f.user_id=i.user_id and f.university_id=${u.universityId}::uuid and f.deleted_at is null
+      where p.id=${post}::uuid and i.legacy=${legacy} and i.emoji is not null
+      and (${after}::uuid is null or i.user_id>${after}::uuid) and ${allowed(u.id,sql`i.user_id`)}
+      order by i.user_id limit 60`);
+    return c.json({ people:rows.rows });
+  }
+  routes.get("/:id/posts/:post/reactions", c=>reactors(c,false));
+  routes.get("/:id/posts/:post/discussion/:comment/reactions", c=>reactors(c,true));
+  routes.post("/:id/ownership", async c => {
+    const { db, u, group } = scope(c);
+    const d = await input(c, z.discriminatedUnion("action", [
+      z.object({action:z.literal("delete"), name:z.string().min(3).max(100)}).strict(),
+      z.object({action:z.literal("transfer"),member:z.string().uuid()}).strict(),
+    ]));
+    const groups = legacy ? sql`public.student_groups` : sql`app_private.circles`;
+    const members = legacy ? sql`public.student_group_members` : sql`app_private.circle_members`;
+    const owner = legacy ? sql`owner_user_id` : sql`owner`;
+    const fk = legacy ? sql`group_id` : sql`circle_id`;
+    const owned = sql`g.id=${group}::uuid and g.institution_id=${u.universityId}::uuid and g.${owner}=${u.id}::uuid
+      and exists(select 1 from ${members} own where own.${fk}=g.id and own.user_id=g.${owner} and
+        ${legacy?sql`own.institution_id=g.institution_id and own.role='ADMIN'`:sql`own.state='joined'`})`;
+    const mutation = d.action==="delete" ?
+      sql`changed as (delete from ${groups} g where ${owned} and g.name=${d.name} returning id)` :
+      sql`eligible as (
+        select g.id,m.user_id from ${groups} g join ${members} m on m.${fk}=g.id
+        join public.profiles p on p.user_id=m.user_id and p.university_id=g.institution_id and p.deleted_at is null
+        join public.users x on x.id=p.user_id and x.deleted_at is null and x.status::text='ACTIVE'
+        where ${owned} and m.user_id=${d.member}::uuid and m.user_id<>g.${owner}
+        and ${legacy ? sql`m.institution_id=g.institution_id` : sql`m.state='joined'`}
+        and not exists(select 1 from public.account_restrictions r where r.user_id=x.id and r.revoked_at is null
+          and r.starts_at<=now() and (r.ends_at is null or r.ends_at>now()))
+        and ${legacy ? sql`(select count(*) from public.student_groups h where h.owner_user_id=x.id)<20` : sql`true`}
+        and ${allowed(u.id,sql`m.user_id`)} for update of g,m
+      ), changed as (
+        update ${groups} g set ${owner}=e.user_id,request_id=gen_random_uuid()
+          ${legacy ? sql`` : sql`,invite=gen_random_uuid()`}
+        from eligible e where e.id=g.id and ${owned} returning g.id
+      ), roles as (
+        update ${members} m set ${legacy ? sql`role=case when m.user_id=${d.member}::uuid then 'ADMIN' else 'MEMBER' end` : sql`is_admin=false`}
+        from changed q where m.${fk}=q.id and m.user_id in(${d.member}::uuid,${u.id}::uuid)
+      )`;
+    const cleanup = d.action === "delete" ? sql`notices as (
+      delete from public.in_app_notifications n using changed c
+      where n.institution_id=${u.universityId}::uuid and
+      ${legacy ? sql`n.path like '/community?id='||c.id||'&kind=%'` :
+        sql`(n.path='/circle?id='||c.id or n.path like '/circle?id='||c.id||'&post=%')`}
+    ),` : sql``;
+    const result = await db.execute(sql`with ${mutation}, ${cleanup} audit as (
+      insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome,metadata)
+      select ${u.id}::uuid,${u.universityId}::uuid,${"group."+d.action},${legacy?"student_group":"circle"},id::text,'succeeded',
+      ${JSON.stringify(d.action==="transfer"?{newOwner:d.member}:{})}::jsonb from changed)
+      select id from changed`);
+    if(!firstRow(result)) throw new AppError(403,"FORBIDDEN","Check ownership, group name or membership and try again.");
+    return c.json({ok:true});
+  });
   routes.post("/:id/admin", async (c) => {
     const { db, u, group } = scope(c),
       d = await input(c, z.object({ member: z.string().uuid(), enabled: z.boolean() }).strict());
     const condition = sql`g.id=${group}::uuid and g.institution_id=${u.universityId}::uuid and m.user_id=${d.member}::uuid and m.user_id<>${u.id}::uuid
-  and exists(select 1 from public.profiles p where p.user_id=m.user_id and p.deleted_at is null and p.university_id=g.institution_id)`;
+  and (not ${d.enabled}::boolean or (
+    exists(select 1 from public.profiles p join public.users x on x.id=p.user_id and x.deleted_at is null and x.status::text='ACTIVE'
+    where p.user_id=m.user_id and p.deleted_at is null and p.university_id=g.institution_id)
+    and not exists(select 1 from public.account_restrictions r where r.user_id=m.user_id and r.revoked_at is null
+      and r.starts_at<=now() and (r.ends_at is null or r.ends_at>now()))
+    and ${allowed(u.id,sql`m.user_id`)}))`;
     const result = await db.execute(
       legacy
         ? sql`update public.student_group_members m set role=${d.enabled ? "ADMIN" : "MEMBER"} from public.student_groups g
@@ -76,11 +149,24 @@ export function groupEngagementRoutes(legacy: boolean) {
   routes.post("/:id/seen", async (c) => {
     const { db, u, posts } = scope(c),
       d = await input(c, z.object({ ids: z.array(z.string().uuid()).min(1).max(60) }).strict());
-    await db.execute(sql`insert into app_private.group_interactions(legacy,post_id,user_id,seen)
-   select ${legacy},p.id,${u.id}::uuid,true from (${posts}) p where p.info and p.author<>${u.id}::uuid and p.id in (${sql.join(
+    await db.execute(sql`with viewed as (
+      select p.id,p.info from (${posts}) p where p.author<>${u.id}::uuid and p.id in (${sql.join(
      d.ids.map((value) => sql`${value}::uuid`),
      sql`,`,
    )})
+   ), notices as (
+      update public.in_app_notifications n set read_at=now() from viewed v
+      where n.user_id=${u.id}::uuid and n.institution_id=${u.universityId}::uuid and n.read_at is null
+      and ${legacy ? sql`n.dedupe_key in ('study-tag:'||v.id||':'||n.user_id,'community-post:'||v.id||':'||n.user_id,'community-urgent:'||v.id||':'||n.user_id)`
+        : sql`n.dedupe_key in ('circle-tag:'||v.id||':'||n.user_id,'circle-info:'||v.id||':'||n.user_id)`}
+   )
+   ${legacy?sql``:sql`, progress as (
+     update app_private.circle_members m set last_seen=latest.stamp from (
+       select a.circle_id,max(a.created_at) stamp from app_private.circle_messages a join viewed v on v.id=a.id group by a.circle_id
+     ) latest where m.user_id=${u.id}::uuid and m.circle_id=latest.circle_id and m.state='joined' and m.last_seen<latest.stamp
+   )`}
+   insert into app_private.group_interactions(legacy,post_id,user_id,seen)
+   select ${legacy},v.id,${u.id}::uuid,true from viewed v where v.info
    on conflict(legacy,post_id,user_id) do update set seen=true where not group_interactions.seen`);
     return c.json({ ok: true });
   });
@@ -104,7 +190,7 @@ export function groupEngagementRoutes(legacy: boolean) {
     const { body } = await input(c, z.object({ body: z.string().trim().min(1).max(legacy ? 5000 : 3000) }).strict());
     const access = sql`from (${posts}) p where p.id=${postId}::uuid and p.id=a.id
       and p.author=${u.id}::uuid and (not p.info or p.admin)
-      and not a.is_kira and a.created_at>clock_timestamp() - interval '5 minutes'`;
+      and a.media_id is null and not a.is_kira and a.created_at>clock_timestamp() - interval '5 minutes'`;
     const edit = sql`set body=${body},edited_at=case when a.body=${body} then a.edited_at else now() end`;
     const result = firstRow(await db.execute(legacy
       ? sql`update public.student_group_posts a ${edit},
@@ -124,7 +210,7 @@ export function groupEngagementRoutes(legacy: boolean) {
       from (${posts}) p where p.info and p.id=${id(c.req.param("post"))}::uuid and d.post_id=p.id
         and d.id=${id(c.req.param("comment"))}::uuid and d.author_user_id=${u.id}::uuid
         and d.institution_id=${u.universityId}::uuid and d.group_id=${group}::uuid
-        and d.created_at>clock_timestamp() - interval '5 minutes'
+        and d.media_id is null and d.created_at>clock_timestamp() - interval '5 minutes'
       returning d.id,d.body,d.edited_at`));
     if (!result) throw noEdit();
     return c.json(result);

@@ -1,6 +1,9 @@
 package app.kampusone.voice
 
+import android.app.NotificationManager
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.os.Build
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.*
@@ -38,6 +41,20 @@ class VoiceModule(private val context: ReactApplicationContext) : ReactContextBa
             scope.launch {VoiceService.current?.close()}
         }
     }
+    @ReactMethod fun fullScreenAlerts(user:String,p:Promise)=job(p) {
+        if (user.isBlank() || CallEvents.account(context).getString("user",null)!=user) null
+        else {
+            VoiceNotifications.create(context)
+            Build.VERSION.SDK_INT<34 || context.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
+        }
+    }
+    @ReactMethod fun openCallAlertSettings(p:Promise)=job(p) {
+        check(Build.VERSION.SDK_INT>=34)
+        val activity=context.currentActivity ?: error("Activity unavailable")
+        activity.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+            Uri.parse("package:"+context.packageName)))
+        true
+    }
     @ReactMethod fun pending(p:Promise){p.resolve(CallEvents.pending.getAndSet(null))}
     @ReactMethod fun dismiss(id:String){VoiceNotifications.dismiss(context,id)}
     @ReactMethod fun prepare(id:String,thread:String,user:String,title:String,p:Promise)=job(p){
@@ -50,6 +67,15 @@ class VoiceModule(private val context: ReactApplicationContext) : ReactContextBa
             withTimeout(4500){while(VoiceService.current?.id!=id)delay(60)}
         }
         true
+    }
+    @ReactMethod fun invite(id:String,thread:String,user:String,caller:String,expires:Double,avatar:String) {
+        scope.launch {
+            if (CallEvents.account(context).getString("user",null)!=user || VoiceService.current!=null) return@launch
+            runCatching { VoiceNotifications.incoming(context,id,thread,user,caller,expires.toLong(),avatar) }
+        }
+    }
+    @ReactMethod fun presentation(id:String,state:String,muted:Boolean,since:Double,avatar:String) {
+        scope.launch { VoiceService.current?.takeIf{it.id==id}?.present(state,muted,since.toLong(),avatar) }
     }
     @ReactMethod fun connect(id:String,url:String,token:String,p:Promise)=job(p){service(id).connect(url,token);true}
     @ReactMethod fun mute(id:String,on:Boolean,p:Promise)=job(p){service(id).mute(on);true}

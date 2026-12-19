@@ -117,3 +117,25 @@ test("a comparison below the phrase threshold cannot produce a percentage",async
   assert.match(text,/at least 12 readable words/);
   assert.doesNotMatch(text,/0%/);
 });
+
+test("the dedicated final page separates verified AI estimates, pattern checks and exact wording", async () => {
+  const draft="In order to test the motor, students measured the load current.";
+  const review=reviewWriting(draft);
+  const pdf=writingPdf(review,"Lab report",{kind:"signed",provider:"Example",reference:"test-result",aiPercentage:24},"2026-12-19");
+  const {text}=await extractText(pdf,{mergePages:false});
+  assert.match(text[0],/DOCUMENT OVERVIEW/);
+  const summary=text.at(-1);
+  for(const fragment of [/Your revision plan/,/24%/,/AI estimate from Example/,/STYLE PATTERNS/,/EXACT WORDING/,/No source supplied/,/Checks with no flags/,/Review first/,/Auto fix suggestions/,/"In order to"/])assert.match(summary,fragment);
+});
+
+test("style flags and empty provider names cannot become AI percentages on the last page", async()=>{
+  const review=reviewWriting("An introductory paragraph.");
+  for (const estimate of [
+    {kind:"signed",provider:" ",reference:"ref",aiPercentage:43},
+    {kind:"style",provider:"Kira",reference:"example",stylePercentage:10,words:300,marked:30,flags:[]},
+  ]) {
+    const {text}=await extractText(writingPdf(review,"Lab",estimate,"2026-12-19"),{mergePages:false});
+    assert.match(text.at(-1),/AI writing estimate unavailable/);
+    assert.doesNotMatch(text.at(-1),/43%/);
+  }
+});

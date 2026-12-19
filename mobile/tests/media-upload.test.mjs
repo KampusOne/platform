@@ -212,3 +212,152 @@ test("a short private attachment uses one verified byte upload, never a multipar
   await assert.rejects(stale,/account changed/);
   assert.equal(calls.length,2);
 });
+
+const signedAddress = {
+  url: "https://" + "a".repeat(32) + ".r2.cloudflarestorage.com/private/part?signature=example",
+  headers: { "Content-Type": "application/octet-stream" },
+};
+test("signed storage parts omit credentials, track real bytes and cancel promptly", async () => {
+  let active;
+  class Request {
+    upload = {};
+    headers = {};
+    constructor(){ active = this; }
+    open(method, url) { this.method = method; this.url = url; }
+    setRequestHeader(key, value) { this.headers[key]=value; }
+    send(bytes) { this.size = bytes.byteLength; }
+    abort(){ this.cancelled = true; this.onabort(); }
+  }
+  const client = load("message-upload", {"./api":{ApiError}}, {URL, XMLHttpRequest: Request});
+  const run = (address, signal, onProgress = () => {}) => client.putSignedPart(address, new ArrayBuffer(1000), onProgress, signal);
+  const controller = new AbortController(), progress=[];
+  const pending = run(signedAddress,controller.signal, ratio => progress.push(ratio));
+  assert.equal(active.withCredentials,false);
+  assert.equal(active.method,"PUT");
+  assert.deepEqual(active.headers,signedAddress.headers);
+  active.upload.onprogress({loaded:200});
+  active.upload.onprogress({loaded:700});
+  assert.deepEqual(progress,[.2,.7]);
+  controller.abort(new Error("Stopped"));
+  await assert.rejects(pending,/Stopped/);
+  assert.ok(active.cancelled);
+  assert.equal(active.upload.onprogress,null);
+  const allowed = new AbortController().signal;
+  for (const address of [
+    {...signedAddress,url:"https://storage.invalid/part"},
+    {...signedAddress,url:signedAddress.url.replace("https:", "http:")},
+    {...signedAddress,headers:{...signedAddress.headers,Authorization:"forbidden"}}
+  ]) await assert.rejects(run(address,allowed), /invalid upload address/);
+  const success=run(signedAddress,allowed);
+  active.status=200;active.onload();
+  await success;
+});
+
+test("native parallel post uploads send distinct byte ranges, reuse a complete part and wait for server confirmation", async () => {
+  const unit = 1024 * 1024;
+  const reads=[], progress=[], parts=[];
+  let closed=false, maxPending=0,pending=0,confirmed=false;
+  class Source {
+    size=9*unit;
+    open() { return {offset:0,readBytes(n){reads.push([this.offset,n]);return new Uint8Array(n).fill(this.offset/unit);},close(){closed=true;}}; }
+  }
+  const modules={
+    "react-native": {Platform:{OS:"android"}},
+    "expo-file-system": { File:Source,FileMode:{ReadOnly:"r"} },
+    "expo-crypto": {CryptoDigestAlgorithm:{SHA256:"sha"},digestStringAsync:async()=>"hash"},
+    "@react-native-async-storage/async-storage":{__esModule:true,default:{getItem:async()=>"resume",removeItem:async()=>{}}},
+    "./device-cache": { getDeviceCacheRevision:()=>12 },
+    "./request-deadline": load("request-deadline", { "./request-policy":{waitForRequest} }),
+    "./api":{ApiError,api:async (path,init)=>{
+      if(path.endsWith("/complete")){
+        assert.equal(pending,0);
+        confirmed=true;
+        return {id:"ready"};
+      }
+      if(path.includes("/parts/")){
+        maxPending=Math.max(maxPending,++pending);
+        const part=Number(path.split("/").at(-1));
+        parts.push(part);
+        assert.equal(new Uint8Array(init.body)[0],(part-1)*4);
+        init.onUploadProgress(.5);
+        await new Promise(resolve=>setTimeout(resolve,3));
+        init.onUploadProgress(1);
+        pending--;return {};
+      }
+      return {id:"resume",transport:"proxy",chunkBytes:4*unit,parts:{"3":{size:unit}},status:"OPEN"};
+    }},
+  };
+  const client=load("message-upload",modules);
+  const id=await client.uploadMessageFile("owner",{uri:"file:///clip.mp4",name:"clip.mp4",mimeType:"video/mp4"},v=>{
+    assert.ok(v<1 || confirmed);
+    progress.push(v);
+  },"post");
+  assert.equal(id,"ready");
+  assert.deepEqual(parts,[1,2]);
+  assert.equal(maxPending,2);
+  assert.ok(closed);
+  assert.deepEqual(reads,[[0,4*unit],[4*unit,4*unit]]);
+  assert.equal(progress.at(-1),1);
+  assert.deepEqual(progress,[...progress].sort((a,b)=>a-b));
+});
+
+test("a 20-second native MP4 opens directly in the composer, then compresses once in the background", async () => {
+  const asset={uri:"file:///camera.mp4",mimeType:"video/mp4",type:"video",duration:20000,
+    fileSize:20*1024*1024,width:1080,height:1920};
+  let edits=0, compressions=0,uploaded="";
+  const modules={
+    "expo-file-system":{File:class{constructor(uri){this.exists=true;this.size=uri===asset.uri?asset.fileSize:6*1024*1024;}}},
+    "react-native-video-trim":{
+      isValidFile:async()=>({isValid:true,fileType:"video",duration:asset.duration}),
+      compress:async(_,options)=>{compressions++;assert.equal(options.height,1280);assert.ok(options.bitrate<=2100000);return {outputPath:"/compact.mp4"};},
+    },
+    "./request-deadline":{withRequestDeadline:operation=>operation(new AbortController().signal)},
+    "./device-cache":{getDeviceCacheRevision:()=>11},
+    "expo-image-picker":{launchImageLibraryAsync:async()=>({canceled:false,assets:[asset]})},
+    "./video-edit-session": {requestVideoEdit: async clip=>{edits++;return clip;}},
+    "./media-downloads": {videoDimensions:async()=>({width:asset.width,height:asset.height})},
+    "./api":{api:async()=>({profile:{id:"owner"}}),invalidateApiReads(){},currentApiUrl:()=>"https://example.invalid"},
+    "./message-upload":{uploadMessageFile:async(user,file)=>{uploaded=file.uri;return "post-video";}},
+  };
+  modules["./post-video-processing"]=load("post-video-processing",modules);
+  const uploads=load("uploads",modules);
+  const [file]=await uploads.pickPostMediaBatch();
+  assert.equal(file.uri,asset.uri);
+  assert.equal(edits+compressions,0);
+  await uploads.uploadPostMedia(file);
+  await uploads.uploadPostMedia(file);
+  assert.equal(compressions,1);
+  assert.equal(uploaded,"file:///compact.mp4");
+  assert.equal(await uploads.editPostMedia(file),null);
+  assert.equal(edits,1);
+  asset.duration=95_000;
+  await uploads.pickPostMediaBatch();
+  assert.equal(edits,2);
+});
+
+test("a warm full-screen player uses the feed grant on first render without showing it to another account", async () => {
+  const {hookRenderer}=await import("../../tests/helpers/hook-renderer.mjs");
+  const feed=hookRenderer(), full=hookRenderer();
+  let owner="one",requests=0,host=feed;
+  const media = load("signed-media", {
+    react: {useState: (...args)=>host.react.useState(...args), useEffect:(...args)=>host.react.useEffect(...args)},
+    "../auth/auth-context": { useAuth:()=>({user:{id:owner}}) },
+    "./api": { api:async()=>{requests++;return {url:"https://example.invalid/"+owner,expiresIn:180};} },
+  },{URL});
+  const source="/v1/media/12345678-1234-1234-1234-123456789abc";
+  const render=()=>host.render(()=>media.useSignedMedia(source));
+  try {
+    assert.equal(render(),"");
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(render(),"https://example.invalid/one");
+    host=full;
+    assert.equal(render(),"https://example.invalid/one");
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(requests,1);
+    owner="two";
+    assert.equal(render(),"");
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(render(),"https://example.invalid/two");
+    assert.equal(requests,2);
+  } finally { full.unmount(); feed.unmount(); }
+});

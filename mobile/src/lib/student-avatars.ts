@@ -1,6 +1,6 @@
 // A local reference cannot load an arbitrary network URL or override an uploaded image.
 export function isStudentAvatar(value: string | null | undefined) {
-  return !!value && /^k1:avatar:([1-9]|[12]\d|30)$/.test(value);
+  return !!value && /^k1:avatar:([1-9]|[12]\d|3[01])$/.test(value);
 }
 export function studentAvatarId(value: string | null | undefined, name: string, preference?: string | null) {
   if (isStudentAvatar(value)) return Number(value?.split(":")[2]);

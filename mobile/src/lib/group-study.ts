@@ -38,7 +38,7 @@ export function tagAtCursor(value: string, cursor: number) {
   const result = /(?:^|\s)@([\w.]{0,40})$/.exec(value.slice(0, cursor));
   return result?.[1];
 }
-export const mentionsKira = (text: string) => /(?:^|\s)@kira(?![\w]|\.\w)/i.test(text);
+export const mentionsKira = (text: string) => !/(?:^|\s)@all(?![\w]|\.\w)/i.test(text) && /(?:^|\s)@kira(?![\w]|\.\w)/i.test(text);
 export function insertTag(value: string, cursor: number, username: string) {
   const query = tagAtCursor(value, cursor);
   if (query === undefined) return value;

@@ -1,8 +1,9 @@
 import { useState, useRef, useCallback, useEffect } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   View,
+  Image,
   Text,
-  TextInput,
   Pressable,
   ScrollView,
   Linking,
@@ -43,10 +44,12 @@ import { useOwnedDraftRestore } from "@/src/lib/use-owned-draft-restore";
 import { restoreCampusDraft } from "@/src/lib/form-drafts";
 import { campusDraftReader } from "@/src/lib/campus-update-drafts";
 import { draftRecord, draftString } from "@/src/lib/draft-fields";
-import { getDeviceCacheRevision, isDeviceCacheOwner, writeCache } from "@/src/lib/device-cache";
-import { pickAndUpload } from "@/src/lib/uploads";
+import { getDeviceCacheRevision, isDeviceCacheOwner, readOwnedDraft, writeCache } from "@/src/lib/device-cache";
+import { pickPhoto, uploadPostMedia, type PreparedPhoto, type UploadedFile } from "@/src/lib/uploads";
+import { queuePublication } from "@/src/lib/publishing";
+import { selectionAsync } from "@/src/lib/haptics";
 
-type Likes = { liked: boolean; likes: number };
+type Likes = { liked: boolean; likes: number; wishlisted?: boolean };
 type EventRow = TicketState &
   Likes & {
     id: string;
@@ -60,7 +63,7 @@ type EventRow = TicketState &
   };
 type Details = EventRow & { description: string; photos: string[]; registration_url: string | null };
 type EventPage = { events: EventRow[]; popular: EventRow[]; nextOffset: number | null };
-type Browse = "browse" | "popular" | "mine" | "history" | "tickets";
+type Browse = "wishlist" | "browse" | "popular" | "mine" | "history" | "tickets";
 const money = (n: number) => "₦" + n.toLocaleString("en-US");
 const when = (e: EventRow) =>
   new Date(e.starts_at).toLocaleString("en-NG", {
@@ -79,7 +82,7 @@ const fallback = "Couldn’t load events. Check your connection and try again.";
 const errorText = (problem: unknown) => (problem instanceof Error ? problem.message : fallback);
 
 export default function Events() {
-  const { id, create } = useLocalSearchParams<{ id?: string; create?: string }>();
+  const { id, create, view } = useLocalSearchParams<{ id?: string; create?: string; view?:string }>();
   const { user } = useAuth();
   const scope = user?.id + "." + user?.universityId;
   if (id)
@@ -90,7 +93,7 @@ export default function Events() {
         <Hint>This event link is invalid.</Hint>
       </ToolPage>
     );
-  return create === "1" ? <Editor key={scope} owner={user?.id ?? ""} /> : <Directory key={scope} />;
+  return create === "1" ? <Editor key={scope} owner={user?.id ?? ""} /> : <Directory key={scope + view} initial={view==="wishlist" ? "wishlist" : "browse"} />;
 }
 
 function Cover({
@@ -148,6 +151,23 @@ function Reactions({ event, update }: { event: EventRow; update: (value: Likes) 
     toast = useToast();
   const [busy, wait] = useState(false),
     lock = useRef(false);
+  async function wishlist() {
+    if (lock.current) return;
+    lock.current = true;
+    wait(true);
+    const wishlisted = !event.wishlisted;
+    void selectionAsync();
+    try {
+      const saved = await api<{wishlisted:boolean}>("/v1/events/" + event.id + "/wishlist", {
+        method: "POST",
+        body: JSON.stringify({ wishlisted }),
+      });
+      if (saved.wishlisted !== wishlisted) throw Error("Couldn’t confirm your wishlist change.");
+      update({ liked:event.liked, likes:event.likes, wishlisted });
+      toast(wishlisted ? "Added to your event wishlist" : "Removed from your wishlist", "success");
+    } catch (err) { toast(errorText(err), "error"); }
+    finally { lock.current = false; wait(false); }
+  }
   async function like() {
     if (lock.current) return;
     lock.current = true;
@@ -182,6 +202,13 @@ function Reactions({ event, update }: { event: EventRow; update: (value: Likes) 
         />
         <Text style={{ ...sub, color: event.liked ? clay : muted }}>{event.likes}</Text>
       </Pressable>
+      {!event.started && <Pressable
+        accessibilityRole="button" accessibilityLabel={event.wishlisted ? "Remove from wishlist" : "Add to wishlist"}
+        accessibilityState={{ selected:!!event.wishlisted, disabled:busy }}
+        disabled={busy} onPress={()=>void wishlist()}
+        style={({pressed})=>({height:44,width:42,alignItems:"center",justifyContent:"center",opacity:pressed ? .55 : 1})}>
+        <Ionicons name={event.wishlisted ? "star" : "star-outline"} size={22} color={event.wishlisted ? "#D78C16" : muted}/>
+      </Pressable>}
       <Action
         icon="share-outline"
         hint={"Share " + event.title}
@@ -199,10 +226,11 @@ function Reactions({ event, update }: { event: EventRow; update: (value: Likes) 
   );
 }
 
-function Directory() {
+function Directory({initial}: {initial: Browse}) {
   const { title, sub, label, ...theme } = useCampus();
   const { t, card, clay, muted, copy, line } = theme;
-  const [view, choose] = useState<Browse>("browse"),
+  const editor = useRef<TextInput>(null);
+  const [view, choose] = useState<Browse>(initial),
     [query, change] = useState("");
   const [page, setPage] = useState<EventPage>(),
     [error, fail] = useState(""),
@@ -267,11 +295,11 @@ function Directory() {
   function update(id: string, changes: Likes) {
     const patch = (event: EventRow) => (event.id === id ? { ...event, ...changes } : event);
     setPage((prev) =>
-      prev ? { ...prev, events: prev.events.map(patch), popular: prev.popular.map(patch) } : prev,
+      prev ? { ...prev, events: prev.events.map(patch).filter(e=>view!=="wishlist" || e.wishlisted), popular: prev.popular.map(patch) } : prev,
     );
   }
   const heading =
-    view === "popular"
+    view === "wishlist" ? "My wishlist" : view === "popular"
       ? "Popular events"
       : view === "tickets"
         ? "My tickets"
@@ -289,15 +317,15 @@ function Directory() {
     >
       <View style={{ gap: 16 }}>
         <SectionTabs
-          options={["Discover", "My tickets", "Dashboard"]}
-          value={dashboard ? 2 : view === "tickets" ? 1 : 0}
-          choose={(n) => switchView(n === 2 ? "mine" : n === 1 ? "tickets" : "browse")}
+          options={["Discover", "Wishlist", "Tickets", "Manage"]}
+          value={dashboard ? 3 : view === "tickets" ? 2 : view==="wishlist" ? 1 : 0}
+          choose={(n) => switchView(n === 3 ? "mine" : n === 2 ? "tickets" : n === 1 ? "wishlist" : "browse")}
         />
         {browse && (
           <LinearGradient colors={theme.d ? ["#422418","#703421"] : ["#FFF0DD","#FFCBAA"]}
             start={{x:0,y:0}} end={{x:1,y:0.5}} style={{padding:19,borderRadius:19,gap:14}}>
             <Text style={{ ...title, fontSize:26, lineHeight:32 }}>What’s on campus?</Text>
-            <View
+            <Pressable accessible={false} onPress={()=>editor.current?.focus()}
               style={{
                 ...row,
                 minHeight: 48,
@@ -310,7 +338,7 @@ function Directory() {
               }}
             >
               <Ionicons name="search" size={20} color={clay} />
-              <TextInput
+              <TextInput ref={editor}
                 accessibilityLabel="Find events"
                 placeholder="Search events or venues"
                 placeholderTextColor={muted}
@@ -339,7 +367,7 @@ function Directory() {
                   <Ionicons name="close-circle" size={21} color={muted} />
                 </Pressable>
               )}
-            </View>
+            </Pressable>
           </LinearGradient>
         )}
         <ContentReveal key={view} style={{gap:16}}>
@@ -414,7 +442,7 @@ function Directory() {
             <Text style={{...copy,color:muted,textAlign:"center",maxWidth:252}}>
             {query
               ? "No matches. Try a venue or another name."
-              : view === "tickets"
+              : view === "wishlist" ? "Star an event to see it here and on Today." : view === "tickets"
                 ? "Your tickets and pending checkouts will appear here."
                 : view === "history"
                   ? "Your past events will appear here."
@@ -494,6 +522,7 @@ function EventDetail({ id }: { id: string }) {
     [error, fail] = useState(""),
     [loading, setLoading] = useState(true);
   const [width, measure] = useState(0),
+    [slide, setSlide] = useState(0),
     [refresh, reload] = useState(0);
   const refreshPage = () => reload((n) => n + 1);
   useFocusEffect(
@@ -552,43 +581,44 @@ function EventDetail({ id }: { id: string }) {
       {loading && !event && <EventsSkeleton hero/>}
       {!!error && <Hint retry={refreshPage}>{error}</Hint>}
       {event && (
-        <View style={{ gap: 17 }}>
-          {event.photos.length > 0 && (
-            <View onLayout={(e) => measure(Math.round(e.nativeEvent.layout.width))} style={{ gap: 5 }}>
-              {width > 0 && (
-                <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}>
-                  {event.photos.map((photo, i) => (
-                    <View key={photo} style={{ width }}>
-                      <Cover url={photo} height={Math.round(width * 0.8)} large />
-                      {event.photos.length > 1 && (
-                        <Text style={{ ...sub, textAlign: "center", paddingTop: 5 }}>
-                          {i + 1} / {event.photos.length} · Swipe to see photos
-                        </Text>
-                      )}
-                    </View>
-                  ))}
-                </ScrollView>
-              )}
+        <ContentReveal style={{gap: 20}}>
+          <View style={{gap: 8}}>
+            <View style={{...row, justifyContent:"space-between",flexWrap:"wrap"}}>
+              <Text style={{...sub,color:clay,fontFamily:t.font.bold,letterSpacing:1}}>
+                {event.started ? "STARTED" : event.collection_id ? "TICKETS" : "CAMPUS EVENT"}
+              </Text>
+              {!!event.price && <Text style={{...label,color:clay}}>{money(event.price)} · {event.sold} sold</Text>}
+            </View>
+            <Text accessibilityRole="header" style={{...title,fontSize:29,lineHeight:35,letterSpacing:-.8}}>{event.title}</Text>
+            <Text style={sub}>Hosted by <Text style={{...label,fontSize:14}}>{event.organiser}</Text></Text>
+          </View>
+          {!!event.photos.length && (
+            <View onLayout={(e)=>measure(Math.round(e.nativeEvent.layout.width))} style={{gap:10}}>
+              {!!width && <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}
+                onMomentumScrollEnd={e=>setSlide(Math.round(e.nativeEvent.contentOffset.x/width))}>
+                {event.photos.map((photo,i)=><View key={photo} accessibilityLabel={"Photo "+(i+1)+" of "+event.photos.length} style={{width}}>
+                  <Cover url={photo} height={Math.round(Math.min(420,width * .98))} large />
+                </View>)}
+              </ScrollView>}
+              {event.photos.length>1 && <View style={{...row,justifyContent:"center",gap:5}}>
+                {event.photos.map((photo,i)=><View key={photo} style={{borderRadius:5,width:i===slide?19:6,height:6,backgroundColor:i===slide?clay:t.border}} />)}
+              </View>}
             </View>
           )}
-          <View style={{ gap: 6 }}>
-            <Text style={{ ...sub, color: clay, fontFamily: t.font.bold }}>
-              {price(event)}
-              {event.price ? " per ticket · " + event.sold + " sold" : ""}
-              {event.started ? " · Started" : ""}
-            </Text>
-            <Text accessibilityRole="header" style={{ ...title, fontSize: 27, lineHeight: 33 }}>
-              {event.title}
-            </Text>
-            <Text style={sub}>Hosted by {event.organiser}</Text>
-          </View>
-          <View style={{ ...row, backgroundColor: pale, borderRadius: 16, padding: 14 }}>
-            <Ionicons name="calendar-outline" size={24} color={clay} />
-            <View style={{ flex: 1, gap: 4 }}>
-              <Text style={label}>{when(event)}</Text>
-              <Text style={copy}>{event.venue}</Text>
+          <View style={{...row,borderRadius:22,backgroundColor:pale,padding:15,gap:15}}>
+            <View style={{width:56,alignItems:"center",backgroundColor:t.surface,paddingVertical:10,borderRadius:16}}>
+              <Text style={{...sub,fontFamily:t.font.bold,color:clay,fontSize:12}}>{new Date(event.starts_at).toLocaleDateString("en-NG",{month:"short"}).toUpperCase()}</Text>
+              <Text style={{...title,lineHeight:28,fontSize:24}}>{new Date(event.starts_at).getDate()}</Text>
+            </View>
+            <View style={{flex:1,gap:6}}>
+              <Text style={{...label,fontSize:16}}>{new Date(event.starts_at).toLocaleString("en-NG",{weekday:"long",hour:"numeric",minute:"2-digit",hour12:true})}</Text>
+              <View style={{...row,gap:5}}><Ionicons name="location-outline" size={16} color={clay}/><Text selectable style={{...copy,flex:1}}>{event.venue}</Text></View>
+              <Text style={{...sub,fontSize:11}}>{when(event)} · local time</Text>
             </View>
           </View>
+          {event.wishlisted && !event.started && <View style={{...row,gap:8}}>
+            <Ionicons name="star" color="#D78C16" size={18}/><Text style={sub}>On your wishlist · Planning to attend</Text>
+          </View>}
           {event.ticket_no !== null && <Hint>Payment confirmed · Ticket #{event.ticket_no}</Hint>}
           {event.pending && (
             <Hint>Waiting for payment confirmation. Check your payment to see your ticket.</Hint>
@@ -596,17 +626,13 @@ function EventDetail({ id }: { id: string }) {
           {event.mine && event.collection_id && (
             <Sales event={event} collection={event.collection_id} key={refresh} />
           )}
-          <Text style={label}>About this event</Text>
-          <Text selectable style={copy}>
-            {event.description}
-          </Text>
-          {!!link && (
-            <Text selectable style={sub}>
-              {link}
-            </Text>
-          )}
+          <View style={{gap:9,borderTopWidth:1,borderColor:t.border,paddingTop:18}}>
+            <Text accessibilityRole="header" style={{...title,fontSize:20}}>About the event</Text>
+            <Text selectable style={{...copy,fontSize:15,lineHeight:24}}>{event.description}</Text>
+            {!!link && <Text selectable style={sub}>{link}</Text>}
+          </View>
           {status}
-        </View>
+        </ContentReveal>
       )}
     </ToolPage>
   );
@@ -726,6 +752,14 @@ function Sales({ event, collection }: { event: Details; collection: string }) {
   );
 }
 
+type PendingPhoto = {
+  key: string;
+  image: PreparedPhoto;
+  promise: Promise<UploadedFile>;
+  progress: number;
+  error?: string;
+  uploaded?: UploadedFile;
+};
 function Editor({ owner }: { owner: string }) {
   const toast = useToast(),
     { label, sub, clay, pale, t } = useCampus(),
@@ -762,7 +796,14 @@ function Editor({ owner }: { owner: string }) {
     !!owner,
     campusDraftReader(owner, true),
   );
-  const saving = useOwnedDraftSave(key, draft, restored.ready);
+  const [photos, setPhotos] = useState<PendingPhoto[]>([]);
+  const [picking, setPicking] = useState(false);
+  const saving = useOwnedDraftSave(key, {
+    ...draft,
+    images:[...draft.images,...photos.flatMap(p=>p.uploaded ? [p.uploaded] : [])],
+  }, restored.ready);
+  const total = draft.images.length + photos.length;
+  const locked = useRef(false);
   const disabled = !restored.ready || busy;
   const mounted = useRef(true);
   useEffect(() => {
@@ -775,28 +816,75 @@ function Editor({ owner }: { owner: string }) {
     fail("");
     setDraft((prev) => ({ ...prev, ...next, requestId: randomUUID() }));
   }
+  function transfer(image: PreparedPhoto, key=randomUUID() as string) {
+    const refresh = () => {
+      if (mounted.current) setPhotos(current=>current.map(p=>p.key===key ? {...job} : p));
+    };
+    const job: PendingPhoto = {
+      key, image, progress:0,
+      promise: uploadPostMedia(image, value=>{job.progress=value;refresh();}),
+    };
+    job.promise.then(
+      file=>{job.uploaded=file;job.progress=1;refresh();},
+      error=>{job.error=errorText(error);refresh();},
+    );
+    return job;
+  }
   async function photo(source: "library" | "camera") {
-    const image = await pickAndUpload("post", source);
-    if (image && mounted.current && !draft.images.some((item) => item.id === image.id))
-      edit({ images: [...draft.images, image].slice(0, 5) });
+    if (picking || total >= 5) return;
+    setPicking(true);
+    try {
+      const image = await pickPhoto("post", source);
+      if (!image || !mounted.current) return;
+      const job = transfer(image);
+      edit({});
+      setPhotos(current=>[...current,job]);
+    } catch (error) {
+      toast(errorText(error),"error");
+    } finally {
+      if (mounted.current) setPicking(false);
+    }
   }
   async function publish() {
+    if (locked.current || picking) return;
     const revision = getDeviceCacheRevision();
-    const payload = eventPayload(draft, selectedActivityDate(draft.date, draft.time));
-    await saving.persist(draft);
+    const start = selectedActivityDate(draft.date,draft.time);
+    // Validate now. Preserve selection order even if the last upload finishes first.
+    eventPayload(draft,start);
+    const prepared = {...draft, images:[...draft.images,...photos.flatMap(p=>p.uploaded ? [p.uploaded] : [])]};
+    await saving.persist(prepared);
     if (!mounted.current || getDeviceCacheRevision() !== revision || !isDeviceCacheOwner(owner)) return;
-    const result = await api<{ id: string }>("/v1/events", {
-      method: "POST",
-      body: JSON.stringify(payload),
-      timeoutMs: 45000,
+    const tasks = photos.map(p=>({...p}));
+    queuePublication({
+      title: "Event · " + draft.title.trim(),
+      run: async (progress, signal) => {
+        let complete=draft.images.length;
+        const pending=await Promise.all(tasks.map(async p=>{
+          if (!p.uploaded) {
+            if (p.error) { p.promise = uploadPostMedia(p.image); delete p.error; }
+            try { p.uploaded = await p.promise; } catch(error) { p.error=errorText(error); throw error; }
+          }
+          progress(.85*(++complete/total));
+          return p.uploaded;
+        }));
+        if (signal.aborted || getDeviceCacheRevision()!==revision || !isDeviceCacheOwner(owner)) throw Error("Event cancelled.");
+        const payload=eventPayload({...draft,images:[...draft.images,...pending]},start);
+        const result=await api<{id:string}>("/v1/events",{method:"POST",signal,body:JSON.stringify(payload),timeoutMs:45000});
+        if (!validSharedId(result.id)) throw Error("Couldn’t confirm this event. Retry to check publication.");
+        return result;
+      },
+      onSuccess: () => {
+        // A second event started while this one uploads owns its own draft.
+        void readOwnedDraft<EventDraft>(key, revision).then(current=>{
+          if (current?.requestId===draft.requestId && revision===getDeviceCacheRevision() && isDeviceCacheOwner(owner))
+            return writeCache(key,null);
+        }).catch(()=>undefined);
+      },
     });
-    if (!validSharedId(result.id)) throw Error("Couldn’t confirm this event. Retry to check publication.");
-    if (getDeviceCacheRevision() !== revision || !isDeviceCacheOwner(owner)) return;
+    locked.current=true;
     saving.discard();
-    await writeCache(key, null);
-    if (!mounted.current || getDeviceCacheRevision() !== revision) return;
-    toast("Event published", "success");
-    router.replace({ pathname: "/events", params: { id: result.id } });
+    if (router.canGoBack()) router.back();
+    else router.replace("/events");
   }
   return (
     <ToolPage title="Create event">
@@ -809,14 +897,14 @@ function Editor({ owner }: { owner: string }) {
             if (!disabled) edit({ ticketed: !!n });
           }}
         />
-        <Text style={sub}>
+        <ContentReveal key={String(draft.ticketed)}><Text style={sub}>
           {draft.ticketed
             ? "Set one price. Each student can buy one ticket. Sales close when the event starts."
             : "Share the details with your campus. Add a registration link if students need to sign up."}
-        </Text>
+        </Text></ContentReveal>
         <View style={{ gap: 10 }}>
-          <Text style={label}>Event photos · {draft.images.length}/5</Text>
-          {draft.images.length ? (
+          <Text style={label}>Event photos · {total}/5</Text>
+          {total ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
               {draft.images.map((photo, i) => (
                 <View key={photo.id} style={{ width: 165 }}>
@@ -833,9 +921,24 @@ function Editor({ owner }: { owner: string }) {
                   </View>
                 </View>
               ))}
+              {photos.map((job,index)=>(
+                <View key={job.key} style={{width:Math.max(99,Math.min(212,133*job.image.width/job.image.height)),gap:6}}>
+                  <Image source={{uri:job.image.uri}} resizeMode="contain" style={{width:"100%",height:133,borderRadius:16,backgroundColor:pale}}/>
+                  <Pressable accessibilityRole="button" accessibilityLabel={"Remove photo " + (draft.images.length+index+1)}
+                    disabled={disabled} onPress={()=>{edit({});setPhotos(current=>current.filter(p=>p.key!==job.key));}}
+                    hitSlop={8} style={{position:"absolute",right:5,top:5,backgroundColor:t.surface,borderRadius:18,padding:6}}>
+                    <Ionicons name="close" color={clay} size={20}/>
+                  </Pressable>
+                  {job.error ? <Pressable accessibilityRole="button" onPress={()=>{
+                    const retry=transfer(job.image,job.key);
+                    setPhotos(current=>current.map(p=>p.key===retry.key ? retry : p));
+                  }}><Text style={{...sub,color:t.error}}>Retry photo</Text></Pressable>
+                  : <Text style={{...sub,color:clay}}>{job.uploaded ? (index+draft.images.length===0 ? "Cover" : "Added") : "Sending "+Math.round(job.progress*100)+"%"}</Text>}
+                </View>
+              ))}
             </ScrollView>
           ) : null}
-          {draft.images.length < 5 && (
+          {total < 5 && (
             <View
               style={{
                 ...row,
@@ -849,16 +952,16 @@ function Editor({ owner }: { owner: string }) {
               <Action
                 text="Add photo"
                 icon="images-outline"
-                disabled={disabled}
+                disabled={disabled || picking}
                 variant="link"
-                onPress={() => void run(() => photo("library"))}
+                onPress={() => void photo("library")}
               />
               <Action
                 text="Camera"
                 icon="camera-outline"
-                disabled={disabled}
+                disabled={disabled || picking}
                 variant="link"
-                onPress={() => void run(() => photo("camera"))}
+                onPress={() => void photo("camera")}
               />
             </View>
           )}
@@ -930,7 +1033,7 @@ function Editor({ owner }: { owner: string }) {
         )}
         {status}
         <ToolButton
-          disabled={disabled}
+          disabled={disabled || picking || photos.some(p=>!!p.error)}
           label={draft.ticketed ? "Publish ticketed event" : "Publish announcement"}
           onPress={() => void run(publish)}
         />

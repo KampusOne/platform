@@ -1,9 +1,9 @@
 import { randomUUID } from "expo-crypto";
-import { useAppearance } from "@/src/lib/appearance";
 import { useReplayUri } from "@/src/lib/media-replay";
 import { FAST_VIDEO_BUFFER_OPTIONS } from "@/src/lib/video-source";
-import { loadStory, firstStorySource, storyReady, peekStory, expiresLocally, type Activity, type StoryDetail as Detail } from "@/src/lib/story-session";
-import { palettes, StoryMusic } from "./story-style";
+import { loadStory, storyReplyPayload, firstStorySource, storyReady, peekStory, expiresLocally, type Activity, type StoryDetail as Detail } from "@/src/lib/story-session";
+import { StoryMusic, textFaces } from "./story-style";
+import { storyCanvas, storyFontSize } from "@/src/lib/story-appearance";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Animated,
@@ -106,7 +106,6 @@ export function StoryViewer({
 }) {
   const revision = useRef(getDeviceCacheRevision()).current;
   const url = "/v1/stories/" + story.id;
-  const { theme: colors, isDark } = useAppearance();
   const [detail, setDetail] = useState<Detail | null>(() => peekStory<Detail>(url));
   const [media, setMedia] = useState(() => firstStorySource(story, detail));
   const [expires, setExpires] = useState(() => detail ? expiresLocally(detail, story.expires_at)
@@ -241,7 +240,7 @@ export function StoryViewer({
   const paused = down || !!sheet || !!error || typing || sending || !!reply;
   async function sendReply() {
     const body = reply.trim();
-    if (!body || !ready || mine || lock.current || revision !== getDeviceCacheRevision()) return;
+    if (!body || !ready || !detail || mine || lock.current || revision !== getDeviceCacheRevision()) return;
     lock.current = true;
     setSending(true);
     setSent(false);
@@ -253,10 +252,12 @@ export function StoryViewer({
       });
       if (!active.current || revision !== getDeviceCacheRevision()) return;
       if (opened.thread.status !== "ACCEPTED") throw new Error("Accept this chat in Messages before replying.");
-      await api("/v1/messages/threads/" + opened.thread.id + "/messages", {
+      if (expires <= Date.now()) throw Error("This story has expired.");
+      const receipt = await api<{message:{id:string}}>("/v1/messages/threads/" + opened.thread.id + "/messages", {
         method: "POST",
-        body: JSON.stringify({ ...intent.current, storyId: story.id }),
+        body: JSON.stringify(storyReplyPayload(detail,story.id,intent.current)),
       });
+      if (receipt.message?.id !== intent.current.id) throw Error("Couldn’t confirm your reply. Tap send to retry.");
       if (!active.current || revision !== getDeviceCacheRevision()) return;
       intent.current = { body: "", id: "" };
       setReply("");
@@ -339,20 +340,17 @@ export function StoryViewer({
     }
   }
 
-  const background = detail?.palette && palettes[detail.palette] || palettes.paper;
-  const dark = isDark && (!detail?.palette || detail.palette === "paper");
-  const ink = dark ? "#FFFFFF" : "#221B18";
-  const secondary = dark ? "#F9E8DE" : "#63534E";
+  const hasMedia = story.photo || !!media;
+  const { background, dark, ink, secondary, style, text, plate, position } =
+    storyCanvas(detail?.presentation,detail?.palette,hasMedia);
   const panel = dark ? "#211C1A" : "#FFFFFF";
   const tint = dark ? "#FFFFFF1C" : "#4023180A";
-  const extraLong = (detail?.body.length ?? 0) > 185;
   const videoMs = story.duration_ms;
   const milestone = story.kind === "MILESTONE";
-  const hasMedia = story.photo || !!media;
-  const fontSize = extraLong ? Math.min(18, width / 20, height / 30) : Math.min(32, width / 13, height / 15);
+  const fontSize = storyFontSize(style,detail?.body.length ?? 0,width,height);
   return (
     <LinearGradient
-      colors={dark ? ["#241B18", "#120F0D"] : background}
+      colors={background} start={{x:0,y:0}} end={{x:1,y:1}}
       style={s.full}
     >
       {detail?.soundtrack && <StoryMusic track={detail.soundtrack} paused={paused || !ready || muted} />}
@@ -441,15 +439,15 @@ export function StoryViewer({
         </View>
         <View style={s.full}>
           {!error && !!detail?.body && (
-            <View pointerEvents="none" style={[s.copy, hasMedia && { justifyContent: "flex-end" }]}>
-              {milestone && !hasMedia && <Ionicons name="trophy-outline" color="#ffe4c6" size={37} />}
+            <View pointerEvents="none" style={[s.copy,{justifyContent:position,paddingVertical:16}]}>
+              {milestone && !hasMedia && <Ionicons name="trophy-outline" color={ink} size={37} />}
               <Text
                 onLayout={() => setTextLaidOut(true)}
                 adjustsFontSizeToFit
                 numberOfLines={24}
                 style={[
-                  s.body, { color: ink },
-                  hasMedia ? { textAlign: "left", fontSize: 16, fontFamily: theme.font.semibold, backgroundColor: dark ? "#211C1AEF" : "#FFFFFFF2", paddingHorizontal: 13, paddingVertical: 9, borderRadius: 14 } : { fontSize },
+                  s.body, { color:text, fontSize, fontFamily:textFaces[style.face], backgroundColor:plate,
+                    paddingHorizontal:12, paddingVertical:7, borderRadius:12, maxWidth:"100%", maxHeight:"100%" },
                 ]}
               >
                 {detail.body}
@@ -527,7 +525,7 @@ export function StoryViewer({
                 style={{ flex: 1, minHeight: 46, maxHeight: 112, paddingVertical: 11, fontFamily: theme.font.body, fontSize: 15, color: ink }} />
               {!!reply.trim() && <Pressable accessibilityRole="button" accessibilityLabel="Send private reply" disabled={sending || !ready}
                 style={[s.icon, { opacity: sending ? 0.4 : 1 }]} onPress={() => void sendReply()}>
-                <Ionicons color={colors.accentText} name="arrow-up-circle" size={35} />
+                <Ionicons color={dark?"#FFD8BF":"#A54329"} name="arrow-up-circle" size={35} />
               </Pressable>}
             </View>
             <Pressable

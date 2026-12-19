@@ -211,3 +211,14 @@ export async function clearDeviceCache() {
 export function mediaIndexKey() {
   return hasDeviceCacheSession() ? "media-index." + activeOwner : "";
 }
+
+// Issued after a secure draft write. A delayed acknowledgement must never
+// clear a newer edit, including one made after navigating back to this form.
+export function draftAcknowledgement(key: string) {
+  const revision = generation;
+  const epoch = draftWrites.get(key);
+  return () => {
+    if (epoch && revision === generation && draftWrites.get(key) === epoch)
+      void writeCache(key, null).catch(() => undefined);
+  };
+}

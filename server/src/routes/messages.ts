@@ -808,6 +808,7 @@ messageRoutes.patch("/threads/:id/messages/:messageId", async (c) => {
   if (thread.status !== "ACCEPTED" || thread.padi_waiting || thread.institution_id !== user.universityId)
     throw new AppError(403, "FORBIDDEN", "You can't edit messages in this chat.");
   const existing = await messageFor(c.env, user.id, thread, messageId);
+  if (existing.media_id) throw new AppError(403, "FORBIDDEN", "Attachments cannot be edited.");
   if (existing.missed_call_id) throw new AppError(403, "FORBIDDEN", "Missed calls cannot be edited.");
   if (existing.sender_id !== user.id || existing.unsent_at)
     throw new AppError(403, "FORBIDDEN", "Only your own sent messages can be edited.");
@@ -820,12 +821,29 @@ messageRoutes.patch("/threads/:id/messages/:messageId", async (c) => {
       and m.sender_id=${user.id}::uuid and t.institution_id=${user.universityId}::uuid
       and t.status='ACCEPTED' and (t.suspended_until is null or t.suspended_until<=now())
       and ${unblockedAuthor(user.id,sql`case when t.initiator_id=${user.id}::uuid then t.recipient_id else t.initiator_id end`)}
-      and m.unsent_at is null and m.forwarded_from_message_id is null and ${visibleMessage(user.id)}
+      and m.unsent_at is null and m.media_id is null and m.forwarded_from_message_id is null and ${visibleMessage(user.id)}
       and m.created_at>clock_timestamp() - interval '5 minutes'
     returning m.id,m.body,m.edited_at
   `));
   if (!result) throw new AppError(409, "CONFLICT", "Only messages sent in the last 5 minutes can be edited.");
   return c.json(result);
+});
+
+messageRoutes.get("/threads/:id/messages/:messageId/reactions", async (c) => {
+  const user = currentUser(c);
+  const thread = await threadFor(c.env, user.id, id(c.req.param("id")));
+  const message = await messageFor(c.env, user.id, thread, id(c.req.param("messageId")));
+  if (message.unsent_at || thread.institution_id !== user.universityId) throw new AppError(404, "NOT_FOUND", "Message unavailable.");
+  const people = await database(c.env).execute(sql`
+    select i.user_id,i.reaction emoji,p.display_name,p.profile_image_url avatar_url
+    from public.direct_message_reactions i join public.profiles p on p.user_id=i.user_id
+     and p.university_id=i.institution_id and p.deleted_at is null
+    join public.direct_messages m on m.id=i.message_id and m.unsent_at is null
+    join public.direct_threads t on t.id=m.thread_id and t.institution_id=i.institution_id
+    where t.id=${thread.id}::uuid and m.id=${message.id}::uuid and i.institution_id=${user.universityId}::uuid
+    and i.user_id in(t.initiator_id,t.recipient_id) and ${visibleMessage(user.id)}
+    and ${unblockedAuthor(user.id,sql`i.user_id`)} order by i.user_id limit 2`);
+  return c.json({ people: people.rows });
 });
 
 messageRoutes.put("/threads/:id/messages/:messageId/reaction", async (c) => {

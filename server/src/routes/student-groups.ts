@@ -1,3 +1,4 @@
+import { groupTags, mentionedMember, studyNotices } from "../lib/group-mentions";
 import { groupEngagementRoutes, engagementFields,validQuote } from "./group-engagement";
 import {groupStudyRoutes} from "./group-study";
 import {deliverCommunityPush} from '../services/community-push';
@@ -46,7 +47,7 @@ studentGroupRoutes.get('/:id',async c=>{
 studentGroupRoutes.patch('/:id',async c=>{
  const {u,group}=await access(c,true);if(group.member_role!=='ADMIN')throw new AppError(403,'FORBIDDEN','Only community admins can edit the community.');
  const d=await input(c,z.object({name:z.string().trim().min(3).max(100),description:z.string().trim().max(1000),guidelines:z.string().trim().max(5000).optional(),membersCanPost:z.boolean(),avatarMediaId:z.string().uuid().nullable().optional(),coverMediaId:z.string().uuid().nullable().optional()}).strict());
- for(const mediaId of [d.avatarMediaId,d.coverMediaId])if(mediaId){const media=firstRow(await database(c.env).execute(sql`select id from public.media_objects where id=${mediaId}::uuid and owner_user_id=${u.id}::uuid and institution_id=${u.universityId}::uuid and kind='post' and content_type like 'image/%' and deleted_at is null`));if(!media)throw new AppError(400,'BAD_REQUEST','Choose a community photo uploaded by your account.');}
+ for(const mediaId of [d.avatarMediaId,d.coverMediaId])if(mediaId && mediaId!==group.avatar_media_id && mediaId!==group.cover_media_id){const media=firstRow(await database(c.env).execute(sql`select id from public.media_objects where id=${mediaId}::uuid and owner_user_id=${u.id}::uuid and institution_id=${u.universityId}::uuid and kind='post' and content_type like 'image/%' and deleted_at is null`));if(!media)throw new AppError(400,'BAD_REQUEST','Choose a community photo uploaded by your account.');}
  const avatar=d.avatarMediaId===undefined?group.avatar_media_id:d.avatarMediaId,cover=d.coverMediaId===undefined?group.cover_media_id:d.coverMediaId;
  await database(c.env).execute(sql`update public.student_groups g set name=${d.name},description=${d.description},guidelines=${d.guidelines??group.guidelines},guidelines_version=guidelines_version+case when guidelines is distinct from ${d.guidelines??group.guidelines} then 1 else 0 end,members_can_post=(g.kind='STUDY_GROUP'),avatar_media_id=${avatar}::uuid,cover_media_id=${cover}::uuid where g.id=${group.id}::uuid and g.institution_id=${u.universityId}::uuid and exists(select 1 from public.student_group_members m where m.group_id=g.id and m.user_id=${u.id}::uuid and m.role='ADMIN')`);
  await recordAudit(c.env,{actorUserId:u.id,universityId:u.universityId,action:'community.profile.updated',targetType:'student_group',targetId:group.id,requestId:c.get('requestId'),metadata:{membersCanPost:group.kind==='STUDY_GROUP',avatarMediaId:avatar}});
@@ -107,10 +108,21 @@ studentGroupRoutes.post('/:id/requests/review',async c=>{
 });
 studentGroupRoutes.delete('/:id/join',async c=>{
  const {u,group}=await access(c,true);if(group.owner_user_id===u.id)throw new AppError(409,'CONFLICT','The creator must remain in the group.');
- const client=sqlClient(c.env);await client.transaction([
-  client`update public.student_group_study_sessions set ended_at=least(now(),started_at+interval '12 hours') where group_id=${group.id}::uuid and user_id=${u.id}::uuid and ended_at is null`,
-  client`delete from public.student_group_members where group_id=${group.id}::uuid and user_id=${u.id}::uuid`,
- ]);return c.json({status:'left'});
+ const removed=firstRow(await database(c.env).execute(sql`with leaving as (
+   select g.id,g.institution_id from public.student_groups g
+   where g.id=${group.id}::uuid and g.institution_id=${u.universityId}::uuid and g.owner_user_id<>${u.id}::uuid for update of g
+ ), removed as (
+   delete from public.student_group_members m using leaving g where m.group_id=g.id and m.institution_id=g.institution_id
+   and m.user_id=${u.id}::uuid returning m.group_id
+ ), stopped as (
+   update public.student_group_study_sessions set ended_at=least(now(),started_at+interval '12 hours')
+   where group_id in (select group_id from removed) and institution_id=${u.universityId}::uuid and user_id=${u.id}::uuid and ended_at is null
+ ), notices as (
+   delete from public.in_app_notifications n using removed x where n.user_id=${u.id}::uuid and n.institution_id=${u.universityId}::uuid
+   and n.path like '/community?id='||x.group_id||'&kind=%'
+ ) select group_id from removed`));
+ if(!removed) throw new AppError(409,'CONFLICT','Group ownership changed. Refresh and try again.');
+ return c.json({status:'left'});
 });
 studentGroupRoutes.post('/:id/members',async c=>{
  const {u,group}=await access(c,true);if(group.member_role!=='ADMIN')throw new AppError(403,'FORBIDDEN','Only community admins can add members.');
@@ -120,6 +132,7 @@ studentGroupRoutes.post('/:id/members',async c=>{
 });
 studentGroupRoutes.get('/:id/posts',async c=>{
  const {u,group}=await access(c,true);
+ const focus=c.req.query('post')?id(c.req.query('post')!):null;
  const before=c.req.query('before')?id(c.req.query('before')!):null,thread=c.req.query('replies')?id(c.req.query('replies')!):null;
  const rows=await database(c.env).execute(sql`select ${c.req.query("thread")==="yes"?engagementFields(true,u.id):sql``} p.*,case when p.is_kira then 'Kira' else coalesce(nullif(author_member.nickname,''),pr.display_name) end display_name,pr.username,case when not p.is_kira then pr.profile_image_url end avatar_url,
   f.content_type,f.original_name,f.size_bytes,f.kind media_kind,r.id quoted_id,left(r.body,160) reply_body,
@@ -136,6 +149,7 @@ studentGroupRoutes.get('/:id/posts',async c=>{
  and not exists(select 1 from app_private.student_group_hidden h where h.post_id=p.id and h.user_id=${u.id}::uuid)
  and not exists(select 1 from public.user_blocks b where (b.blocker_id=p.author_user_id and b.blocked_id=${u.id}::uuid) or (b.blocked_id=p.author_user_id and b.blocker_id=${u.id}::uuid))
  and (not ${c.req.query('files')==='yes'} or f.id is not null)
+ and (${focus}::uuid is null or p.id=${focus}::uuid)
  and (${thread}::uuid is null or r.id=${thread}::uuid)
  and (${before}::uuid is null or (p.created_at,p.id)<(select b.created_at,b.id from public.student_group_posts b where b.id=${before}::uuid and b.group_id=p.group_id))
  order by p.created_at desc,p.id desc limit ${c.req.query('thread')==='yes'?60:100}`);
@@ -149,15 +163,40 @@ studentGroupRoutes.post('/:id/posts',async c=>{
  if(d.urgent&&group.member_role!=='ADMIN')throw new AppError(403,'FORBIDDEN','Only an admin can send urgent alerts.');
  if(d.mediaId){const media=firstRow(await database(c.env).execute(sql`select id from public.media_objects where id=${d.mediaId}::uuid and owner_user_id=${u.id}::uuid and institution_id=${u.universityId}::uuid and (kind='message' or (kind='post' and content_type like 'image/%')) and deleted_at is null`));if(!media)throw new AppError(400,'BAD_REQUEST','Choose a file uploaded by your account.');}
  const title=(d.title||d.body.split('\n')[0]?.trim()||'Photo').slice(0,140);
- const post=firstRow(await database(c.env).execute(sql`insert into public.student_group_posts(group_id,institution_id,author_user_id,request_id,title,body,media_id,urgent,venue,poll_options,author_role,reply_to,question,answer,quote_comment_id) select g.id,g.institution_id,${u.id}::uuid,${d.requestId}::uuid,${title},${d.body},${d.mediaId??null}::uuid,${d.urgent},${d.venue??null},${JSON.stringify(d.pollOptions)}::jsonb,m.role,${d.replyTo??null}::uuid,${d.question},${d.answer??null},${d.quoteCommentId??null}::uuid from public.student_groups g join public.student_group_members m on m.group_id=g.id and m.user_id=${u.id}::uuid where g.id=${group.id}::uuid and g.institution_id=${u.universityId}::uuid and (g.kind='STUDY_GROUP' or m.role='ADMIN')
+ const post=firstRow(await database(c.env).execute<{id:string;inserted:boolean}>(sql`with posted as (insert into public.student_group_posts(group_id,institution_id,author_user_id,request_id,title,body,media_id,urgent,venue,poll_options,author_role,reply_to,question,answer,quote_comment_id) select g.id,g.institution_id,${u.id}::uuid,${d.requestId}::uuid,${title},${d.body},${d.mediaId??null}::uuid,${d.urgent},${d.venue??null},${JSON.stringify(d.pollOptions)}::jsonb,m.role,${d.replyTo??null}::uuid,${d.question},${d.answer??null},${d.quoteCommentId??null}::uuid from public.student_groups g join public.student_group_members m on m.group_id=g.id and m.user_id=${u.id}::uuid where g.id=${group.id}::uuid and g.institution_id=${u.universityId}::uuid and (g.kind='STUDY_GROUP' or m.role='ADMIN')
  and (${validQuote(true,d.quoteCommentId,d.replyTo,u.id)}) and (${d.replyTo??null}::uuid is null or exists(select 1 from public.student_group_posts a where a.group_id=g.id and a.id=${d.replyTo??null}::uuid
  and not exists(select 1 from app_private.student_group_hidden h where h.post_id=a.id and h.user_id=m.user_id)
- and not exists(select 1 from public.user_blocks b where (b.blocker_id=a.author_user_id and b.blocked_id=m.user_id) or (b.blocked_id=a.author_user_id and b.blocker_id=m.user_id)))) and (not ${d.urgent} or m.role='ADMIN') on conflict(author_user_id,request_id) do update set request_id=excluded.request_id where not student_group_posts.is_kira and student_group_posts.group_id=excluded.group_id and student_group_posts.question=excluded.question and student_group_posts.answer is not distinct from excluded.answer and student_group_posts.quote_comment_id is not distinct from excluded.quote_comment_id and student_group_posts.reply_to is not distinct from excluded.reply_to and student_group_posts.title=excluded.title and student_group_posts.body=excluded.body and student_group_posts.media_id is not distinct from excluded.media_id and student_group_posts.poll_options=excluded.poll_options and student_group_posts.urgent=excluded.urgent and student_group_posts.venue is not distinct from excluded.venue returning id`));
- if(!post)throw new AppError(409,'CONFLICT','This save request belongs to a different post. Start a new draft.');try{c.executionCtx.waitUntil(deliverCommunityPush(c.env).catch(()=>undefined));}catch{/* Cron drains queued delivery outside Worker runtimes. */}return c.json({post},201);
+ and not exists(select 1 from public.user_blocks b where (b.blocker_id=a.author_user_id and b.blocked_id=m.user_id) or (b.blocked_id=a.author_user_id and b.blocker_id=m.user_id)))) and (not ${d.urgent} or m.role='ADMIN') on conflict(author_user_id,request_id) do update set request_id=excluded.request_id where not student_group_posts.is_kira and student_group_posts.group_id=excluded.group_id and student_group_posts.question=excluded.question and student_group_posts.answer is not distinct from excluded.answer and student_group_posts.quote_comment_id is not distinct from excluded.quote_comment_id and student_group_posts.reply_to is not distinct from excluded.reply_to and student_group_posts.title=excluded.title and student_group_posts.body=excluded.body and student_group_posts.media_id is not distinct from excluded.media_id and student_group_posts.poll_options=excluded.poll_options and student_group_posts.urgent=excluded.urgent and student_group_posts.venue is not distinct from excluded.venue
+ returning id,group_id,author_user_id author,(xmax=0) inserted), ${studyNotices(d.body)}
+ select id,inserted from posted`));
+ if(!post)throw new AppError(409,'CONFLICT','This save request belongs to a different post. Start a new draft.');
+ const tags=groupTags(d.body);
+ if(group.kind==='COMMUNITY' && (tags.all || tags.handles.length)){
+   const prefix=(d.urgent?'community-urgent:':'community-post:')+post.id+':';
+   await database(c.env).execute(sql`with revised as (
+    update public.in_app_notifications n set path=n.path||'&post='||${post.id}::text,
+    body=coalesce('@'||a.username,a.display_name,'A member')||' mentioned you.'
+    from public.profiles p, public.profiles a
+    where n.institution_id=${u.universityId}::uuid and n.actor_user_id=${u.id}::uuid
+    and a.user_id=n.actor_user_id and p.user_id=n.user_id and p.university_id=n.institution_id
+    and n.dedupe_key=${prefix}::text||n.user_id and n.path not like '%&post=%' and ${mentionedMember(d.body)}
+    returning n.body,n.dedupe_key)
+    update app_private.notification_outbox o set body=r.body from revised r
+    where o.dedupe_key=r.dedupe_key and o.channel='PUSH' and o.state='PENDING'`);
+ }
+ try{c.executionCtx.waitUntil(deliverCommunityPush(c.env).catch(()=>undefined));}catch{/* Cron drains queued delivery outside Worker runtimes. */}return c.json({post:{id:post.id}},201);
 });
 studentGroupRoutes.delete('/:id/posts/:postId',async c=>{
  const {u,group}=await access(c,true),postId=id(c.req.param('postId'));
- const result=await database(c.env).execute<{id:string;author_user_id:string}>(sql`delete from public.student_group_posts where id=${postId}::uuid and group_id=${group.id}::uuid and institution_id=${u.universityId}::uuid and(author_user_id=${u.id}::uuid or ${group.member_role}='ADMIN') returning id,author_user_id`);
+ const result=await database(c.env).execute<{id:string;author_user_id:string}>(sql`with removed as (
+   delete from public.student_group_posts p using public.student_group_members m
+   where p.id=${postId}::uuid and p.group_id=${group.id}::uuid and p.institution_id=${u.universityId}::uuid
+   and m.group_id=p.group_id and m.institution_id=p.institution_id and m.user_id=${u.id}::uuid and (p.author_user_id=m.user_id or m.role='ADMIN')
+   returning p.id,p.author_user_id,p.institution_id
+ ), notices as (
+   delete from public.in_app_notifications n using removed p where n.institution_id=p.institution_id and
+   n.dedupe_key in ('community-post:'||p.id||':'||n.user_id,'community-urgent:'||p.id||':'||n.user_id,'study-tag:'||p.id||':'||n.user_id)
+ ) select id,author_user_id from removed`);
  const deleted=firstRow(result);if(!deleted)throw new AppError(404,'NOT_FOUND','Post not found or you cannot delete it.');
  await recordAudit(c.env,{actorUserId:u.id,universityId:u.universityId,action:'community.post.deleted',targetType:'student_group_post',targetId:postId,requestId:c.get('requestId'),metadata:{groupId:group.id,ownPost:deleted.author_user_id===u.id}});
  return c.json({deleted:true});
@@ -207,12 +246,15 @@ studentGroupRoutes.post('/:id/delete',async c=>{
   where p.group_id=${group.id}::uuid and p.institution_id=${u.universityId}::uuid and p.id=any(${'{'+ids.join(',')+'}'}::uuid[])
    and (${d.scope==='me'} or p.author_user_id=m.user_id or m.role='ADMIN') for update of p
  ), permitted as (select * from eligible where (select count(*) from eligible)=${ids.length})`;
- const changed=await database(c.env).execute(d.scope==='me'?sql`${allowed}
+ const changed=await database(c.env).execute(d.scope==='me'?sql`${allowed}, notices as (
+   delete from public.in_app_notifications n using permitted p where n.institution_id=p.institution_id and n.user_id=${u.id}::uuid
+   and n.dedupe_key in ('community-post:'||p.id||':'||n.user_id,'community-urgent:'||p.id||':'||n.user_id,'study-tag:'||p.id||':'||n.user_id)
+  )
   insert into app_private.student_group_hidden(post_id,institution_id,user_id)
   select id,institution_id,${u.id}::uuid from permitted on conflict do nothing returning post_id`:
  sql`${allowed}, audited as (insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome,metadata)
    select ${u.id}::uuid,institution_id,'community.messages.deleted','student_group',${group.id},'succeeded',jsonb_build_object('messages',jsonb_agg(id)) from permitted group by institution_id),
- notices as (delete from public.in_app_notifications n using permitted p where n.institution_id=p.institution_id and n.dedupe_key in ('community-post:'||p.id||':'||n.user_id,'community-urgent:'||p.id||':'||n.user_id))
+ notices as (delete from public.in_app_notifications n using permitted p where n.institution_id=p.institution_id and n.dedupe_key in ('community-post:'||p.id||':'||n.user_id,'community-urgent:'||p.id||':'||n.user_id,'study-tag:'||p.id||':'||n.user_id))
  delete from public.student_group_posts p using permitted x where p.id=x.id returning p.id`);
  if(!changed.rows.length)throw new AppError(403,'FORBIDDEN','Only the sender or an admin can delete for everyone.');
  return c.json({deleted:changed.rows.length});

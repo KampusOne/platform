@@ -12,6 +12,7 @@ import {
   runnerPath,
   trailDestination,
   trailProgress,
+  trailPosition,
 } from "@/src/lib/academic-trail";
 import type { CalendarDate } from "@/src/lib/calendar-recovery";
 import { useInk, IconKey } from "./kira-design";
@@ -164,8 +165,8 @@ function TrailRunner({
     const loop = Animated.modulo(y, 2 * step);
     const tween = (outputRange: number[]) =>
       loop.interpolate({ inputRange: input, outputRange, extrapolate: "clamp" });
-    const x = motion ? tween(horizontal) : target % 2 ? width - 86 : 0;
-    const dy = motion ? tween(vertical) : Animated.subtract(target * step, scroll);
+    const x = tween(horizontal);
+    const dy = tween(vertical);
     const face = motion
       ? loop.interpolate({ inputRange: [0, step - 0.25, step, 2 * step], outputRange: [1, 1, -1, -1] })
       : target % 2
@@ -232,19 +233,26 @@ function TrailStop({
     r = Math.min(50, spanX * 0.24);
   const middle = step / 2,
     offset = index * step;
-  const road = done
-    ? d
-      ? "#684336"
-      : "#ed9869"
-    : active
-      ? d
-        ? "#ff9969"
-        : "#be502b"
-      : d
-        ? "#48342c"
-        : "#f6d8be";
+  const road = d ? "#48342c" : "#f6d8be";
+  const filled = d ? "#ff9969" : "#d86d40";
   const stripe = d ? "#211916" : "#fffaf4";
   const points = bendPoints(spanX, r);
+  // The same distance samples drive both the figure and the paint. Reveal
+  // each section using a clipped transform, keeping work on the native driver.
+  const samples = useMemo(()=>runnerPath(w,step).input,[w,step]);
+  function paint(x1:number,y1:number,x2:number,y2:number,begin:number,end:number) {
+    const length=Math.hypot(x2-x1,y2-y1);
+    if (!length) return null;
+    const shift=y.interpolate({inputRange:[begin,end],outputRange:[-length-rail,0],extrapolate:"clamp"});
+    return <View pointerEvents="none" key={begin} style={{
+      position:"absolute",width:length+rail,height:rail,
+      left:(x1+x2-length-rail)/2,top:(y1+y2-rail)/2,
+      transform:[{rotate:Math.atan2(y2-y1,x2-x1)+"rad"}],overflow:"hidden",borderRadius:rail/2,
+    }}>
+      <Animated.View style={{height:rail,width:length+rail,borderRadius:rail/2,backgroundColor:filled,
+        transform:[{translateX:shift}]}}/>
+    </View>;
+  }
   const near = (values: number[]) =>
     y.interpolate({
       inputRange: [offset - step, offset, offset + step],
@@ -305,6 +313,10 @@ function TrailStop({
                 borderColor: road,
               }}
             />
+            {points.slice(1).map((point,i)=>{
+              const before=points[i]!;
+              return paint(before.x,step-r+before.y,point.x,step-r+point.y,offset+samples[i+1]!,offset+samples[i+2]!);
+            })}
             {points.slice(1, -1).map((p, i) => (
               <View
                 key={i}
@@ -335,6 +347,9 @@ function TrailStop({
           backgroundColor: road,
         }}
       >
+        {index===0 ? <View style={{position:"absolute",width:rail,height:middle,backgroundColor:filled}}/> :
+          paint(rail/2,0,rail/2,middle-r,offset-samples[1]!,offset)}
+        {!last && paint(rail/2,middle-(index===0 ? 0 : r),rail/2,height,offset,offset+samples[1]!)}
         {Array.from({ length: Math.floor(height / 19) }, (_, i) => (
           <View
             key={i}
@@ -586,14 +601,15 @@ export function AcademicRoadmap({ events }: { events: CalendarDate[] }) {
   const { index, status } = trailFocus(events, day);
   const step = Math.round((size.w < 355 ? 267 : 245) * Math.max(1, fontScale));
   const ready = size.h > 0;
-  const focus = Math.max(0, index) * step;
+  const todayStop = trailPosition(events,day);
+  const focus = todayStop * step;
   const offset = useRef(new Animated.Value(focus)).current;
   const row = events.find((e) => e.id === chosen) ?? events[index];
   useEffect(() => {
     const timer = setInterval(() => update(campusDay()), 30000);
     return () => clearInterval(timer);
   }, []);
-  const lastSnap = useRef(index),
+  const lastSnap = useRef(todayStop),
     position = useRef(focus),
     start = useRef(focus);
   const frame = useRef<number | null>(null),
@@ -607,7 +623,7 @@ export function AcademicRoadmap({ events }: { events: CalendarDate[] }) {
   function arrive(stop: number) {
     if (lastSnap.current !== stop && !reduced) void selectionAsync();
     lastSnap.current = stop;
-    show(stop === index ? "" : events[stop]!.id);
+    show(stop === todayStop ? "" : events[Math.round(stop)]!.id);
   }
   function travel(stop: number) {
     if (stop < 0 || stop >= events.length) return;
@@ -640,7 +656,7 @@ export function AcademicRoadmap({ events }: { events: CalendarDate[] }) {
   useEffect(() => {
     if (!ready) return;
     cancelTravel();
-    lastSnap.current = index;
+    lastSnap.current = todayStop;
     position.current = focus;
     show("");
     offset.setValue(focus);
@@ -649,7 +665,7 @@ export function AcademicRoadmap({ events }: { events: CalendarDate[] }) {
       frame.current = null;
     });
     return cancelTravel;
-  }, [ready, focus, offset, index, events[index]?.id, events.length, step, reduced]);
+  }, [ready, focus, offset, index, events[index]?.id, events.length, step, reduced,todayStop]);
   const trackScroll = (y: number) => {
     position.current = y;
     if (Platform.OS !== "web" || frame.current !== null) return;
@@ -712,7 +728,7 @@ export function AcademicRoadmap({ events }: { events: CalendarDate[] }) {
           </View>
           <Pressable
             accessibilityRole="button"
-            onPress={() => travel(index)}
+            onPress={() => travel(todayStop)}
             style={{
               backgroundColor: pale,
               minHeight: 44,

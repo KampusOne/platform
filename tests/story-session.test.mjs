@@ -160,3 +160,19 @@ test("a warmed photo reuses its exact URL, videos prefer a freshly granted sourc
   assert.equal(f.session.firstStorySource({ ...signed, duration_ms: 1000 }, f.detail), f.detail.photoUrl);
   assert.equal(f.session.firstStorySource({ ...signed, previewUrl: undefined }, f.detail), f.detail.photoUrl);
 });
+
+test("an old strict DM endpoint gets supported fields only, never a copy of the original private story", () => {
+  const {session,detail}=fixture();
+  const intent={id:"receipt", body:"😭😅"};
+  const legacy=session.storyReplyPayload(detail,"story",intent);
+  assert.equal(legacy.body,"Story reply · 😭😅");
+  assert.equal(legacy.id,"receipt");
+  assert.equal("storyId" in legacy,false);
+  for (const data of [{...detail,palette:null},{...detail,replies:true}]) {
+    const current=session.storyReplyPayload(data,"story",intent);
+    assert.equal(current.storyId,"story");
+    assert.equal(current.id,"receipt");
+    assert.equal(current.body,intent.body);
+    assert.equal("photoUrl" in current,false);
+  }
+});

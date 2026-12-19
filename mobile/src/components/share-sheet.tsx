@@ -1,3 +1,4 @@
+import { useToast } from "./toast";
 import { Ionicons } from "@expo/vector-icons";
 import { randomUUID } from "expo-crypto";
 import { useEffect, useRef, useState } from "react";
@@ -34,6 +35,7 @@ type Contact = {
 };
 type Pending = { content: SharedContent; done: (result: ShareOutcome) => void };
 export function ShareSheetHost() {
+  const toast = useToast();
   const { user, state } = useAuth(),
     { theme, styles } = useThemeStyles(createStyles),
     reduced = useReducedMotionPreference();
@@ -183,7 +185,9 @@ export function ShareSheetHost() {
           setError("Copy wasn’t available. Select the link below to copy it.");
           return;
         }
+        if (active.current !== pending) return;
         close("copied");
+        toast("Link copied", "success");
       } else if (kind === "whatsapp") {
         await Linking.openURL(
           "https://wa.me/?text=" +
@@ -201,7 +205,9 @@ export function ShareSheetHost() {
           setError("Select the link below to copy it.");
           return;
         }
+        if (active.current !== pending) return;
         if (result !== "cancelled") close(result);
+        if (result === "copied") toast("Link copied", "success");
       }
     } catch (e) {
       setError(
@@ -232,7 +238,7 @@ export function ShareSheetHost() {
         >
           <View style={styles.handle} />
           <View style={styles.heading}>
-            <Text style={styles.title}>Share</Text>
+            <Text style={styles.title}>Share with</Text>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Close share sheet"
@@ -245,18 +251,18 @@ export function ShareSheetHost() {
           </View>
           <ScrollView keyboardShouldPersistTaps="handled">
             <View style={styles.preview}>
-              <Ionicons name="link-outline" color={theme.brand} size={25} />
+              <View style={{padding:11,borderRadius:14,backgroundColor:theme.surface}}><Ionicons name="link-outline" color={theme.deepBrand} size={21}/></View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.name} numberOfLines={2}>
                   {pending?.content.title}
                 </Text>
-                <Text selectable style={styles.link}>
+                <Text selectable numberOfLines={error?undefined:2} style={styles.link}>
                   {pending?.content.url}
                 </Text>
               </View>
             </View>
             <View style={styles.external}>
-              {(["more", "whatsapp", "copy"] as const).map((kind) => (
+              {(["copy", "whatsapp", "more"] as const).map((kind) => (
                 <Pressable
                   key={kind}
                   accessibilityRole="button"
@@ -294,7 +300,7 @@ export function ShareSheetHost() {
             </View>
             {state === "authenticated" ? (
               <>
-                <Text style={styles.label}>Send in KampusOne</Text>
+                <Text style={styles.label}>Send to friends</Text>
                 {loading ? (
                   <View style={{ padding: 22 }}><SkeletonBlock height={86} /></View>
                 ) : inboxError ? (
@@ -412,8 +418,8 @@ const createStyles = (theme: Theme) =>
     },
     sheet: {
       backgroundColor: theme.canvas,
-      borderTopLeftRadius: 24,
-      borderTopRightRadius: 24,
+      borderTopLeftRadius: 30,
+      borderTopRightRadius: 30,
       maxHeight: "85%",
       maxWidth: 620,
       width: "100%",
@@ -434,7 +440,7 @@ const createStyles = (theme: Theme) =>
       paddingHorizontal: 22,
       paddingVertical: 6,
     },
-    title: { color: theme.text, fontFamily: theme.font.display, fontSize: 25 },
+    title: { color: theme.text, fontFamily: theme.font.display, fontSize: 22 },
     close: {
       minHeight: 44,
       minWidth: 44,
@@ -446,8 +452,9 @@ const createStyles = (theme: Theme) =>
       gap: 12,
       padding: 16,
       marginHorizontal: 20,
-      backgroundColor: theme.surfaceMuted,
-      borderRadius: 13,
+      alignItems:"center",
+      backgroundColor: theme.surfaceTint,
+      borderRadius: 19,
     },
     name: {
       color: theme.text,
@@ -458,7 +465,7 @@ const createStyles = (theme: Theme) =>
     link: {
       color: theme.brand,
       fontFamily: theme.font.body,
-      fontSize: 11,
+      fontSize: 12,
       lineHeight: 17,
       marginTop: 4,
     },
@@ -472,8 +479,8 @@ const createStyles = (theme: Theme) =>
     },
     contacts: { paddingHorizontal: 14, gap: 5, paddingBottom: 8 },
     contact: {
-      width: 86,
-      minHeight: 128,
+      width: 80,
+      minHeight: 102,
       alignItems: "center",
       paddingHorizontal: 5,
       paddingTop: 9,
@@ -485,7 +492,7 @@ const createStyles = (theme: Theme) =>
     chosen: { borderColor: theme.brand, backgroundColor: theme.surfaceTint },
     contactName: {
       fontFamily: theme.font.medium,
-      fontSize: 11,
+      fontSize: 12,
       color: theme.text,
       textAlign: "center",
       lineHeight: 16,
@@ -546,7 +553,7 @@ const createStyles = (theme: Theme) =>
     sent: {
       color: theme.success,
       fontFamily: theme.font.semibold,
-      fontSize: 11,
+      fontSize: 12,
     },
     sentNotice: {
       color: theme.success,

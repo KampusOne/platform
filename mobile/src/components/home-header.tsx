@@ -1,4 +1,3 @@
-import { KiraMark } from "@/src/components/kira-mark";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, type Href } from "expo-router";
@@ -23,7 +22,7 @@ const tools = [
   ["gpa", "CGPA", "stats-chart-outline", "/gpa"],
   ["calculator", "Calculator", "calculator-outline", "/calculator"],
   ["contribute", "Contribute", "wallet-outline", "/contribute"],
-  ["study", "Kira AI", "sparkles-outline", "/ai"],
+  ["events", "Events", "calendar-outline", "/events"],
   ["tutors", "Study", "book-outline", {pathname: "/ai", params: {mode:"summary"}}],
   ["padi", "Padi", "bed-outline", "/padi"],
 ] as const;
@@ -258,7 +257,7 @@ export function HomeHeader({
                   pressed && styles.pressed,
                 ]}
               >
-                {id === "study" ? <KiraMark color={isDark ? "#F4C6A4" : "#9D4328"} size={compact ? 22 : 25} /> : <Ionicons name={icon} color={isDark ? "#F4C6A4" : "#9D4328"} size={compact ? 22 : 25} />}
+                <Ionicons name={icon} color={isDark ? "#F4C6A4" : "#9D4328"} size={compact ? 22 : 25} />
                 <Text
                   style={[styles.toolLabel, narrow && { fontSize: 11 }, { color: fg }]}
                   numberOfLines={1}

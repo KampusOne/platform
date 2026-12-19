@@ -3,6 +3,8 @@ package app.kampusone.voice
 import android.app.*
 import android.content.*
 import android.graphics.Color
+import android.graphics.Typeface
+import android.view.View
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.RingtoneManager
@@ -11,7 +13,6 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.*
 import androidx.core.app.NotificationCompat
-import androidx.core.app.Person
 import com.google.firebase.messaging.RemoteMessage
 import expo.modules.notifications.service.ExpoFirebaseMessagingService
 import java.util.concurrent.atomic.AtomicReference
@@ -49,22 +50,27 @@ internal object VoiceNotifications {
             })
         }
     }
-    fun button(context: Context, action: String, room: String, thread: String, user: String, caller: String="", expires: Long=0): PendingIntent {
+    fun button(context: Context, action: String, room: String, thread: String, user: String, caller: String="", expires: Long=0, avatar:String=""): PendingIntent {
         val intent=Intent(context,IncomingActivity::class.java).setAction(action).putExtra("room",room)
-            .putExtra("thread",thread).putExtra("recipient",user).putExtra("caller",caller).putExtra("expires",expires)
+            .putExtra("thread",thread).putExtra("recipient",user).putExtra("caller",caller).putExtra("expires",expires).putExtra("avatar",avatar)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return PendingIntent.getActivity(context,room.hashCode(),intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
-    fun dismiss(context: Context, room: String) {
+    @Synchronized fun dismiss(context: Context, room: String) {
         context.getSystemService(NotificationManager::class.java).cancel(room,8461)
         context.getSharedPreferences("voice", Context.MODE_PRIVATE).edit().putString("stop",room).apply()
     }
-    fun incoming(context: Context, room: String, thread: String, user: String, caller: String, expires: Long):Boolean {
+    @Synchronized fun incoming(context: Context, room: String, thread: String, user: String, caller: String, expires: Long, avatar:String):Boolean {
         val ttl=(expires-System.currentTimeMillis()).coerceAtMost(40000)
         if (ttl<=0 || CallEvents.account(context).getString("stop",null)==room) return false
+        val manager=context.getSystemService(NotificationManager::class.java)
+        if(!manager.areNotificationsEnabled()) return false
+        // Never replay the ringtone or launch another activity if the foreground
+        // inbox and the data push describe the same authenticated invitation.
+        if(manager.activeNotifications.any { it.id==8461 && it.tag==room }) return true
         create(context)
-        val person=Person.Builder().setName(caller).setImportant(true).build()
-        fun command(action: String)=button(context,action,room,thread,user,caller,expires)
+        val person=CallArtwork.person(caller,CallArtwork.portrait(context,caller,avatar))
+        fun command(action: String)=button(context,action,room,thread,user,caller,expires,avatar)
         val full=command("show")
         val notification=NotificationCompat.Builder(context,RING_CHANNEL)
             .setSmallIcon(android.R.drawable.sym_call_incoming).setContentIntent(full)
@@ -76,8 +82,6 @@ internal object VoiceNotifications {
             .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
             .setVibrate(longArrayOf(0,500,700,500,700)).build()
         notification.flags=notification.flags or Notification.FLAG_INSISTENT
-        val manager=context.getSystemService(NotificationManager::class.java)
-        if(!manager.areNotificationsEnabled()) return false
         if(Build.VERSION.SDK_INT>=26 && manager.getNotificationChannel(RING_CHANNEL)?.importance==NotificationManager.IMPORTANCE_NONE) return false
         try { manager.notify(room,8461,notification) }
         catch (_: SecurityException) { return false }
@@ -103,7 +107,9 @@ class VoiceMessaging : ExpoFirebaseMessagingService() {
             return
         }
         val expires=data["expires"]?.toLongOrNull() ?: return
-        val shown=VoiceNotifications.incoming(this,room,thread,user,data["caller"] ?: "KampusOne",expires)
+        val avatar=data["avatar"]?.takeIf { it.matches(Regex("k1:avatar:([1-9]|[12][0-9]|3[01])")) }.orEmpty()
+        val caller=data["caller"]?.trim()?.takeIf { it.isNotEmpty() } ?: "KampusOne"
+        val shown=VoiceNotifications.incoming(this,room,thread,user,caller,expires,avatar)
         CallEvents.emit("reconcile")
         val receipt=data["receipt"] ?: return
         val origin=data["origin"]?.trimEnd('/') ?: return
@@ -146,28 +152,61 @@ class IncomingActivity : Activity() {
         if (action=="accept" || action=="decline") { forward(action); return }
         if (Build.VERSION.SDK_INT>=27) {setShowWhenLocked(true);setTurnScreenOn(true)}
         else window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        val caller=intent.getStringExtra("caller")?.ifBlank { "Incoming call" } ?: "Incoming call"
+        val photo=CallArtwork.portrait(this,caller,intent.getStringExtra("avatar").orEmpty())
+        fun dp(value:Int)=(resources.displayMetrics.density*value).toInt()
+        val heading=runCatching { Typeface.createFromAsset(assets,"fonts/lato-black.ttf") }.getOrNull()
+        val body=runCatching { Typeface.createFromAsset(assets,"fonts/inter-semibold.ttf") }.getOrNull()
         val screen=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL
-            gravity=Gravity.CENTER
-            setPadding(48,40,48,40)
-            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(Color.rgb(116,59,41),Color.rgb(48,29,25),Color.rgb(129,58,32)))
+            gravity=Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20),dp(48),dp(20),dp(52))
+            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(166,76,40),Color.rgb(152,50,17),Color.rgb(104,34,29)))
         }
-        fun label(value:String,size:Float) = TextView(this).apply {
-            text=value; textSize=size; gravity=Gravity.CENTER; setTextColor(Color.WHITE); setPadding(8,24,8,24)
+        fun label(value:String,size:Float,bold:Boolean=false) = TextView(this).apply {
+            text=value; textSize=size; gravity=Gravity.CENTER; setTextColor(Color.WHITE)
+            typeface=if(bold) heading else body
+            setPadding(0,dp(6),0,dp(6))
+            maxLines=2
+            ellipsize=android.text.TextUtils.TruncateAt.END
         }
-        screen.addView(label("KampusOne  ·  Voice call",17f))
-        screen.addView(label(intent.getStringExtra("caller") ?: "Incoming call",32f))
-        val options=LinearLayout(this).apply { gravity=Gravity.CENTER;setPadding(0,120,0,0) }
+        fun spacer() { screen.addView(View(this),LinearLayout.LayoutParams(1,0,1f)) }
+        screen.addView(label("KampusOne",15f))
+        spacer()
+        if(photo!=null) {
+            val side=dp(if(resources.configuration.screenHeightDp<600) 92 else 132)
+            screen.addView(ImageView(this).apply {
+                setImageBitmap(photo)
+                setPadding(dp(5),dp(5),dp(5),dp(5))
+                background=GradientDrawable().apply { shape=GradientDrawable.OVAL;setColor(0x40ffffff) }
+            },LinearLayout.LayoutParams(side,side).apply{bottomMargin=dp(14)})
+        }
+        screen.addView(label(caller,30f,true))
+        screen.addView(label("Incoming voice call",17f))
+        spacer()
+        val options=LinearLayout(this).apply { gravity=Gravity.CENTER }
         fun option(title:String,act:String,tint:Int){
-            options.addView(Button(this).apply {
-                text=title; isAllCaps=false; textSize=17f; setTextColor(Color.WHITE)
-                setPadding(54,24,54,24)
-                background=GradientDrawable().apply { setColor(tint); cornerRadius=96f }
-                setOnClickListener { if(!expired())forward(act) else finish() }
-            },LinearLayout.LayoutParams(-2,-2).apply{setMargins(14,0,14,0)})
+            val control=LinearLayout(this).apply {
+                gravity=Gravity.CENTER
+                orientation=LinearLayout.VERTICAL
+                contentDescription=title
+                isFocusable=true
+                setOnClickListener { if(!expired()) forward(act) else finish() }
+            }
+            control.addView(ImageView(this).apply {
+                setImageResource(android.R.drawable.sym_action_call)
+                setColorFilter(Color.WHITE)
+                rotation=if(act=="decline") 135f else 0f
+                setPadding(dp(19),dp(19),dp(19),dp(19))
+                background=GradientDrawable().apply { shape=GradientDrawable.OVAL; setColor(tint) }
+            },LinearLayout.LayoutParams(dp(68),dp(68)))
+            control.addView(label(title,15f))
+            options.addView(control,LinearLayout.LayoutParams(0,-2,1f))
         }
-        option("Decline","decline",Color.rgb(180,48,41));option("Accept","accept",Color.rgb(33,118,82))
-        screen.addView(options)
+        option("Decline","decline",Color.rgb(220,51,46))
+        option("Accept","accept",Color.rgb(22,133,82))
+        screen.addView(options,LinearLayout.LayoutParams(-1,-2))
         setContentView(screen)
         handler.post(watch)
     }

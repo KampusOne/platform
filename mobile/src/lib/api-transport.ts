@@ -442,16 +442,16 @@ async function refreshSession() {
   return refreshPromise;
 }
 
-// fetch has no upload progress event. Only raw post images opt into this
+// fetch has no upload progress event. Only raw media and verified upload paths opt into this
 // adapter. The surrounding request still owns the origin, session, refresh,
 // deadline, error parsing and invalidation. Never replay an uncertain write.
-function sendPostImage(url:string, body:ArrayBuffer|Blob, headers:Headers, signal:AbortSignal, report:(ratio:number)=>void) {
+function sendPostImage(method:string, url:string, body:ArrayBuffer|Blob, headers:Headers, signal:AbortSignal, report:(ratio:number)=>void) {
   return new Promise<Response>((resolve,reject)=>{
     if(signal.aborted){reject(signal.reason ?? Error("Upload cancelled"));return;}
     const xhr=new XMLHttpRequest();
     const cancel=()=>{xhr.abort();reject(signal.reason ?? Error("Upload cancelled"));};
     const finish=()=>signal.removeEventListener("abort",cancel);
-    xhr.open("POST",url,true);
+    xhr.open(method,url,true);
     xhr.withCredentials=true;
     headers.forEach((value,name)=>xhr.setRequestHeader(name,value));
     xhr.upload.onprogress=event=>{
@@ -515,9 +515,10 @@ async function request<T>(
   const attempt = (baseUrl: string, budgetMs = remainingTimeoutMs()) =>
     withRequestDeadline(async (signal) => {
       const response = onUploadProgress && typeof XMLHttpRequest !== "undefined" &&
-        path.startsWith("/v1/media?kind=post&") && method==="POST" &&
+        ((method==="POST" && (path.startsWith("/v1/media?kind=post&") || path.startsWith("/v1/media?kind=message&"))) ||
+          (method==="PUT" && /^\/v1\/media\/message-uploads\/[0-9a-f-]+\/parts\/\d+$/i.test(path))) &&
         (init.body instanceof ArrayBuffer || (typeof Blob!=="undefined" && init.body instanceof Blob))
-        ? await sendPostImage(`${baseUrl}${path}`,init.body,headers,signal,onUploadProgress)
+        ? await sendPostImage(method,`${baseUrl}${path}`,init.body,headers,signal,onUploadProgress)
         : await send(`${baseUrl}${path}`, {
           ...requestInit, signal, credentials: "include", headers,
         });

@@ -1,3 +1,4 @@
+import { groupTags, pendingGroupNotice } from "../src/lib/group-mentions";
 import { beforeAll, afterAll, it, vi } from "vitest";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -95,7 +96,7 @@ beforeAll(async () => {
   for (const migration of [
     "20261217183000_campus_tools.sql",
     "20261217224001_circle_threads.sql",
-    "20261218090001_group_study.sql", "20261218150001_announcement_threads.sql", "20261219020000_chat_edits.sql",
+    "20261218090001_group_study.sql", "20261218150001_announcement_threads.sql", "20261219020000_chat_edits.sql", "20261219170100_study_presence.sql",
     "20261217224002_stories_and_direct_hides.sql",
     "20261217224005_events.sql",
     "20261218090006_contribution_retries.sql",
@@ -423,6 +424,7 @@ it("rotates private links and restricts settings and private files to their inte
   const file = { body: "", requestId: uid(), mediaId: media.id };
   await send(1, path + "/posts", file, 403);
   const { id } = await send(0, path + "/posts", file, 201);
+  assert.equal((await editMessage("/v1/campus"+path+"/posts/"+id, owner)).status,409);
   assert.equal((await send(1, path)).posts[0].original_name, "Lab.jpg");
   await mayRead(member);
   await assert.rejects(mayRead(foreign), /unavailable/);
@@ -514,6 +516,15 @@ it("keeps a study timer across requests and prevents competing timers in either 
   const stats = await send(0, study + "/study");
   assert.ok(stats.days.some((d: any) => d.user_id === member && d.seconds > 0));
   assert.equal(stats.members.find((m: any) => m.user_id === member).studying_now, false);
+  const { active: lease } = await send(1, study + "/study/start?presence=1", { requestId: uid() }, 201);
+  assert.equal((await db.query("select id from public.student_group_study_sessions where id=$1 and last_seen_at is not null",[lease.id])).rows.length,1);
+  const pulse = { sessionId: lease.id };
+  assert.equal((await send(0, study + "/study/pulse", pulse)).active, false);
+  assert.equal((await send(1, study + "/study/pulse", pulse)).active, true);
+  await db.query("update public.student_group_study_sessions set started_at=now()-interval '10 hours',last_seen_at=now()-interval '9 hours 54 minutes' where id=$1",[lease.id]);
+  assert.equal((await send(1, study + "/study/pulse", pulse)).active, false);
+  assert.equal((await send(1, study + "/study")).active, null);
+  assert.equal((await send(1, study + "/study/stop", pulse)).session.seconds, 360);
   await send(1, study + "/study/start", { requestId: uid() }, 201);
   await send(1, study + "/leave", {});
   assert.equal(
@@ -670,6 +681,9 @@ it("uses membership and message visibility for legacy study files, quoted replie
       201,
     )
   ).post.id;
+  const addressed=await db.query("select user_id,path from public.in_app_notifications where dedupe_key=$1", ["study-tag:"+reply+":"+owner]);
+  assert.equal((await testDatabaseAdapter(db).execute(pendingGroupNotice(owner,"study-tag:"+reply+":"+owner))).rows.length,1);
+  assert.deepEqual(addressed.rows,[{user_id:owner,path:"/community?id="+path.slice(1)+"&kind=STUDY_GROUP&post="+reply}]);
   assert.equal((await sendGroup(member, path + "/posts?replies=" + quote)).posts[0].reply_body, payload.body);
   assert.equal((await sendGroup(member, path + "/posts?files=yes")).posts[0].original_name, "Revision.pdf");
   await sendGroup(member, path + "/delete", { ids: [quote, reply], scope: "everyone" }, 403);
@@ -698,9 +712,65 @@ it("edits only a visible DM from the author in the first five minutes", async ()
   const path = "/messages/threads/" + thread + "/messages/" + message;
   assert.equal((await editMessage(path, member)).status, 403);
   assert.equal((await editMessage(path, nonmember)).status, 404);
+  const reactResponse=await app.request(path+"/reaction",{
+    method:"PUT",headers:{"x-user":member,"content-type":"application/json"},
+    body:JSON.stringify({reaction:"🔥"}),
+  },env);
+  assert.equal(reactResponse.status,200);
+  const peopleResponse=await app.request(path+"/reactions",{headers:{"x-user":owner}},env);
+  assert.equal(peopleResponse.status,200,await peopleResponse.clone().text());
+  assert.equal(((await peopleResponse.json()) as any).people[0].user_id,member);
+  assert.equal((await app.request(path+"/reactions",{headers:{"x-user":nonmember}},env)).status,404);
   const saved = await editMessage(path, owner);
   assert.equal(saved.status, 200, await saved.clone().text());
   assert.equal((await saved.json() as {body:string}).body, "Corrected");
   await db.query("update public.direct_messages set created_at=now()-interval '5 minutes' where id=$1",[message]);
   assert.equal((await editMessage(path, owner)).status, 409);
+});
+
+it("routes a single mention to the exact message, checks reactions and enforces owner-only transitions", async () => {
+  const profile={name:"Study lab",description:"Statics",manual:false,private:false};
+  const base="/circles/"+(await send(0,"/circles",{...profile,kind:"study",requestId:uid()},201)).id;
+  await send(1,base+"/join",{});
+  const msg={body:"@all @Kira @groupuser1 can we meet?",requestId:uid()};
+  const receipt=await send(0,base+"/posts",msg,201);
+  await send(0,base+"/posts",msg,201);
+  await send(0,base+"/kira",{postId:receipt.id,consent:true},403);
+  await send(0,base+"/posts",{body:"Email me at hello@groupuser1",requestId:uid()},201);
+  const notices=await db.query("select path,user_id from public.in_app_notifications where path like $1", ["/circle?id="+base.split("/")[2]+"%"]);
+  assert.deepEqual(notices.rows,[{path:"/circle?id="+base.split("/")[2]+"&post="+receipt.id,user_id:member}]);
+  const directory=async()=> (await send(1,"/circles")).groups.find((g:any)=>base==="/circles/"+g.id);
+  assert.equal((await directory()).tag_post,receipt.id);
+  const eligible=async()=> (await testDatabaseAdapter(db).execute(pendingGroupNotice(member,"circle-tag:"+receipt.id+":"+member))).rows;
+  assert.equal((await eligible()).length,1);
+  await db.query("insert into user_blocks values ($1,$2)", [member,owner]);
+  assert.equal((await eligible()).length,0);
+  await send(0,base+"/ownership",{action:"transfer",member},403);
+  await db.query("delete from user_blocks where blocker_id=$1 and blocked_id=$2", [member,owner]);
+  assert.equal((await send(1,base+"?thread=yes&post="+receipt.id)).posts.length,1);
+  await send(1,base+"/seen",{ids:[receipt.id]});
+  assert.equal((await directory()).tag_post,null);
+  assert.equal((await eligible()).length,0);
+  const post=base+"/posts/"+receipt.id;
+  await send(1,post+"/reaction",{emoji:"🔥"});
+  const reactors=(await send(0,post+"/reactions")).people;
+  assert.equal(reactors[0].user_id,member);
+  assert.equal(reactors[0].emoji,"🔥");
+  assert.deepEqual((await send(2,post+"/reactions")).people,[]);
+  await send(1,base+"/ownership",{action:"delete",name:profile.name},403);
+  await send(0,base+"/settings",{...profile,private:true,manual:true,avatarMediaId:null,coverMediaId:null});
+  assert.equal((await send(1,base)).group.private,true);
+  const old=(await send(0,base)).group.invite;
+  await send(0,base+"/ownership",{action:"transfer",member:foreign},403);
+  await send(0,base+"/ownership",{action:"transfer",member});
+  assert.notEqual((await send(1,base)).group.invite,old);
+  await send(0,base+"/ownership",{action:"delete",name:profile.name},403);
+  await send(1,base+"/ownership",{action:"delete",name:"wrong"},403);
+  await send(1,base+"/ownership",{action:"delete",name:profile.name});
+  await send(1,base,undefined,404);
+});
+
+it("does not confuse named mentions, addresses and @all",()=>{
+  assert.deepEqual(groupTags("hello@all https://example.com/@all @Kira @ALLISON @alLiSon"),{all:false,handles:["allison"]});
+  assert.deepEqual(groupTags("@all @AdA.Ok. @kira"),{all:true,handles:["ada.ok"]});
 });

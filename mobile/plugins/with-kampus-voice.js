@@ -104,6 +104,14 @@ module.exports = function voice(config) {
       for (const src of fs.readdirSync(path.join(__dirname, "kampus-voice")).filter((n) => n.endsWith(".kt"))) {
         fs.copyFileSync(path.join(__dirname, "kampus-voice", src), path.join(dir, src));
       }
+      // Native call notifications can run before React starts. Package the same small
+      // offline portraits as ProfileAvatar, with no remote image fetch on the lock screen.
+      const portraits = fs.readFileSync(path.join(mod.modRequest.projectRoot, "src/lib/student-portraits.ts"), "utf8");
+      const dest = path.join(mod.modRequest.platformProjectRoot, "app/src/main/assets/call-portraits");
+      fs.mkdirSync(dest, { recursive: true });
+      for (const [, id, encoded] of portraits.matchAll(/id:\s*(\d+),[^\n]*?data:image\/png;base64,([a-zA-Z0-9+/=]+)/g)) {
+        fs.writeFileSync(path.join(dest, id + ".png"), Buffer.from(encoded, "base64"));
+      }
       return mod;
     },
   ]);

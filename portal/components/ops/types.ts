@@ -58,6 +58,7 @@ export type CalendarDraft = {
   created_at: string; updated_at: string; created_by_email: string | null; updated_by_email: string | null; readiness: Readiness; published_version_id: string | null;
 };
 export type CalendarOverview = {
+  schools?: { institution_id: string; university: string; session_year: number | null; first_day: string | null; last_day: string | null; total: number; has_draft: boolean }[];
   drafts: { id: string; institution_id: string; university: string; title: string; status: string; extraction_provider: string; updated_at: string; updated_by_email: string | null; readiness: Readiness }[];
   versions: { id: string; institution_id: string; university: string; version_number: number; title: string; academic_session: string; rows: number; published_at: string; published_by_email: string | null; superseded_at: string | null; restored_from_version_id: string | null; publish_note: string }[];
   canPublish: boolean; canEdit: boolean; ocr: { provider: "fixture" | "none"; pdfText: boolean };

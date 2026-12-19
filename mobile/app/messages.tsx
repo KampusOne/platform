@@ -3,13 +3,13 @@ import {unreadRead,updateUnreadCount} from '@/src/lib/unread-counts';
 import {getDeviceCacheRevision} from '@/src/lib/device-cache';
 import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
 import { useCallback, useMemo, useRef, useState } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   Animated,
   FlatList,
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
@@ -118,6 +118,7 @@ export default function MessagesScreen() {
     return () => { active = false; unsubscribe(); };
   }, [user?.id]));
   const [filter, setFilter] = useState<Filter>("All");
+  const searchEditor=useRef<TextInput>(null);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -211,15 +212,15 @@ export default function MessagesScreen() {
                 onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)"))} style={styles.headerButton}>
                 <Ionicons name="chevron-back" size={25} color="#fff" />
               </Pressable>
-              <View style={styles.searchBar}>
+              <Pressable accessible={false} onPress={()=>searchEditor.current?.focus()} style={styles.searchBar}>
                 <Ionicons name="search-outline" size={18} color="#fff" />
-                <TextInput accessibilityLabel="Search messages" placeholder="Search chats" placeholderTextColor="#FFEBDD"
+                <TextInput ref={searchEditor} accessibilityLabel="Search messages" placeholder="Search chats" placeholderTextColor="#FFEBDD"
                   value={query} onChangeText={setQuery} selectionColor="#FFD6B8"
                   style={styles.searchInput} returnKeyType="search" />
                 {query ? <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setQuery("")} style={styles.clearSearch}>
                   <Ionicons name="close-circle" size={18} color="#fff" />
                 </Pressable> : null}
-              </View>
+              </Pressable>
               <Pressable accessibilityRole="button" accessibilityLabel="Group chats" style={styles.headerButton}
                 onPress={() => router.push({ pathname: "/communities", params: { chat: "1" } })}>
                 <Ionicons name="people-outline" color="#fff" size={23} />
@@ -293,9 +294,10 @@ export default function MessagesScreen() {
                 style={({ pressed }) => [styles.thread, pressed && styles.threadPressed, selecting && styles.disabled]}
                 onPress={() => {
                   const group = item.group!;
+                  const mention = group.tag_post ? {post:group.tag_post} : {};
                   if (group.kind === "study" || group.kind === "info" || group.kind === "chat")
-                    router.push({ pathname: "/circle", params: { id: group.id } });
-                  else router.push({ pathname: "/community", params: { id: group.id, kind: group.kind } });
+                    router.push({ pathname: "/circle", params: { id: group.id,...mention } });
+                  else router.push({ pathname: "/community", params: { id: group.id, kind: group.kind,...mention } });
                 }}>
                 <CircleAvatar group={item.group} size={52} />
                 <View style={styles.threadCopy}>

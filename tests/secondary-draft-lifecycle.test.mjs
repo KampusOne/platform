@@ -39,8 +39,17 @@ function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFa
     return{post:{id:post,format:'QA',body:'Campus question',is_owner:false,closes_at:null},answers:[],options:[]};
   };
   const router={replace:value=>routes.push(value),push:value=>routes.push(value),canGoBack:()=>true,back(){routes.push("back");}};
+  let reset=()=>{};
+  device.hasDeviceCacheSession=()=>true;
+  device.onDeviceCacheReset=fn=>{reset=fn};
+  device.draftAcknowledgement=k=>{const owner=revision, value=records.get(k);return ()=>{
+    if (owner===revision && value===records.get(k)) void device.writeCache(k,null);
+  }};
+  const publishing=load('src/lib/publishing.ts',hookModules,globals);
   const modules={
+    '@/src/lib/publishing':publishing,
     'react':host.react,'react/jsx-runtime':{jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props}),Fragment:'Fragment'},
+    "@/src/components/responsive-input":{ResponsiveInput:"TextInput"},
     'react-native':{Pressable:'Pressable',Text:'Text',View:'View',TextInput:'TextInput',KeyboardAvoidingView:'KeyboardAvoidingView',Image:'Image',Platform:{OS:'android'},StyleSheet:{create:value=>value,hairlineWidth:1},Linking:{openURL:async()=>true}},
     'react-native-safe-area-context':{SafeAreaView:'SafeAreaView'},'@/src/components/kira-mark':{KiraMark:'KiraMark'},'@expo/vector-icons':{Ionicons:'Ionicons'},'expo-crypto':{randomUUID},'expo-router':{router,useLocalSearchParams:()=>({id:post,...params}),useFocusEffect:fn=>host.react.useEffect(fn,[fn])},
     '@/src/auth/auth-context':{useAuth:()=>({user:{id:account,universityId:'A',roles:['STUDENT'],operatorRoles:[]},profile:{first_name:'Student'}})},
@@ -87,7 +96,7 @@ function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFa
       by('ToolButton','Send private answer').props.onPress();
     }else by('KiraVoiceInput').props.onSend();
   }
-  render();return{host,time,render,settle,edit,submit,by,records,writes,clears,requests,routes,key,pressText,all:()=>nodes(tree),uploads:()=>uploads,setRevision:value=>{revision=value;}};
+  render();return{host,time,publishing,render,settle,edit,submit,by,records,writes,clears,requests,routes,key,pressText,all:()=>nodes(tree),uploads:()=>uploads,setRevision:value=>{revision=value;reset();}};
 }
 test('Kira retries status automatically and keeps an exhausted chat draft without sending', async()=>{
   let calls=0;
@@ -134,12 +143,16 @@ test('publishing storage failure keeps the edited poll and sends no create reque
 });
 test('a failed poll submit retains its exact request and closing date while duplicate retry taps send one request',async()=>{
   let finish;const h=harness('publishing-create',{commit:(_request,n)=>n===1?Promise.reject(Error('Network interrupted')):new Promise(resolve=>{finish=resolve;})});
-  await poll(h);h.submit();await h.settle();h.submit();h.submit();await h.settle();assert.equal(h.requests.length,2);
+  await poll(h);h.submit();await h.settle();assert.deepEqual(h.routes,["back"]);
+  const failed=h.publishing.publicationSnapshot()[0];assert.equal(failed.state,"failed");
+  h.publishing.retryPublication(failed.id);h.publishing.retryPublication(failed.id);
+  await h.settle();assert.equal(h.requests.length,2);
   assert.equal(h.requests[0].body.requestId,h.requests[1].body.requestId);assert.equal(h.requests[0].body.closesAt,h.requests[1].body.closesAt);
   finish({id:post});await h.settle(500);assert.equal(h.records.get(h.key),null);assert.equal(h.routes.length,1);h.host.unmount();
 });
 test('a poll receipt after leaving cannot clear a saved draft or navigate the next session',async()=>{
-  let finish;const h=harness('publishing-create',{commit:()=>new Promise(resolve=>{finish=resolve;})});await poll(h);h.submit();await h.settle();h.host.unmount();finish({id:post});await h.time.advance(0);assert.equal(h.clears.length,0);assert.equal(h.routes.length,0);
+  let finish;const h=harness('publishing-create',{commit:()=>new Promise(resolve=>{finish=resolve;})});await poll(h);h.submit();await h.settle();assert.deepEqual(h.routes,['back']);h.host.unmount();
+  h.setRevision(2);finish({id:post});await h.time.advance(0);assert.equal(h.clears.length,0);assert.deepEqual(h.routes,['back']);assert.equal(h.publishing.publicationSnapshot().length,0);
 });
 test('private answer storage failure retains text and fresh consent without posting',async()=>{
   const h=harness('publishing-post',{persistFails:true});await h.settle();await h.edit('My private answer');

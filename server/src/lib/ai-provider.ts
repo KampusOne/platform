@@ -1,3 +1,4 @@
+import { localChat } from "./kira-inference.ts";
 import { AIProviderError } from "./ai-error.ts";
 export { AIProviderError } from "./ai-error.ts";
 import { scheduleInstruction, parseScheduleDocument } from "./schedule-document.ts";
@@ -8,7 +9,7 @@ import {academicGatewayConfigured,gatewayAcademicCompletion,gatewayAcademicTrans
 /** All inference stays server-side behind provider adapters. */
 export type AIMode = "study" | "summary" | "explanation" | "quiz" | "notes" | "timetable";
 export type AITier = "standard" | "pro";
-export type AIProvider = "huggingface" | "workers-ai" | "gemini" | "groq" | "gateway";
+export type AIProvider = "ollama" | "huggingface" | "workers-ai" | "gemini" | "groq" | "gateway";
 export type AIEnvironment = WorkersAIEnvironment & import("./kira-inference").InferenceSettings & {
   JWT_SECRET?:string; TIMETABLE_IMAGE_PROCESSOR_URL?:string;
   AI_ASSISTANT_ENABLED?: string; HF_TOKEN?: string; HF_CHAT_MODEL?: string;
@@ -118,6 +119,11 @@ export async function completeAI(env: AIEnvironment, input: AIInput, messages: A
   const deadline = Math.min(Date.now() + budget.timeoutMs, input.deadline ?? Infinity);
   if (deadline <= Date.now()) throw new AIProviderError(504, 'AI_TIMEOUT', 'Reading took too long. Your file and draft are kept.');
   try {
+    if (env.KIRA_OLLAMA_ENABLED === "true" && !input.media && !tools?.length &&
+        ["study","summary","notes","explanation"].includes(input.mode)) {
+      const local = await localChat(env,messages,deadline,fetcher);
+      if (local) return {text:local, provider:"ollama", calls:[]};
+    }
     if(input.mode==='timetable'&&input.provider==='gateway')return await gatewayAcademicCompletion(env,input,messages,budget.maxTokens,deadline-Date.now(),fetcher);
     if(input.mode==='timetable'&&input.provider==='groq'&&env.GROQ_API_KEY)return await groqAcademicCompletion(env,input,messages,budget.maxTokens,deadline-Date.now(),fetcher);
     if(input.mode==='timetable'&&input.provider==='gemini'&&env.GEMINI_API_KEY)return await geminiAcademicCompletion(env,input,messages,budget.maxTokens,deadline-Date.now(),fetcher);

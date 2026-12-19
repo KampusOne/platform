@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
-import { View, Text, Pressable, TextInput, type TextInputProps } from "react-native";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
+import { View, Text, Pressable, type TextInputProps } from "react-native";
 import { SkeletonBlock } from "./skeleton";
 import { Ionicons } from "@expo/vector-icons";
 import { api, ApiError } from "@/src/lib/api";

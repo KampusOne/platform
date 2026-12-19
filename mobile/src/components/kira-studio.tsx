@@ -395,7 +395,7 @@ export function Creation({
 }) {
   const [play, setPlay] = useState<"studio" | "device" | null>(null);
   const [transcript, showTranscript] = useState(false);
-  const { t, muted, ink } = useInk();
+  const { t, muted, ink, d, soft, clay, line } = useInk();
   if (o.kind === "cards") return <Deck text={o.text} />;
   if (o.kind === "audio") {
     const written = o.chapters?.length ?? 0;
@@ -404,19 +404,23 @@ export function Creation({
     const podcast = o.audioPlan?.format === "podcast";
     return (
       <View style={{ gap: 14 }}>
-        {o.audioPlan && (
-          <View style={{ gap: 4 }}>
-            <Text style={{ color: ink, fontFamily: t.font.displayStrong, fontSize: 23 }}>
-              {podcast ? "Podcast" : "Audio lesson"}
-            </Text>
-            <Text style={{ color: muted, fontFamily: t.font.body, fontSize: 13 }}>
-              {written < count
-                ? written + " of " + count + " chapters ready"
-                : count + " " + (count === 1 ? "chapter" : "chapters")}{" "}
-              · {o.audioPlan.minutes} min target
-            </Text>
-          </View>
-        )}
+        <Reveal>
+          <LinearGradient colors={d ? ["#3b1c15","#632e20","#924829"] : ["#672617","#a94626","#d27040"]} start={{x:0,y:0}} end={{x:1,y:1}}
+            style={{padding:20,borderRadius:24,overflow:"hidden",gap:9}}>
+            <View style={{flexDirection:"row",alignItems:"center",gap:8}}>
+              <Ionicons name={podcast?"mic-outline":"headset-outline"} color="#ffe0c6" size={18}/>
+              <Text style={{fontFamily:t.font.semibold,color:"#fff0e3",letterSpacing:1.6,fontSize:11}}>KIRA STUDIO</Text>
+            </View>
+            <Text style={{fontFamily:t.font.displayStrong,color:"white",fontSize:28}}>{podcast?"Podcast":"Audio lesson"}</Text>
+            <Wave />
+            <View style={{flexDirection:"row",alignItems:"center",flexWrap:"wrap",gap:10}}>
+              <Text style={{fontFamily:t.font.medium,color:"#fff7f2",fontSize:13}}>
+                {o.audioPlan ? (written<count ? written+" of "+count+" chapters ready" : count+(count===1?" chapter":" chapters")) : "Audio overview"}
+              </Text>
+              {o.audioPlan && <Text style={{color:"#fff0e5",fontFamily:t.font.body,fontSize:13}}>·  {o.audioPlan.minutes} min target</Text>}
+            </View>
+          </LinearGradient>
+        </Reveal>
         {o.audioPlan && written < count && (
           <KButton
             secondary
@@ -453,12 +457,15 @@ export function Creation({
             </View>
           ))}
         {Boolean(o.text) && canListen && (
-          <KButton
-            secondary
-            label={transcript ? "Hide transcript" : "Read transcript"}
-            icon="reader-outline"
-            onPress={() => showTranscript(!transcript)}
-          />
+          <Pressable accessibilityRole="button" accessibilityState={{expanded:transcript}} onPress={()=>showTranscript(!transcript)}
+            style={{backgroundColor:soft,borderColor:line,borderWidth:1,borderRadius:18,padding:16,flexDirection:"row",alignItems:"center",gap:12}}>
+            <Ionicons name="reader-outline" size={21} color={clay}/>
+            <View style={{flex:1,gap:3}}>
+              <Text style={{color:ink,fontFamily:t.font.semibold,fontSize:15}}>{transcript?"Hide transcript":"Read transcript"}</Text>
+              <Text style={{color:muted,fontFamily:t.font.body,fontSize:12}}>{o.text.trim().split(/\s+/).length.toLocaleString()} words</Text>
+            </View>
+            <Ionicons name={transcript?"chevron-up":"chevron-down"} color={muted} size={19}/>
+          </Pressable>
         )}
         {Boolean(o.text) && (!canListen || transcript) && <StudyAnswer value={o.text} />}
       </View>

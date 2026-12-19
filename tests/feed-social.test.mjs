@@ -77,7 +77,8 @@ test("student profile repost privacy is enforced end to end", () => {
 
 test("main profile dashboard shows the signed-in user's repost history", () => {
   const source = read("mobile/app/(tabs)/profile.tsx");
-  assert.match(source, /"Posts", "Overview", "Reposts", "Activity", "Classes", "Transactions"/);
+  assert.match(source, /useState<Tab>\("Overview"\)/);
+  assert.match(source, /"Overview", "Posts", "Reposts", "Activity", "Classes", "Transactions"/);
   assert.match(source, /repostedBy=/);
   assert.match(source, /<FeedPostCard/);
   assert.match(source, /No reposts yet/);

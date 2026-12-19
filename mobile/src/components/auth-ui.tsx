@@ -5,6 +5,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { router, usePathname } from "expo-router";
 import type { ReactNode } from "react";
 import { useState, useEffect } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   Image,
   KeyboardAvoidingView,
@@ -12,7 +13,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   type TextInputProps,
   View,
 } from "react-native";

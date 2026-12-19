@@ -142,10 +142,6 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
         )
       ) : (
         <>
-          <Text style={{ ...text, marginBottom: 18 }}>
-            This is what people see on your {profile?.agentType.toLowerCase()??"business"}{" "}
-            profile.
-          </Text>
           {!editable ? (
             <Text
               accessibilityRole="alert"
@@ -160,19 +156,19 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
             accessibilityLabel="Choose business cover photo"
             disabled={busy || !editable || !restored.ready || confirmed}
             onPress={() => void choose("cover")}
-            style={{ marginBottom: 16 }}
+            style={{ marginBottom: -22, borderRadius:22, overflow:"hidden" }}
           >
             {photos.cover?.uri || (fields.coverMediaId?`${currentApiUrl()}/v1/media/${fields.coverMediaId}`:profile?.coverImageUrl) ? (
               <MediaImage
                 uri={photos.cover?.uri ?? (fields.coverMediaId?`${currentApiUrl()}/v1/media/${fields.coverMediaId}`:profile?.coverImageUrl)!}
                 accessibilityLabel="Business cover preview"
-                style={{ width: "100%", height: 140, borderRadius: 12 }}
+                style={{ width: "100%", height: 128, borderRadius: 22 }}
                 resizeMode="cover"
               />
             ) : (
               <View
                 style={{
-                  height: 140,
+                  height: 128,
                   backgroundColor: theme.sand,
                   borderRadius: 12,
                   alignItems: "center",
@@ -186,9 +182,10 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
                 />
               </View>
             )}
-            <Text style={{ ...text, color: theme.accentText, marginTop: 7 }}>
-              Change cover photo
-            </Text>
+            <View style={{position:"absolute",top:10,right:10,flexDirection:"row",gap:6,alignItems:"center",paddingHorizontal:12,paddingVertical:9,borderRadius:14,backgroundColor:theme.surface}}>
+              <Ionicons name="camera-outline" size={16} color={theme.text}/>
+              <Text style={{fontFamily:theme.font.semibold,fontSize:12,color:theme.text}}>Edit cover</Text>
+            </View>
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -199,18 +196,26 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
               flexDirection: "row",
               alignItems: "center",
               gap: 14,
-              marginBottom: 24,
+              marginHorizontal:12,marginBottom:24,
             }}
           >
+            <View style={{padding:4,borderRadius:44,backgroundColor:theme.canvas}}>
             <ProfileAvatar
               name={fields.displayName}
               imageUrl={photos.avatar?.uri ?? (fields.avatarMediaId?`${currentApiUrl()}/v1/media/${fields.avatarMediaId}`:profile?.profileImageUrl??null)}
               size={70}
             />
-            <Text style={{ ...text, color: theme.accentText }}>
-              Change business photo
-            </Text>
+            <View style={{position:"absolute",right:0,bottom:1,borderRadius:14,backgroundColor:theme.surfaceTint,padding:6}}>
+              <Ionicons name="camera-outline" size={16} color={theme.accentText}/>
+            </View>
+            </View>
+            <View style={{flex:1,paddingTop:20,gap:4}}>
+              <Text numberOfLines={2} style={{fontFamily:theme.font.displayStrong,fontSize:19,color:theme.text}}>{fields.displayName || "Your business"}</Text>
+              <Text style={{fontFamily:theme.font.semibold,color:theme.accentText,fontSize:12}}>Change business photo</Text>
+            </View>
           </Pressable>
+          <View style={{borderRadius:19,padding:16,paddingBottom:0,marginBottom:20,borderWidth:1,borderColor:theme.border,backgroundColor:theme.surface}}>
+          <Text accessibilityRole="header" style={{fontFamily:theme.font.displayStrong,fontSize:19,color:theme.text,marginBottom:16}}>Public details</Text>
           <ToolField
             label="Business name"
             value={fields.displayName}
@@ -227,6 +232,7 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
             editable={restored.ready && !busy && !confirmed}
             placeholder="Tell people what you offer"
           />
+          </View>
           {profile?.agentType==="VENDOR" ? <View style={{gap:10,marginBottom:20}}>
             <Text style={{color:theme.text,fontFamily:theme.font.semibold}}>Shop categories</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="Choose approved categories" disabled={busy||confirmed||!editable}

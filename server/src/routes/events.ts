@@ -46,7 +46,7 @@ eventRoutes.use("/*", requireAuth, async (c, next) => {
   const user = currentUser(c);
   if (!user.universityId) throw new AppError(409, "CONFLICT", "Choose a university to see events.");
   if (c.req.method === "POST") {
-    const like = c.req.path.endsWith("/like");
+    const like = /\/(like|wishlist)$/.test(c.req.path);
     const allowed = firstRow(
       await database(c.env).execute<{ allowed: boolean }>(sql`
       select app_private.consume_request_rate_limit(${like ? "EVENT_LIKE" : "EVENT_CREATE"},
@@ -131,9 +131,10 @@ function events(u: User, env: Bindings, detail = false) {
       ${detail ? sql`e.description,e.registration_url,e.photos` : sql`e.photos->>0 cover`},
       e.starts_at<=now() started, e.owner=${u.id}::uuid mine, p.display_name organiser,
       f.price,coalesce(f.closed,false) closed,likes.total likes,coalesce(likes.liked,false) liked,
-      sales.sold, sales.ticket_no, mine.reference is not null and sales.ticket_no is null pending,
+      w.user_id is not null wishlisted, sales.sold, sales.ticket_no, mine.reference is not null and sales.ticket_no is null pending,
       case when e.owner=${u.id}::uuid and f.id is not null then sales.payable end payable_kobo
     ${organisers}
+    left join app_private.campus_event_wishlist w on w.event_id=e.id and w.institution_id=e.institution_id and w.user_id=${u.id}::uuid
     left join app_private.collections f on f.id=e.collection_id and f.owner=e.owner and f.institution_id=e.institution_id
     left join app_private.contribution_orders mine on mine.collection_id=f.id and mine.payer=${u.id}::uuid
       and mine.provider_mode=${mode(env)}
@@ -155,12 +156,12 @@ eventRoutes.get("/", async (c) => {
   const user = currentUser(c),
     db = database(c.env),
     view = c.req.query("view") ?? "browse";
-  if (!["browse", "popular", "mine", "history", "tickets"].includes(view))
+  if (!["browse", "popular", "mine", "history", "tickets", "wishlist"].includes(view))
     throw new AppError(400, "BAD_REQUEST", "Choose an event list.");
   const q = (c.req.query("q") ?? "").trim().slice(0, 80);
   const offset = Math.min(100000, Math.max(0, Number.parseInt(c.req.query("offset") || "0", 10) || 0));
   const scope =
-    view === "tickets"
+    view === "wishlist" ? sql`w.user_id is not null and e.starts_at>now()` : view === "tickets"
       ? sql`mine.reference is not null`
       : view === "history"
         ? sql`e.owner=${user.id}::uuid and e.starts_at<=now()`
@@ -222,4 +223,22 @@ eventRoutes.post("/:id/like", async (c) => {
     from app_private.campus_event_likes where institution_id=${user.universityId}::uuid and event_id=${key}::uuid`),
   );
   return c.json(stats);
+});
+
+eventRoutes.post("/:id/wishlist", async (c) => {
+  const user = currentUser(c);
+  const key = id(c.req.param("id"));
+  const { wishlisted } = await input(c, z.object({ wishlisted: z.boolean() }).strict());
+  const result = firstRow(await database(c.env).execute(sql`
+    with target as (select e.id,e.institution_id ${organisers}
+      where ${visible(user)} and e.id=${key}::uuid and (e.starts_at>now() or not ${wishlisted}::boolean)),
+    changed as (
+      ${wishlisted
+        ? sql`insert into app_private.campus_event_wishlist(institution_id,event_id,user_id)
+              select institution_id,id,${user.id}::uuid from target on conflict do nothing`
+        : sql`delete from app_private.campus_event_wishlist w using target t where w.event_id=t.id
+              and w.institution_id=t.institution_id and w.user_id=${user.id}::uuid`}
+    ) select id from target`));
+  if (!result) throw missing();
+  return c.json({ wishlisted });
 });

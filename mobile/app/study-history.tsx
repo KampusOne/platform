@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Modal, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { AppState, Modal, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { router, useLocalSearchParams } from "expo-router";
+import { usePreventRemove } from "expo-router/react-navigation";
+import { Stack, router, usePathname, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { randomUUID } from "expo-crypto";
 import { useAuth } from "@/src/auth/auth-context";
@@ -70,6 +71,10 @@ function Timer({ base, name }: { base: string; name: string }) {
     tick(synced.current);
     set(value);
     if (value.active) choose(value.active.goal_minutes || 25);
+    else {
+      request.current = randomUUID();
+      confirm(false);
+    }
   }
   const load = useCallback(async () => {
     const turn = ++version.current;
@@ -90,6 +95,51 @@ function Timer({ base, name }: { base: string; name: string }) {
       version.current++;
     };
   }, [focused, load]);
+  const pathname = usePathname();
+  const [disconnected, setDisconnected] = useState(false);
+  const foreground = pathname === "/study-history" || pathname === "/ai";
+  // Native back, stack resets and swipe-to-dismiss must all use the same
+  // confirmation. A push to Kira leaves this screen mounted underneath it.
+  usePreventRemove(!!session || busy, () => {
+    if (session && !busy) confirm(true);
+  });
+  useEffect(() => {
+    if (!session || foreground || pathname === "/restricted" || pathname === "/alarm-ring") return;
+    if (router.canGoBack()) router.back();
+  }, [session, foreground, pathname]);
+  const sessionId = session?.id;
+  useEffect(() => {
+    if (!sessionId || !foreground) return;
+    let inFlight = false;
+    const controller = new AbortController();
+    const pulse = async () => {
+      if (AppState.currentState !== "active" || inFlight || controller.signal.aborted) return;
+      inFlight = true;
+      try {
+        const status = await api<{ active: boolean }>(base + "/study/pulse", {
+          method: "POST", body: JSON.stringify({ sessionId }), timeoutMs: 10000, signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        setDisconnected(false);
+        if (status.active === false && pathname === "/study-history") {
+          request.current = randomUUID();
+          await load();
+        }
+      } catch {
+        if (!controller.signal.aborted) setDisconnected(true);
+      } finally {
+        inFlight = false;
+      }
+    };
+    void pulse();
+    const timer = setInterval(() => void pulse(), 25000);
+    const change = AppState.addEventListener("change", state => { if (state === "active") void pulse(); });
+    return () => {
+      change.remove();
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, [sessionId, base, foreground, pathname, load]);
   const elapsed = session ? elapsedStudy(session, now, synced.current) : 0;
   useEffect(() => {
     if (!session || !focused) return;
@@ -102,7 +152,7 @@ function Timer({ base, name }: { base: string; name: string }) {
   }, [elapsed >= 43200, focused, load]);
   async function start() {
     const turn = ++version.current;
-    const r = await api<{ active: ActiveSession }>(base + "/study/start", {
+    const r = await api<{ active: ActiveSession }>(base + "/study/start?presence=1", {
       method: "POST",
       body: JSON.stringify({ requestId: request.current, goalMinutes: goal }),
     });
@@ -141,6 +191,7 @@ function Timer({ base, name }: { base: string; name: string }) {
     );
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: t.canvas }}>
+      <Stack.Screen options={{ gestureEnabled: !session && !busy }} />
       <View style={{ flex: 1, width: "100%", maxWidth: session ? undefined : 610, alignSelf: "center" }}>
         {session ? (
           <LinearGradient
@@ -182,8 +233,9 @@ function Timer({ base, name }: { base: string; name: string }) {
                 opacity: pressed ? 0.7 : 1,
               })}
             >
-              <Text style={{ ...label, color: clay, fontSize: 17 }}>Finish</Text>
+              <Text style={{ ...label, color: clay, fontSize: 17 }}>End reading</Text>
             </Pressable>
+            {disconnected && !ask && <Hint retry={() => void load()}>Reconnecting. Only time confirmed by the server will be saved.</Hint>}
             {!!error && !ask && <Hint retry={() => void load()}>{error}</Hint>}
             <StudyFloat key={session.id} />
           </LinearGradient>
@@ -205,7 +257,8 @@ function Timer({ base, name }: { base: string; name: string }) {
                 alignItems: "center",
               }}
             >
-              {!!error && !ask && <Hint retry={() => void load()}>{error}</Hint>}
+              {disconnected && !ask && <Hint retry={() => void load()}>Reconnecting. Only time confirmed by the server will be saved.</Hint>}
+            {!!error && !ask && <Hint retry={() => void load()}>{error}</Hint>}
               {!data ? (
                 !error ? (
                   <ScreenSkeleton />
@@ -259,7 +312,7 @@ function Timer({ base, name }: { base: string; name: string }) {
                     disabled={busy}
                   />
                   <Text style={{ ...sub, textAlign: "center", maxWidth: 280 }}>
-                    Your group sees your active status and completed study time. Sessions end after 12 hours.
+                    Keep the timer or Kira open while reading. After 90 seconds away, only your last synced time is saved.
                   </Text>
                 </>
               )}

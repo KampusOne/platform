@@ -1,7 +1,8 @@
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
-import { useState, type ReactNode } from "react";
-import { Keyboard, LayoutAnimation, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { useRef, useState, type ReactNode } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
+import { Keyboard, LayoutAnimation, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAppearance } from "@/src/lib/appearance";
 import { useReducedMotionPreference } from "./product-ui";
@@ -29,6 +30,7 @@ export function SettingsPage({
   onSearch?: (value: string) => void;
   footer?: boolean;
 }) {
+  const editor=useRef<TextInput>(null);
   const { theme, isDark } = useAppearance();
   const reduced = useReducedMotionPreference();
   const { keyboardVisible } = useKeyboardViewport();
@@ -46,9 +48,9 @@ export function SettingsPage({
             <Ionicons name="arrow-back" size={23} color={theme.text} />
           </Pressable>
           {onSearch ? (
-            <View style={[s.search, { backgroundColor: isDark ? "#1F1D1B" : "#F2F3F4" }]}>
+            <Pressable accessible={false} onPress={()=>editor.current?.focus()} style={[s.search, { backgroundColor: isDark ? "#1F1D1B" : "#F2F3F4" }]}>
               <Ionicons name="search-outline" size={21} color={theme.textMuted} />
-              <TextInput
+              <TextInput ref={editor}
                 accessibilityLabel="Search settings"
                 style={{
                   flex: 1,
@@ -75,7 +77,7 @@ export function SettingsPage({
                   <Ionicons name="close-circle" size={19} color={theme.textMuted} />
                 </Pressable>
               )}
-            </View>
+            </Pressable>
           ) : (
             <Text
               accessibilityRole="header"

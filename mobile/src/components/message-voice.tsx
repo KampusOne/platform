@@ -64,17 +64,17 @@ function Waveform({
 }) {
   const { theme, styles } = useThemeStyles(createStyles);
   const activeCount = recording
-    ? WAVE_BARS.length
+    ? (levels?.length ?? WAVE_BARS.length)
     : Math.round(Math.max(0, Math.min(1, progress)) * WAVE_BARS.length);
 
   return (
-    <View pointerEvents="none" style={styles.waveform}>
-      {(levels ?? WAVE_BARS).map((height, index) => (
+    <View pointerEvents="none" style={[styles.waveform,levels && {flex:1,minWidth:0}]}>
+      {(levels ? Array.from({length:48},(_,index)=>levels[index]??3) : WAVE_BARS).map((height, index) => (
         <View
           key={index}
           style={[
             styles.waveBar,
-            { height: Math.max(3, height * 0.78) },
+            { height: Math.max(2, height * 0.86) },
             {backgroundColor: light ? "rgba(255,255,255,.5)" : theme.deepBrand},
             index < activeCount && { backgroundColor: light ? "#fff" : theme.deepBrand, opacity: 1 },
           ]}
@@ -129,7 +129,7 @@ function ActiveMessageVoice({
   const recorderRef = useRef<AudioRecorder | null>(null);
   const [state, setRecorderState] = useState({ isRecording: false, durationMillis: 0 });
   const [uri, setUri] = useState<string>(initialDraft?.uri ?? "");
-  const [levels, setLevels] = useState<number[]>(() => WAVE_BARS.map(() => 3));
+  const [levels, setLevels] = useState<number[]>([]);
   const [recordedDuration, setRecordedDuration] = useState(initialDraft?.durationMs ?? 0);
   const durationRef = useRef(0); durationRef.current = state.durationMillis;
   const draftRef = useRef(initialDraft);
@@ -235,8 +235,8 @@ function ActiveMessageVoice({
         setRecorderState(status);
         const db = status.metering;
         if (db != null && Number.isFinite(db)) {
-          const height = Math.max(3, Math.min(32, (db + 54) * 0.66));
-          setLevels(previous => [...previous.slice(1), height]);
+          const height = Math.max(2, Math.min(32, (db + 54) * 0.72));
+          setLevels(previous => [...previous.slice(-47), height]);
         }
       }
       catch {
@@ -244,7 +244,7 @@ function ActiveMessageVoice({
         setRecorderState(current => ({ ...current, isRecording: false }));
         setError("Recording was interrupted. Try recording again.");
       }
-    }, 100);
+    }, 68);
     return () => clearInterval(timer);
   }, [state.isRecording]);
 
@@ -274,6 +274,7 @@ function ActiveMessageVoice({
       }
       await recorder.prepareToRecordAsync();
       if (!mounted.current) return;
+      setLevels([]);
       recorder.record();
       recordingPending.current = true;
       setRecorderState(recorder.getStatus());
@@ -431,57 +432,43 @@ function ActiveMessageVoice({
         ) : null}
 
         {uri ? (
-          <View style={styles.voiceDraft}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Voice note settings"
-              onPress={() => setSettingsOpen((value) => !value)}
-              style={styles.settingsButton}
-            >
-              <Ionicons name="settings-outline" size={18} color="#FFFFFF" />
-            </Pressable>
-            <View style={styles.voicePreview}>
-              <VoicePlayback uri={uri} compact speed={previewSpeed} onSpeedChange={setPreviewSpeed} />
+          <View style={{gap:4}}>
+            <View style={styles.voiceDraft}>
+              <View style={styles.voicePreview}>
+                <VoicePlayback uri={uri} compact speed={previewSpeed} onSpeedChange={setPreviewSpeed} />
+              </View>
+              <Pressable accessibilityRole="button" accessibilityLabel="Send voice note" disabled={disabled || busy}
+                onPress={() => void attach()} style={({pressed})=>[styles.sendVoice,(pressed||disabled||busy)&&styles.disabled]}>
+                <Ionicons name={busy ? "cloud-upload-outline" : "arrow-up"} size={21} color="#FFFFFF" />
+              </Pressable>
             </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Discard voice note"
-              disabled={busy}
-              onPress={() => void cancelRecording()}
-              style={({ pressed }) => [styles.actionIcon, pressed && styles.pressed, busy && styles.disabled]}
-            >
-              <Ionicons name="trash-outline" size={20} color={theme.error} />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Record voice note again"
-              disabled={busy}
-              onPress={() => void rerecord()}
-              style={({ pressed }) => [styles.actionIcon, pressed && styles.pressed, busy && styles.disabled]}
-            >
-              <Ionicons name="refresh" size={21} color={theme.deepBrand} />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Send voice note"
-              disabled={disabled || busy}
-              onPress={() => void attach()}
-              style={({ pressed }) => [styles.sendVoice, (pressed || disabled || busy) && styles.disabled]}
-            >
-              <Ionicons name={busy ? "cloud-upload-outline" : "send"} size={19} color="#FFFFFF" />
-            </Pressable>
+            <View style={{flexDirection:"row",alignItems:"center",paddingHorizontal:4,gap:8}}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Discard voice note" disabled={busy} onPress={()=>void cancelRecording()} style={styles.actionIcon}>
+                <Ionicons name="trash-outline" color={theme.error} size={19}/>
+              </Pressable>
+              <Text style={{fontSize:12,fontFamily:theme.font.medium,color:theme.textMuted,flex:1}}>{formatDuration(recordedDuration/1000)}</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Record voice note again" disabled={busy} onPress={()=>void rerecord()} style={styles.actionIcon}>
+                <Ionicons name="refresh-outline" color={theme.text} size={20}/>
+              </Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel="Voice note settings" onPress={()=>setSettingsOpen(value=>!value)} style={styles.actionIcon}>
+                <Ionicons name="options-outline" color={theme.text} size={20}/>
+              </Pressable>
+            </View>
           </View>
         ) : (
           <View style={styles.recordingBar}>
             <Pressable accessibilityRole="button" accessibilityLabel="Discard recording" disabled={busy} onPress={() => void cancelRecording()} style={styles.actionIcon}>
-              <Ionicons name="trash-outline" size={20} color={theme.error} />
+              <Ionicons name="close" size={21} color="#FFFFFF" />
             </Pressable>
             <View style={styles.recordingStatus}>
-              <Waveform recording={!paused} levels={levels} />
-              <Text accessibilityLiveRegion="polite" style={styles.recordingTime}>{formatDuration(state.durationMillis / 1000)}</Text>
+              <Waveform recording levels={levels} light />
+              <Text style={styles.recordingTime}>{formatDuration(state.durationMillis / 1000)}</Text>
             </View>
-            <Pressable accessibilityRole="button" accessibilityLabel="Stop recording" disabled={busy} onPress={() => void finishRecording()} style={styles.stopButton}>
-              <Ionicons name="stop" size={17} color="#FFFFFF" />
+            <Pressable accessibilityRole="button" accessibilityLabel={paused ? "Resume recording" : "Pause recording"} disabled={busy} onPress={() => void togglePause()} style={styles.actionIcon}>
+              <Ionicons name={paused ? "mic" : "pause"} size={18} color="#FFFFFF" />
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Finish and preview recording" disabled={busy} onPress={() => void finishRecording()} style={[styles.stopButton,{backgroundColor:"#FFFFFF"}]}>
+              <Ionicons name="checkmark" size={20} color={theme.deepBrand} />
             </Pressable>
           </View>
         )}
@@ -495,7 +482,7 @@ function ActiveMessageVoice({
       {!active ? <ToolButton secondary disabled={disabled || busy} label="Record voice note" onPress={() => void startRecording()} /> : null}
       {state.isRecording || paused ? (
         <View style={styles.recordingBar}>
-          <View style={styles.recordingStatus}><Waveform recording={!paused} levels={levels} /><Text style={styles.recordingTime}>{formatDuration(state.durationMillis / 1000)}</Text></View>
+          <View style={styles.recordingStatus}><Waveform recording levels={levels} light /><Text style={styles.recordingTime}>{formatDuration(state.durationMillis / 1000)}</Text></View>
           <Pressable onPress={() => void togglePause()} style={styles.recordControl}><Ionicons name={paused ? "play" : "pause"} size={18} color="#FFFFFF" /></Pressable>
           <Pressable onPress={() => void finishRecording()} style={styles.stopButton}><Ionicons name="stop" size={17} color="#FFFFFF" /></Pressable>
         </View>
@@ -641,9 +628,9 @@ export function VoicePlayback({
 const createStyles = (theme: Theme) => StyleSheet.create({
   compactWrapActive: { flex: 1, minWidth: 0, alignItems: "stretch", position: "relative" },
   micButton: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center" },
-  recordingBar: { minHeight: 54, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 20, paddingHorizontal: 5, paddingVertical: 5, backgroundColor: theme.surfaceMuted },
+  recordingBar: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 1, borderRadius: 24, paddingHorizontal: 5, paddingVertical: 5, backgroundColor: theme.deepBrand },
   recordingStatus: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 4 },
-  recordingTime: { color: theme.text, fontFamily: theme.font.semibold, fontSize: 12, minWidth: 34, textAlign: "right" },
+  recordingTime: { color: "#FFFFFF", fontVariant:["tabular-nums"], fontFamily: theme.font.semibold, fontSize: 12, minWidth: 34, textAlign: "right" },
   recordControl: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: theme.deepBrand },
   stopButton: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: theme.deepBrand },
   voiceDraft: { minHeight: 58, flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 20, paddingHorizontal: 5, paddingVertical: 5, backgroundColor: theme.surfaceMuted },
@@ -672,7 +659,7 @@ const createStyles = (theme: Theme) => StyleSheet.create({
   playbackMiddle: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 },
   scrubber: { flex: 1, minWidth: 72, minHeight: 34, justifyContent: "center" },
   waveform: { height: 32, flexDirection: "row", alignItems: "center", gap: 1.5, overflow: "hidden" },
-  waveBar: { flex: 1, minWidth: 1, maxWidth: 4, maxHeight: 28, borderRadius: 2, backgroundColor: theme.textFaint, opacity: 0.6 },
+  waveBar: { flex: 1, minWidth: 0, maxWidth: 4, maxHeight: 28, borderRadius: 2, backgroundColor: theme.textFaint, opacity: 0.6 },
   playbackTime: { minWidth: 30, color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 11, fontVariant: ["tabular-nums"], textAlign: "right" },
   speedButton: { minWidth: 36, height: 28, paddingHorizontal: 6, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: theme.surface },
   speedText: { color: theme.deepBrand, fontFamily: theme.font.bold, fontSize: 10 },

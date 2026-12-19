@@ -66,3 +66,23 @@ test("the same runner crosses both lanes continuously, then returns to the exact
     }
   }
 });
+
+import { trailPosition } from "../src/lib/academic-trail.ts";
+test("the figure moves between milestones and only reaches a break on its start date", () => {
+  const dates = [
+    {starts_on:"2026-11-12", ends_on:"2026-12-10"},
+    {starts_on:"2026-12-21", ends_on:"2027-01-03"},
+    {starts_on:"2027-01-04", ends_on:"2027-03-30"},
+  ];
+  const at = day => trailPosition(dates,day);
+  assert.equal(at("2026-11-01"),0);
+  assert.ok(at("2026-12-18") > 0 && at("2026-12-18") < at("2026-12-19"));
+  assert.ok(at("2026-12-20") < 1);
+  assert.equal(at("2026-12-21"),1);
+  assert.equal(at("2026-12-25"),1);
+  assert.ok(at("2027-01-02") > 1 && at("2027-01-02") < 2);
+  assert.equal(at("2027-01-04"),2);
+  dates[0].ends_on="2027-05-31";
+  assert.ok(at("2027-01-03") > 1);
+  assert.equal(at("2027-05-31"),2);
+});

@@ -1,3 +1,4 @@
+import { LinkPreview } from "@/src/components/link-preview";
 import { KeyboardScrollView as ScrollView } from "@/src/components/keyboard-viewport";
 import { KeyboardModal as Modal } from "@/src/components/keyboard-viewport";
 import { HashtagSuggestions } from "@/src/components/hashtag-suggestions";
@@ -530,6 +531,7 @@ export default function Compose() {
               />
 
               <ComposerPreview text={body} />
+              <LinkPreview text={body} composing />
               {!publishing ? (
                 <MentionSuggestions
                   text={body}

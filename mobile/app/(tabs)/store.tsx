@@ -20,6 +20,7 @@ import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   Alert,
   BackHandler,
@@ -34,7 +35,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from "react-native";
@@ -175,6 +175,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
     setCheckoutError("");
     if(focusedProduct)router.setParams({product:undefined});
   };
+  const searchEditor = useRef<TextInput>(null);
   const directBuy = useRef('');
   const entry = useRef(new Animated.Value(1)).current;
   // A warm return can paint before the first effect runs. Never initialise
@@ -1050,7 +1051,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                   groups={[{key:"category",label:"Product category",value:selectedCategory,options:categories}]}
                   onApply={values=>setSelectedCategory(values.category ?? "All")}/>}
                 {!featureDisabled ? (
-                  <View
+                  <Pressable accessible={false} onPress={()=>searchEditor.current?.focus()}
                     style={[
                       styles.search,
                       styles.toolbarSearch,
@@ -1062,7 +1063,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                       size={20}
                       color={theme.brandPressed}
                     />
-                    <TextInput
+                    <TextInput ref={searchEditor}
                       accessibilityLabel="Search products or vendors"
                       autoCapitalize="none"
                       onBlur={() => setSearchFocused(false)}
@@ -1092,7 +1093,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                         />
                       </Pressable>
                     ) : null}
-                  </View>
+                  </Pressable>
                 ) : null}
 
                 {!featureDisabled && <OngoingOrdersButton/>}

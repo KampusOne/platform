@@ -5,7 +5,9 @@ import { StudyAnswer } from "@/src/components/study-answer";
 import { richMessage } from "@/src/lib/chat-layout";
 import { shareItem } from "@/src/lib/share-content";
 import { StudentGroup } from "@/src/components/student-group";
-import { useCallback, useState } from "react";
+import { BlurTargetView } from "expo-blur";
+import { ReactionPeople } from "@/src/components/reaction-people";
+import { useCallback, useRef, useState } from "react";
 import { AppState, BackHandler, FlatList, Linking, Pressable, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Action, useCampus, row } from "@/src/components/campus-ui";
@@ -373,6 +375,8 @@ function ClassAnnouncements({
 }) {
   const { t, label, sub, d, line, clay } = useCampus(),
     g = data.community;
+  const blur=useRef<View>(null);
+  const [reactors, people]=useState<string>();
   const [target, hold] = useState<{ id: string; pageY: number }>();
   const [editing, edit] = useState<Detail["announcements"][number]>();
   const [busy, wait] = useState(false);
@@ -403,6 +407,7 @@ function ClassAnnouncements({
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: t.surface }}>
       <View style={{ flex: 1, width: "100%", alignSelf: "center", maxWidth: 650 }}>
+        <BlurTargetView ref={blur} style={{flex:1}}>
         <View
           style={{
             ...row,
@@ -489,7 +494,7 @@ function ClassAnnouncements({
                           key={emoji}
                           accessibilityRole="button"
                           disabled={busy || !!g.archived_at}
-                          onPress={() => void react(a.id, a.my_reaction === emoji ? null : emoji)}
+                          onPress={()=>people(a.id)} onLongPress={event=>hold({id:a.id,pageY:event.nativeEvent.pageY})}
                           hitSlop={4}
                           style={{
                             paddingHorizontal: 8,
@@ -532,9 +537,12 @@ function ClassAnnouncements({
             </Text>
           </Pressable>
         )}
+        </BlurTargetView>
+        {reactors && <ReactionPeople key={reactors} path={base+reactors+"/reactions"} close={()=>people(undefined)}/>}
         {target && selected && !g.archived_at && (
           <GroupMessageActions
             post={{ ...selected, display_name: g.name }}
+            blurTarget={blur}
             busy={busy}
             key={selected.id}
             pageY={target.pageY}

@@ -11,6 +11,22 @@ import { campusDateKey, earliestAlarm } from "@/src/lib/alarm-followup";
 import { campusNow, compactCourse } from "@/src/lib/home-day";
 import { SlideIn } from "./slide-in";
 
+type Plan = {id:string;title:string;venue:string;starts_at:string;wishlisted:boolean};
+function usePlans(active:boolean, refreshing:boolean) {
+  const [plans,setPlans]=useState<Plan[]>([]);
+  useEffect(()=>{
+    if (!active) return;
+    const controller=new AbortController();
+    void api<{events:Plan[]}>("/v1/events?view=wishlist",{signal:controller.signal,cache:"no-store"})
+      .then(page=>{
+        if (!controller.signal.aborted && Array.isArray(page.events))
+          setPlans(page.events.filter(e=>e.wishlisted));
+      }).catch(()=>{ /* An optional card cannot block the timetable. */ });
+    return ()=>controller.abort();
+  },[active,refreshing]);
+  return plans;
+}
+
 const path = "/v1/learning/alarms";
 type Response = { alarms: Alarm[] };
 
@@ -81,6 +97,7 @@ export function DayCards({
   const { theme, isDark } = useAppearance();
   const { alarms, failed } = usePersonalReminders(active, refreshing);
   const next = earliestAlarm(alarms ?? [], now);
+  const plans = usePlans(active,refreshing).filter(e=>Date.parse(e.starts_at)>now.getTime());
   const reminder = failed
     ? "Open reminders"
     : (next?.alarm.label ?? (alarms ? "Set a personal reminder" : "Checking reminders…"));
@@ -132,7 +149,34 @@ export function DayCards({
           <Ionicons name="chevron-forward" size={18} color={theme.accentText} />
         </Pressable>
       </SlideIn>
-      <SlideIn reduced={reduced} from={48} delay={210}>
+      {!!plans.length && <SlideIn from={32} reduced={reduced} delay={145}>
+        <LinearGradient colors={isDark ? ["#1B312C","#1F3932"] : ["#EDF9F4","#D8F0E4"]}
+          start={{x:0,y:0}} end={{x:1,y:.8}} style={{paddingHorizontal:16,paddingBottom:10,borderRadius:22}}>
+          <Pressable accessibilityRole="button" onPress={()=>router.push({pathname:"/events",params:{view:"wishlist"}})}
+            style={{flexDirection:"row",alignItems:"center",gap:7,minHeight:44}}>
+            <Ionicons name="star" size={16} color={isDark?"#A4E6D2":"#1F7055"}/>
+            <Text style={[caption,{flex:1,color:isDark?"#A4E6D2":"#1F7055"}]}>Upcoming on your wishlist</Text>
+            <Ionicons name="chevron-forward" size={17} color={theme.textMuted}/>
+          </Pressable>
+          {plans.slice(0,3).map(event=>{
+            const date=new Date(event.starts_at);
+            return <Pressable key={event.id} accessibilityRole="button" onPress={()=>router.push({pathname:"/events",params:{id:event.id}})}
+              style={({pressed})=>({flexDirection:"row",gap:12,paddingVertical:6,alignItems:"center",opacity:pressed ? .7 : 1})}>
+              <View style={{width:43,backgroundColor:theme.surface,alignItems:"center",paddingVertical:5,borderRadius:13}}>
+                <Text style={{fontSize:10,color:theme.textMuted,fontFamily:theme.font.bold}}>{date.toLocaleDateString("en-NG",{month:"short"}).toUpperCase()}</Text>
+                <Text style={[title,{color:theme.text}]}>{date.getDate()}</Text>
+              </View>
+              <View style={{gap:4,flex:1}}>
+                <Text style={[title,{color:theme.text}]} numberOfLines={1}>{event.title}</Text>
+                <Text style={[caption,{color:isDark?"#C5E6DC":"#345C4D"}]} numberOfLines={1}>
+                  {date.toLocaleTimeString("en-NG",{hour:"numeric",minute:"2-digit",hour12:true})} · {event.venue}
+                </Text>
+              </View>
+            </Pressable>;
+          })}
+        </LinearGradient>
+      </SlideIn>}
+      {!!subject && <SlideIn reduced={reduced} from={48} delay={210}>
         <Pressable
           accessibilityRole="button"
           accessibilityHint="Open an editable revision question in Kira"
@@ -162,19 +206,19 @@ export function DayCards({
             <Ionicons name="layers-outline" size={compact ? 20 : 24} color="#FFF" />
           </View>
           <View style={styles.copy}>
-            <Text style={[caption, { color: "#FFF5EA" }]}>Subject to memorize</Text>
+            <Text style={[caption, { color: "#FFF5EA" }]}>Today’s revision</Text>
             <Text
               style={[title, { color: "#FFFFFF" }]}
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.82}
             >
-              {compactCourse(subject) || "Study with Kira"}
+              {compactCourse(subject)}
             </Text>
           </View>
           <Ionicons name="chevron-forward" color="#FFF" size={19} />
         </Pressable>
-      </SlideIn>
+      </SlideIn>}
     </View>
   );
 }

@@ -30,12 +30,12 @@ function gestures(){
  props.onLayout({nativeEvent:{layout:{width:320}}});
  return {calls,clock,props,tap:x=>{props.onResponderGrant(event(x));props.onResponderRelease(event(x))},unmount:host.unmount};
 }
-test('each additional tap seeks ten more seconds while playback updates lag, within both ends', async()=>{
+test('each additional tap seeks five more seconds while playback updates lag, within both ends', async()=>{
  const h=gestures();
  h.tap(260);assert.equal(h.calls.length,0);
- for(let n=0;n<5;n++)h.tap(260);
- assert.deepEqual(h.calls,[66,76,86,96,100]);
- h.tap(25);h.tap(25);assert.equal(h.calls.at(-1),90);
+ for(let n=0;n<9;n++)h.tap(260);
+ assert.deepEqual(h.calls,[61,66,71,76,81,86,91,96,100]);
+ h.tap(25);h.tap(25);assert.equal(h.calls.at(-1),95);
  await h.clock.advance(650);h.tap(25);await h.clock.advance(315);assert.equal(h.calls.at(-1),'controls');
  assert.equal(play.seekBurst(play.seekBurst(null,-1,1,4,60),-1,180,4,60).target,0);
  h.unmount();assert.equal(h.clock.timers.size,0);
@@ -111,4 +111,24 @@ test('native video samples drive the timeline even when synchronous player prope
   assert.equal(transport.current,null);
   assert.equal(Object.keys(events).length,0);
   assert.equal(clock.timers.size,0);
+});
+
+test("the native video track uses the rendered width, previews freely and commits one seek on release", () => {
+  const host=hookRenderer(),calls=[];
+  const {VideoTimeline}=moduleAt('components/video-timeline.tsx',{
+    react:host.react,'react/jsx-runtime':{jsx,jsxs:jsx},
+    'react-native':{View:'View'}, '@/src/lib/learning-playback':play,
+  });
+  const props=host.render(()=>VideoTimeline({duration:90,value:6,
+    onPreview:value=>calls.push(["preview",value]),
+    onSeek:value=>calls.push(["seek",value])})).props;
+  assert.equal(props.onStartShouldSetResponder(), false);
+  props.onLayout({nativeEvent:{layout:{width:300}}});
+  props.onResponderGrant(event(100));props.onResponderMove(event(320));props.onResponderRelease(event(200));
+  assert.deepEqual(calls, [["preview",30],["preview",90],["preview",null],["seek",60]]);
+  props.onResponderGrant(event(160));props.onResponderTerminate();
+  assert.deepEqual(calls.at(-1),["preview",null]);
+  props.onAccessibilityAction({nativeEvent:{actionName:"decrement"}});
+  assert.deepEqual(calls.at(-1),["seek",1]);
+  host.unmount();
 });
