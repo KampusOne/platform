@@ -137,9 +137,15 @@ export function groupEngagementRoutes(legacy: boolean) {
     and ${allowed(u.id,sql`m.user_id`)}))`;
     const result = await db.execute(
       legacy
-        ? sql`update public.student_group_members m set role=${d.enabled ? "ADMIN" : "MEMBER"} from public.student_groups g
+        ? sql`with managed as (
+     select id,institution_id,owner_user_id,kind from public.student_groups where id=${group}::uuid
+     and institution_id=${u.universityId}::uuid and owner_user_id=${u.id}::uuid for update
+   ) update public.student_group_members m set role=${d.enabled ? "ADMIN" : "MEMBER"} from managed g
    where m.group_id=g.id and g.owner_user_id=${u.id}::uuid and g.kind='COMMUNITY' and ${condition} returning m.role`
-        : sql`update app_private.circle_members m set is_admin=${d.enabled} from app_private.circles g
+        : sql`with managed as (
+     select id,institution_id,owner,kind from app_private.circles where id=${group}::uuid
+     and institution_id=${u.universityId}::uuid and owner=${u.id}::uuid for update
+   ) update app_private.circle_members m set is_admin=${d.enabled} from managed g
    where m.circle_id=g.id and m.state='joined' and g.owner=${u.id}::uuid and g.kind='info' and ${condition} returning m.is_admin`,
     );
     if (!firstRow(result))

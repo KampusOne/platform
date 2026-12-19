@@ -167,7 +167,8 @@ it("reads long reports beyond page 40 without reducing the normal chat safeguard
   expect(body.skipped).toBe(0);
   expect(body.pages.length).toBeGreaterThan(40);
   expect(body.pages[0]).toEqual({page:1,start:0});
-  expect(body.text.slice(body.pages.at(-1).start)).toContain("Paragraph 380");
+  expect(body.text.slice(body.pages.at(-2).start,body.pages.at(-1).start)).toContain("Paragraph 380");
+  expect(body.text.slice(body.pages.at(-1).start)).toContain("Your revision plan");
   const { extractAIPdf } = await import("../src/lib/ai-document");
   await expect(extractAIPdf(bytes)).rejects.toThrow("40 pages");
 });

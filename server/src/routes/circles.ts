@@ -139,10 +139,17 @@ circleRoutes.post("/:id/settings", async (c) => {
     and f.content_type like 'image/%' and f.kind=case when ${visibility} then 'message' else 'post' end))`;
   const result = firstRow(
     await database(c.env)
-      .execute(sql`update app_private.circles g set name=${d.name},description=${d.description},
+      .execute(sql`with changed as (update app_private.circles g set name=${d.name},description=${d.description},
   guidelines=${d.guidelines},private=${visibility},invite=case when g.private<>${visibility} then gen_random_uuid() else g.invite end,manual=(${visibility} and ${d.manual}),avatar_media_id=${d.avatarMediaId}::uuid,cover_media_id=${d.coverMediaId}::uuid
   where id=${id(c.req.param("id"))}::uuid and institution_id=${u.universityId}::uuid and owner=${u.id}::uuid
-  and (g.kind<>'chat' or ${visibility}) and ${picture(d.avatarMediaId)} and ${picture(d.coverMediaId)} returning id`),
+  and (g.kind<>'chat' or ${visibility}) and ${picture(d.avatarMediaId)} and ${picture(d.coverMediaId)}
+  and exists(select 1 from app_private.circle_members own where own.circle_id=g.id and own.user_id=g.owner and own.state='joined')
+  returning id,institution_id,private,manual
+ ), audit as (
+  insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome,metadata)
+  select ${u.id}::uuid,institution_id,'circle.profile.updated','circle',id::text,'succeeded',
+   jsonb_build_object('private',private,'manual',manual) from changed
+ ) select id from changed`),
   );
   if (!result)
     throw new AppError(403, "FORBIDDEN", "Only the owner can edit this group with their own pictures.");

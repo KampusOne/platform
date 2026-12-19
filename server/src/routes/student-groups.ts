@@ -95,7 +95,9 @@ studentGroupRoutes.post('/:id/join',async c=>{
 });
 studentGroupRoutes.get('/:id/requests',async c=>{
  const {u,group}=await access(c,true);if(group.member_role!=='ADMIN')throw new AppError(403,'FORBIDDEN','Only community admins can review subscription requests.');
- const rows=await database(c.env).execute(sql`select r.id,r.user_id,r.full_name,r.matriculation_number,r.department,r.level,r.nickname,r.guidelines_version,r.guidelines_accepted_at,r.created_at,p.username,p.profile_image_url avatar_url from app_private.community_join_requests r join public.profiles p on p.user_id=r.user_id and p.university_id=r.institution_id and p.deleted_at is null where r.group_id=${group.id}::uuid and r.institution_id=${u.universityId}::uuid and r.status='PENDING' order by r.created_at,r.id limit 200`);
+ const rows=await database(c.env).execute(sql`select r.id,r.user_id,r.full_name,r.matriculation_number,r.department,r.level,r.nickname,r.guidelines_version,r.guidelines_accepted_at,r.created_at,p.username,p.profile_image_url avatar_url from app_private.community_join_requests r join public.profiles p on p.user_id=r.user_id and p.university_id=r.institution_id and p.deleted_at is null where r.group_id=${group.id}::uuid and r.institution_id=${u.universityId}::uuid and r.status='PENDING'
+   and exists(select 1 from public.student_group_members me where me.group_id=r.group_id and me.user_id=${u.id}::uuid and me.institution_id=r.institution_id and me.role='ADMIN')
+   order by r.created_at,r.id limit 200`);
  return c.json({requests:rows.rows});
 });
 studentGroupRoutes.post('/:id/requests/review',async c=>{
@@ -127,7 +129,13 @@ studentGroupRoutes.delete('/:id/join',async c=>{
 studentGroupRoutes.post('/:id/members',async c=>{
  const {u,group}=await access(c,true);if(group.member_role!=='ADMIN')throw new AppError(403,'FORBIDDEN','Only community admins can add members.');
  const d=await input(c,z.object({username:z.string().trim().min(3).max(30)}).strict());
- const added=firstRow(await database(c.env).execute(sql`insert into public.student_group_members(group_id,institution_id,user_id) select ${group.id}::uuid,${u.universityId}::uuid,p.user_id from public.profiles p where p.university_id=${u.universityId}::uuid and lower(p.username)=lower(${d.username.replace(/^@/,'')}) on conflict do nothing returning user_id`));
+ const added=firstRow(await database(c.env).execute(sql`insert into public.student_group_members(group_id,institution_id,user_id) select ${group.id}::uuid,${u.universityId}::uuid,p.user_id from public.profiles p join public.users target on target.id=p.user_id and target.status::text='ACTIVE' and target.deleted_at is null
+   join public.student_group_members me on me.group_id=${group.id}::uuid and me.user_id=${u.id}::uuid and me.role='ADMIN' and me.institution_id=p.university_id
+   where p.university_id=${u.universityId}::uuid and p.deleted_at is null and lower(p.username)=lower(${d.username.replace(/^@/,'')})
+   and not exists(select 1 from public.user_blocks b where (b.blocker_id=me.user_id and b.blocked_id=p.user_id) or (b.blocker_id=p.user_id and b.blocked_id=me.user_id))
+   and not exists(select 1 from public.account_restrictions r where r.user_id=p.user_id and r.revoked_at is null
+     and r.starts_at<=now() and (r.ends_at is null or r.ends_at>now()))
+   on conflict do nothing returning user_id`));
  if(!added)throw new AppError(409,'CONFLICT','That student is already a member, or their username was not found at your university.');return c.json({status:'added'},201);
 });
 studentGroupRoutes.get('/:id/posts',async c=>{
@@ -146,6 +154,7 @@ studentGroupRoutes.get('/:id/posts',async c=>{
  and not exists(select 1 from public.user_blocks b where (b.blocker_id=r.author_user_id and b.blocked_id=${u.id}::uuid) or (b.blocked_id=r.author_user_id and b.blocker_id=${u.id}::uuid))
  left join public.profiles rp on rp.user_id=r.author_user_id and rp.university_id=p.institution_id and rp.deleted_at is null
  where p.group_id=${group.id}::uuid and p.institution_id=${u.universityId}::uuid and pr.university_id=p.institution_id and pr.deleted_at is null
+ and exists(select 1 from public.student_group_members me where me.group_id=p.group_id and me.institution_id=p.institution_id and me.user_id=${u.id}::uuid)
  and not exists(select 1 from app_private.student_group_hidden h where h.post_id=p.id and h.user_id=${u.id}::uuid)
  and not exists(select 1 from public.user_blocks b where (b.blocker_id=p.author_user_id and b.blocked_id=${u.id}::uuid) or (b.blocked_id=p.author_user_id and b.blocker_id=${u.id}::uuid))
  and (not ${c.req.query('files')==='yes'} or f.id is not null)

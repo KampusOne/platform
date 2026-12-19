@@ -94,11 +94,15 @@ describe('bounded native message uploads', () => {
     expect(mock.reads).toEqual([{ offset: 10, length: 2 }]);
     expect(mock.api.mock.calls.some(([path]) => String(path).endsWith('/parts/1'))).toBe(false);
   });
-  it('closes the native file on failure and retains a retry id', async () => {
+  it('settles only the failed pair, closes the native file and retains a retry id', async () => {
     largeMessage();
+    mock.size = 14 * MiB;
     mock.api.mockImplementation(async (path: string) => { if (path.includes('/parts/')) throw new Error('Network unavailable'); return mock.session; });
     await expect(uploadMessageFile('student', file, vi.fn())).rejects.toThrow('Network unavailable');
-    expect(mock.closes).toHaveBeenCalledOnce(); expect(mock.reads).toHaveLength(1); expect(mock.storage.size).toBe(1);
+    expect(mock.closes).toHaveBeenCalledOnce();
+    expect(mock.reads).toEqual([{offset:0,length:5*MiB},{offset:5*MiB,length:5*MiB}]);
+    expect(mock.api.mock.calls.some(([path])=>String(path).endsWith('/complete'))).toBe(false);
+    expect(mock.storage.size).toBe(1);
   });
   it('keeps the upload id when restoring a draft out of cache', async () => {
     largeMessage();
