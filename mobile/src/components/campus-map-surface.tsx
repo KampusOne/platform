@@ -1,10 +1,12 @@
 import {createElement,useEffect,useRef,useState} from 'react';
 import {Platform,View,Text,StyleSheet} from 'react-native';
 import {WebView} from 'react-native-webview';
+import Constants from 'expo-constants';
 export type MapCoordinate=[number,number];
 export type MapPayload={
   satellite?:{url:string;attribution:string}|null;
   campusId:string;
+  campusLabel?:string;
   centre:MapCoordinate;
   places:unknown[];
   features:unknown;
@@ -13,6 +15,8 @@ export type MapPayload={
   location:MapCoordinate|null;
   route:unknown;
   routeKey?:string;
+  preserveZoom?:boolean;
+  overviewRequest?:number;
   origin?:MapCoordinate|null;
   originIsLive?:boolean;
   destination?:MapCoordinate|null;
@@ -23,6 +27,8 @@ export type MapPayload={
   focus?:{coordinate:MapCoordinate;nonce:number;zoom?:number}|null|undefined;
 };
 const productionViewer='https://mobile.kampusone.app/maps/view';
+const page=Constants.expoConfig?.extra?.campusMapPage;
+const nativeSource=typeof page==='string'&&page.length?{html:page,baseUrl:productionViewer}:{uri:productionViewer};
 export function CampusMapSurface({payload,onPick,onError,onPoint,safeInsets}:{
   payload:MapPayload;
   onPick:(id:string)=>void;
@@ -70,7 +76,7 @@ export function CampusMapSurface({payload,onPick,onError,onPoint,safeInsets}:{
   },[ready]);
   return <View style={[StyleSheet.absoluteFill,{top:safeInsets?.top??0,bottom:safeInsets?.bottom??0}]}>
     {Platform.OS==='web'?createElement('iframe',{ref:frameRef,src,title:'Interactive campus map',allow:'geolocation',style:{border:0,width:'100%',height:'100%',background:'#edeae3'}}):
-      <WebView ref={webRef} source={{uri:src}} originWhitelist={['https://mobile.kampusone.app']} onShouldStartLoadWithRequest={r=>{
+      <WebView ref={webRef} source={nativeSource} originWhitelist={['https://mobile.kampusone.app']} onShouldStartLoadWithRequest={r=>{
         if(r.url==='about:blank')return true;
         try{const next=new URL(r.url),trusted=new URL(src);return next.origin===trusted.origin&&next.pathname.startsWith('/maps/');}catch{return false;}
       }} javaScriptEnabled domStorageEnabled cacheEnabled androidLayerType="hardware" setSupportMultipleWindows={false} scrollEnabled={false} bounces={false} onLoadEnd={()=>send()} onMessage={event=>receive(event.nativeEvent.data)} onError={()=>onError('The campus map could not load. Check your connection and try again.')} style={{flex:1,backgroundColor:'#edeae3'}}/>}

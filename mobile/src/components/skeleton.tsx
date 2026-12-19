@@ -24,11 +24,19 @@ export function FeedSkeleton({ count = 3 }: { count?: number }) {
   </LoadingRegion>;
 }
 export function ProfileSkeleton() {
+  const { theme } = useThemeStyles(() => ({}));
   return <LoadingRegion label="Loading profile" style={styles.profile}>
-    <SkeletonBlock height={170} radius={0} />
-    <View style={styles.identity}><SkeletonBlock width={76} height={76} radius={38} />
-      <SkeletonBlock width="55%" height={24} /><SkeletonBlock width="34%" />
-      <SkeletonBlock /><SkeletonBlock width="70%" /><ListSkeleton count={3} />
+    <SkeletonBlock height={108} radius={0} />
+    <View style={[styles.identity, {backgroundColor: theme.surface}]}>
+      <SkeletonBlock width={88} height={88} radius={44} style={{marginTop:-44,borderWidth:4,borderColor:theme.surface}} />
+      <SkeletonBlock width="55%" height={24} />
+      <SkeletonBlock width="34%" height={12} />
+      <View style={styles.actions}><SkeletonBlock width="28%" /><SkeletonBlock width={24} height={20} /></View>
+      <SkeletonBlock width="84%" height={12} />
+      <View style={styles.actions}>{[0,1,2].map(n=><SkeletonBlock key={n} width="24%" />)}</View>
+      <SkeletonBlock height={84} radius={18} />
+      <View style={styles.actions}>{[0,1,2,3].map(n=><SkeletonBlock key={n} width="19%" height={16} />)}</View>
+      <FeedSkeleton count={1} />
     </View>
   </LoadingRegion>;
 }
@@ -36,8 +44,22 @@ export function ListSkeleton({ count = 3 }: { count?: number }) {
   return <LoadingRegion label="Loading content" style={styles.list}>{Array.from({ length: count }, (_, i) =>
     <View key={i} style={styles.row}><SkeletonBlock width={44} height={44} radius={10} /><View style={styles.copy}><SkeletonBlock width="65%" /><SkeletonBlock width="90%" /></View></View>)}</LoadingRegion>;
 }
-export function ScreenSkeleton({ variant: _variant, compact: _compact }: { variant?: string; compact?: boolean } = {}) {
+export function ScreenSkeleton({ variant, compact }: { variant?: string; compact?: boolean } = {}) {
   const { theme } = useThemeStyles(() => ({}));
+  if (variant === "profile") return <ProfileSkeleton />;
+  if (variant === "feed") return <FeedSkeleton count={compact ? 2 : 3} />;
+  if (variant === "list") return <ListSkeleton count={compact ? 3 : 6} />;
+  if (variant === "dashboard") return <LoadingRegion label="Loading activity" style={styles.list}>
+    <SkeletonBlock height={110} radius={20} />
+    <View style={styles.actions}>{Array.from({length:7},(_,i)=><SkeletonBlock key={i} width="11%" height={44} radius={14}/>)}</View>
+    <ListSkeleton count={2} />
+  </LoadingRegion>;
+  if (variant === "learning") return <LoadingRegion label="Loading guidelines" style={styles.list}>
+    {[0,1,2].map(n => <View key={n} style={{gap:10}}>
+      <SkeletonBlock width="44%" height={20} /><SkeletonBlock /><SkeletonBlock /><SkeletonBlock width="68%" />
+    </View>)}
+  </LoadingRegion>;
+  if (compact) return <ListSkeleton count={2} />;
   return <LoadingRegion label="Loading page" style={[styles.screen, { backgroundColor: theme.canvas }]}>
     <SkeletonBlock width="48%" height={28} /><SkeletonBlock width="72%" />
     <SkeletonBlock height={152} radius={14} /><ListSkeleton count={4} />
@@ -53,6 +75,6 @@ const styles = StyleSheet.create({
   feed: { width: "100%" }, post: { flexDirection: "row", gap: 9, paddingVertical: 16 }, copy: { flex: 1, gap: 10 },
   actions: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 10 },
   list: { width: "100%", gap: 18, paddingVertical: 14 }, row: { flexDirection: "row", gap: 12, alignItems: "center" },
-  profile: { width: "100%", maxWidth: 540, alignSelf: "center" }, identity: { padding: 20, gap: 14 },
+  profile: { width: "100%", maxWidth: 540, alignSelf: "center" }, identity: { paddingHorizontal: 20, marginTop: -20, borderTopLeftRadius: 28, borderTopRightRadius: 28, gap: 12 },
   inline: { height: 4, borderRadius: 2, alignSelf: "center", marginVertical: 6, opacity: 0.65 },
 });

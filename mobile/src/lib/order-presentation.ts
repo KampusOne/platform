@@ -23,3 +23,11 @@ export function orderStages(status: string, pickup: boolean) {
     { label: pickup ? 'Collected' : 'Delivered', icon: 'checkmark-outline' as const, complete: status === 'DELIVERED' },
   ];
 }
+
+// The vendor gives a different pickup code to the rider. The buyer only
+// reveals their own confirmation code once the order reaches handoff.
+export function canShowHandoff(status: string, mode: string) {
+  return mode === "PICKUP"
+    ? status === "READY"
+    : (mode === "VENDOR_DELIVERY" || mode === "RIDER") && status === "IN_DELIVERY";
+}

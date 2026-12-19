@@ -255,6 +255,43 @@ export function ShareSheetHost() {
                 </Text>
               </View>
             </View>
+            <View style={styles.external}>
+              {(["more", "whatsapp", "copy"] as const).map((kind) => (
+                <Pressable
+                  key={kind}
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={() => void external(kind)}
+                  style={styles.externalButton}
+                >
+                  <View
+                    style={[
+                      styles.externalIcon,
+                      kind === "whatsapp" && { backgroundColor: "#217C4B" },
+                    ]}
+                  >
+                    <Ionicons
+                      name={
+                        kind === "whatsapp"
+                          ? "logo-whatsapp"
+                          : kind === "copy"
+                            ? "copy-outline"
+                            : "share-social-outline"
+                      }
+                      size={25}
+                      color={kind === "whatsapp" ? "white" : theme.text}
+                    />
+                  </View>
+                  <Text style={styles.contactName}>
+                    {kind === "copy"
+                      ? "Copy link"
+                      : kind === "more"
+                        ? "Other apps"
+                        : "WhatsApp"}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
             {state === "authenticated" ? (
               <>
                 <Text style={styles.label}>Send in KampusOne</Text>
@@ -355,43 +392,6 @@ export function ShareSheetHost() {
                 ) : null}
               </>
             ) : null}
-            <View style={styles.external}>
-              {(["whatsapp", "copy", "more"] as const).map((kind) => (
-                <Pressable
-                  key={kind}
-                  accessibilityRole="button"
-                  disabled={busy}
-                  onPress={() => void external(kind)}
-                  style={styles.externalButton}
-                >
-                  <View
-                    style={[
-                      styles.externalIcon,
-                      kind === "whatsapp" && { backgroundColor: "#217C4B" },
-                    ]}
-                  >
-                    <Ionicons
-                      name={
-                        kind === "whatsapp"
-                          ? "logo-whatsapp"
-                          : kind === "copy"
-                            ? "copy-outline"
-                            : "ellipsis-horizontal"
-                      }
-                      size={25}
-                      color={kind === "whatsapp" ? "white" : theme.text}
-                    />
-                  </View>
-                  <Text style={styles.contactName}>
-                    {kind === "copy"
-                      ? "Copy link"
-                      : kind === "more"
-                        ? "More"
-                        : "WhatsApp"}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
             {error ? (
               <Text accessibilityRole="alert" style={styles.error}>
                 {error}

@@ -1,3 +1,4 @@
+import { useReadingPreferences } from "@/src/lib/reading-preferences";
 import { VerifiedBadge } from "./verified-badge";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
@@ -110,6 +111,7 @@ function FlameMark({
 }
 
 export function useReducedMotionPreference() {
+  const {reduceMotion} = useReadingPreferences();
   const [reduced, setReduced] = useState(false);
 
   useEffect(() => {
@@ -127,7 +129,7 @@ export function useReducedMotionPreference() {
     };
   }, []);
 
-  return reduced;
+  return reduceMotion || reduced;
 }
 
 export function GlassCard({

@@ -1,3 +1,4 @@
+import { useReadingPreferences } from "@/src/lib/reading-preferences";
 import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
@@ -90,6 +91,7 @@ export function ProductScreen({
 }
 
 export function useReducedMotionPreference() {
+  const {reduceMotion} = useReadingPreferences();
   const [reducedMotion, setReducedMotion] = useState(false);
 
   useEffect(() => {
@@ -107,7 +109,7 @@ export function useReducedMotionPreference() {
     };
   }, []);
 
-  return reducedMotion;
+  return reduceMotion || reducedMotion;
 }
 
 export function SearchField({

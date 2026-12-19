@@ -130,6 +130,22 @@ function responseQuote(q: {
     expiresAt: isoTimestamp(q.expires_at),
   };
 }
+/** Enforce the selected storefront on both old saved quotes and new orders.
+ * Do not check quantity here. A replay may already have reserved its stock. */
+export async function requireSingleStore(
+  env: Bindings,
+  universityId: string,
+  order: Pick<z.infer<typeof storeOrderSchema>, "vendorProfileId" | "items">,
+) {
+  const result = firstRow(await database(env).execute<{matches:number}>(sql`
+    select count(*)::int as matches from public.vendor_products p
+    where p.university_id=${universityId}::uuid and p.vendor_profile_id=${order.vendorProfileId}::uuid
+      and p.id in (select (value->>'productId')::uuid from jsonb_array_elements(${JSON.stringify(order.items)}::jsonb))
+  `));
+  if (!order.items.length || result?.matches !== order.items.length)
+    throw new AppError(409, "CONFLICT", "Choose products from one shop per order.");
+}
+
 export async function prepareStoreQuote(
   env: Bindings,
   user: AuthenticatedUser,
@@ -160,6 +176,7 @@ export async function prepareStoreQuote(
   `),
   );
   if (previous) {
+    await requireSingleStore(env, user.universityId, data);
     const same = firstRow(
       await database(env).execute<{ same: boolean }>(
         sql`select (request_payload=${JSON.stringify(data)}::jsonb or (${data.deliveryZoneId == null} and request_payload-'deliveryZoneId'=${JSON.stringify(data)}::jsonb-'deliveryZoneId')) as same from app_private.store_checkout_quotes where id=${previous.id}::uuid`,
@@ -212,14 +229,13 @@ export async function prepareStoreQuote(
       and p.university_id=${user.universityId}::uuid
       and p.status='PUBLISHED' and c.status='APPROVED'
   `);
-  const vendorIds=[...new Set(products.rows.map(p=>p.vendor_profile_id))];
   if(products.rows.length!==data.items.length)throw new AppError(409,'CONFLICT','A product is no longer available.');
-  await Promise.all([...new Set(products.rows.map(p=>p.vendor_user_id))].map(id=>requireUnblocked(env,user.id,id)));
+  if(products.rows.some(product => product.vendor_profile_id !== data.vendorProfileId))
+    throw new AppError(409, "CONFLICT", "Choose products from one shop per order.");
   if(data.fulfilmentMode==='PICKUP') {
-    if(vendorIds.length>1){
-      const hubs=(await database(env).execute<{name:string}>(sql`select name from public.commerce_pickup_hubs where university_id=${user.universityId}::uuid order by position`)).rows;
-      if(!hubs.some(h=>h.name===data.pickupPointName))throw new AppError(422,'BAD_REQUEST','Choose a KampusOne pickup point for this combined order.');
-    } else {if(!vendor.pickup_enabled)throw new AppError(409,'CONFLICT','This store is not accepting pickup orders.');if(data.pickupPointName&&![vendor.pickup_location,...(vendor.pickup_locations??[])].includes(data.pickupPointName))throw new AppError(422,'BAD_REQUEST','Choose one of this vendor’s pickup locations.');}
+    if(!vendor.pickup_enabled)throw new AppError(409,'CONFLICT','This store is not accepting pickup orders.');
+    if(data.pickupPointName&&![vendor.pickup_location,...(vendor.pickup_locations??[])].includes(data.pickupPointName))
+      throw new AppError(422,'BAD_REQUEST','Choose one of this vendor’s pickup locations.');
   }
   const items = data.items.map((item) => {
     const p = products.rows.find((p) => p.id === item.productId);
@@ -280,20 +296,20 @@ export async function prepareStoreQuote(
     }
     const zone=firstRow(await database(env).execute<{id:string;campus_id:string|null}>(sql`select id,to_jsonb(delivery_zones)->>'campus_id' as campus_id from public.delivery_zones where id=${data.deliveryZoneId??null}::uuid and university_id=${user.universityId}::uuid and active`));
     if(!zone)throw new AppError(409,'CONFLICT','Choose an active delivery coverage zone.');
-    const load={pickupStops:vendorIds.length,quantity:data.items.reduce((sum,i)=>sum+i.quantity,0),weightGrams:data.items.reduce((sum,i)=>sum+Number(products.rows.find(p=>p.id===i.productId)?.package_weight_grams??300)*i.quantity,0),volumeCm3:data.items.reduce((sum,i)=>{const p=products.rows.find(p=>p.id===i.productId);return sum+Number(p?.package_length_cm??0)*Number(p?.package_width_cm??0)*Number(p?.package_height_cm??0)*i.quantity;},0)};
+    const load={pickupStops:1,quantity:data.items.reduce((sum,i)=>sum+i.quantity,0),weightGrams:data.items.reduce((sum,i)=>sum+Number(products.rows.find(p=>p.id===i.productId)?.package_weight_grams??300)*i.quantity,0),volumeCm3:data.items.reduce((sum,i)=>{const p=products.rows.find(p=>p.id===i.productId);return sum+Number(p?.package_length_cm??0)*Number(p?.package_width_cm??0)*Number(p?.package_height_cm??0)*i.quantity;},0)};
     if (!data.deliveryPlaceId) {
       const pickups=(await database(env).execute<{vendor_profile_id:string;pickup_location:string;campus_id:string|null}>(sql`
         select s.vendor_profile_id,s.pickup_location,p.campus_id from public.vendor_storefronts s
         left join public.campus_places p on p.id=s.pickup_place_id and p.university_id=s.university_id
         where s.university_id=${user.universityId}::uuid and s.status='APPROVED'
-          and s.vendor_profile_id in(select value::uuid from jsonb_array_elements_text(${JSON.stringify(vendorIds)}::jsonb))
+          and s.vendor_profile_id=${data.vendorProfileId}::uuid
       `)).rows;
-      if(pickups.length!==vendorIds.length||pickups.some(s=>!s.pickup_location||s.pickup_location.trim().length<5))
+      if(pickups.length!==1||pickups.some(s=>!s.pickup_location||s.pickup_location.trim().length<5))
         throw new AppError(409,'CONFLICT','The vendor needs to save a pickup address before a rider can collect this order.',{reason:'PICKUP_POINT_UNAVAILABLE'});
       if(new Set(pickups.map(s=>s.campus_id).filter(Boolean)).size>1||pickups.some(s=>zone.campus_id&&s.campus_id&&zone.campus_id!==s.campus_id))
         throw new AppError(422,'BAD_REQUEST','Choose stores from the same campus for rider delivery.');
       // No route or coordinates are claimed for a typed address. Quote the
-      // campus base/load tariff; the rider uses the saved pickup and address.
+      // same flat fare; the rider uses the saved pickup and address.
       fare={...campusFare(0,load),route:{notice:'Campus address delivery. Confirm the exact entrance with your rider.'},distanceBasis:'CAMPUS_ADDRESS',pickupLocationBasis:'SAVED_STOREFRONT_ADDRESS'};
     } else {
     const [destination,position,pickup]=await Promise.all([mappedDeliveryPoint(env,user.universityId!,data.deliveryPlaceId),currentAgentPosition(env,data.vendorProfileId,user.universityId!),vendor.pickup_place_id?mappedDeliveryPoint(env,user.universityId!,vendor.pickup_place_id):Promise.resolve(null)]);
@@ -303,16 +319,7 @@ export async function prepareStoreQuote(
     const origin:[number,number]=position?[position.longitude,position.latitude]:[pickup!.longitude,pickup!.latitude];
     const route=await campusDeliveryRoute(env,user.universityId!,destination.campus_id,origin,[destination.longitude,destination.latitude]);
     if(!route.notice&&(destination.entrance_verified===false||pickup?.entrance_verified===false))route.notice='Confirm the exact pickup and delivery entrance with the rider.';
-    let totalDistance=route.distanceMetres;
-    for(const vendorId of vendorIds.filter(id=>id!==data.vendorProfileId)) {
-      const point=await currentAgentPosition(env,vendorId,user.universityId!);
-      const store=firstRow(await database(env).execute<{pickup_place_id:string|null}>(sql`select pickup_place_id from public.vendor_storefronts where vendor_profile_id=${vendorId}::uuid`));
-      const mapped=point?null:store?.pickup_place_id?await mappedDeliveryPoint(env,user.universityId!,store.pickup_place_id):null;
-      if(!point&&!mapped)throw new AppError(409,'CONFLICT','Rider delivery is unavailable for one of these sellers. Choose a KampusOne pickup point instead.',{reason:'PICKUP_POINT_UNAVAILABLE'});
-      const source=point??mapped!;
-      totalDistance+=(await campusDeliveryRoute(env,user.universityId!,destination.campus_id,origin,[source.longitude,source.latitude])).distanceMetres;
-    }
-    fare={...campusFare(totalDistance,{pickupStops:vendorIds.length,quantity:data.items.reduce((sum,i)=>sum+i.quantity,0),weightGrams:data.items.reduce((sum,i)=>sum+Number(products.rows.find(p=>p.id===i.productId)?.package_weight_grams??300)*i.quantity,0),volumeCm3:data.items.reduce((sum,i)=>{const p=products.rows.find(p=>p.id===i.productId);return sum+Number(p?.package_length_cm??0)*Number(p?.package_width_cm??0)*Number(p?.package_height_cm??0)*i.quantity;},0)}),route,distanceBasis:'OSM_BICYCLE_NETWORK',pickupLocationBasis:position?'CURRENT_VENDOR_POSITION':'APPROVED_STOREFRONT_PICKUP'};
+    fare={...campusFare(route.distanceMetres,load),route,distanceBasis:'OSM_BICYCLE_NETWORK',pickupLocationBasis:position?'CURRENT_VENDOR_POSITION':'APPROVED_STOREFRONT_PICKUP'};
     }
   }
   let pricing;

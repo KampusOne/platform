@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { SignJWT } from "jose";
-import { detectedMime, mediaRoutes } from "./media";
+import { detectedMime, verifiedMessageMime, mediaRoutes } from "./media";
 import { mediaAwareSecureHeaders } from "../middleware/security-headers";
 import { AppError } from "../lib/errors";
 import type { Bindings, Variables } from "../types";
@@ -42,6 +42,18 @@ beforeEach(() => {
   state.put.mockResolvedValue({}); state.findUser.mockResolvedValue(actor); state.audit.mockResolvedValue(undefined);
 });
 describe("media upload and delivery regression", () => {
+  it("keeps GIFs private to message uploads and verifies bytes", async () => {
+    const gif = Uint8Array.from(atob("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="), c => c.charCodeAt(0));
+    expect(verifiedMessageMime(gif, "image/gif", "reaction.gif")).toBe("image/gif");
+    expect(verifiedMessageMime(gif.slice(0, 8), "image/gif", "reaction.gif")).toBeNull();
+    expect(detectedMime(gif)).toBeNull();
+    state.execute.mockResolvedValueOnce({ rows: [{ allowed: true }] });
+    const result = await app.request("/v1/media?kind=message&name=reaction.gif", {
+      method: "POST", headers: { ...auth, "Content-Type": "image/gif" }, body: gif,
+    }, env);
+    expect(result.status).toBe(201);
+    expect(await result.json()).toMatchObject({ kind: "message", private: true, content_type: "image/gif" });
+  });
   it("detects WebM and accepts a browser-trimmed post video", async () => {
     const bytes = new Uint8Array([
       0x1a, 0x45, 0xdf, 0xa3, 0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d,

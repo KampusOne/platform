@@ -22,7 +22,8 @@ beforeAll(async()=>{db=await createTestDatabase();for(const [i,id]of[campus,othe
 afterAll(async()=>db?.close());
 describe('ordinary student campus publishing',()=>{
  it('publishes all activity categories through normal student access and includes their real fields in the All feed',async()=>{
-  const event=await publish('EVENT',{registrationUrl:'https://example.invalid/event'}),sports=await publish('SPORTS'),opportunity=await publish('OPPORTUNITY');
+  const event=await publish('EVENT',{registrationUrl:'https://example.invalid/event'}),sports=await publish('SPORTS'),opportunity=await publish('OPPORTUNITY',{opportunityType:'SCHOLARSHIP'});
+  const scholarships=await checked(await request('/student/feed?category=OPPORTUNITY&opportunityType=SCHOLARSHIP'));expect(scholarships.posts.map((post:any)=>post.id)).toContain(opportunity.id);
   const all=await checked(await request('/student/feed'));
   for(const activity of[event,sports,opportunity]){const post=all.posts.find((post:any)=>post.id===activity.id);expect(post).toBeDefined();expect(post.category).toBe(activity.draft.category);expect(post.activity.venue).toBe(activity.draft.venue??null);expect(post.activity.registrationUrl).toBe(activity.draft.registrationUrl??null);expect(post.activity.deadline).toBe(activity.draft.deadline??null);}
   const onlyEvents=await checked(await request('/student/feed?category=EVENT'));expect(onlyEvents.posts.map((post:any)=>post.category)).toEqual(['EVENT']);

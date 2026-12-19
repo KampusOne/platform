@@ -2,7 +2,7 @@
   "expo": {
     "name": "KampusOne",
     "slug": "kampusone",
-    "version": "0.3.44",
+    "version": "0.3.60",
     "orientation": "portrait",
     "icon": "./assets/kampusone-app-icon.jpg",
     "scheme": "kampusone",
@@ -10,13 +10,14 @@
     "newArchEnabled": true,
     "splash": {
       "backgroundColor": "#FBF7F2",
-      "image": "./assets/splash-icon.png",
+      "image": "./assets/brand/launch-k.png",
       "resizeMode": "contain"
     },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "app.kampusone.mobile",
       "associatedDomains": [
+        "applinks:kampusone.app",
         "applinks:links.kampusone.app"
       ],
       "buildNumber": "67"
@@ -36,7 +37,32 @@
               "scheme": "https",
               "host": "links.kampusone.app",
               "pathPrefix": "/s/"
-            },
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        },
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "kampusone.app",
+              "pathPrefix": "/s/"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        },
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
             {
               "scheme": "https",
               "host": "links.kampusone.app",
@@ -57,7 +83,7 @@
         "android.permission.ACCESS_FINE_LOCATION"
       ],
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 74
+      "versionCode": 90
     },
     "web": {
       "bundler": "metro",
@@ -86,12 +112,12 @@
       ],
       "expo-secure-store",
       "expo-web-browser",
-      "expo-notifications",
+      ["expo-notifications", { "defaultChannel": "kampusone-updates-v2", "color": "#A8462E" }],
       [
         "expo-splash-screen",
         {
           "backgroundColor": "#FBF7F2",
-          "image": "./assets/splash-icon.png",
+          "image": "./assets/brand/launch-k.png",
           "imageWidth": 180,
           "resizeMode": "contain"
         }
@@ -105,6 +131,8 @@
         }
       ],
       "./plugins/with-kampus-alarms",
+      "./plugins/with-kampus-voice",
+      "./plugins/with-kampus-ocr",
       "./plugins/with-branded-video-trim",
       [
         "expo-location",

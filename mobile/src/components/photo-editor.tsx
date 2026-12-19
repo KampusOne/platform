@@ -1,3 +1,4 @@
+import { withRequestDeadline } from "@/src/lib/request-deadline";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Image, Modal, PanResponder, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -31,7 +32,7 @@ function Handle({ corner, onStart, onMove, onEnd }: {corner: Corner; onStart(): 
 function PhotoEditor({request}:{request:PhotoEditRequest}) {
   const {theme}=useAppearance(); const window=useWindowDimensions();
   const image=request.image, originalAspect=image.width/image.height;
-  const fixed=request.kind==='avatar'?1:request.kind==='cover'?3:null;
+  const fixed=request.kind==='avatar'?1:request.kind==='cover'?3:request.kind==='material'?3/4:null;
   const [aspect,setAspect]=useState(fixed??-1);
   const scale=Math.min((Math.min(window.width-40,560))/image.width, Math.max(150,window.height*0.52)/image.height);
   const width=image.width*scale, height=image.height*scale;
@@ -52,14 +53,27 @@ function PhotoEditor({request}:{request:PhotoEditRequest}) {
   const cancel=()=>{if(!saving.current)finishPhotoEdit(request.id,null);};
   async function save(){
     if(saving.current||!ready)return;saving.current=true;setBusy(true);setError('');
-    const crop=sourceCrop(box,scale,image.width,image.height),context=ImageManipulator.manipulate(image.uri);
-    try{context.crop(crop);context.resize({width:Math.min(crop.width,request.kind==='avatar'?512:request.kind==='cover'?1200:1280)});
-      const rendered=await context.renderAsync();try{const result=await rendered.saveAsync({format:SaveFormat.JPEG,compress:0.86});if(alive.current)finishPhotoEdit(request.id,result);}finally{rendered.release();}
-    }catch{if(alive.current)setError('Could not save this crop. Try again.');}finally{context.release();saving.current=false;if(alive.current)setBusy(false);}
+    try {
+      const result=await withRequestDeadline(async signal=>{
+        const crop=sourceCrop(box,scale,image.width,image.height);
+        const context=ImageManipulator.manipulate(image.uri);
+        try{
+          context.crop(crop);
+          context.resize({width:Math.min(crop.width,request.kind==="avatar"?512:request.kind==="cover"?1200:1280)});
+          const rendered=await context.renderAsync();
+          try{
+            if(signal.aborted)throw Error("Crop cancelled");
+            return await rendered.saveAsync({format:SaveFormat.JPEG,compress:0.86});
+          }finally{rendered.release();}
+        }finally{context.release();}
+      },30000);
+      if(alive.current)finishPhotoEdit(request.id,result);
+    }catch{if(alive.current)setError("Could not save this crop. Retry or cancel and choose another photo.");}
+    finally{saving.current=false;if(alive.current)setBusy(false);}
   }
   const text={color:theme.text,fontFamily:theme.font.body};
   return <Modal visible presentationStyle="fullScreen" onRequestClose={cancel}><SafeAreaView style={{flex:1,backgroundColor:theme.canvas}} accessibilityViewIsModal>
-    <View style={styles.header}><Pressable accessibilityRole="button" onPress={cancel} disabled={busy} style={styles.action}><Text style={text}>Cancel</Text></Pressable><Text accessibilityRole="header" style={{...text,fontFamily:theme.font.semibold,fontSize:18}}>{request.kind==='avatar'?'Crop profile photo':request.kind==='cover'?'Crop cover photo':'Crop image'}</Text><Pressable accessibilityRole="button" onPress={()=>void save()} disabled={busy||!ready} style={styles.action}><Text style={{...text,color:theme.deepBrand,fontFamily:theme.font.semibold}}>{busy?'Saving…':'Save'}</Text></Pressable></View>
+    <View style={styles.header}><Pressable accessibilityRole="button" onPress={cancel} disabled={busy} style={styles.action}><Text style={text}>Cancel</Text></Pressable><Text accessibilityRole="header" style={{...text,fontFamily:theme.font.semibold,fontSize:18}}>{request.kind==='avatar'?'Crop profile photo':request.kind==='cover'||request.kind==='material'?'Crop cover photo':'Crop image'}</Text><Pressable accessibilityRole="button" onPress={()=>void save()} disabled={busy||!ready} style={styles.action}><Text style={{...text,color:theme.deepBrand,fontFamily:theme.font.semibold}}>{busy?'Saving…':'Save'}</Text></Pressable></View>
     <ScrollView contentContainerStyle={{alignItems:'center',padding:20,gap:24}} scrollEnabled={!busy&&!dragging}>
       <Text style={{...text,color:theme.textMuted,textAlign:'center'}}>Drag the corners to crop. Drag the frame to move it.</Text>
       {!fixed?<View style={{flexDirection:'row',flexWrap:'wrap',justifyContent:'center',gap:8}}>{aspects.map(([label,ratio])=><Pressable key={label} accessibilityRole="button" accessibilityState={{selected:aspect===(ratio||originalAspect)}} disabled={busy} onPress={()=>setAspect(ratio||originalAspect)} style={{padding:11,borderRadius:10,borderWidth:1,borderColor:aspect===(ratio||originalAspect)?theme.brand:theme.border}}><Text style={text}>{label}</Text></Pressable>)}</View>:null}

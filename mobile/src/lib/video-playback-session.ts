@@ -17,11 +17,13 @@ export function writeVideoPlaybackSession(
   muted: boolean,
 ): void {
   if (!key || !Number.isFinite(position) || position < 0) return;
+  sessions.delete(key);
   sessions.set(key, {
     position,
     muted,
     updatedAt: Date.now(),
   });
+  if (sessions.size > 100) sessions.delete(sessions.keys().next().value!);
 }
 
 export function clearVideoPlaybackSession(key: string | undefined): void {

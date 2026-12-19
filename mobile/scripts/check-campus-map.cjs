@@ -12,7 +12,7 @@ class FakeMap{
   addControl(){}
   addImage(id,image){assert.ok(image.width>0&&image.height>0);assert.equal(image.data.length,image.width*image.height*4);this.images??=new Map();this.images.set(id,image);}
   on(event,layer,handler){events.push({event,layer:typeof layer==='string'?layer:null,handler:handler??layer});}
-  addSource(id,source){capturedStyle.sources[id]=structuredClone(source);sources.set(id,{...source,setData(data){this.data=data;},setTiles(tiles){this.tiles=tiles;},async getClusterExpansionZoom(){return 16;}});}
+  addSource(id,source){capturedStyle.sources[id]=structuredClone(source);sources.set(id,{...source,setData(data){this.data=data;},setTiles(tiles){this.tiles=tiles;}});}
   addLayer(layer){capturedStyle.layers.push(structuredClone(layer));}
   getSource(id){return sources.get(id)??{setTiles(){}};}
   getCanvas(){return canvas;}
@@ -23,9 +23,11 @@ class FakeMap{
   easeTo(value){this.eases.push(value);this.cameraTarget=value;}
   fitBounds(bounds,value){this.fits.push(value);this.cameraTarget={bounds};}
   setLayoutProperty(){}
+  setPaintProperty(){}
+  getZoom(){return 19;}
   getPitch(){return this.pitch;}
   fire(){}
-  queryRenderedFeatures(){return [];}
+  queryRenderedFeatures(){return this.hits??[];}
 }
 class Bounds{extend(){return this;}}
 const context={maplibregl:{Map:FakeMap,LngLatBounds:Bounds,AttributionControl:class{},NavigationControl:class{}},URL,location:{origin:'http://localhost:8765'},window:{ReactNativeWebView:{postMessage(raw){messages.push(JSON.parse(raw));}},addEventListener(){}},document:{addEventListener(){},documentElement:{classList:{add(){}},style:{setProperty(){}}}},console};
@@ -41,9 +43,40 @@ vm.runInContext(typescript.transpileModule(fs.readFileSync(`${root}/mobile/src/l
 const data=JSON.parse(fs.readFileSync(`${root}/database/imports/uniben-osm-2026-10-01.json`,'utf8'));
 const sourceFeatures=data.features.filter(feature=>feature.slug==='ugbowo').map(feature=>({type:'Feature',geometry:feature.geometry,properties:{kind:feature.kind,...feature.tags,heightMetres:0}}));
 const path=sourceFeatures.find(feature=>feature.properties.kind==='PATH');
-const payload={campusId:'ugbowo',centre:[5.618838,6.398255],places:tsContext.exports.UNIBEN_UGBOWO_FALLBACK,features:{type:'FeatureCollection',features:sourceFeatures},selectedId:null,location:null,route:null,layer:'osm',padding:{top:120,bottom:350,left:24,right:58},reducedMotion:true};
+const payload={campusId:'ugbowo',campusLabel:'UNIBEN · Ugbowo Campus',centre:[5.618838,6.398255],places:tsContext.exports.UNIBEN_UGBOWO_FALLBACK,features:{type:'FeatureCollection',features:sourceFeatures},selectedId:null,location:null,route:null,layer:'osm',padding:{top:120,bottom:350,left:24,right:58},reducedMotion:true};
 context.payload=payload;vm.runInContext('apply(payload)',context);
-assert.equal(sources.get('places').cluster,true);
+assert.ok(!sources.get('places').cluster);
+assert.doesNotMatch(JSON.stringify(capturedStyle.layers), /point_count|cluster/i);
+const marker=sources.get('campus-marker').data.features;
+assert.equal(marker.length,1);
+assert.equal(marker[0].properties.label,payload.campusLabel);
+assert.deepEqual(Array.from(marker[0].geometry.coordinates),payload.centre);
+const overview=capturedStyle.layers.find(layer=>layer.id==='campus-label');
+const placeLayers=capturedStyle.layers.filter(layer=>layer.source==='places');
+assert.ok(placeLayers.every(layer=>layer.type==='symbol' && layer.minzoom>=overview.maxzoom));
+assert.ok(placeLayers.every(layer=>layer.layout['text-allow-overlap']===false && layer.layout['icon-optional']===false && layer.layout['text-optional']===false));
+const labels=sources.get('places').data.features.map(f=>f.properties);
+const engineering=labels.find(p=>p.name==='Faculty of Engineering');
+const production=labels.find(p=>p.name==='Mechanical Production Laboratory');
+assert.equal(engineering.level,'faculty');
+assert.equal(engineering.label,'Engineering');
+assert.equal(production.level,'department');
+assert.equal(production.label,'Mechanical Production Lab');
+assert.equal(labels.find(p=>p.name==='Faculty of Agriculture Shopping Mall').level,'local');
+assert.equal(labels.find(p=>p.name==="Faculty of Life Sciences Dean's Office").level,'venue');
+const minimum=level=>placeLayers.find(layer=>layer.id==='place-'+level).minzoom;
+assert.equal(minimum('faculty'),overview.maxzoom);
+assert.ok(minimum('faculty')<minimum('department') && minimum('department')<minimum('local'));
+const tap=()=>events.find(event=>event.event==='click'&&event.layer===null).handler({point:{x:10,y:10},lngLat:{lng:5.615,lat:6.4}});
+mapInstance.hits=[{layer:{id:'campus-label'}}];tap();
+assert.equal(mapInstance.cameraTarget.zoom,15.5);
+assert.deepEqual(mapInstance.cameraTarget.center,payload.centre);
+mapInstance.hits=[{properties:engineering},{properties:production}];tap();
+assert.deepEqual(messages.at(-1),{type:'pick',id:engineering.id});
+mapInstance.hits=[];
+vm.runInContext("apply({campusLabel:'Another campus',centre:[3.4,6.52]})",context);
+assert.equal(sources.get('campus-marker').data.features[0].properties.label,'Another campus');
+vm.runInContext('apply(payload)',context);
 assert.equal(sources.get('places').data.features.length,payload.places.length);
 assert.equal(sources.get('features').data.features.length,sourceFeatures.length);
 assert.equal(mapInstance.padding.top,120);assert.equal(mapInstance.padding.bottom,350);
@@ -104,6 +137,23 @@ assert.equal(mapInstance.eases.length,eased+1,'Selecting in 3D must use one comb
 assert.deepEqual(mapInstance.cameraTarget.center,focus.coordinate);assert.equal(mapInstance.cameraTarget.pitch,55);
 vm.runInContext('apply({location:[5.621,6.4]})',context);
 assert.equal(mapInstance.eases.length,eased+1,'A 3D location update must not interrupt the pending landmark pan');
+// Interactive searches retain the detail level, delivery maps above still fit their routes.
+const initialFits=mapInstance.fits.length;
+context.payload={...payload,focus:{...focus,nonce:104},preserveZoom:true,overviewRequest:0,reducedMotion:false};
+vm.runInContext('apply(payload)',context);
+assert.equal(mapInstance.cameraTarget.zoom,19);
+const moves=mapInstance.eases.length;
+context.payload={route:path.geometry,routeKey:'walking'};
+vm.runInContext('apply(payload);apply({padding:{bottom:510}});apply({location:[5.618,6.4]});',context);
+assert.equal(mapInstance.fits.length,initialFits,'A late route or drawer must not zoom out');
+assert.equal(mapInstance.eases.length,moves,'GPS and drawer changes must not interrupt a search');
+vm.runInContext('apply({overviewRequest:1});apply({location:[5.619,6.4]})',context);
+assert.equal(mapInstance.fits.length,initialFits+1,'Fit only on a deliberate overview request');
+assert.equal(mapInstance.fits.at(-1).linear,true);
+assert.equal(mapInstance.fits.at(-1).padding,16,'Do not subtract the drawer and header twice');
+assert.equal(mapInstance.fits.at(-1).duration,420);
+const embedded=require('./native-map.cjs')();
+assert.ok(embedded.includes('payload.preserveZoom') && embedded.includes('/maps/maplibre-gl-worker.mjs'));
 async function verifyGeometryCache(){
   const storage=new Map();
   const asyncStorage={
@@ -135,4 +185,4 @@ async function verifyGeometryCache(){
   assert.equal(partial.features,null,'Missing geometry must not become invented map data');
   assert.equal(partial.places.length,payload.places.length,'Places remain available when a geometry page is unavailable');
 }
-verifyGeometryCache().then(()=>console.log(JSON.stringify({status:'PASS',validatedLayers:capturedStyle.layers.length,sourcedFeatures:sourceFeatures.length,places:payload.places.length,checks:['official MapLibre style validation','clustered dense directory','unclustered selected start/end','manual point bridge','sourced path display','safe viewport padding','distinct route endpoints','live GPS A marker and path approach','stale route removal','GPS freshness and accuracy','reduced motion','stable camera on same route','landmark pan survives bridge updates and drawer resizing','route framing takes precedence over stale focus','bounded native geometry cache','ordered cache writes and corrupt/missing cache recovery']}))).catch(error=>{console.error(error);process.exitCode=1;});
+verifyGeometryCache().then(()=>console.log(JSON.stringify({status:'PASS',validatedLayers:capturedStyle.layers.length,sourcedFeatures:sourceFeatures.length,places:payload.places.length,checks:['official MapLibre style validation','one campus marker','progressive faculty and department labels','no numeric groups','campus zoom and place selection','independent selected start/end','manual point bridge','sourced path display','safe viewport padding','distinct route endpoints','live GPS A marker and path approach','stale route removal','GPS freshness and accuracy','reduced motion','stable camera on same route','landmark pan survives bridge updates and drawer resizing','route framing takes precedence over stale focus','bounded native geometry cache','ordered cache writes and corrupt/missing cache recovery']}))).catch(error=>{console.error(error);process.exitCode=1;});

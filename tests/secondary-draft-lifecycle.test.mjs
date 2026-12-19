@@ -13,8 +13,9 @@ function load(relative,modules,globals={}) {
 }
 const fields=load('src/lib/draft-fields.ts',{}),photos=load('src/lib/listing-photos.ts',{'./draft-fields':fields}),editor=load('src/lib/calendar-editor.ts',{'./draft-fields':fields}),forms=load('src/lib/form-drafts.ts',{'./draft-fields':fields,'./listing-photos':photos,'./calendar-editor':editor});
 const business=load('src/lib/business-draft.ts',{'./draft-fields':fields});
+const reminder=load('src/lib/kira-reminder.ts',{'../../../packages/contracts/src/reminder':load('../packages/contracts/src/reminder.ts',{})});
 const policy=load('src/lib/request-policy.ts',{});
-function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFails=false,commit,upload,refreshFails=false,params={},calendarRows=[],read,editorDraft,calendarCopyFails=false,calendarCopyHangs=false,uploadPhoto,pick}={}) {
+function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFails=false,commit,upload,refreshFails=false,params={},calendarRows=[],read,editorDraft,calendarCopyFails=false,calendarCopyHangs=false,uploadPhoto,pick,aiStatus}={}) {
   const host=hookRenderer(),time=virtualClock(),records=new Map(),writes=[],clears=[],requests=[],routes=[];let tree,reads=0,uploads=0,revision=1;
   const key=screen==='business-profile-edit'?'business-profile-draft.'+account+'.'+post:screen==='academic-calendar'?'calendar-local.'+account:screen==='ai'?'ai-workspace-v3.'+account+'.ask':screen==='publishing-create'?'publisher-draft.v2.'+account:'answer-draft.'+account+'.'+post;
   if(initialDraft)records.set(key,initialDraft);
@@ -27,6 +28,7 @@ function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFa
   class ApiError extends Error {}
   const api=async(path,init)=>{
     if(path==='/v1/student/publishing/capabilities')return{formats:['POLL','QA','ANONYMOUS_QA']};
+    if(path==='/v1/ai/status'&&aiStatus)return aiStatus(init);
     if(path==='/v1/ai/status')return{enabled:true,tier:'standard',capabilities:{text:true,images:true,documents:true},study:{limit:3,remaining:3},subscription:{checkoutEnabled:false}};
     if(['POST','PATCH','PUT'].includes(init?.method)) {requests.push({path,method:init.method,body:JSON.parse(init.body),signal:init.signal});return commit?commit(requests.at(-1),requests.length,ApiError):screen==='ai'?{requestId:requests.at(-1).body.idempotencyKey,text:'A retained answer'}:{id:post,status:'PENDING'};}
     if(read)return read(path,init,ApiError);
@@ -36,11 +38,11 @@ function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFa
     if(screen==='academic-calendar')return{events:calendarRows};
     return{post:{id:post,format:'QA',body:'Campus question',is_owner:false,closes_at:null},answers:[],options:[]};
   };
-  const router={replace:value=>routes.push(value),push(){},canGoBack:()=>true,back(){routes.push("back");}};
+  const router={replace:value=>routes.push(value),push:value=>routes.push(value),canGoBack:()=>true,back(){routes.push("back");}};
   const modules={
     'react':host.react,'react/jsx-runtime':{jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props}),Fragment:'Fragment'},
     'react-native':{Pressable:'Pressable',Text:'Text',View:'View',TextInput:'TextInput',KeyboardAvoidingView:'KeyboardAvoidingView',Image:'Image',Platform:{OS:'android'},StyleSheet:{create:value=>value,hairlineWidth:1},Linking:{openURL:async()=>true}},
-    'react-native-safe-area-context':{SafeAreaView:'SafeAreaView'},'@expo/vector-icons':{Ionicons:'Ionicons'},'expo-crypto':{randomUUID},'expo-router':{router,useLocalSearchParams:()=>({id:post,...params}),useFocusEffect:fn=>host.react.useEffect(fn,[fn])},
+    'react-native-safe-area-context':{SafeAreaView:'SafeAreaView'},'@/src/components/kira-mark':{KiraMark:'KiraMark'},'@expo/vector-icons':{Ionicons:'Ionicons'},'expo-crypto':{randomUUID},'expo-router':{router,useLocalSearchParams:()=>({id:post,...params}),useFocusEffect:fn=>host.react.useEffect(fn,[fn])},
     '@/src/auth/auth-context':{useAuth:()=>({user:{id:account,universityId:'A',roles:['STUDENT'],operatorRoles:[]},profile:{first_name:'Student'}})},
     '@/src/lib/appearance':{useAppearance:()=>({theme}),useThemeStyles:()=>({theme,styles:new Proxy({},{get:()=>({})})})},
     '@/src/lib/api':{api,ApiError,currentApiUrl:()=> 'https://api.example.invalid',clearApiCache(){}},'@/src/lib/calendar-editor':editor,'@/src/lib/calendar-sync':load('src/lib/calendar-sync.ts',{'./api':{api,ApiError},'./calendar-recovery':load('src/lib/calendar-recovery.ts',{})}),'@/src/lib/business-draft':business,'@/src/lib/feed-posts':{validPostId:value=>typeof value==='string'&&/^[a-f0-9-]{36}$/i.test(value)},'@/src/components/profile-avatar':{ProfileAvatar:'ProfileAvatar'},'@/src/components/media-image':{MediaImage:'MediaImage'},'@/src/lib/screen-read':{refreshScreenRead:async(path,apply)=>{const result=await api(path);apply(result);return result;}},'@/src/lib/private-cache-migration':{readMigratedPrivateCache:async(_legacy,key)=>device.readOwnedDraft(key)},'@/src/lib/calendar-recovery':load('src/lib/calendar-recovery.ts',{}),'@/src/components/academic-import-usage':{AcademicImportUsage:'AcademicImportUsage'},'@/src/components/bulk-selection':{useBulkSelection:()=>({}),BulkMenu:'BulkMenu',BulkToolbar:'BulkToolbar',SelectionCheckbox:'SelectionCheckbox'},'@/src/lib/device-cache':device,'@/src/lib/request-policy':{cacheScopeForUser:()=> 'verified-scope'},
@@ -48,8 +50,16 @@ function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFa
     '@/src/components/draft-recovery':{DraftRecovery:'DraftRecovery'},'@/src/components/toolkit':{ToolPage:'ToolPage',ToolButton:'ToolButton',ToolField:'ToolField'},'@/src/components/skeleton':{ScreenSkeleton:'ScreenSkeleton',SkeletonBlock:'SkeletonBlock',ListSkeleton:'ListSkeleton'},
     '@/src/components/product-ui':{EmptyResult:'EmptyResult'},'@/src/components/keyboard-viewport':{KeyboardScrollView:'ScrollView',KeyboardModal:'Modal'},
     '@/src/lib/use-active-screen':{useActiveScreen:()=>true},'@/src/lib/digital-billing-policy':{isPlayDistribution:()=>false},'@/src/lib/shared-links':{},'@/src/lib/share-content':{},'expo-clipboard':{},
+    '@/src/components/academic-roadmap':{AcademicRoadmap:'AcademicRoadmap'},
+    '@/src/lib/alarm-refresh':{markTimetableChanged:async()=>{}},'@/src/lib/screen-read':{refreshScreenRead:async(path,publish)=>{const data=await api(path);publish(data);return data;}},
+    '@/src/components/kira-design':{KiraSwitch:'KiraSwitch',TypingBubble:'TypingBubble',WorkStatus:'WorkStatus',HistoryCover:'HistoryCover',Bloom:'Bloom',Welcome:'Welcome',Reveal:'Reveal',useInk:()=>({ink:theme.text,paper:'#fff',clay:theme.brand})},
+    '@/src/components/kira-narration':{Narration:'Narration'},
+    '@/src/components/visual-system':{useReducedMotionPreference:()=>false},
     '@/src/components/kira-voice-input':{KiraVoiceInput:'KiraVoiceInput'},'@/src/components/import-progress':{ImportProgress:'ImportProgress',useImportProgress:()=>{const[stage,setStage]=host.react.useState(null);return{stage,setStage,failureStage:'uploading'};}},
-    '@/src/components/attachment-preview':{AttachmentPreview:'AttachmentPreview'},'@/src/components/study-answer':{StudyAnswer:'StudyAnswer'},'@/src/components/ai-edge-glow':{AIEdgeGlow:'AIEdgeGlow'},'@/src/components/toast':{useToast:()=>()=>{}},'@/src/lib/alarms':{},
+    '@/src/components/attachment-preview':{AttachmentPreview:'AttachmentPreview'},'@/src/components/study-answer':{StudyAnswer:'StudyAnswer'},'@/src/components/ai-edge-glow':{AIEdgeGlow:'AIEdgeGlow'},'@/src/components/toast':{useToast:()=>()=>{}},'@/src/lib/alarms':{syncAlarms:async()=>true},
+    '@/src/lib/kira-reminder':reminder,
+    '@/src/lib/kira-allowances':load('src/lib/kira-allowances.ts',{}),
+    '@/src/lib/plan-cards':load('src/lib/plan-cards.ts',{}),
     '@/src/lib/kira-request':{requestKiraResult:async args=>args.submit()},
     '@/src/lib/uploads':{pickPhoto:async kind=>pick?pick(kind):({uri:'file://'+kind+'.jpg',width:200,height:200,name:kind+'.jpg',type:'image/jpeg',ownerRevision:revision}),uploadPreparedPhoto:async(...args)=>{uploads++;return uploadPhoto?uploadPhoto(...args):{id:media,url:'https://api.example.invalid/v1/media/'+media,kind:'product',private:false};},pickAndUpload:async()=>null,pickAttachment:async()=>({name:'Lecture.pdf',type:'application/pdf',size:18*1024*1024,uri:'file://private-lecture.pdf'}),uploadAttachment:async(...args)=>{uploads++;return upload?upload(...args):{...args[0],mediaId:media};}},
   };
@@ -79,6 +89,34 @@ function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFa
   }
   render();return{host,time,render,settle,edit,submit,by,records,writes,clears,requests,routes,key,pressText,all:()=>nodes(tree),uploads:()=>uploads,setRevision:value=>{revision=value;}};
 }
+test('Kira retries status automatically and keeps an exhausted chat draft without sending', async()=>{
+  let calls=0;
+  const h=harness('ai',{aiStatus:init=>{
+    assert.equal(init.cache,'no-store');
+    if(++calls===1)throw Error('Offline');
+    return {enabled:true,tier:'standard',askSession:{windowMinutes:15,limit:12,remaining:0,resetsAt:new Date(Date.now()+60000).toISOString()},study:{limit:3,remaining:2},subscription:{paidTier:null}};
+  }});
+  await h.settle();await h.edit('Read my notes');await h.settle(5001);
+  assert.equal(calls,2);
+  assert.equal(h.by('KiraVoiceInput').props.sendDisabled,true);
+  assert.ok(h.all().some(node=>node.type==='Text'&&JSON.stringify(node.props.children)?.includes('Chat limit reached')));
+  assert.equal(h.by('Pressable','Check AI availability'),undefined);
+  h.submit();await h.settle();assert.equal(h.requests.length,0);
+  assert.equal(h.by('TextInput','Message Kira').props.value,'Read my notes');
+  h.host.unmount();
+});
+test('Kira only blocks exhausted study tools and preserves an idempotent replay',async()=>{
+  const aiStatus=()=>({enabled:true,tier:'pro',askSession:{windowMinutes:15,limit:60,remaining:1},study:{limit:100,remaining:0},subscription:{paidTier:'pro'}});
+  const h=harness('ai',{params:{mode:'summary'},aiStatus});
+  await h.settle();await h.edit('Summarize this');h.submit();await h.settle();
+  assert.equal(h.requests.length,0);
+  assert.ok(h.all().some(node=>node.type==='Text'&&JSON.stringify(node.props.children)?.includes('100 generations this month')));
+  h.host.unmount();
+  const replay=harness('ai',{initialDraft:{prompt:'Retry',mode:'study',tier:'pro',key:post,pending:true},aiStatus:()=>({...aiStatus(),askSession:{windowMinutes:15,limit:60,remaining:0}})});
+  await replay.settle();replay.submit();await replay.settle();
+  assert.equal(replay.requests[0].body.idempotencyKey,post);
+  replay.host.unmount();
+});
 test('unreadable publishing and Kira drafts stay locked without empty autosaves or submit requests',async()=>{
   for(const screen of ['publishing-create','publishing-post','ai']){
     const h=harness(screen,{readFails:true});await h.settle(500);
@@ -124,6 +162,25 @@ test('an uploaded Kira file survives extraction failure without persisting signe
   await h.settle();await h.edit('Explain the lecture');h.by('KiraVoiceInput').props.onAttach();await h.settle();h.submit();await h.settle(400);
   assert.equal(h.requests.length,0);const saved=h.records.get(h.key);assert.equal(saved.prompt,'Explain the lecture');assert.equal(saved.attachment.mediaId,media);assert.equal(saved.attachment.uri,undefined);assert.equal(saved.attachment.sourceText,undefined);assert.ok(h.by('AttachmentPreview'));h.host.unmount();
 });
+test("Kira shows typing then opens campus suggestions and keeps feedback icons small", async()=>{
+  let finish;
+  const h=harness("ai",{commit:()=>new Promise(resolve=>{finish=resolve;})});
+  await h.settle(); await h.edit("I'm struggling with GET205"); h.submit(); await h.settle();
+  assert.ok(h.by("TypingBubble"));
+  const path="/learning-preview?id="+media;
+  finish({requestId:post,text:"Try a worked example.",cards:[
+    {id:media,title:"Signals",kind:"material",subtitle:"GET205",path},
+    {id:account,title:"Blocked link",kind:"material",subtitle:"GET205",path:"https://example.invalid"},
+  ]});
+  await h.settle(500);
+  assert.equal(h.by("TypingBubble"),undefined);
+  h.by("Pressable","Signals").props.onPress();
+  h.by("Pressable","Blocked link").props.onPress();
+  assert.deepEqual(h.routes,[path]);
+  assert.equal(h.by("Pressable","Copy answer").props.children.props.size,15);
+  assert.equal(h.by("Pressable","Share answer").props.children.props.color,"#9A8D84");
+  h.host.unmount();
+});
 test('a completed Kira request cannot resurrect its old draft and the next typed question autosaves',async()=>{
   const h=harness('ai');await h.settle();await h.edit('First question');h.submit();h.submit();await h.settle(500);
   assert.equal(h.requests.length,1);assert.equal(h.records.get(h.key),null);assert.ok(h.by('StudyAnswer'));await h.edit('Next question');await h.settle(400);assert.equal(h.records.get(h.key).prompt,'Next question');h.host.unmount();
@@ -150,49 +207,21 @@ test('secondary draft decoders preserve IDs and partial input while rejecting ma
 });
 const businessProfile={agentType:'VENDOR',displayName:'Campus kitchen',biography:'Fresh food',categories:['Food'],phone:null,whatsapp:null,pickupLocation:null,profileImageUrl:null,coverImageUrl:null,avatarMediaId:null,coverMediaId:null,revision:'2026-10-12 10:00:00.123456+00'};
 const calendarEvent={id:media,title:'Saved semester date',starts_on:'2026-11-05',ends_on:'2026-11-05',semester:'First semester'};
-async function personalDate(h){await h.settle();h.by('Pressable','Add a date').props.onPress();await h.settle();await h.edit('Project defence');h.by('ToolField','Start date').props.onChangeText('2026-11-05');await h.settle();}
-test('unreadable personal calendar storage keeps server dates visible and blocks all replacement writes',async()=>{
-  const h=harness('academic-calendar',{readFails:true,calendarRows:[calendarEvent]});await h.settle(500);
-  assert.match(h.by('DraftRecovery').props.error,/saved copy has been kept/);assert.equal(h.by('Pressable','Add a date').props.disabled,true);assert.equal(h.by('ToolPage').props.action,null);assert.equal(h.writes.length,0);assert.ok(h.all().some(node=>node.type==='Text'&&node.props.children===calendarEvent.title));h.host.unmount();
+test('calendar opens on school dates only, deduplicates and sorts without touching private drafts',async()=>{
+ const h=harness('academic-calendar',{readFails:true,calendarRows:[calendarEvent,calendarEvent,{...calendarEvent,id:post,starts_on:'2026-10-01'},null]});await h.settle();
+ const road=h.by("AcademicRoadmap");assert.equal(road.props.events.length,2);assert.equal(road.props.events[0].id,post);assert.equal(road.props.manage,undefined);
+ assert.equal(h.by('ToolField'),undefined);assert.equal(h.by('Pressable','Add a date'),undefined);assert.equal(h.writes.length+h.clears.length+h.requests.length,0);
 });
-test('malformed personal date arrays are rejected as a whole without replacing their saved copy',async()=>{
-  assert.throws(()=>forms.restorePersonalCalendar(JSON.stringify([{...calendarEvent,id:'../account'}])));
-  assert.throws(()=>forms.restorePersonalCalendar(JSON.stringify([calendarEvent,calendarEvent])));
-  const raw=JSON.stringify([calendarEvent,null]),h=harness('academic-calendar',{initialDraft:raw});await h.settle(500);assert.match(h.by('DraftRecovery').props.error,/saved copy has been kept/);assert.equal(h.records.get(h.key),raw);assert.equal(h.writes.length,0);h.host.unmount();
+test('calendar empty and offline states only offer refresh, never a calendar editor',async()=>{
+ for(const options of [{calendarRows:[]},{read:async()=>{throw Error("Offline")}}]){
+ const h=harness('academic-calendar',options);await h.settle();
+ assert.ok(h.by('ToolButton',options.read?'Try again':'Refresh'));assert.equal(h.by('ToolField'),undefined);assert.equal(h.requests.length,0);
+ }
 });
-test('a confirmed calendar save remains successful when its device-copy update fails and duplicate taps commit once',async()=>{
-  const h=harness('academic-calendar',{calendarCopyFails:true,commit:async request=>({event:{id:media,title:request.body.event.title,starts_on:request.body.event.startsOn,ends_on:request.body.event.endsOn,semester:request.body.event.semester}})});await personalDate(h);h.submit();h.submit();await h.settle();
-  assert.equal(h.requests.length,1);assert.equal(h.by('ToolField','Title'),undefined);assert.ok(h.by('ToolButton','Retry saving device copy'));assert.ok(h.all().some(node=>node.type==='Text'&&String(node.props.children).includes('saved online')));assert.ok(h.all().some(node=>node.type==='Text'&&node.props.children==='Project defence'));h.host.unmount();
-});
-test('personal-date draft storage failure retains the editable date and blocks all server requests',async()=>{
-  const h=harness('academic-calendar',{persistFails:true,commit:async(_request,_count,ApiError)=>{const error=new ApiError('Offline');error.code='NETWORK_UNAVAILABLE';throw error;}});await personalDate(h);h.submit();await h.settle();h.submit();await h.settle();
-  assert.equal(h.by('ToolField','Title').props.value,'Project defence');assert.equal(h.by('ToolField','Title').props.editable,true);assert.equal(h.requests.length,0);assert.equal(h.by('ToolButton','Retry saving device copy'),undefined);h.host.unmount();
-});
-test('calendar receipts after leaving cannot change the saved personal-date copy',async()=>{
-  let finish;const h=harness('academic-calendar',{commit:()=>new Promise(resolve=>{finish=resolve;})});await personalDate(h);h.submit();await h.settle();h.host.unmount();finish({event:calendarEvent});await h.time.advance(0);assert.equal(h.writes.filter(row=>row.key===h.key).length,0);
-});
-test('calendar editor restores unfinished fields without replacing pending dates',async()=>{
-  const pending={...calendarEvent,id:'local:'+post,requestId:post,submittedEvent:{title:'Original date',startsOn:'2026-11-05',endsOn:'2026-11-05',semester:''}};
-  const h=harness('academic-calendar',{initialDraft:JSON.stringify([pending]),editorDraft:{target:'new',requestId:media,fields:{title:'Unfinished',startsOn:'2026-',endsOn:'',semester:''}}});
-  await h.settle(400);assert.equal(h.by('ToolField','Title').props.value,'Unfinished');assert.equal(h.by('ToolField','Start date').props.value,'2026-');assert.equal(h.by('Pressable','Add a date').props.disabled,true);assert.equal(JSON.parse(h.records.get(h.key))[0].submittedEvent.title,'Original date');h.host.unmount();
-});
-test('an edited pending calendar create reuses its immutable original request then conditionally edits the saved date',async()=>{
-  const original={title:'Original date',startsOn:'2026-11-05',endsOn:'2026-11-05',semester:''},pending={...calendarEvent,id:'local:'+post,requestId:post,title:original.title,semester:'',submittedEvent:original};
-  const h=harness('academic-calendar',{initialDraft:JSON.stringify([pending]),commit:async request=>({event:{id:media,title:request.body.event.title,starts_on:request.body.event.startsOn,ends_on:request.body.event.endsOn,semester:request.body.event.semester}})});
-  await h.settle();h.by('Pressable','Edit Original date').props.onPress();await h.settle();await h.edit('Changed date');h.pressText('Save changes');h.pressText('Save changes');await h.settle(400);
-  assert.equal(h.requests.length,2);assert.equal(h.requests[0].method,'POST');assert.equal(h.requests[0].body.requestId,post);assert.equal(h.requests[0].body.event.title,'Original date');assert.equal(h.requests[1].method,'PATCH');assert.equal(h.requests[1].body.event.title,'Changed date');assert.equal(h.requests[1].body.expectedEvent.title,'Original date');assert.equal(h.records.get('calendar-editor-draft.'+account),null);h.host.unmount();
-});
-test('a recovered calendar create finds its online receipt without creating another date',async()=>{
-  const original={title:'Already saved',startsOn:'2026-11-05',endsOn:'2026-11-05',semester:''},online={...calendarEvent,title:original.title,semester:''};
-  const h=harness('academic-calendar',{editorDraft:{target:'new',requestId:post,fields:original,create:{requestId:post,original}},read:async path=>path.includes('/requests/')?{state:'saved',event:online}:{events:[]}});await h.settle();h.submit();await h.settle(400);assert.equal(h.requests.length,0);assert.equal(h.by('ToolField','Title'),undefined);assert.equal(h.records.get('calendar-editor-draft.'+account),null);h.host.unmount();
-});
-test('calendar conflicts preserve the edited draft and require an explicit conditional overwrite',async()=>{
-  const base={title:'Original',startsOn:'2026-11-05',endsOn:'2026-11-05',semester:''},online={...calendarEvent,title:'Newer online date',semester:''};
-  const h=harness('academic-calendar',{editorDraft:{target:media,requestId:post,fields:{...base,title:'My edits'},base},read:async path=>path.includes('/dates/')?{event:online}:{events:[online]},commit:async request=>({event:{...online,title:request.body.event.title}})});await h.settle();h.pressText('Save changes');await h.settle();assert.equal(h.requests.length,0);assert.equal(h.by('ToolField','Title').props.value,'My edits');assert.ok(h.by('ToolButton','Use online date'));h.by('ToolButton','Save my edits').props.onPress();await h.settle(400);assert.equal(h.requests.length,1);assert.equal(h.requests[0].body.expectedEvent.title,'Newer online date');h.host.unmount();
-});
-test('an unavailable calendar receipt is recreated only by the explicit new-date action',async()=>{
-  const original={title:'Kept edits',startsOn:'2026-11-05',endsOn:'2026-11-05',semester:''};
-  const h=harness('academic-calendar',{editorDraft:{target:'new',requestId:post,fields:original,create:{requestId:post,original}},read:async path=>path.includes('/requests/')?{state:'unavailable',event:null}:{events:[]},commit:async()=>({event:{...calendarEvent,title:original.title,semester:''}})});await h.settle();h.submit();await h.settle();assert.equal(h.requests.length,0);h.by('ToolButton','Save as a new date').props.onPress();await h.settle(400);assert.equal(h.requests.length,1);assert.notEqual(h.requests[0].body.requestId,post);h.host.unmount();
+test('malformed archived personal date arrays are still rejected',()=>{
+ assert.throws(()=>forms.restorePersonalCalendar(JSON.stringify([{...calendarEvent,id:'../account'}])));
+ assert.throws(()=>forms.restorePersonalCalendar(JSON.stringify([calendarEvent,calendarEvent])));
+ assert.throws(()=>forms.restorePersonalCalendar(JSON.stringify([calendarEvent,null])));
 });
 test('business drafts restore partial text, require fresh server access, and preserve native photo metadata',async()=>{
   const base=business.businessFields(businessProfile),saved={fields:{...base,displayName:'My unfinished name',phone:'080'},base,revision:businessProfile.revision,photos:{avatar:{uri:'file://private-avatar.jpg',width:200,height:200,name:'avatar.jpg',type:'image/jpeg',ownerRevision:999}}};
@@ -221,19 +250,33 @@ test('business draft decoding strips permissions and browser bytes, rejects malf
   assert.equal(draft.photos.avatar,undefined);assert.equal(draft.missingPhotos[0],'avatar');const restored=business.restoreBusinessDraft({...draft,editable:true,roles:['ADMIN'],bankAccount:'secret'});assert.equal(restored.editable,undefined);assert.equal(restored.bankAccount,undefined);assert.equal(restored.roles,undefined);
   assert.throws(()=>business.restoreBusinessDraft({...draft,photos:{avatar:{uri:'https://private.invalid/signed',width:20,height:20,name:'a.jpg',type:'image/jpeg'}}}));
 });
-test('a calendar device-copy deadline preserves confirmed online success and provides recovery',async()=>{
-  const h=harness('academic-calendar',{calendarCopyHangs:true,commit:async request=>({event:{id:media,title:request.body.event.title,starts_on:request.body.event.startsOn,ends_on:request.body.event.endsOn,semester:request.body.event.semester}})});await personalDate(h);h.submit();await h.settle();await h.settle(5000);assert.equal(h.requests.length,1);assert.equal(h.by('ToolField','Title'),undefined);assert.ok(h.by('ToolButton','Retry saving device copy'));h.host.unmount();
-});
 test('a failed business response confirmed by a fresh owner read does not issue another profile update',async()=>{
   let online=businessProfile;const h=harness('business-profile-edit',{read:async()=>({profile:online,editable:true}),commit:async request=>{online={...businessProfile,...request.body,revision:'2026-10-12 13:00:00.123456+00'};throw Error('Response interrupted');}});await h.settle();await h.edit('Saved despite interruption');h.submit();await h.settle();h.submit();await h.settle();assert.equal(h.requests.length,1);assert.equal(h.records.get(h.key),null);assert.equal(h.routes.length,1);h.host.unmount();
 });
 test('a late business update receipt cannot clear the draft or navigate after leaving',async()=>{
   let finish;const h=harness('business-profile-edit',{commit:()=>new Promise(resolve=>{finish=resolve;})});await h.settle();await h.edit('My pending business edits');h.submit();await h.settle();h.host.unmount();finish({saved:true});await h.time.advance(0);assert.equal(h.records.get(h.key).fields.displayName,'My pending business edits');assert.equal(h.routes.length,0);
 });
-test('an unavailable calendar recovery endpoint does not classify the date as deleted or offer recreation',async()=>{
-  const original={title:'Uncertain date',startsOn:'2026-11-05',endsOn:'2026-11-05',semester:''};
-  const h=harness('academic-calendar',{editorDraft:{target:'new',requestId:post,fields:original,create:{requestId:post,original}},read:async(path,_init,ApiError)=>{if(path.includes('/requests/')){const error=new ApiError('Old service');error.status=404;throw error;}return{events:[]};}});await h.settle();h.submit();await h.settle();assert.equal(h.requests.length,0);assert.equal(h.by('ToolButton','Save as a new date'),undefined);assert.equal(h.by('ToolField','Title').props.value,'Uncertain date');h.host.unmount();
-});
 test('business confirmation stays truthful when device cleanup fails and finishing retries never repeat the update',async()=>{
   const h=harness('business-profile-edit',{clearFails:true});await h.settle();await h.edit('Confirmed kitchen');h.submit();await h.settle();assert.equal(h.requests.length,1);assert.equal(h.by('ToolButton','Save business profile'),undefined);assert.ok(h.by('ToolButton','Retry finishing'));assert.equal(h.by('ToolField','Business name').props.editable,false);h.by('ToolButton','Retry finishing').props.onPress();await h.settle();assert.equal(h.requests.length,1);assert.equal(h.routes.length,0);h.host.unmount();
+});
+
+test('on a legacy Worker, dictated cooking reminders preview immediately and save once through Alarms',async()=>{
+  let saved;
+  const h=harness('ai',{
+    read:async path=>{assert.equal(path,'/v1/learning/alarms'); return {alarms:saved?[saved]:[]};},
+    commit:async({path,body})=>{assert.equal(path,'/v1/learning/alarms');saved={...body,id:post,fires_at:body.firesAt};return {id:post};}
+  });
+  await h.settle();
+  await h.by('KiraVoiceInput').props.onSendTranscript("I'm cooking spaghetti. Remind me in 15 minutes.");
+  await h.settle();
+  assert.equal(h.requests.length,0);
+  assert.ok(h.all().some(({props})=>props?.children==='Cooking spaghetti'));
+  await h.edit('Yes, set it.');
+  h.submit();h.submit();await h.settle();
+  assert.equal(h.requests.length,1);
+  assert.equal(h.requests[0].path,'/v1/learning/alarms');
+  assert.equal(h.requests[0].body.label,'Cooking spaghetti');
+  assert.ok(h.all().some(({props})=>props?.children==='View alarms'));
+  assert.equal(h.by('TextInput','Message Kira').props.value,'');
+  h.host.unmount();
 });

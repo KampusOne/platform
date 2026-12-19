@@ -1,4 +1,6 @@
 import {extractExamPeriods} from "../lib/academic-calendar";
+import { officialCountdown, type PublishedCalendarItem } from "../lib/official-calendar-parse";
+import { lagosDay } from "../lib/admin-reporting";
 import { Hono } from "hono";
 import { sql } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
@@ -31,14 +33,27 @@ calendarRoutes.use("/*", async (c, next) => {
 
 calendarRoutes.get("/", async (c) => {
   const result = await database(c.env).execute<CalendarRow>(sql`
-    select id,title,starts_on::text,ends_on::text,semester
-    from public.student_calendar_events
-    where user_id=${currentUser(c).id}::uuid
-      and institution_id=${currentUser(c).universityId}::uuid
-    order by starts_on,id
+    select id,title,starts_on::text,ends_on::text,semester,shared
+    from app_private.calendar_for_student(${currentUser(c).id}::uuid,${currentUser(c).universityId}::uuid) order by starts_on,id
     limit 1000
   `);
   return c.json({ events: result.rows, examPeriods: extractExamPeriods(result.rows), manualRecovery: "v1", conditionalEdits: true });
+});
+
+// The university's official calendar: identical for every student of that university,
+// never mixed with personal timetables, and invisible to other universities.
+calendarRoutes.get("/official", async (c) => {
+  const user = currentUser(c);
+  const ready = firstRow(await database(c.env).execute<{ ready: boolean }>(sql`select to_regclass('public.official_calendar_versions') is not null as ready`))?.ready;
+  if (!ready || !user.universityId) return c.json({ calendar: null, countdown: null });
+  const version = firstRow(await database(c.env).execute<{ id: string; version_number: number; title: string; academic_session: string; items: PublishedCalendarItem[]; published_at: string }>(sql`
+    select id, version_number, title, academic_session, items, published_at::text from public.official_calendar_versions
+    where institution_id = ${user.universityId}::uuid and superseded_at is null`));
+  if (!version) return c.json({ calendar: null, countdown: null });
+  return c.json({
+    calendar: { id: version.id, version: version.version_number, title: version.title, academicSession: version.academic_session, publishedAt: version.published_at, items: version.items },
+    countdown: officialCountdown(version.items, lagosDay()),
+  });
 });
 
 calendarRoutes.get("/requests/:requestId", async c => {
@@ -56,26 +71,38 @@ calendarRoutes.get("/requests/:requestId", async c => {
   return c.json({state:event?"saved":"unavailable",event:event??null});
 });
 
-calendarRoutes.get("/dates/:id",async c=>{
-  const event=firstRow(await database(c.env).execute<CalendarRow>(sql`
-    select id,title,starts_on::text,ends_on::text,semester from public.student_calendar_events
-    where id=${id(c.req.param("id"))}::uuid and user_id=${currentUser(c).id}::uuid
-      and institution_id=${currentUser(c).universityId}::uuid
+calendarRoutes.get("/dates/:id", async (c) => {
+  const user = currentUser(c);
+  const dateId = id(c.req.param("id"));
+  // The campus projection owns publication visibility and session selection.
+  // An owner may still need to recover a private edit after their campus publishes.
+  const event = firstRow(await database(c.env).execute<CalendarRow>(sql`
+    select id, title, starts_on::text, ends_on::text, semester
+    from app_private.calendar_for_student(${user.id}::uuid, ${user.universityId}::uuid)
+    where shared and id = ${dateId}::uuid
+    union all
+    select id, title, starts_on::text, ends_on::text, semester
+    from public.student_calendar_events
+    where id = ${dateId}::uuid and user_id = ${user.id}::uuid
+      and institution_id = ${user.universityId}::uuid
   `));
-  if(!event)throw new AppError(404,"NOT_FOUND","This calendar date is no longer available in your campus.",{kind:"calendar-date-unavailable"});
-  return c.json({event});
+  if (!event)
+    throw new AppError(404, "NOT_FOUND", "This calendar date is no longer available in your campus.", {
+      kind: "calendar-date-unavailable",
+    });
+  return c.json({ event });
 });
 
 calendarRoutes.get("/exam-periods", async (c) => {
-  const result=await database(c.env).execute<CalendarRow>(sql`select title,starts_on::text,ends_on::text,semester from public.student_calendar_events where user_id=${currentUser(c).id}::uuid and institution_id=${currentUser(c).universityId}::uuid order by starts_on limit 1000`);
+  const result=await database(c.env).execute<CalendarRow>(sql`select title,starts_on::text,ends_on::text,semester from app_private.calendar_for_student(${currentUser(c).id}::uuid,${currentUser(c).universityId}::uuid) order by starts_on limit 1000`);
   return c.json({examPeriods:extractExamPeriods(result.rows),progressionRequiresConfirmation:true});
 });
 calendarRoutes.post('/import-alarms',async c=>{
  const d=await input(c,z.object({entryIds:z.array(z.string().uuid()).min(1).max(100),time:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).default('08:00')}).strict());
  const entryIds=[...new Set(d.entryIds)];
- const eligible=await database(c.env).execute(sql`select id from public.student_calendar_events where user_id=${currentUser(c).id}::uuid and institution_id=${currentUser(c).universityId}::uuid and id=any(${sql.param(entryIds)}::uuid[])`);
+ const eligible=await database(c.env).execute<{id:string;shared:boolean}>(sql`select id,shared from app_private.calendar_for_student(${currentUser(c).id}::uuid,${currentUser(c).universityId}::uuid) where id=any(${sql.param(entryIds)}::uuid[])`);
  if(eligible.rows.length!==entryIds.length)throw new AppError(404,"NOT_FOUND","Choose calendar dates from your current campus.");
- const result=firstRow(await database(c.env).execute<{imported:number}>(sql`select app_private.import_calendar_alarms(${currentUser(c).id}::uuid,${sql.param(entryIds)}::uuid[],${d.time}::time) imported`));
+ const result=eligible.rows[0]?.shared ? firstRow(await database(c.env).execute<{imported:number}>(sql`select app_private.import_published_alarms(${currentUser(c).id}::uuid,${currentUser(c).universityId}::uuid,${sql.param(entryIds)}::uuid[],${d.time}::time) imported`)) : firstRow(await database(c.env).execute<{imported:number}>(sql`select app_private.import_calendar_alarms(${currentUser(c).id}::uuid,${sql.param(entryIds)}::uuid[],${d.time}::time) imported`));
  return c.json(result);
 });
 calendarRoutes.post("/", async (c) => {

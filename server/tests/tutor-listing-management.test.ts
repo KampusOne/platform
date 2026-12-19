@@ -54,6 +54,15 @@ describe('tutor-owned listing management', () => {
     expect(response.status, JSON.stringify(response.body)).toBe(200);
     expect(response.body.resources.find((r: any) => r.id === id)).toMatchObject({ cover_url: cover, subject: 'Mathematics', revision: (await row(id)).revision });
   });
+  it('keeps private learner data and media out of the dashboard summary',async()=>{
+    const id=await resource(), response=await request('/tutorials?view=dashboard');
+    expect(response.status,JSON.stringify(response.body)).toBe(200);
+    expect(response.body).not.toHaveProperty('bookings');
+    const summary=response.body.resources.find((r:any)=>r.id===id);
+    expect(summary).toMatchObject({cover_url:cover,subject:'Mathematics'});
+    expect(summary).not.toHaveProperty('file_url');
+    expect(summary).not.toHaveProperty('preview_text');
+  });
   it('saves material details without changing its uploaded file, parts or publication status', async () => {
     const id = await resource(), before = await row(id);
     const result = await request('/tutorial-resources/' + id, 'PATCH', await edit(id, { title: 'Revised calculus notes', priceKobo: 35000, coverUrl: null }));

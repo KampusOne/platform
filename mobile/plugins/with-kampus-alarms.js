@@ -8,6 +8,13 @@ module.exports = function withKampusAlarms(config) {
     for (const name of ['SCHEDULE_EXACT_ALARM','USE_FULL_SCREEN_INTENT','RECEIVE_BOOT_COMPLETED','WAKE_LOCK','FOREGROUND_SERVICE','FOREGROUND_SERVICE_MEDIA_PLAYBACK','POST_NOTIFICATIONS','VIBRATE']) {
       if (!manifest['uses-permission'].some(item => item.$['android:name'] === `android.permission.${name}`)) manifest['uses-permission'].push({ $: { 'android:name': `android.permission.${name}` } });
     }
+    const tts = 'android.intent.action.TTS_SERVICE';
+    manifest.queries ??= [{}];
+    manifest.queries[0] ??= {};
+    const intents = manifest.queries[0].intent ??= [];
+    const recognizer = 'android.speech.RecognitionService';
+    if (!intents.some(i => i.action?.some(a => a.$['android:name'] === recognizer))) intents.push({action:[{$:{'android:name':recognizer}}]});
+    if (!intents.some(i => i.action?.some(a => a.$['android:name'] === tts))) intents.push({action:[{$:{'android:name':tts}}]});
     const application = manifest.application[0];
     if (!manifest['uses-permission'].some(item => item.$['android:name'] === 'android.permission.WRITE_EXTERNAL_STORAGE')) manifest['uses-permission'].push({ $: { 'android:name': 'android.permission.WRITE_EXTERNAL_STORAGE', 'android:maxSdkVersion': '28' } });
     application.service ??= [];
@@ -42,6 +49,7 @@ module.exports = function withKampusAlarms(config) {
     const fontDir = path.join(assets, 'fonts');
     fs.mkdirSync(fontDir, { recursive: true });
     const fonts = [
+      ['assets/fonts/caveat-600.ttf', 'caveat-600.ttf'],
       ['node_modules/@expo-google-fonts/lato/700Bold/Lato_700Bold.ttf', 'lato-bold.ttf'],
       ['node_modules/@expo-google-fonts/lato/900Black/Lato_900Black.ttf', 'lato-black.ttf'],
       ['node_modules/@expo-google-fonts/inter/400Regular/Inter_400Regular.ttf', 'inter-regular.ttf'],

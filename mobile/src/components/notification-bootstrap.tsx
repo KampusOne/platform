@@ -1,3 +1,4 @@
+import { isAlarmCategory, notificationData, notificationPath } from "@/src/lib/notification-routing";
 import {useToast} from './toast';
 import { liveReads } from "@/src/lib/live-updates";
 import {markConversationRead} from '@/src/lib/message-read';
@@ -26,7 +27,7 @@ type NotificationResponseLike = {
   notification: {
     request: {
       identifier: string;
-      content: { data?: Record<string, unknown> };
+      content: { categoryIdentifier?: string | null; data?: Record<string, unknown> };
     };
   };
 };
@@ -37,14 +38,6 @@ type PreferenceResponse = {
     { in_app_enabled: boolean; push_enabled: boolean }
   >;
 };
-
-function validAppPath(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.startsWith("/") &&
-    !value.startsWith("//")
-  );
-}
 
 function threadIdFromPath(path: unknown) {
   if (typeof path !== "string") return null;
@@ -101,11 +94,13 @@ export function NotificationBootstrap() {
   const { state, user } = useAuth();
   const toast=useToast();
   const lastHandledResponse = useRef<string | null>(null);
+  const presented = useRef(new Set<string>());
 
   // The shared event coordinator reconciles both inboxes; no per-screen polling loop.
   // Seed the first snapshot quietly so opening the app never replays old alerts.
   useEffect(() => {
     if (state !== 'authenticated' || !user?.id) return;
+    presented.current.clear();
     let active = true, noticesReady = false, messagesReady = false;
     const revision = getDeviceCacheRevision();
     const seenNotices = new Set<string>(), seenMessages = new Set<string>();
@@ -116,7 +111,8 @@ export function NotificationBootstrap() {
       const page = await api<{notifications:{id:string;title:string;body:string;path:string|null;read_at:string|null;actor_user_id:string|null;actor_name:string|null;actor_profile_image_url:string|null}[]}>('/v1/notifications/inbox');
       if (!current()) return;
       for (const row of [...page.notifications].reverse()) {
-        if (noticesReady && !row.read_at && !seenNotices.has(row.id)) toast(row.body, 'info', validAppPath(row.path) ? () => router.push(row.path as Href) : undefined, {
+        const path=notificationPath(row.path);
+        if (noticesReady && !row.read_at && !seenNotices.has(row.id) && !presented.current.has(row.id)) toast(row.body, 'info', path ? () => router.push(path as Href) : undefined, {
           title: row.title, dedupeKey: 'notice:' + row.id,
           ...(row.actor_user_id ? {actor:{id:row.actor_user_id,name:row.actor_name || 'KampusOne user',imageUrl:row.actor_profile_image_url}} : {}),
         });
@@ -130,7 +126,7 @@ export function NotificationBootstrap() {
       if (!current()) return;
       for (const row of [...page.threads].reverse()) {
         if (!row.last_message_id) continue;
-        if (messagesReady && row.last_sender_id !== user!.id && row.unread_count > 0 && !seenMessages.has(row.last_message_id)) toast(row.last_message || 'New message', 'info', () => router.push({pathname:'/conversation',params:{id:row.id}}), {
+        if (messagesReady && row.last_sender_id !== user!.id && row.unread_count > 0 && !seenMessages.has(row.last_message_id) && !presented.current.has(row.last_message_id)) toast(row.last_message || 'New message', 'info', () => router.push({pathname:'/conversation',params:{id:row.id}}), {
           title: row.display_name, dedupeKey: 'message:' + row.last_message_id, actor: {id:row.user_id,name:row.display_name,imageUrl:row.profile_image_url},
         });
         remember(seenMessages, row.last_message_id);
@@ -154,15 +150,15 @@ export function NotificationBootstrap() {
     let receivedSubscription: { remove(): void } | undefined;
 
     const openNotification = async (response: NotificationResponseLike) => {
-      if (!active) return;
+      if (!active || isAlarmCategory(response.notification.request.content.categoryIdentifier)) return;
       const identifier = response.notification.request.identifier;
       const actionIdentifier = response.actionIdentifier ?? "default";
       const responseKey = `${identifier}:${actionIdentifier}`;
       if (lastHandledResponse.current === responseKey) return;
 
-      const data = response.notification.request.content.data ?? {};
+      const data = notificationData(response.notification.request.content.data ?? {});
       void observePush(data);
-      const path = data.path;
+      const path = notificationPath(data.path);
       lastHandledResponse.current = responseKey;
 
       try {
@@ -192,7 +188,8 @@ export function NotificationBootstrap() {
           return;
         }
 
-        if (!validAppPath(path)) return;
+        if (!path) return;
+        if (typeof data.notificationId === "string" && !threadIdFromPath(path)) void markPushRead(data).catch(()=>undefined);
         router.push(path as Href);
       } catch (error) {
         console.warn(
@@ -205,42 +202,43 @@ export function NotificationBootstrap() {
     void import("expo-notifications")
       .then(async (Notifications) => {
         if (!active) return;
-        Notifications.setNotificationHandler({
-          handleNotification: async () => ({
-            shouldShowBanner: AppState.currentState !== 'active',
-            shouldShowList: AppState.currentState !== 'active',
-            shouldPlaySound: true,
-            shouldSetBadge: true,
-          }),
-        });
         tokenSubscription = Notifications.addPushTokenListener(() => {
           if(active) void ensureRegistered(true);
         });
         receivedSubscription = Notifications.addNotificationReceivedListener(notification => {
           if (active) {
             const content=notification.request.content;
-            if(AppState.currentState==='active' && (content.title||content.body))toast(content.body || content.title || '',"info",validAppPath(content.data?.path)?()=>router.push(content.data!.path as Href):undefined,{
-              title:content.title||undefined,
-              dedupeKey:typeof content.data?.notificationId==='string'?'notice:'+content.data.notificationId:typeof content.data?.messageId==='string'?'message:'+content.data.messageId:notification.request.identifier,
-              ...(typeof content.data?.actorUserId==='string'?{actor:{id:content.data.actorUserId,name:typeof content.data.actorName==='string'?content.data.actorName:'KampusOne user',imageUrl:typeof content.data.actorImageUrl==='string'?content.data.actorImageUrl:null}}:{}),
-            });
-            const data = notification.request.content.data ?? {};
+            if (isAlarmCategory(content.categoryIdentifier) || (!content.title && !content.body)) return;
+            const data = notificationData(content.data ?? {});
+            // The system alert already presents this push, including vibration.
+            // Skip the second in-app banner when the live inbox catches up.
+            for (const key of [data.notificationId, data.messageId]) {
+              if (typeof key === "string") presented.current.add(key);
+            }
+            while (presented.current.size > 150) presented.current.delete(presented.current.values().next().value!);
             const thread = threadIdFromPath(data.path);
             liveReads.event(["/v1/notifications/inbox", "/v1/messages/inbox", ...(thread ? ["/v1/messages/threads/" + thread] : [])]);
-            void observePush(notification.request.content.data ?? {});
+            if(data.preferenceCategory==="orders") liveReads.event(["/v1/student/orders","/v1/student/purchases"]);
+            void observePush(data);
           }
         });
-        responseSubscription =
-          Notifications.addNotificationResponseReceivedListener(
-            openNotification,
-          );
+        // Clear both warm and cold taps only when they are still the latest
+        // response. Otherwise an old tap can launch a thread again, or erase an
+        // unrelated alarm tap while a reply is being submitted.
+        const consume = async (response: NotificationResponseLike) => {
+          if (!active || isAlarmCategory(response.notification.request.content.categoryIdentifier)) return;
+          await openNotification(response);
+          if (!active) return;
+          const latest = Notifications.getLastNotificationResponse();
+          if (latest?.notification.request.identifier === response.notification.request.identifier &&
+              latest.actionIdentifier === response.actionIdentifier) {
+            Notifications.clearLastNotificationResponse();
+          }
+        };
+        responseSubscription = Notifications.addNotificationResponseReceivedListener(consume);
+        const initialResponse = Notifications.getLastNotificationResponse();
+        if (initialResponse) await consume(initialResponse);
         await configureNativeNotifications();
-        const initialResponse =
-          await Notifications.getLastNotificationResponseAsync();
-        if (initialResponse) {
-          await openNotification(initialResponse);
-          await Notifications.clearLastNotificationResponseAsync();
-        }
       })
       .catch((error) => {
         console.warn(

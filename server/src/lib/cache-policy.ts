@@ -35,11 +35,11 @@ export function routeCachePolicy(method: string, rawPath: string): RouteCachePol
   if (method !== "GET" && method !== "HEAD") return { classification: "mutation", backend: "fresh", authorization: "Source router auth/signature/idempotency; no response reuse" };
   if (/^\/v1\/(?:auth|admin|manage|campus-admin|payout-setup|applications|trusted-vendors|discounts|usage)(?:\/|$)/.test(path) || /\/(?:capabilities|sessions|restrictions|permissions|roles|verification)(?:\/|$)/.test(path))
     return { classification: "security", backend: "fresh", authorization: auth };
-  if (/^\/v1\/(?:payments|tutor-commerce)(?:\/|$)/.test(path) || /\/(?:orders|purchases|earnings|payouts|price-preview|subscription|delivery-status)(?:\/|$)/.test(path))
+  if (/^\/v1\/(?:payments|writing-review|tutor-commerce|campus\/collections)(?:\/|$)/.test(path) || /\/(?:orders|purchases|earnings|payouts|price-preview|subscription|delivery-status)(?:\/|$)/.test(path))
     return { classification: "financial", backend: "fresh", authorization: auth };
-  if (/^\/v1\/(?:messages|notifications|ai|media|exams)(?:\/|$)/.test(path) || /^\/v1\/agents\/(?:deliveries|location|rider-presence)/.test(path))
+  if (/^\/v1\/(?:messages|notifications|ai|media|exams|campus\/circles)(?:\/|$)/.test(path) || /^\/v1\/agents\/(?:deliveries|location|rider-presence)/.test(path))
     return { classification: "volatile", backend: "fresh", authorization: auth };
-  if (/^\/v1\/(?:student|people|discovery|communities|calendar|learning)(?:\/|$)/.test(path))
+  if (/^\/v1\/(?:student|people|discovery|communities|calendar|learning|campus)(?:\/|$)/.test(path))
     return { classification: "private-display", backend: "fresh", authorization: auth };
   if (path === "/v1/config/public" || path.startsWith("/health/") || path === "/" || path.startsWith("/v1/website/download"))
     return { classification: "public-reference", backend: "fresh", authorization: "Public, source-specific HTTP policy; latest release stays version aware" };

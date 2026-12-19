@@ -1,5 +1,8 @@
+import { ProfileRail, useProfileRail } from "@/src/components/profile-rail";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { ImageViewer } from "@/src/components/image-viewer";
-import { AcademicExamStatus } from "@/src/components/academic-exam-status";
+import { ProfileSummary } from "@/src/components/profile-summary";
+import { SlideIn } from "@/src/components/slide-in";
 import { hasPublicBadge } from "@/src/lib/public-badges";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
@@ -15,9 +18,10 @@ import {
   Modal,
   Pressable,
   ScrollView,
+  RefreshControl,
   StyleSheet,
   Text,
-  useWindowDimensions,
+  LayoutAnimation,
   View,
 } from "react-native";
 
@@ -28,10 +32,13 @@ import {
   ProductScreen,
   useReducedMotionPreference,
 } from "@/src/components/product-ui";
-import { AgentShortcuts } from "@/src/components/agent-shortcuts";
+import { CourseRepShortcut, useDashboardLinks } from "@/src/components/agent-shortcuts";
 import { usePreferences } from "@/src/lib/preferences";
 import { SectionHeading } from "@/src/components/section-heading";
-import { CampusScape, VerifiedBadge } from "@/src/components/visual-system";
+import { ProfileAvatar } from "@/src/components/profile-avatar";
+import { isStudentAvatar } from "@/src/lib/student-avatars";
+import { ProfileCoverGradient, AvatarPicker } from "@/src/components/avatar-picker";
+import { VerifiedBadge } from "@/src/components/visual-system";
 import { refreshProfileResources, profileFailureMessage } from "@/src/lib/profile-refresh";
 import { ApiError, api, peekApiCache } from "@/src/lib/api";
 import { pickAndUpload } from "@/src/lib/uploads";
@@ -40,9 +47,8 @@ import { FeedPost as FeedPostCard } from "@/src/components/feed-post";
 import { PostLinkDialog } from "@/src/components/post-menu";
 import { sharePostLink, type FeedPostData } from "@/src/lib/feed-posts";
 import { shareItem } from "@/src/lib/share-content";
-import { safeCount, type SocialFeedPost } from "@/src/lib/feed-social";
-import { ScreenSkeleton, ProfileSkeleton, ListSkeleton, FeedSkeleton } from "@/src/components/skeleton";
-import { theme } from "@/src/theme";
+import { mergeById, safeCount, type SocialFeedPost } from "@/src/lib/feed-social";
+import { ProfileSkeleton, ListSkeleton, FeedSkeleton } from "@/src/components/skeleton";
 
 type StudentProfile = {
   id: string;
@@ -87,6 +93,7 @@ type Booking = {
   title: string;
   course_code: string;
   tutor_name: string;
+  amount_kobo?: number | string | null;
   status: string;
   created_at: string;
 };
@@ -94,7 +101,7 @@ type Order = {
   id: string;
   vendor_name: string;
   status: string;
-  total_kobo: number;
+  total_kobo?: number | string | null;
   created_at: string;
 };
 type Purchases = { tutorialBookings: Booking[]; orders: Order[] };
@@ -108,19 +115,49 @@ type FeedPost = {
   published_at: string;
 };
 type Feed = { posts: FeedPost[] };
-type RepostPage = { posts: SocialFeedPost[]; nextCursor?: string | null };
+type TimelinePage = { posts: SocialFeedPost[]; nextCursor?: string | null };
 type ProfilePayload = { profile: StudentProfile };
-type Tab = "Overview" | "Reposts" | "Activity" | "Classes" | "Transactions";
+type Tab = "Posts" | "Overview" | "Reposts" | "Activity" | "Classes" | "Transactions";
 type ResourceState = "idle" | "ready" | "stale" | "error";
 type ActivityItem = {
   id: string;
   kind: "booking" | "order";
   resourceId: string;
+  amount: string | null;
   icon: keyof typeof Ionicons.glyphMap;
   title: string;
   detail: string;
   date: string;
 };
+
+const tabIcons = {
+  Posts: "reader-outline",
+  Overview: "grid-outline",
+  Reposts: "repeat-outline",
+  Activity: "time-outline",
+  Classes: "book-outline",
+  Transactions: "wallet-outline",
+} as const;
+
+const naira = new Intl.NumberFormat("en-NG", {
+  style: "currency",
+  currency: "NGN",
+  maximumFractionDigits: 0,
+  minimumFractionDigits: 0,
+});
+const nairaWithKobo = new Intl.NumberFormat("en-NG", {
+  style: "currency",
+  currency: "NGN",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+function activityAmount(kobo: number | string | null | undefined) {
+  if (kobo == null || (typeof kobo === "string" && !kobo.trim())) return null;
+  const amount = Number(kobo);
+  if (!Number.isSafeInteger(amount) || amount < 0) return null;
+  return (amount % 100 === 0 ? naira : nairaWithKobo).format(amount / 100);
+}
 
 function safeArrayLength(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
@@ -140,13 +177,17 @@ function safeActivityDate(value: string): string {
 }
 
 export default function ProfileScreen() {
-  const { theme, styles } = useThemeStyles(createStyles);
-  const { width } = useWindowDimensions();
-  const compactPhone = width < 400;
+  const { user } = useAuth();
+  return <MyProfile key={user?.id ?? "signed-out"} />;
+}
 
-  const { user, profile: sessionProfile, signOut, reloadProfile } = useAuth();
+function MyProfile() {
+  const { theme, styles } = useThemeStyles(createStyles);
+
+  const { user, profile: sessionProfile, reloadProfile } = useAuth();
   const toast = useToast();
   const { hideCgpa } = usePreferences();
+  const { dashboards, courseRep } = useDashboardLinks();
   const [uploading, setUploading] = useState(false);
   const [viewPhoto, setViewPhoto] = useState<{uri:string;label:string}|null>(null);
   const [profile, setProfile] = useState<StudentProfile | null>(() =>
@@ -156,33 +197,35 @@ export default function ProfileScreen() {
   const [purchases, setPurchases] = useState<Purchases | null>(null);
   const [dismissedActivityIds, setDismissedActivityIds] = useState<string[]>([]);
   const [bookmarks, setBookmarks] = useState<FeedPost[]>([]);
-  const [reposts, setReposts] = useState<SocialFeedPost[]>([]);
-  const [repostCursor, setRepostCursor] = useState<string | null>(null);
-  const [repostState, setRepostState] = useState<ResourceState>("idle");
-  const [repostError, setRepostError] = useState("");
-  const [repostLoadingMore, setRepostLoadingMore] = useState(false);
-  const repostLoadVersion = useRef(0);
-  const repostPaging = useRef(false);
-  const repostLoaded = useRef(false);
+  const [timeline, setTimeline] = useState<SocialFeedPost[]>([]);
+  const [timelineCursor, setTimelineCursor] = useState<string | null>(null);
+  const [timelineState, setTimelineState] = useState<ResourceState>("idle");
+  const [timelineError, setTimelineError] = useState("");
+  const [timelineLoadingMore, setTimelineLoadingMore] = useState(false);
+  const timelineLoadVersion = useRef(0);
+  const timelinePaging = useRef(false);
+  const timelineLoaded = useRef(false);
   const [copyId, setCopyId] = useState<string | null>(null);
   const [academicState, setAcademicState] = useState<ResourceState>("idle");
   const [purchasesState, setPurchasesState] = useState<ResourceState>("idle");
   const [feedState, setFeedState] = useState<ResourceState>("idle");
-  const [activeTab, setActiveTab] = useState<Tab>("Overview");
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [savedLearningFocused, setSavedLearningFocused] = useState(false);
+  const [activeTab, setActiveTab] = useState<Tab>("Posts");
+  const [refreshing, setRefreshing] = useState(false);
+  const rail = useProfileRail(user?.id ?? "");
+  const isTimeline = activeTab === "Posts" || activeTab === "Reposts";
+  const timelinePath = "/v1/student/feed?" + (activeTab === "Posts" ? "author=" : "repostedBy=") + encodeURIComponent(user?.id ?? "") + "&limit=10";
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [dataNotice, setDataNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const reducedMotion = useReducedMotionPreference();
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (refresh = false) => {
     const version = ++loadVersion.current;
     try {
       setError("");
       setDataNotice("");
-      const [gpa, bought, feed] = await refreshProfileResources<ProfilePayload, Academic, Purchases, Feed>(api, (result) => {
+      const [gpa, bought, feed] = await refreshProfileResources<ProfilePayload, Academic, Purchases, Feed>(refresh ? path => api(path, {cache: "reload"}) : api, (result) => {
         if (version !== loadVersion.current) return;
         if (result.status === "fulfilled") setProfile(result.value?.profile ?? null);
         else setError(profileFailureMessage(result.reason));
@@ -222,7 +265,7 @@ export default function ProfileScreen() {
                 created_at:
                   typeof booking.created_at === "string"
                     ? booking.created_at
-                    : new Date(0).toISOString(),
+                    : "",
               }))
           : [];
         const orders = Array.isArray(bought.value?.orders)
@@ -239,7 +282,7 @@ export default function ProfileScreen() {
                 created_at:
                   typeof order.created_at === "string"
                     ? order.created_at
-                    : new Date(0).toISOString(),
+                    : "",
               }))
           : [];
         setPurchases({ tutorialBookings, orders });
@@ -278,33 +321,33 @@ export default function ProfileScreen() {
     }
   }, []);
 
-  const loadReposts = useCallback(async (refresh = false) => {
+  const loadTimeline = useCallback(async (refresh = false) => {
     if (!user?.id) return;
-    const version = ++repostLoadVersion.current;
-    repostPaging.current = false;
-    setRepostLoadingMore(false);
-    setRepostError("");
-    if (!refresh) setRepostState((current) => current === "ready" ? "ready" : "idle");
+    const version = ++timelineLoadVersion.current;
+    timelinePaging.current = false;
+    setTimelineLoadingMore(false);
+    setTimelineError("");
+    if (!refresh) setTimelineState((current) => current === "ready" ? "ready" : "idle");
     try {
-      const page = await api<RepostPage>(
-        `/v1/student/feed?repostedBy=${encodeURIComponent(user.id)}`,
+      const page = await api<TimelinePage>(
+        timelinePath,
         { cache: refresh ? "reload" : "default", timeoutMs: 15_000 },
       );
-      if (version !== repostLoadVersion.current) return;
-      setReposts(Array.isArray(page?.posts) ? page.posts : []);
-      setRepostCursor(page.nextCursor ?? null);
-      repostLoaded.current = true;
-      setRepostState("ready");
+      if (version !== timelineLoadVersion.current) return;
+      setTimeline(Array.isArray(page?.posts) ? page.posts : []);
+      setTimelineCursor(page.nextCursor ?? null);
+      timelineLoaded.current = true;
+      setTimelineState("ready");
     } catch (caught) {
-      if (version !== repostLoadVersion.current) return;
-      setRepostError(
+      if (version !== timelineLoadVersion.current) return;
+      setTimelineError(
         caught instanceof ApiError
           ? caught.message
-          : "Your reposts could not be loaded. Check your connection.",
+          : "Posts could not load. Check your connection.",
       );
-      setRepostState((current) => current === "ready" ? "stale" : "error");
+      setTimelineState((current) => current === "ready" ? "stale" : "error");
     }
-  }, [user?.id]);
+  }, [user?.id, timelinePath]);
 
   useFocusEffect(
     useCallback(() => {
@@ -324,9 +367,9 @@ export default function ProfileScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (activeTab === "Reposts") void loadReposts(repostLoaded.current);
-      return () => { repostLoadVersion.current++; };
-    }, [activeTab, loadReposts]),
+      if (isTimeline) void loadTimeline(timelineLoaded.current);
+      return () => { timelineLoadVersion.current++; };
+    }, [isTimeline, loadTimeline]),
   );
 
   useEffect(() => {
@@ -354,23 +397,19 @@ export default function ProfileScreen() {
     profile?.display_name ?? sessionProfile?.display_name ?? "Student";
   const name =
     typeof rawName === "string" && rawName.trim() ? rawName : "Student";
-  const initials = name
-    .split(" ")
-    .map((part) => part[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
+  const [avatarPicker,setAvatarPicker]=useState(false);
+  const hasPhoto=profile?.profile_image_url&&!isStudentAvatar(profile.profile_image_url);
   const academicsKnown = academicState === "ready" || academicState === "stale";
   const purchasesKnown =
     purchasesState === "ready" || purchasesState === "stale";
   const feedKnown = feedState === "ready" || feedState === "stale";
-  const activityComplete = purchasesKnown;
   const activities = useMemo(() => {
     const rows = [
       ...(purchases?.tutorialBookings ?? []).map((booking) => ({
         id: `booking-${booking.id}`,
         kind: "booking" as const,
         resourceId: booking.id,
+        amount: activityAmount(booking.amount_kobo),
         icon: "school-outline" as const,
         title: `${booking.course_code} tutorial with ${booking.tutor_name}`,
         detail: booking.status.replaceAll("_", " "),
@@ -380,17 +419,16 @@ export default function ProfileScreen() {
         id: `order-${order.id}`,
         kind: "order" as const,
         resourceId: order.id,
+        amount: activityAmount(order.total_kobo),
         icon: "bag-handle-outline" as const,
-        title: `Order from ${order.vendor_name}`,
+        title: order.vendor_name,
         detail: order.status.replaceAll("_", " "),
         date: order.created_at,
       })),
     ];
     return rows
       .filter((activity) => !dismissedActivityIds.includes(activity.id))
-      .sort(
-        (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
-      );
+      .sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
   }, [dismissedActivityIds, purchases]);
 
   async function removeActivity(activity: ActivityItem) {
@@ -403,44 +441,40 @@ export default function ProfileScreen() {
         `kampusone.profile.activity-hidden.v1:${user.id}`,
         JSON.stringify(next),
       );
-      toast("Activity removed", "success");
+      toast("Activity hidden", "success");
     } catch {
       setDismissedActivityIds(previous);
-      toast("Activity could not be removed.", "error");
+      toast("Could not hide activity.", "error");
     }
   }
 
-  async function loadMoreReposts() {
-    if (!repostCursor || repostPaging.current || repostLoadingMore || !user?.id) return;
-    repostPaging.current = true;
-    setRepostLoadingMore(true);
-    const version = repostLoadVersion.current;
+  async function loadMoreTimeline() {
+    if (!timelineCursor || timelinePaging.current || timelineLoadingMore || !user?.id) return;
+    timelinePaging.current = true;
+    setTimelineLoadingMore(true);
+    const version = timelineLoadVersion.current;
     try {
-      const page = await api<RepostPage>(
-        `/v1/student/feed?repostedBy=${encodeURIComponent(user.id)}&cursor=${encodeURIComponent(repostCursor)}`,
+      const page = await api<TimelinePage>(
+        timelinePath + "&cursor=" + encodeURIComponent(timelineCursor),
         { timeoutMs: 15_000 },
       );
-      if (version !== repostLoadVersion.current) return;
-      setReposts((current) => [
-        ...current,
-        ...(Array.isArray(page?.posts) ? page.posts : []).filter(
-          (post) => post && typeof post.id === "string" && !current.some((item) => item.id === post.id),
-        ),
-      ]);
-      setRepostCursor(page.nextCursor ?? null);
-      setRepostError("");
+      if (version !== timelineLoadVersion.current) return;
+      const incoming = Array.isArray(page?.posts) ? page.posts.filter(post => typeof post?.id === "string") : [];
+      setTimeline((current) => mergeById(current, incoming));
+      setTimelineCursor(page.nextCursor ?? null);
+      setTimelineError("");
     } catch (caught) {
-      if (version === repostLoadVersion.current)
-        toast(caught instanceof Error ? caught.message : "Older reposts could not load.", "error");
+      if (version === timelineLoadVersion.current)
+        toast(caught instanceof Error ? caught.message : "Older posts could not load.", "error");
     } finally {
-      repostPaging.current = false;
-      if (version === repostLoadVersion.current) setRepostLoadingMore(false);
+      timelinePaging.current = false;
+      if (version === timelineLoadVersion.current) setTimelineLoadingMore(false);
     }
   }
 
-  async function bookmarkRepost(post: FeedPostData) {
+  async function bookmarkTimelinePost(post: FeedPostData) {
     const next = !post.bookmarked;
-    setReposts((current) =>
+    setTimeline((current) =>
       current.map((item) => item.id === post.id ? { ...item, bookmarked: next } : item),
     );
     try {
@@ -448,7 +482,7 @@ export default function ProfileScreen() {
         method: next ? "PUT" : "DELETE",
       });
     } catch (caught) {
-      setReposts((current) =>
+      setTimeline((current) =>
         current.map((item) => item.id === post.id ? { ...item, bookmarked: !next } : item),
       );
       toast(
@@ -458,7 +492,7 @@ export default function ProfileScreen() {
     }
   }
 
-  async function shareRepost(post: FeedPostData) {
+  async function shareTimelinePost(post: FeedPostData) {
     try {
       const result = await sharePostLink(post);
       if (result === "copied") toast("Post link copied", "success");
@@ -468,9 +502,9 @@ export default function ProfileScreen() {
     }
   }
 
-  function changedRepost(post: SocialFeedPost) {
-    setReposts((current) =>
-      post.reposted
+  function changedTimelinePost(post: SocialFeedPost) {
+    setTimeline((current) =>
+      activeTab === "Posts" || post.reposted
         ? current.map((item) => item.id === post.id ? { ...item, ...post } : item)
         : current.filter((item) => item.id !== post.id),
     );
@@ -480,13 +514,14 @@ export default function ProfileScreen() {
     void Haptics.selectionAsync();
     setNotice(message);
   }
-  async function uploadPhoto() {
+  async function uploadPhoto(avatarId?:number) {
     if (uploading) return;
     setUploading(true);
+    setAvatarPicker(false);
     try {
-      const file = await pickAndUpload("avatar");
-      if (file) {
-        setProfile((p) => (p ? { ...p, profile_image_url: file.url } : p));
+      const url = avatarId ? (await api<{profileImage:string}>("/v1/account/avatar",{method:"PUT",body:JSON.stringify({avatarId})})).profileImage : (await pickAndUpload("avatar"))?.url;
+      if (url) {
+        setProfile((p) => (p ? { ...p, profile_image_url:url } : p));
         await reloadProfile();
         toast("Photo updated", "success");
       }
@@ -503,83 +538,81 @@ export default function ProfileScreen() {
   if (loading && !profile) return <ProductScreen style={styles.screen}><ProfileSkeleton /></ProductScreen>;
 
   return (
-    <ProductScreen style={styles.screen}>
-      <View style={styles.profileTop}>
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: theme.surface }}>
+      <View style={{ flex: 1, width: "100%", maxWidth: 580, alignSelf: "center" }}>
+      <ProfileRail collapsed={rail.collapsed} name={name} cover={profile?.cover_image_url}
+        caption={profile?.username ? "@" + profile.username : "Profile"}
+        onShare={user?.id ? () => void shareItem("profile", user.id, name).catch(() => toast("Sharing could not open.", "error")) : undefined}
+        settings={() => router.push("/settings")} />
+      <ScrollView onScroll={rail.onScroll} scrollEventThrottle={24} showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} colors={[theme.deepBrand]} tintColor={theme.accentText} onRefresh={() => {
+          setRefreshing(true);
+          void Promise.allSettled([load(true), isTimeline ? loadTimeline(true) : Promise.resolve()]).finally(() => setRefreshing(false));
+        }} />}
+        contentContainerStyle={[styles.screen, { paddingBottom: 124 }]}>
+      <View onLayout={rail.measure} style={styles.profileTop}>
         <View style={styles.cover}>
           {profile?.cover_image_url ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="View cover photo" onPress={()=>setViewPhoto({uri:profile.cover_image_url!,label:"Your cover photo"})} style={StyleSheet.absoluteFill}><Image accessible={false} source={{ uri: profile.cover_image_url }} style={styles.coverImage}/></Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="View cover photo"
+              onPress={() => setViewPhoto({ uri: profile.cover_image_url!, label: "Your cover photo" })}
+              style={StyleSheet.absoluteFill}
+            >
+              <Image accessible={false} source={{ uri: profile.cover_image_url }} style={styles.coverImage} />
+            </Pressable>
           ) : (
-            <CampusScape />
+            <ProfileCoverGradient />
           )}
           <View pointerEvents="none" style={styles.coverShade} />
-          <Pressable
-            accessibilityLabel="Open account menu"
-            accessibilityRole="button"
-            onPress={() => setMenuOpen(true)}
-            style={({ pressed }) => [
-              styles.moreButton,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Ionicons color={theme.text} name="ellipsis-vertical" size={22} />
-          </Pressable>
         </View>
 
         <View style={styles.identity}>
           <Pressable
-            accessibilityLabel="View profile photo"
+            accessibilityLabel={hasPhoto?"View profile photo":"Choose a profile picture"}
             accessibilityRole="button"
             disabled={uploading}
-            onPress={() => profile?.profile_image_url ? setViewPhoto({uri:profile.profile_image_url,label:"Your profile photo"}) : void uploadPhoto()}
+            onPress={() =>
+              hasPhoto && profile?.profile_image_url
+                ? setViewPhoto({ uri: profile.profile_image_url, label: "Your profile photo" })
+                : setAvatarPicker(true)
+            }
             style={styles.avatarWrap}
           >
-            <View style={styles.avatarFallback}>
-              <Text style={styles.avatarText}>{initials}</Text>
-            </View>
-            {profile?.profile_image_url ? (
-              <Image
-                accessible={false}
-                source={{ uri: profile.profile_image_url }}
-                style={styles.avatarImage}
-              />
-            ) : null}
-            <Pressable accessibilityRole="button" accessibilityLabel="Edit profile photo" onPress={event=>{event.stopPropagation();void uploadPhoto();}} style={styles.camera}>
+            <ProfileAvatar name={name} imageUrl={profile?.profile_image_url} size={80}/>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Edit profile photo"
+              onPress={(event) => {
+                event.stopPropagation();
+                setAvatarPicker(true);
+              }}
+              style={styles.camera}
+            >
               <Ionicons color="#FFFFFF" name="camera" size={17} />
             </Pressable>
           </Pressable>
           <View style={styles.nameRow}>
             <Text style={styles.name}>{name}</Text>
             {hasPublicBadge(profile) ? <VerifiedBadge kind={profile?.public_badge_kind} size={16} /> : null}
-            <Pressable
-              accessibilityLabel="Edit name"
-              accessibilityRole="button"
-              onPress={() => router.push("/account-edit")}
-              style={styles.editNameButton}
-            >
-              <Ionicons
-                color={theme.deepBrand}
-                name="pencil-outline"
-                size={18}
-              />
-            </Pressable>
           </View>
-          {user?.id?<Pressable accessibilityRole="button" accessibilityLabel="View your public student profile" onPress={()=>router.push({pathname:"/student-profile",params:{id:user.id}})} style={{paddingVertical:10}}><Text style={{color:theme.brand,fontFamily:theme.font.semibold,fontSize:12}}>View public profile →</Text></Pressable>:null}
-          <View style={styles.usernameRow}>
-            <Text style={styles.username}>
-              @{profile?.username ?? "student"}
-            </Text>
-            {user?.id?<Pressable accessibilityRole="button" accessibilityLabel="Share your public profile" onPress={()=>void shareItem("profile",user.id,name).catch(()=>toast("Sharing could not open.","error"))} style={{minWidth:44,minHeight:44,justifyContent:"center",alignItems:"center",marginLeft:"auto"}}><Ionicons name="share-outline" size={21} color={theme.brand}/></Pressable>:null}
-          </View>
-          {profile?.biography ? (
-            <Text style={styles.bio}>{profile.biography}</Text>
-          ) : null}
+          <Pressable accessibilityRole="button" accessibilityLabel="Edit profile"
+            onPress={() => router.push("/account-edit")}
+            style={({ pressed }) => [styles.editNameButton, pressed && styles.pressed]}>
+            <Text style={{ color: theme.text, fontFamily: theme.font.semibold, fontSize: 13 }}>Edit profile</Text>
+          </Pressable>
+          <Text style={styles.username}>@{profile?.username ?? "student"}</Text>
+          {profile?.biography ? <Text style={styles.bio}>{profile.biography}</Text> : null}
           <View accessibilityLabel="Profile social counts" style={styles.socialCounts}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`View ${safeCount(profile?.follower_count)} followers`}
               disabled={!user?.id}
               hitSlop={8}
-              onPress={() => user?.id && router.push({ pathname: "/social-connections", params: { id: user.id, kind: "followers" } })}
+              onPress={() =>
+                user?.id &&
+                router.push({ pathname: "/social-connections", params: { id: user.id, kind: "followers" } })
+              }
             >
               <Text style={styles.socialCountText}>
                 <Text style={styles.socialCountValue}>{safeCount(profile?.follower_count)}</Text> followers
@@ -590,48 +623,31 @@ export default function ProfileScreen() {
               accessibilityLabel={`View ${safeCount(profile?.following_count)} following`}
               disabled={!user?.id}
               hitSlop={8}
-              onPress={() => user?.id && router.push({ pathname: "/social-connections", params: { id: user.id, kind: "following" } })}
+              onPress={() =>
+                user?.id &&
+                router.push({ pathname: "/social-connections", params: { id: user.id, kind: "following" } })
+              }
             >
               <Text style={styles.socialCountText}>
                 <Text style={styles.socialCountValue}>{safeCount(profile?.following_count)}</Text> following
               </Text>
             </Pressable>
           </View>
-          <ScrollView
-            contentContainerStyle={styles.metaRow}
-            horizontal
-            showsHorizontalScrollIndicator={false}
-          >
+          <View style={styles.metaRow}>
             <Meta
               icon="person-outline"
-              text={
-                profile?.current_level
-                  ? `${profile.current_level} Level`
-                  : "Level not set"
-              }
+              text={profile?.current_level ? `${profile.current_level} Level` : "Level not set"}
             />
             <Meta
               icon="book-outline"
-              text={
-                profile?.course_name ??
-                profile?.department_name ??
-                "Programme not set"
-              }
+              text={profile?.course_name ?? profile?.department_name ?? "Programme not set"}
             />
-            {profile?.faculty_name ? (
-              <Meta icon="school-outline" text={profile.faculty_name} />
-            ) : null}
-            <Meta
-              icon="business-outline"
-              text={profile?.university_name ?? "University not set"}
-            />
+            {profile?.faculty_name ? <Meta icon="school-outline" text={profile.faculty_name} /> : null}
+            <Meta icon="business-outline" text={profile?.university_name ?? "University not set"} />
             {profile?.graduation_year ? (
-              <Meta
-                icon="calendar-outline"
-                text={`Graduating ${profile.graduation_year}`}
-              />
+              <Meta icon="calendar-outline" text={`Graduating ${profile.graduation_year}`} />
             ) : null}
-          </ScrollView>
+          </View>
         </View>
       </View>
 
@@ -645,12 +661,7 @@ export default function ProfileScreen() {
           <InlineFeedback message={dataNotice} />
         </View>
       ) : null}
-      <AgentShortcuts />
-      <AcademicExamStatus />
-      {loading && !profile && !sessionProfile ? (
-        <ScreenSkeleton variant="profile" compact />
-      ) : null}
-      {error ? (
+          {error ? (
         <Pressable
           accessibilityRole="button"
           onPress={() => {
@@ -659,107 +670,91 @@ export default function ProfileScreen() {
           }}
           style={({ pressed }) => [styles.error, pressed && styles.pressed]}
         >
-          <Ionicons
-            color={theme.deepBrand}
-            name="cloud-offline-outline"
-            size={20}
-          />
+          <Ionicons color={theme.deepBrand} name="cloud-offline-outline" size={20} />
           <Text style={styles.errorText}>{error} Tap to retry.</Text>
         </Pressable>
       ) : null}
 
-      {(profile || sessionProfile) ? (
+      {profile || sessionProfile ? (
         <>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Saved learning, videos, documents and playlists"
-            accessibilityHint="Opens your saved learning materials."
-            onBlur={() => setSavedLearningFocused(false)}
-            onFocus={() => setSavedLearningFocused(true)}
-            onPress={() => router.push("/saved-learning")}
-            style={({ pressed }) => [
-              styles.learningLibrary,
-              pressed && styles.learningLibraryPressed,
-              savedLearningFocused && styles.learningLibraryFocused,
-            ]}
-          >
-            <View style={styles.learningLibraryIcon}>
-              <Ionicons accessible={false} color={theme.accentText} name="library-outline" size={24} />
-            </View>
-            <View style={styles.learningLibraryCopy}>
-              <Text style={styles.learningLibraryTitle}>Saved learning</Text>
-              <Text style={styles.learningLibraryDetail}>Videos, documents & playlists</Text>
-            </View>
-            <Ionicons accessible={false} color={theme.accentText} name="chevron-forward" size={20} />
-          </Pressable>
-          <View style={styles.metrics}>
-            <Metric
-              icon="stats-chart-outline"
-              label="CGPA"
-              value={
-                hideCgpa
-                  ? "Hidden"
-                  : academicsKnown && academics?.summary?.cgpa
-                    ? String(academics.summary.cgpa)
-                    : "—"
-              }
-            />
-            <Metric
-              icon="layers-outline"
-              label="Semesters"
-              value={
-                academicsKnown ? String(safeArrayLength(academics?.terms)) : "—"
-              }
-            />
-            <Metric
-              icon="bag-check-outline"
-              label="Orders"
-              value={
-                purchasesKnown ? String(safeArrayLength(purchases?.orders)) : "—"
-              }
-            />
-            <Metric
-              icon="bookmark-outline"
-              label="Recent saves"
-              value={feedKnown ? String(bookmarks.length) : "—"}
-            />
-          </View>
-
-          <ScrollView
-            contentContainerStyle={[
-              styles.tabs,
-              compactPhone && styles.tabsCompact,
-            ]}
-            horizontal
-            showsHorizontalScrollIndicator={false}
-          >
-            {(["Overview", "Reposts", "Activity", "Classes", "Transactions"] as const).map(
-              (tab) => (
+            <ScrollView contentContainerStyle={styles.tabs} horizontal showsHorizontalScrollIndicator={false}>
+              {(["Posts", "Overview", "Reposts", "Activity", "Classes", "Transactions"] as const).map((tab) => (
                 <Pressable
                   accessibilityRole="tab"
                   accessibilityState={{ selected: activeTab === tab }}
                   key={tab}
                   onPress={() => {
+                    if (activeTab === tab) return;
                     void Haptics.selectionAsync();
+                    timelineLoadVersion.current++;
+                    setTimeline([]);
+                    setTimelineError("");
+                    setTimelineCursor(null);
+                    setTimelineState("idle");
+                    timelineLoaded.current = false;
                     setActiveTab(tab);
                   }}
-                  style={[styles.tab, activeTab === tab && styles.tabActive]}
+                  style={({ pressed }) => [styles.tab, activeTab === tab && styles.tabActive, pressed && styles.pressed]}
                 >
+                  <View style={styles.tabIcon}>
+                    <Ionicons
+                      name={tabIcons[tab]}
+                      size={17}
+                      color={activeTab === tab ? theme.accentText : theme.textMuted}
+                    />
+                  </View>
                   <Text
                     android_hyphenationFrequency="none"
                     numberOfLines={1}
-                    style={[
-                      styles.tabText,
-                      activeTab === tab && styles.tabTextActive,
-                    ]}
+                    style={[styles.tabText, activeTab === tab && styles.tabTextActive]}
                     textBreakStrategy="simple"
                   >
                     {tab}
                   </Text>
                 </Pressable>
-              ),
-            )}
-          </ScrollView>
+              ))}
+            </ScrollView>
+          {activeTab === "Overview" ? <ProfileSummary
+            dashboards={dashboards}
+            reduced={reducedMotion}
+            semesters={academicsKnown ? safeArrayLength(academics?.terms) : null}
+            cgpa={hideCgpa ? "Hidden" : academicsKnown ? String(academics?.summary?.cgpa ?? "—") : "—"}
+          >{null}</ProfileSummary> : null}
+
+
+          {activeTab === "Overview" || activeTab === "Activity" ? (
+            <View style={styles.activityList}>
+              <View style={styles.activityHeading}>
+                <Text style={styles.eyebrow}>
+                  {activeTab === "Overview" ? "Recent activity" : "Account activity"}
+                </Text>
+                {purchasesKnown && (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => router.push("/purchases")}
+                    style={styles.orderLink}
+                  >
+                    <Text style={styles.orders}>
+                      {purchases?.orders.length} {purchases?.orders.length === 1 ? "order" : "orders"}
+                    </Text>
+                    <Ionicons name="arrow-forward" size={14} color={theme.accentText} />
+                  </Pressable>
+                )}
+              </View>
+              {purchasesState === "idle" ? (
+                <ListSkeleton count={2} />
+              ) : (
+                <ActivityList
+                  key={user?.id}
+                  activities={activities}
+                  preview={activeTab === "Overview"}
+                  reduced={reducedMotion}
+                  emptyMessage={purchasesKnown ? undefined : "Bookings and orders could not be loaded."}
+                  onRemove={(activity) => void removeActivity(activity)}
+                />
+              )}
+            </View>
+          ) : null}
 
           {activeTab === "Overview" ? (
             <>
@@ -767,12 +762,13 @@ export default function ProfileScreen() {
                 <SectionHeading
                   meta="Open Feed"
                   onPress={() => router.push("/feed")}
-                  title="Recently saved"
+                  title={feedKnown ? `Recently saved (${bookmarks.length})` : "Recently saved"}
                 />
-                {feedState === "idle" ? <ListSkeleton count={2} /> : !feedKnown ? (
+                {feedState === "idle" ? (
+                  <ListSkeleton count={2} />
+                ) : !feedKnown ? (
                   <Text style={styles.quietState}>
-                    Saved posts are unavailable right now. Other profile details
-                    remain available.
+                    Saved posts are unavailable right now. Other profile details remain available.
                   </Text>
                 ) : bookmarks.length ? (
                   <ScrollView
@@ -784,19 +780,12 @@ export default function ProfileScreen() {
                       <Pressable
                         accessibilityRole="button"
                         key={post.id}
-                        onPress={() => router.push("/feed")}
-                        style={({ pressed }) => [
-                          styles.savedCard,
-                          pressed && styles.pressed,
-                        ]}
+                        onPress={() => router.push({ pathname: "/post", params: { id: post.id } })}
+                        style={({ pressed }) => [styles.savedCard, pressed && styles.pressed]}
                       >
                         <View style={styles.savedTop}>
                           <View style={styles.sourceDot} />
-                          <Ionicons
-                            color={theme.deepBrand}
-                            name="bookmark"
-                            size={18}
-                          />
+                          <Ionicons color={theme.deepBrand} name="bookmark" size={18} />
                         </View>
                         <Text numberOfLines={3} style={styles.savedTitle}>
                           {post.title}
@@ -806,123 +795,82 @@ export default function ProfileScreen() {
                             {post.source_name}
                           </Text>
                           {post.source_verified ? (
-                            <VerifiedBadge kind={post.source_badge_kind} size={14} label={`${post.source_name}, verified`} />
+                            <VerifiedBadge
+                              kind={post.source_badge_kind}
+                              size={14}
+                              label={`${post.source_name}, verified`}
+                            />
                           ) : null}
                         </View>
                       </Pressable>
                     ))}
                   </ScrollView>
                 ) : (
-                  <Text style={styles.quietState}>
-                    Recent posts you bookmark in Feed will appear here.
-                  </Text>
+                  <Text style={styles.quietState}>Recent posts you bookmark in Feed will appear here.</Text>
                 )}
               </View>
-              <View style={styles.actionGrid}>
-                <ProfileAction
-                  compact={compactPhone}
-                  icon="document-text-outline"
-                  title="Faculty Guidelines"
-                  body=""
-                  onPress={() => router.push("/guidelines")}
-                />
-                <ProfileAction
-                  compact={compactPhone}
-                  icon="briefcase-outline"
-                  title="Departmental Guidelines"
-                  body=""
-                  onPress={() => router.push("/guidelines")}
-                />
-                <ProfileAction
-                  compact={compactPhone}
-                  icon="wallet-outline"
-                  title="Transactions"
-                  body="Bookings, orders and payment history."
-                  onPress={() => router.push("/purchases")}
-                />
-                <ProfileAction
-                  compact={compactPhone}
-                  icon="time-outline"
-                  title="Past Classes"
-                  body="Previous semesters and class records."
-                  onPress={() => setActiveTab("Classes")}
-                />
-              </View>
-              <View style={styles.section}>
-                <SectionHeading
-                  meta="See all"
-                  onPress={() => setActiveTab("Activity")}
-                  title="Recent Activity"
-                />
-                <ActivityList
-                  activities={activities.slice(0, 4)}
-                  emptyMessage={
-                    activityComplete
-                      ? undefined
-                      : "Purchase activity is unavailable right now. Available records will appear here."
-                  }
-                  onRemove={(activity) => void removeActivity(activity)}
-                />
-              </View>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => router.push("/guidelines")}
+                style={({ pressed }) => [styles.agentLink, pressed && styles.pressed]}
+              >
+                <View style={styles.agentIcon}>
+                  <Ionicons name="document-text-outline" color={theme.accentText} size={21} />
+                </View>
+                <View style={styles.agentCopy}>
+                  <Text style={styles.agentTitle}>Campus guidelines</Text>
+                  <Text style={styles.agentBody}>Faculty and department guidelines</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={17} color={theme.accentText} />
+              </Pressable>
             </>
           ) : null}
 
-          {activeTab === "Reposts" ? (
-            <View style={styles.repostPanel}>
-              {repostState === "idle" ? (
+          {isTimeline ? (
+            <View style={styles.timelinePanel}>
+              {timelineState === "idle" ? (
                 <FeedSkeleton count={2} />
-              ) : repostError && !reposts.length ? (
+              ) : timelineError && !timeline.length ? (
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => void loadReposts(true)}
-                  style={({ pressed }) => [
-                    styles.error,
-                    styles.repostError,
-                    pressed && styles.pressed,
-                  ]}
+                  onPress={() => void loadTimeline(true)}
+                  style={({ pressed }) => [styles.error, styles.timelineError, pressed && styles.pressed]}
                 >
-                  <Ionicons
-                    color={theme.deepBrand}
-                    name="cloud-offline-outline"
-                    size={20}
-                  />
-                  <Text style={styles.errorText}>{repostError} Tap to retry.</Text>
+                  <Ionicons color={theme.deepBrand} name="cloud-offline-outline" size={20} />
+                  <Text style={styles.errorText}>{timelineError} Tap to retry.</Text>
                 </Pressable>
-              ) : reposts.length ? (
+              ) : timeline.length ? (
                 <>
-                  {repostError ? (
-                    <Text accessibilityRole="alert" style={styles.repostNotice}>
-                      {repostError}
+                  {timelineError ? (
+                    <Text accessibilityRole="alert" style={styles.timelineNotice}>
+                      {timelineError}
                     </Text>
                   ) : null}
-                  {reposts.map((post) => (
+                  {timeline.map((post) => (
                     <FeedPostCard
                       key={post.id}
                       post={post}
-                      onBookmark={(item) => void bookmarkRepost(item)}
-                      onShare={(item) => void shareRepost(item)}
+                      onBookmark={(item) => void bookmarkTimelinePost(item)}
+                      onShare={(item) => void shareTimelinePost(item)}
                       onDeleted={(postId) =>
-                        setReposts((current) => current.filter((item) => item.id !== postId))
+                        setTimeline((current) => current.filter((item) => item.id !== postId))
                       }
                       onFeedback={(message) => toast(message)}
-                      onChanged={changedRepost}
+                      onChanged={changedTimelinePost}
                     />
                   ))}
-                  {repostCursor ? (
+                  {timelineCursor ? (
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityState={{ disabled: repostLoadingMore }}
-                      disabled={repostLoadingMore}
-                      onPress={() => void loadMoreReposts()}
-                      style={({ pressed }) => [
-                        styles.loadMore,
-                        pressed && styles.pressed,
-                      ]}
+                      accessibilityState={{ disabled: timelineLoadingMore }}
+                      disabled={timelineLoadingMore}
+                      onPress={() => void loadMoreTimeline()}
+                      style={({ pressed }) => [styles.loadMore, pressed && styles.pressed]}
                     >
-                      {repostLoadingMore ? (
+                      {timelineLoadingMore ? (
                         <FeedSkeleton count={1} />
                       ) : (
-                        <Text style={styles.loadMoreText}>Load older reposts</Text>
+                        <Text style={styles.loadMoreText}>{activeTab === "Posts" ? "Load older posts" : "Load older reposts"}</Text>
                       )}
                     </Pressable>
                   ) : null}
@@ -930,28 +878,15 @@ export default function ProfileScreen() {
               ) : (
                 <EmptyResult
                   actionLabel="Open Feed"
-                  body="Posts you repost will appear here, newest first."
-                  icon="repeat-outline"
+                  body={activeTab === "Posts" ? "Share an update with your campus from Feed." : "Posts you repost will appear here, newest first."}
+                  icon={activeTab === "Posts" ? "reader-outline" : "repeat-outline"}
                   onAction={() => router.push("/feed")}
-                  title="No reposts yet"
+                  title={activeTab === "Posts" ? "No posts yet" : "No reposts yet"}
                 />
               )}
             </View>
           ) : null}
 
-          {activeTab === "Activity" ? (
-            <View style={styles.section}>
-              <ActivityList
-                activities={activities}
-                emptyMessage={
-                  activityComplete
-                    ? undefined
-                    : "Purchase activity is unavailable right now. Available records will appear here."
-                }
-                onRemove={(activity) => void removeActivity(activity)}
-              />
-            </View>
-          ) : null}
           {activeTab === "Classes" ? (
             <View style={styles.tabPanel}>
               <EmptyResult
@@ -983,64 +918,38 @@ export default function ProfileScreen() {
             </View>
           ) : null}
 
+          {activeTab === "Overview" && <>
+          {courseRep && <CourseRepShortcut />}
           <Pressable
             accessibilityRole="link"
             onPress={() => void Linking.openURL("https://kampusone.app/agents")}
-            style={({ pressed }) => [
-              styles.agentLink,
-              pressed && styles.pressed,
-            ]}
+            style={({ pressed }) => [styles.agentLink, pressed && styles.pressed]}
           >
             <View style={styles.agentIcon}>
-              <Ionicons
-                color={theme.deepBrand}
-                name="people-outline"
-                size={21}
-              />
+              <Ionicons color={theme.deepBrand} name="people-outline" size={21} />
             </View>
             <View style={styles.agentCopy}>
               <Text style={styles.agentTitle}>Become a KampusOne agent</Text>
-              <Text style={styles.agentBody}>
-                Apply as a tutor, vendor or campus rider.
-              </Text>
+              <Text style={styles.agentBody}>Apply as a tutor, vendor or campus rider.</Text>
             </View>
             <Ionicons color={theme.deepBrand} name="open-outline" size={18} />
           </Pressable>
+          </>}
         </>
       ) : null}
+      </ScrollView>
 
       <PostLinkDialog id={copyId} onClose={() => setCopyId(null)} />
 
-      <AccountMenu
-        onClose={() => setMenuOpen(false)}
-        onSelect={(item) => {
-          setMenuOpen(false);
-          if (item === "Log out") {
-            void signOut().catch((caught) => {
-              setNotice(
-                caught instanceof Error
-                  ? caught.message
-                  : "Sign out could not be completed. Please try again.",
-              );
-            });
-            return;
-          }
-          if (item === "Privacy policy")
-            router.push({
-              pathname: "/legal",
-              params: { document: "privacy" },
-            });
-          else if (item === "Terms of service")
-            router.push({ pathname: "/legal", params: { document: "terms" } });
-          else if (item === "Settings") router.push("/settings");
-          else if (item === "Help & support") router.push("/support");
-          else if (item === "Account manager") router.push("/account");
-        }}
-        reducedMotion={reducedMotion}
-        visible={menuOpen}
+      <AvatarPicker visible={avatarPicker} name={name} imageUrl={profile?.profile_image_url} busy={uploading}
+        onClose={()=>setAvatarPicker(false)} onSelect={id=>void uploadPhoto(id)} onUpload={()=>void uploadPhoto()}/>
+      <ImageViewer
+        uri={viewPhoto?.uri ?? null}
+        label={viewPhoto?.label ?? "Your photo"}
+        onClose={() => setViewPhoto(null)}
       />
-      <ImageViewer uri={viewPhoto?.uri??null} label={viewPhoto?.label??"Your photo"} onClose={()=>setViewPhoto(null)}/>
-    </ProductScreen>
+      </View>
+    </SafeAreaView>
   );
 }
 
@@ -1057,164 +966,127 @@ function Meta({
   return (
     <View style={styles.meta}>
       <Ionicons color={theme.deepBrand} name={icon} size={16} />
-      <Text numberOfLines={1} style={styles.metaText}>
+      <Text numberOfLines={2} style={styles.metaText}>
         {text}
       </Text>
     </View>
   );
 }
 
-function Metric({
-  icon,
-  label,
-  value,
-}: {
-  icon: keyof typeof Ionicons.glyphMap;
-  label: string;
-  value: string;
-}) {
-  const { theme, styles } = useThemeStyles(createStyles);
-
-  return (
-    <View style={styles.metric}>
-      <Ionicons color={theme.deepBrand} name={icon} size={21} />
-      <Text style={styles.metricValue}>{value}</Text>
-      <Text numberOfLines={1} style={styles.metricLabel}>
-        {label}
-      </Text>
-    </View>
-  );
-}
-
-function ProfileAction({
-  icon,
-  title,
-  body,
-  onPress,
-  compact = false,
-}: {
-  icon: keyof typeof Ionicons.glyphMap;
-  title: string;
-  body: string;
-  onPress: () => void;
-  compact?: boolean;
-}) {
-  const { theme, styles } = useThemeStyles(createStyles);
-
-  return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.action,
-        compact && styles.actionCompact,
-        pressed && styles.pressed,
-      ]}
-    >
-      <View style={styles.actionIcon}>
-        <Ionicons color={theme.deepBrand} name={icon} size={21} />
-      </View>
-      <View style={styles.actionCopy}>
-        <Text
-          android_hyphenationFrequency="none"
-          numberOfLines={2}
-          style={styles.actionTitle}
-          textBreakStrategy="simple"
-        >
-          {title}
-        </Text>
-        {body ? (
-          <Text
-            android_hyphenationFrequency="none"
-            style={styles.actionBody}
-            textBreakStrategy="simple"
-          >
-            {body}
-          </Text>
-        ) : null}
-      </View>
-      <Ionicons color={theme.deepBrand} name="chevron-forward" size={17} />
-    </Pressable>
-  );
-}
+const previewSize = 2;
 
 function ActivityList({
   activities,
   emptyMessage,
+  preview,
+  reduced,
   onRemove,
 }: {
   activities: ActivityItem[];
   emptyMessage?: string | undefined;
+  preview: boolean;
+  reduced: boolean;
   onRemove: (activity: ActivityItem) => void;
 }) {
   const { theme, styles } = useThemeStyles(createStyles);
   const [selected, setSelected] = useState<ActivityItem | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const canExpand = preview && activities.length > previewSize;
 
-  if (!activities.length)
+  function toggle() {
+    if (!reduced) LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    void Haptics.selectionAsync();
+    setExpanded((previous) => !previous);
+  }
+
+  if (!activities.length) {
     return (
       <View style={styles.activityEmpty}>
-        <View accessible={false} style={styles.activityEmptyIllustration}>
-          <View style={styles.activityEmptyHalo}>
-            <Ionicons color={theme.deepBrand} name="sparkles-outline" size={20} />
-          </View>
-          <View style={styles.activityEmptyCard}>
-            <View style={styles.activityEmptyCardLine} />
-            <View style={[styles.activityEmptyCardLine, styles.activityEmptyCardLineShort]} />
-            <View style={styles.activityEmptyClock}>
-              <Ionicons color={theme.deepBrand} name="time-outline" size={25} />
-            </View>
-          </View>
-        </View>
-        <Text style={styles.activityEmptyTitle}>
-          {emptyMessage ? "Activity unavailable" : "No recent activity"}
-        </Text>
-        <Text style={styles.activityEmptyBody}>
-          {emptyMessage ??
-            "Your real bookings, orders and other activity will show up here."}
-        </Text>
+        <Ionicons
+          color={theme.accentText}
+          name={emptyMessage ? "cloud-offline-outline" : "time-outline"}
+          size={24}
+        />
+        <Text style={styles.quietState}>{emptyMessage ?? "Your bookings and orders will appear here."}</Text>
       </View>
     );
+  }
+
+  function row(activity: ActivityItem) {
+    const status = activity.detail.toLowerCase();
+    return (
+      <View key={activity.id} style={styles.activity}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={[
+            activity.kind === "order" ? `Order from ${activity.title}` : activity.title,
+            status,
+            safeActivityDate(activity.date),
+            activity.amount,
+          ]
+            .filter(Boolean)
+            .join(", ")}
+          onPress={() =>
+            activity.kind === "order"
+              ? router.push({ pathname: "/order-detail", params: { id: activity.resourceId } })
+              : router.push("/purchases")
+          }
+          style={({ pressed }) => [styles.activityMain, pressed && styles.pressed]}
+        >
+          <View style={styles.activityIcon}>
+            <Ionicons color={theme.accentText} name={activity.icon} size={20} />
+          </View>
+          <View style={styles.activityCopy}>
+            <Text numberOfLines={2} style={styles.activityTitle}>
+              {activity.title}
+            </Text>
+            <Text style={styles.activityDetail}>
+              {status.charAt(0).toUpperCase() + status.slice(1)} · {safeActivityDate(activity.date)}
+            </Text>
+          </View>
+          {activity.amount && (
+            <Text numberOfLines={1} adjustsFontSizeToFit style={styles.amount}>
+              {activity.amount}
+            </Text>
+          )}
+        </Pressable>
+        <Pressable
+          accessibilityLabel={`Activity options for ${activity.title}`}
+          accessibilityRole="button"
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setSelected(activity);
+          }}
+          style={({ pressed }) => [styles.activityMore, pressed && styles.pressed]}
+        >
+          <Ionicons color={theme.textMuted} name="ellipsis-vertical" size={16} />
+        </Pressable>
+      </View>
+    );
+  }
+
   return (
     <>
-      <View style={styles.activityList}>
-        {activities.map((activity) => (
-          <View key={activity.id} style={styles.activity}>
-            <View style={styles.activityIcon}>
-              <Ionicons color={theme.deepBrand} name={activity.icon} size={19} />
-            </View>
-            <View style={styles.activityCopy}>
-              <Text numberOfLines={2} style={styles.activityTitle}>
-                {activity.title}
-              </Text>
-              <Text style={styles.activityDetail}>
-                {activity.detail} ·{" "}
-                {safeActivityDate(activity.date)}
-              </Text>
-            </View>
-            <Pressable
-              accessibilityLabel={`Activity options for ${activity.title}`}
-              accessibilityRole="button"
-              hitSlop={10}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setSelected(activity);
-              }}
-              style={({ pressed }) => [
-                styles.activityMore,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Ionicons
-                color={theme.textMuted}
-                name="ellipsis-vertical"
-                size={18}
-              />
-            </Pressable>
-          </View>
-        ))}
-      </View>
+      {canExpand ? activities.slice(0, previewSize).map(row) : activities.map(row)}
+      {canExpand && expanded && (
+        <SlideIn reduced={reduced} from={12}>
+          {activities.slice(previewSize).map(row)}
+        </SlideIn>
+      )}
+      {canExpand && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          accessibilityLabel={expanded ? "See less" : "See all"}
+          onPress={toggle}
+          style={({ pressed }) => [styles.expand, pressed && styles.pressed]}
+        >
+          <Text style={styles.expandText}>{expanded ? "See less" : "See all"}</Text>
+          <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={15} color={theme.accentText} />
+        </Pressable>
+      )}
       <Modal
-        animationType="fade"
+        animationType={reduced ? "none" : "fade"}
         onRequestClose={() => setSelected(null)}
         statusBarTranslucent
         transparent
@@ -1239,13 +1111,10 @@ function ActivityList({
                 setSelected(null);
                 onRemove(activity);
               }}
-              style={({ pressed }) => [
-                styles.activityDelete,
-                pressed && styles.pressed,
-              ]}
+              style={({ pressed }) => [styles.activityDelete, pressed && styles.pressed]}
             >
               <Ionicons color={theme.deepBrand} name="trash-outline" size={20} />
-              <Text style={styles.activityDeleteText}>Delete activity</Text>
+              <Text style={styles.activityDeleteText}>Hide from activity</Text>
             </Pressable>
           </View>
         </View>
@@ -1254,87 +1123,13 @@ function ActivityList({
   );
 }
 
-function AccountMenu({
-  visible,
-  onClose,
-  onSelect,
-  reducedMotion,
-}: {
-  visible: boolean;
-  onClose: () => void;
-  onSelect: (item: string) => void;
-  reducedMotion: boolean;
-}) {
-  const { theme, styles } = useThemeStyles(createStyles);
-
-  const items = [
-    ["Account manager", "person-outline"],
-    ["Settings", "settings-outline"],
-    ["Privacy policy", "shield-checkmark-outline"],
-    ["Terms of service", "document-text-outline"],
-    ["Help & support", "help-circle-outline"],
-    ["Log out", "log-out-outline"],
-  ] as const;
-  return (
-    <Modal
-      animationType={reducedMotion ? "none" : "fade"}
-      onRequestClose={onClose}
-      statusBarTranslucent
-      transparent
-      visible={visible}
-    >
-      <View style={styles.menuBackdrop}>
-        <Pressable
-          accessibilityLabel="Close account menu"
-          accessibilityRole="button"
-          onPress={onClose}
-          style={StyleSheet.absoluteFill}
-        />
-        <View
-          accessibilityViewIsModal
-          onAccessibilityEscape={onClose}
-          style={styles.menuPanel}
-        >
-          {items.map(([label, icon], index) => (
-            <Pressable
-              accessibilityRole="button"
-              key={label}
-              onPress={() => onSelect(label)}
-              style={[
-                styles.menuItem,
-                index === items.length - 1 && styles.menuLogout,
-              ]}
-            >
-              <Ionicons
-                color={
-                  index === items.length - 1 ? theme.deepBrand : theme.text
-                }
-                name={icon}
-                size={20}
-              />
-              <Text
-                style={[
-                  styles.menuText,
-                  index === items.length - 1 && styles.menuLogoutText,
-                ]}
-              >
-                {label}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-      </View>
-    </Modal>
-  );
-}
-
 const createStyles = (theme: Theme) =>
   StyleSheet.create({
-    screen: { paddingHorizontal: 0, paddingTop: 0 },
+    screen: { paddingHorizontal: 0, paddingTop: 0, backgroundColor: theme.canvas === "#000000" ? theme.canvas : theme.surface },
     profileTop: { position: "relative" },
     cover: {
       backgroundColor: theme.sand,
-      height: 176,
+      height: 140,
       overflow: "hidden",
       position: "relative",
     },
@@ -1347,52 +1142,16 @@ const createStyles = (theme: Theme) =>
       right: 0,
       top: 0,
     },
-    moreButton: {
-      alignItems: "center",
-      backgroundColor: theme.surfaceGlassStrong,
-      borderRadius: 17,
-      height: 46,
-      justifyContent: "center",
-      position: "absolute",
-      right: 18,
-      top: 16,
-      width: 46,
-    },
     identity: {
-      backgroundColor: theme.canvas,
-      borderTopLeftRadius: 28,
-      borderTopRightRadius: 28,
-      marginTop: -20,
-      paddingHorizontal: 20,
-      paddingTop: 54,
+      backgroundColor: theme.canvas === "#000000" ? theme.canvas : theme.surface,
+      paddingHorizontal: 18,
+      paddingTop: 59,
+      paddingBottom: 8,
     },
     avatarWrap: {
-      borderColor: "#FFFFFF",
-      borderRadius: 52,
-      borderWidth: 5,
-      height: 104,
-      left: 20,
-      position: "absolute",
-      top: -52,
-      width: 104,
+      borderColor: theme.surface, borderRadius: 46, borderWidth: 4, height: 88,
+      left: 20, position: "absolute", top: -44, width: 88,
     },
-    avatarFallback: {
-      alignItems: "center",
-      backgroundColor: theme.deepBrand,
-      borderRadius: 48,
-      bottom: 0,
-      justifyContent: "center",
-      left: 0,
-      position: "absolute",
-      right: 0,
-      top: 0,
-    },
-    avatarText: {
-      color: "#FFFFFF",
-      fontFamily: theme.font.displayStrong,
-      fontSize: 27,
-    },
-    avatarImage: { borderRadius: 48, height: "100%", width: "100%" },
     camera: {
       alignItems: "center",
       backgroundColor: theme.midnight,
@@ -1420,16 +1179,9 @@ const createStyles = (theme: Theme) =>
       letterSpacing: -0.4,
     },
     editNameButton: {
-      alignItems: "center",
-      height: 44,
-      justifyContent: "center",
-      width: 44,
-    },
-    usernameRow: {
-      alignItems: "center",
-      flexDirection: "row",
-      gap: 6,
-      marginTop: 3,
+      position: "absolute", top: 10, right: 18, borderWidth: 1,
+      borderColor: theme.border, paddingHorizontal: 17, borderRadius: 22, minHeight: 42,
+      alignItems: "center", justifyContent: "center",
     },
     username: {
       color: theme.textMuted,
@@ -1437,10 +1189,10 @@ const createStyles = (theme: Theme) =>
       fontSize: 13.5,
     },
     bio: {
-      color: theme.textMuted,
+      color: theme.text,
       fontFamily: theme.font.body,
-      fontSize: 13,
-      lineHeight: 19,
+      fontSize: 14,
+      lineHeight: 21,
       marginTop: 10,
     },
     socialCounts: {
@@ -1458,23 +1210,13 @@ const createStyles = (theme: Theme) =>
       color: theme.text,
       fontFamily: theme.font.semibold,
     },
-    metaRow: { gap: 7, paddingRight: 20, paddingTop: 14 },
-    meta: {
-      alignItems: "center",
-      backgroundColor: theme.surfaceGlassStrong,
-      borderColor: theme.border,
-      borderRadius: 13,
-      borderWidth: 1,
-      flexDirection: "row",
-      gap: 7,
-      minHeight: 40,
-      paddingHorizontal: 11,
-    },
+    metaRow: { flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 1, paddingTop: 6 },
+    meta: { alignItems: "center", flexDirection: "row", gap: 6, minHeight: 25, maxWidth: "100%" },
     metaText: {
       color: theme.textMuted,
       fontFamily: theme.font.medium,
       fontSize: 11.5,
-      maxWidth: 190,
+      flexShrink: 1,
     },
     notice: { marginHorizontal: 20, marginTop: 14 },
     loading: { alignItems: "center", gap: 9, paddingVertical: 38 },
@@ -1499,97 +1241,13 @@ const createStyles = (theme: Theme) =>
       fontFamily: theme.font.medium,
       fontSize: 12,
     },
-    learningLibrary: {
-      alignItems: "center",
-      backgroundColor: theme.surfaceRaised,
-      borderColor: theme.border,
-      borderRadius: 20,
-      borderWidth: 1,
-      flexDirection: "row",
-      gap: 12,
-      marginHorizontal: 20,
-      marginTop: 16,
-      minHeight: 88,
-      padding: 16,
-    },
-    learningLibraryPressed: { backgroundColor: theme.surfaceSoft },
-    learningLibraryFocused: { borderColor: theme.accentText },
-    learningLibraryIcon: {
-      alignItems: "center",
-      backgroundColor: theme.surfaceTint,
-      borderRadius: 14,
-      height: 44,
-      justifyContent: "center",
-      width: 44,
-    },
-    learningLibraryCopy: { flex: 1, gap: 3, minWidth: 0 },
-    learningLibraryTitle: {
-      color: theme.text,
-      fontFamily: theme.font.semibold,
-      fontSize: 15,
-      lineHeight: 22,
-    },
-    learningLibraryDetail: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 12,
-      lineHeight: 18,
-    },
-    metrics: {
-      backgroundColor: theme.surfaceGlassStrong,
-      borderColor: theme.border,
-      borderRadius: 20,
-      borderWidth: 1,
-      flexDirection: "row",
-      marginHorizontal: 20,
-      marginTop: 18,
-      paddingVertical: 15,
-      ...theme.shadow,
-    },
-    metric: {
-      alignItems: "center",
-      borderRightColor: theme.border,
-      borderRightWidth: 1,
-      flex: 1,
-      minWidth: 0,
-    },
-    metricValue: {
-      color: theme.text,
-      fontFamily: theme.font.displayStrong,
-      fontSize: 16,
-      marginTop: 5,
-    },
-    metricLabel: {
-      color: theme.textMuted,
-      fontFamily: theme.font.medium,
-      fontSize: 10,
-      marginTop: 2,
-      paddingHorizontal: 2,
-    },
-    tabs: { gap: 8, paddingHorizontal: 20, paddingVertical: 20 },
-    tabsCompact: { paddingHorizontal: 14 },
-    tab: {
-      alignItems: "center",
-      backgroundColor: theme.surfaceGlassStrong,
-      borderColor: theme.border,
-      borderRadius: 14,
-      borderWidth: 1,
-      height: 46,
-      justifyContent: "center",
-      minWidth: 100,
-      paddingHorizontal: 15,
-    },
-    tabActive: {
-      backgroundColor: theme.deepBrand,
-      borderColor: theme.deepBrand,
-    },
-    tabText: {
-      color: theme.deepBrand,
-      fontFamily: theme.font.medium,
-      fontSize: 12.5,
-    },
-    tabTextActive: { color: "#FFFFFF", fontFamily: theme.font.semibold },
-    section: { marginHorizontal: 20, marginTop: 8 },
+    tabs: { gap: 20, paddingHorizontal: 18, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.border },
+    tab: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 48, borderBottomWidth: 2, borderBottomColor: "transparent" },
+    tabIcon: { alignItems: "center", justifyContent: "center" },
+    tabActive: { borderBottomColor: theme.deepBrand },
+    tabText: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 12 },
+    tabTextActive: { color: theme.accentText, fontFamily: theme.font.semibold },
+    section: { marginHorizontal: 20, marginTop: 18 },
     savedRail: { gap: 10, paddingRight: 20 },
     savedCard: {
       backgroundColor: theme.surfaceGlassStrong,
@@ -1632,174 +1290,81 @@ const createStyles = (theme: Theme) =>
       lineHeight: 20,
       paddingVertical: 18,
     },
-    actionGrid: {
+    activityEmpty: { flexDirection: "row", gap: 10, alignItems: "center", paddingRight: 32 },
+    activityList: {
+      marginHorizontal: 16,
+      paddingLeft: 16,
+      paddingRight: 6,
+      paddingTop: 5,
+      paddingBottom: 6,
+      borderRadius: 24,
+      backgroundColor: theme.surface,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    activityHeading: {
       flexDirection: "row",
       flexWrap: "wrap",
+      alignItems: "center",
+      minHeight: 44,
       justifyContent: "space-between",
-      marginHorizontal: 20,
-      marginTop: 22,
-      rowGap: 10,
+      marginRight: 10,
     },
-    action: {
-      alignItems: "center",
-      backgroundColor: theme.surfaceGlassStrong,
-      borderColor: theme.border,
-      borderRadius: 18,
-      borderWidth: 1,
-      flexDirection: "row",
-      minHeight: 100,
-      padding: 12,
-      width: "48%",
-    },
-    actionCompact: {
-      minHeight: 78,
-      paddingHorizontal: 14,
-      width: "100%",
-    },
-    actionIcon: {
-      alignItems: "center",
-      backgroundColor: "rgba(233,177,142,0.18)",
-      borderRadius: 13,
-      height: 42,
-      justifyContent: "center",
-      width: 42,
-    },
-    actionCopy: { flex: 1, marginLeft: 9, minWidth: 0 },
-    actionTitle: {
+    eyebrow: {
+      fontFamily: theme.font.bold,
       color: theme.text,
-      fontFamily: theme.font.semibold,
-      fontSize: 12,
-      lineHeight: 15,
+      textTransform: "uppercase",
+      letterSpacing: 1.3,
+      fontSize: 11,
     },
-    actionBody: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 9.5,
-      lineHeight: 13,
-      marginTop: 4,
-    },
-    activityEmpty: {
-      alignItems: "center",
-      backgroundColor: theme.surfaceGlassStrong,
-      borderColor: theme.border,
-      borderRadius: 18,
-      borderWidth: 1,
-      paddingHorizontal: 24,
-      paddingVertical: 28,
-    },
-    activityEmptyIllustration: {
-      height: 92,
-      justifyContent: "center",
-      marginBottom: 14,
-      position: "relative",
-      width: 120,
-    },
-    activityEmptyHalo: {
-      alignItems: "center",
-      backgroundColor: "rgba(233,177,142,0.18)",
-      borderRadius: 25,
-      height: 50,
-      justifyContent: "center",
-      left: 0,
-      position: "absolute",
-      top: 0,
-      width: 50,
-    },
-    activityEmptyCard: {
-      backgroundColor: theme.canvas,
-      borderColor: theme.border,
-      borderRadius: 14,
-      borderWidth: 1,
-      bottom: 0,
-      height: 64,
-      paddingHorizontal: 13,
-      paddingTop: 15,
-      position: "absolute",
-      right: 0,
-      width: 86,
-      ...theme.shadow,
-    },
-    activityEmptyCardLine: {
-      backgroundColor: theme.border,
-      borderRadius: 3,
-      height: 5,
-      width: 40,
-    },
-    activityEmptyCardLineShort: {
-      marginTop: 8,
-      width: 27,
-    },
-    activityEmptyClock: {
-      alignItems: "center",
-      backgroundColor: theme.surfaceSoft,
-      borderRadius: 18,
-      bottom: -10,
-      height: 36,
-      justifyContent: "center",
-      position: "absolute",
-      right: -8,
-      width: 36,
-    },
-    activityEmptyTitle: {
-      color: theme.text,
-      fontFamily: theme.font.semibold,
-      fontSize: 14,
-      textAlign: "center",
-    },
-    activityEmptyBody: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 12,
-      lineHeight: 18,
-      marginTop: 5,
-      maxWidth: 280,
-      textAlign: "center",
-    },
-    activityList: {
-      backgroundColor: theme.surfaceGlassStrong,
-      borderColor: theme.border,
-      borderRadius: 18,
-      borderWidth: 1,
-      overflow: "hidden",
-    },
-    activity: {
-      alignItems: "center",
-      borderBottomColor: theme.border,
-      borderBottomWidth: 1,
+    orderLink: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 5 },
+    orders: { color: theme.accentText, fontFamily: theme.font.semibold, fontSize: 12 },
+    activity: { alignItems: "center", flexDirection: "row" },
+    activityMain: {
+      flex: 1,
       flexDirection: "row",
+      alignItems: "center",
+      gap: 11,
       minHeight: 70,
-      paddingHorizontal: 12,
-      paddingVertical: 9,
+      paddingVertical: 10,
     },
     activityIcon: {
       alignItems: "center",
-      backgroundColor: "rgba(233,177,142,0.16)",
-      borderRadius: 12,
+      backgroundColor: theme.surfaceTint,
+      borderRadius: 14,
       height: 40,
       justifyContent: "center",
       width: 40,
     },
-    activityCopy: { flex: 1, marginLeft: 10, minWidth: 0 },
-    activityMore: {
-      alignItems: "center",
-      height: 42,
-      justifyContent: "center",
-      marginLeft: 4,
-      width: 38,
-    },
+    activityCopy: { flex: 1, minWidth: 0, gap: 4 },
+    activityMore: { alignItems: "center", height: 44, justifyContent: "center", width: 40 },
     activityTitle: {
       color: theme.text,
-      fontFamily: theme.font.medium,
-      fontSize: 12,
-      lineHeight: 16,
+      fontFamily: theme.font.semibold,
+      fontSize: 14,
+      lineHeight: 19,
+      letterSpacing: -0.25,
     },
-    activityDetail: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 9.5,
-      marginTop: 3,
-      textTransform: "capitalize",
+    activityDetail: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 11.5, lineHeight: 16 },
+    amount: {
+      maxWidth: "38%",
+      color: theme.text,
+      fontFamily: theme.font.bold,
+      fontSize: 14,
+      fontVariant: ["tabular-nums"],
     },
+    expand: {
+      flexDirection: "row",
+      marginTop: 4,
+      marginRight: 10,
+      minHeight: 46,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 6,
+      borderTopColor: theme.border,
+      borderTopWidth: StyleSheet.hairlineWidth,
+    },
+    expandText: { fontFamily: theme.font.semibold, color: theme.accentText, fontSize: 13 },
     activityMenuBackdrop: {
       backgroundColor: "rgba(41,35,31,0.22)",
       flex: 1,
@@ -1837,9 +1402,9 @@ const createStyles = (theme: Theme) =>
       fontSize: 14,
     },
     tabPanel: { marginHorizontal: 20 },
-    repostPanel: { marginHorizontal: 16, paddingBottom: 8 },
-    repostError: { marginHorizontal: 0, marginTop: 0 },
-    repostNotice: {
+    timelinePanel: { marginHorizontal: 16, paddingBottom: 8 },
+    timelineError: { marginHorizontal: 0, marginTop: 0 },
+    timelineNotice: {
       color: theme.textMuted,
       fontFamily: theme.font.body,
       fontSize: 12,
@@ -1889,35 +1454,5 @@ const createStyles = (theme: Theme) =>
       fontSize: 10.5,
       marginTop: 3,
     },
-    menuBackdrop: { backgroundColor: "rgba(41,35,31,0.16)", flex: 1 },
-    menuPanel: {
-      backgroundColor: theme.surfaceGlassStrong,
-      borderColor: theme.border,
-      borderRadius: 20,
-      borderWidth: 1,
-      overflow: "hidden",
-      position: "absolute",
-      right: 20,
-      top: 84,
-      width: 240,
-      ...theme.floatingShadow,
-    },
-    menuItem: {
-      alignItems: "center",
-      borderBottomColor: theme.border,
-      borderBottomWidth: 1,
-      flexDirection: "row",
-      gap: 12,
-      minHeight: 54,
-      paddingHorizontal: 16,
-    },
-    menuText: {
-      color: theme.text,
-      fontFamily: theme.font.medium,
-      fontSize: 13,
-    },
-    menuLogout: { borderBottomWidth: 0 },
-    menuLogoutText: { color: theme.deepBrand, fontFamily: theme.font.semibold },
     pressed: { opacity: 0.75, transform: [{ scale: 0.98 }] },
   });
-const styles = createStyles(theme);

@@ -1,9 +1,11 @@
+import { useToast } from "./toast";
 import { startsReplySwipe, completesReplySwipe } from "@/src/lib/swipe-reply";
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AccessibilityInfo,
   Animated,
   BackHandler,
+  ScrollView,
+  useWindowDimensions,
   PanResponder,
   Platform,
   Pressable,
@@ -12,8 +14,11 @@ import {
   View,
   type GestureResponderEvent,
 } from "react-native";
+import { canEditMessage, EDIT_WINDOW } from "@/src/lib/chat-layout";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useReducedMotionPreference } from "./visual-system";
 import { BlurView } from "expo-blur";
-import * as Haptics from "expo-haptics";
+import * as Haptics from "@/src/lib/haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 
@@ -21,37 +26,33 @@ export const MESSAGE_REACTIONS = ["😂", "❤️", "👍", "😮", "😭", "�
 export type MessageReaction = (typeof MESSAGE_REACTIONS)[number];
 
 type SwipeReplyMessageProps = {
+  reduceMotion: boolean;
   mine: boolean;
   disabled?: boolean;
   children: ReactNode;
   onReply: () => void;
   onLongPress: (event: GestureResponderEvent) => void;
+  selecting?: boolean;
+  selected?: boolean;
+  onSelect?: () => void;
 };
 
 export function SwipeReplyMessage({
+  reduceMotion,
   mine,
   disabled = false,
   children,
   onReply,
   onLongPress,
+  selecting,
+  selected,
+  onSelect,
 }: SwipeReplyMessageProps) {
   const { styles } = useThemeStyles(createStyles);
   const offset = useRef(new Animated.Value(0)).current;
   const crossed = useRef(false);
-  const [reduceMotion, setReduceMotion] = useState(false);
-
-
-  useEffect(() => {
-    let mounted = true;
-    void AccessibilityInfo.isReduceMotionEnabled().then((value) => {
-      if (mounted) setReduceMotion(value);
-    });
-    const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotion);
-    return () => {
-      mounted = false;
-      subscription.remove();
-    };
-  }, []);
+  const reply = useRef(onReply);
+  reply.current = onReply;
 
   const reset = () => {
     if (reduceMotion) {
@@ -72,12 +73,14 @@ export function SwipeReplyMessage({
         onMoveShouldSetPanResponder: (_, gesture) => {
           return startsReplySwipe(gesture.dx, gesture.dy, disabled);
         },
-        onPanResponderGrant: () => { offset.stopAnimation(); crossed.current = false; },
+        onPanResponderGrant: () => {
+          offset.stopAnimation();
+          crossed.current = false;
+        },
         onPanResponderMove: (_, gesture) => {
-          const directed = Math.min(0, gesture.dx);
-          const clamped = Math.max(-74, Math.min(74, directed));
-          offset.setValue(clamped);
-          const reached = Math.abs(clamped) >= 46;
+          const clamped = Math.max(0, Math.min(74, gesture.dx));
+          if (!reduceMotion) offset.setValue(clamped);
+          const reached = clamped >= 52;
           if (reached && !crossed.current) {
             crossed.current = true;
             if (Platform.OS !== "web") void Haptics.selectionAsync();
@@ -90,7 +93,7 @@ export function SwipeReplyMessage({
             if (Platform.OS !== "web") {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             }
-            onReply();
+            reply.current();
           }
           crossed.current = false;
           reset();
@@ -100,29 +103,57 @@ export function SwipeReplyMessage({
           reset();
         },
       }),
-    [disabled, onReply, reduceMotion],
+    [disabled, reduceMotion],
   );
 
   return (
     <View style={styles.swipeShell}>
-      <Animated.View pointerEvents="none" style={[styles.replyCue, styles.replyCueOther, { opacity: offset.interpolate({ inputRange: [-52, -12, 0], outputRange: [1, 0, 0], extrapolate: "clamp" }) }]}><Ionicons name="arrow-undo" size={20} color={styles.replyCueIcon.color} /></Animated.View>
       <Animated.View
-        {...responder.panHandlers}
-        style={{ transform: [{ translateX: offset }] }}
+        pointerEvents="none"
+        style={[
+          styles.replyCue,
+          styles.replyCueMine,
+          {
+            opacity: offset.interpolate({
+              inputRange: [0, 12, 52],
+              outputRange: [0, 0, 1],
+              extrapolate: "clamp",
+            }),
+          },
+        ]}
       >
+        <Ionicons name="arrow-undo" size={20} color={styles.replyCueIcon.color} />
+      </Animated.View>
+      <Animated.View {...responder.panHandlers} style={{ transform: [{ translateX: offset }] }}>
         <Pressable
-          accessibilityActions={disabled ? [] : [{ name: "reply", label: mine ? "Reply to your message" : "Reply to message" }]}
-          onAccessibilityAction={event => { if (event.nativeEvent.actionName === "reply" && !disabled) onReply(); }}
+          accessibilityRole={selecting ? "checkbox" : undefined}
+          accessibilityState={selecting ? { checked: Boolean(selected) } : {}}
+          onPress={selecting ? onSelect : undefined}
+          accessibilityActions={
+            disabled ? [] : [{ name: "reply", label: mine ? "Reply to your message" : "Reply to message" }]
+          }
+          onAccessibilityAction={(event) => {
+            if (event.nativeEvent.actionName === "reply" && !disabled) onReply();
+          }}
           delayLongPress={260}
           onLongPress={(event) => {
-            if (disabled) return;
-            if (Platform.OS !== "web") {
-              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-            }
-            onLongPress(event);
+            if (!disabled || selecting) onLongPress(event);
           }}
         >
-          {children}
+          <View
+            pointerEvents={selecting ? "none" : "auto"}
+            style={{ flexDirection: "row", alignItems: "center" }}
+          >
+            {selecting ? (
+              <Ionicons
+                name={selected ? "checkmark-circle" : "ellipse-outline"}
+                size={22}
+                color={styles.replyCueIcon.color}
+                style={{ marginRight: 8 }}
+              />
+            ) : null}
+            <View style={{ flex: 1 }}>{children}</View>
+          </View>
         </Pressable>
       </Animated.View>
     </View>
@@ -138,7 +169,9 @@ export type MessageActionTarget = {
   myReaction?: MessageReaction | null;
   pinned?: boolean;
   forwarded?: boolean;
+  missedCall?: boolean;
   pageY: number;
+  createdAt?: string;
 };
 
 type MessageActionOverlayProps = {
@@ -149,6 +182,8 @@ type MessageActionOverlayProps = {
   onClose: () => void;
   onReply: (target: MessageActionTarget) => void;
   onReaction: (target: MessageActionTarget, reaction: MessageReaction | null) => void;
+  onEdit: (target: MessageActionTarget) => void;
+  onSelect: (target: MessageActionTarget) => void;
   onForward: (target: MessageActionTarget) => void;
   onShare: (target: MessageActionTarget) => void;
   onPin: (target: MessageActionTarget) => void;
@@ -180,70 +215,36 @@ export function MessageActionOverlay({
   onReply,
   onReaction,
   onForward,
+  onEdit,
+  onSelect,
   onShare,
   onPin,
   onUnsend,
   onReport,
 }: MessageActionOverlayProps) {
-  const { theme, styles } = useThemeStyles(createStyles);
-  const reveal = useRef(new Animated.Value(0)).current;
-  const [reduceOverlayMotion, setReduceOverlayMotion] = useState(false);
-
+  const { styles } = useThemeStyles(createStyles);
+  const [now, tick] = useState(() => Date.now());
   useEffect(() => {
-    let mounted = true;
-    void AccessibilityInfo.isReduceMotionEnabled().then((value) => {
-      if (mounted) setReduceOverlayMotion(value);
-    });
-    const subscription = AccessibilityInfo.addEventListener(
-      "reduceMotionChanged",
-      setReduceOverlayMotion,
+    tick(Date.now());
+    if (!target?.createdAt) return;
+    const timeout = setTimeout(
+      () => tick(Date.now()),
+      Math.max(0, Date.parse(target.createdAt) + EDIT_WINDOW - Date.now()),
     );
-    return () => {
-      mounted = false;
-      subscription.remove();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!target) {
-      reveal.setValue(0);
-      return;
-    }
-    if (reduceOverlayMotion) {
-      reveal.setValue(1);
-      return;
-    }
-    reveal.setValue(0);
-    Animated.timing(reveal, {
-      toValue: 1,
-      duration: 145,
-      useNativeDriver: true,
-    }).start();
-  }, [reduceOverlayMotion, reveal, target]);
-
-  useEffect(() => {
-    if (!target || Platform.OS !== "android") return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      onClose();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [onClose, target]);
-
+    return () => clearTimeout(timeout);
+  }, [target?.id, target?.createdAt]);
   if (!target) return null;
+  const menu: ChatAction[] = [
+    ...(target.mine && !target.forwarded && !target.missedCall && canEditMessage(target.createdAt, Math.max(now, Date.now()))
+      ? [{ key: "edit", label: "Edit", icon: "create-outline" as const, action: () => onEdit(target) }]
+      : []),
+    {
+      key: "select",
+      label: "Select messages",
+      icon: "checkmark-circle-outline",
+      action: () => onSelect(target),
+    },
 
-  const run = (action: () => void) => {
-    if (busy) return;
-    action();
-  };
-
-  const menu: Array<{
-    key: string;
-    label: string;
-    icon: React.ComponentProps<typeof Ionicons>["name"];
-    danger?: boolean;
-    action: () => void;
-  }> = [
     {
       key: "reply",
       label: "Reply",
@@ -268,7 +269,7 @@ export function MessageActionOverlay({
       icon: target.pinned ? "pin-outline" : "pin",
       action: () => onPin(target),
     },
-    ...(target.mine
+    ...(target.mine && target.missedCall ? [] : target.mine
       ? [
           {
             key: "unsend",
@@ -288,6 +289,121 @@ export function MessageActionOverlay({
           },
         ]),
   ];
+
+  return (
+    <ChatActionPanel
+      target={target}
+      peerName={peerName}
+      blurTarget={blurTarget}
+      busy={busy}
+      onClose={onClose}
+      menu={menu}
+    >
+      <View style={styles.reactionBar}>
+        {MESSAGE_REACTIONS.map((reaction) => {
+          const selected = target.myReaction === reaction;
+          return (
+            <Pressable
+              key={reaction}
+              accessibilityRole="button"
+              accessibilityLabel={selected ? `Remove ${reaction} reaction` : `React ${reaction}`}
+              disabled={busy}
+              onPress={() => {
+                if (Platform.OS !== "web") void Haptics.selectionAsync();
+                onReaction(target, selected ? null : reaction);
+              }}
+              style={({ pressed }) => [
+                styles.reactionButton,
+                selected && styles.reactionButtonSelected,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.reactionEmoji}>{reaction}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </ChatActionPanel>
+  );
+}
+
+export type ChatAction = {
+  key: string;
+  label: string;
+  icon: React.ComponentProps<typeof Ionicons>["name"];
+  danger?: boolean;
+  action: () => void;
+};
+
+export function ChatActionPanel({
+  target,
+  peerName,
+  blurTarget,
+  busy = false,
+  onClose,
+  menu,
+  children,
+}: {
+  target: MessageActionTarget;
+  peerName: string;
+  blurTarget?: RefObject<View | null>;
+  busy?: boolean;
+  onClose: () => void;
+  menu: ChatAction[];
+  children: ReactNode;
+}) {
+  const { theme, styles } = useThemeStyles(createStyles);
+  const toast = useToast();
+  const commands = [...menu];
+  if (target.body.trim() && !["Attachment", "Picture", "Voice note", "Video"].includes(target.body)) {
+    commands.splice(1, 0, {
+      key: "copy",
+      label: "Copy text",
+      icon: "copy-outline",
+      action: () => {
+        onClose();
+        void import("expo-clipboard")
+          .then((clipboard) => clipboard.setStringAsync(target.body))
+          .then(() => toast("Copied", "success"))
+          .catch(() => toast("Couldn’t copy text.", "error"));
+      },
+    });
+  }
+  const reveal = useRef(new Animated.Value(0)).current;
+  const reduceOverlayMotion = useReducedMotionPreference();
+  const { height } = useWindowDimensions();
+  const safe = useSafeAreaInsets();
+  // Leave room for all eight actions beneath the reaction row and quoted text.
+  const inset = Math.max(safe.top + 10, Math.min(target.pageY - 132, height - 600 - safe.bottom));
+  const available = Math.max(180, height - inset - safe.bottom - 12);
+
+  useEffect(() => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+  }, [target.id]);
+  useEffect(() => {
+    if (reduceOverlayMotion) {
+      reveal.setValue(1);
+      return;
+    }
+    reveal.setValue(0);
+    const tween = Animated.timing(reveal, { toValue: 1, duration: 145, useNativeDriver: true });
+    tween.start();
+    return () => tween.stop();
+  }, [reduceOverlayMotion, reveal, target.id]);
+
+  useEffect(() => {
+    if (!target || Platform.OS !== "android") return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      onClose();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [onClose, target]);
+
+  const run = (action: () => void) => {
+    if (busy) return;
+    action();
+  };
 
   const animatedClusterStyle = {
     opacity: reveal,
@@ -309,19 +425,16 @@ export function MessageActionOverlay({
 
   return (
     <View style={[StyleSheet.absoluteFill, styles.actionBackdrop]}>
-      <Animated.View
-        pointerEvents="none"
-        style={[StyleSheet.absoluteFill, { opacity: reveal }]}
-      >
-        <BlurView
-          intensity={42}
-          tint="default"
-          blurTarget={blurTarget}
-          {...(Platform.OS === "android"
-            ? { blurMethod: "dimezisBlurViewSdk31Plus" as const }
-            : {})}
-          style={StyleSheet.absoluteFill}
-        />
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: reveal }]}>
+        {blurTarget && (
+          <BlurView
+            intensity={42}
+            tint="default"
+            blurTarget={blurTarget}
+            {...(Platform.OS === "android" ? { blurMethod: "dimezisBlurViewSdk31Plus" as const } : {})}
+            style={StyleSheet.absoluteFill}
+          />
+        )}
         <View style={styles.actionShade} />
       </Animated.View>
 
@@ -337,216 +450,159 @@ export function MessageActionOverlay({
         style={[
           styles.actionCluster,
           target.mine ? styles.actionClusterMine : styles.actionClusterOther,
-          { top: Math.max(78, Math.min(target.pageY - 135, 330)) },
+          { top: inset, maxHeight: available },
           animatedClusterStyle,
         ]}
       >
-        <View style={styles.reactionBar}>
-          {MESSAGE_REACTIONS.map((reaction) => {
-            const selected = target.myReaction === reaction;
-            return (
-              <Pressable
-                key={reaction}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  selected
-                    ? `Remove ${reaction} reaction`
-                    : `React ${reaction}`
-                }
-                disabled={busy}
-                onPress={() => {
-                  if (Platform.OS !== "web") void Haptics.selectionAsync();
-                  run(() => onReaction(target, selected ? null : reaction));
-                }}
-                style={({ pressed }) => [
-                  styles.reactionButton,
-                  selected && styles.reactionButtonSelected,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.reactionEmoji}>{reaction}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        <View
-          style={[
-            styles.focusBubble,
-            target.mine ? styles.focusBubbleMine : styles.focusBubbleOther,
-          ]}
-        >
+        {children}
+        <View style={[styles.focusBubble, target.mine ? styles.focusBubbleMine : styles.focusBubbleOther]}>
           {target.forwarded ? (
             <View style={styles.forwardedLabel}>
-              <Ionicons
-                name="arrow-redo-outline"
-                size={13}
-                color={target.mine ? "#FFFFFF" : theme.textMuted}
-              />
-              <Text
-                style={[
-                  styles.forwardedText,
-                  target.mine && styles.forwardedTextMine,
-                ]}
-              >
-                Forwarded
-              </Text>
+              <Ionicons name="arrow-redo-outline" size={13} color={target.mine ? "#FFFFFF" : theme.textMuted} />
+              <Text style={[styles.forwardedText, target.mine && styles.forwardedTextMine]}>Forwarded</Text>
             </View>
           ) : null}
           <Text
-            numberOfLines={4}
+            numberOfLines={height < 500 ? 1 : 3}
             style={[styles.focusText, target.mine && styles.focusTextMine]}
           >
             {messagePreview(target)}
           </Text>
-          <Text
-            style={[styles.focusOwner, target.mine && styles.focusTextMine]}
-          >
+          <Text style={[styles.focusOwner, target.mine && styles.focusTextMine]}>
             {target.mine ? "You" : peerName}
           </Text>
         </View>
 
-        <View style={styles.actionMenu}>
-          {menu.map((item) => (
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          style={[styles.actionMenu, { maxHeight: Math.max(74, available - 188) }]}
+        >
+          {commands.map((item) => (
             <Pressable
               key={item.key}
               accessibilityRole="button"
               disabled={busy}
               onPress={() => run(item.action)}
-              style={({ pressed }) => [
-                styles.actionItem,
-                pressed && styles.actionItemPressed,
-              ]}
+              style={({ pressed }) => [styles.actionItem, pressed && styles.actionItemPressed]}
             >
-              <Ionicons
-                name={item.icon}
-                size={21}
-                color={item.danger ? theme.error : theme.text}
-              />
-              <Text
-                style={[
-                  styles.actionItemText,
-                  item.danger && { color: theme.error },
-                ]}
-              >
-                {item.label}
-              </Text>
+              <Ionicons name={item.icon} size={21} color={item.danger ? theme.error : theme.text} />
+              <Text style={[styles.actionItemText, item.danger && { color: theme.error }]}>{item.label}</Text>
             </Pressable>
           ))}
-        </View>
+        </ScrollView>
       </Animated.View>
     </View>
   );
 }
 
-const createStyles = (theme: Theme) => StyleSheet.create({
-  replyCueIcon: { color: theme.accentText },
-  swipeShell: { position: "relative" },
-  replyCue: {
-    position: "absolute",
-    top: "50%",
-    marginTop: -17,
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: theme.surfaceMuted,
-  },
-  replyCueMine: { left: 2 },
-  replyCueOther: { right: 2 },
-  actionBackdrop: { flex: 1 },
-  actionShade: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    backgroundColor: "rgba(0,0,0,0.24)",
-  },
-  actionCluster: {
-    position: "absolute",
-    width: 310,
-    maxWidth: "88%",
-    gap: 9,
-  },
-  actionClusterMine: { right: 16, alignItems: "flex-end" },
-  actionClusterOther: { left: 16, alignItems: "flex-start" },
-  reactionBar: {
-    minHeight: 56,
-    maxWidth: 310,
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 9,
-    paddingVertical: 7,
-    borderRadius: 28,
-    backgroundColor: theme.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.border,
-    shadowColor: "#000000",
-    shadowOpacity: 0.18,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 7 },
-    elevation: 8,
-  },
-  reactionButton: {
-    width: 46,
-    height: 42,
-    borderRadius: 21,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  reactionButtonSelected: { backgroundColor: theme.surfaceMuted },
-  reactionEmoji: { fontSize: 27 },
-  focusBubble: {
-    maxWidth: 275,
-    borderRadius: 18,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    gap: 5,
-    shadowColor: "#000000",
-    shadowOpacity: 0.15,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 7 },
-    elevation: 7,
-  },
-  focusBubbleMine: {
-    backgroundColor: theme.deepBrand,
-    borderBottomRightRadius: 6,
-  },
-  focusBubbleOther: {
-    backgroundColor: theme.surface,
-    borderBottomLeftRadius: 6,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.border,
-  },
-  focusText: { color: theme.text, fontFamily: theme.font.body, fontSize: 14, lineHeight: 20 },
-  focusTextMine: { color: "#FFFFFF" },
-  focusOwner: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 10 },
-  forwardedLabel: { flexDirection: "row", alignItems: "center", gap: 4 },
-  forwardedText: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 10 },
-  forwardedTextMine: { color: "rgba(255,255,255,0.76)" },
-  actionMenu: {
-    width: 246,
-    overflow: "hidden",
-    borderRadius: 17,
-    backgroundColor: theme.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.border,
-    shadowColor: "#000000",
-    shadowOpacity: 0.18,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 8,
-  },
-  actionItem: {
-    minHeight: 50,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 13,
-    paddingHorizontal: 15,
-  },
-  actionItemPressed: { backgroundColor: theme.surfaceMuted },
-  actionItemText: { color: theme.text, fontFamily: theme.font.medium, fontSize: 15 },
-  pressed: { opacity: 0.7 },
-});
+const createStyles = (theme: Theme) =>
+  StyleSheet.create({
+    replyCueIcon: { color: theme.accentText },
+    swipeShell: { position: "relative" },
+    replyCue: {
+      position: "absolute",
+      top: "50%",
+      marginTop: -17,
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: theme.surfaceMuted,
+    },
+    replyCueMine: { left: 2 },
+    actionBackdrop: { flex: 1, zIndex: 50 },
+    actionShade: {
+      position: "absolute",
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+      backgroundColor: "rgba(0,0,0,0.24)",
+    },
+    actionCluster: {
+      position: "absolute",
+      width: 310,
+      maxWidth: "88%",
+      gap: 9,
+    },
+    actionClusterMine: { right: 16, alignItems: "flex-end" },
+    actionClusterOther: { left: 16, alignItems: "flex-start" },
+    reactionBar: {
+      minHeight: 56,
+      maxWidth: 310,
+      flexDirection: "row",
+      alignItems: "center",
+      paddingHorizontal: 9,
+      paddingVertical: 7,
+      borderRadius: 28,
+      backgroundColor: theme.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.border,
+      shadowColor: "#000000",
+      shadowOpacity: 0.18,
+      shadowRadius: 14,
+      shadowOffset: { width: 0, height: 7 },
+      elevation: 8,
+    },
+    reactionButton: {
+      flexShrink: 1,
+      width: 46,
+      height: 42,
+      borderRadius: 21,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    reactionButtonSelected: { backgroundColor: theme.surfaceMuted },
+    reactionEmoji: { fontSize: 27 },
+    focusBubble: {
+      maxWidth: 275,
+      borderRadius: 18,
+      paddingHorizontal: 14,
+      paddingVertical: 11,
+      gap: 5,
+      shadowColor: "#000000",
+      shadowOpacity: 0.15,
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: 7 },
+      elevation: 7,
+    },
+    focusBubbleMine: {
+      backgroundColor: theme.deepBrand,
+      borderBottomRightRadius: 6,
+    },
+    focusBubbleOther: {
+      backgroundColor: theme.surface,
+      borderBottomLeftRadius: 6,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.border,
+    },
+    focusText: { color: theme.text, fontFamily: theme.font.body, fontSize: 14, lineHeight: 20 },
+    focusTextMine: { color: "#FFFFFF" },
+    focusOwner: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 10 },
+    forwardedLabel: { flexDirection: "row", alignItems: "center", gap: 4 },
+    forwardedText: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 10 },
+    forwardedTextMine: { color: "rgba(255,255,255,0.76)" },
+    actionMenu: {
+      width: 246,
+      borderRadius: 17,
+      backgroundColor: theme.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.border,
+      shadowColor: "#000000",
+      shadowOpacity: 0.18,
+      shadowRadius: 14,
+      shadowOffset: { width: 0, height: 8 },
+      elevation: 8,
+    },
+    actionItem: {
+      minHeight: 46,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 13,
+      paddingHorizontal: 15,
+    },
+    actionItemPressed: { backgroundColor: theme.surfaceMuted },
+    actionItemText: { color: theme.text, fontFamily: theme.font.medium, fontSize: 15 },
+    pressed: { opacity: 0.7 },
+  });

@@ -17,6 +17,7 @@ function reader(web = false) {
     'react-native-webview': { WebView: 'WebView' },
     '@/src/lib/appearance': { useAppearance: () => ({ isDark: false, theme: { canvas: '#FBF7F2', font: { body: 'Inter' } } }) },
     './toolkit': { ToolButton: 'ToolButton' },
+    '@/src/lib/learning-viewer.generated': { learningViewerHtml: '<html />' },
   };
   const exports = {};
   const path = `../mobile/src/components/learning-document${web ? '.web' : ''}.tsx`;

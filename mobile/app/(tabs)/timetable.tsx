@@ -1,39 +1,37 @@
+import {markTimetableChanged} from "@/src/lib/alarm-refresh";
+import {useAuth} from "@/src/auth/auth-context";
+import {cacheScopeForUser} from "@/src/lib/request-policy";
 import { useActiveScreen } from "@/src/lib/use-active-screen";
-import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
-import ExamTimetable from '../exam-timetable';
-import {AcademicImportUsage} from "@/src/components/academic-import-usage";
-import { BulkMenu, BulkToolbar, SelectionCheckbox, useBulkSelection } from "@/src/components/bulk-selection";
+import { KeyboardScrollView as ScrollView } from "@/src/components/keyboard-viewport";
+import ExamTimetable from "../exam-timetable";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { StatusBar } from "expo-status-bar";
+import { WeekStrip, days, timetablePalette } from "@/src/components/week-strip";
+import { SlideIn } from "@/src/components/slide-in";
+import { useReducedMotionPreference } from "@/src/components/visual-system";
+import { campusNow } from "@/src/lib/home-day";
+import { classPhase, dateAt, occursOn } from "@/src/lib/timetable-dates";
+import { BulkHeader, SelectionCheckbox, useBulkSelection } from "@/src/components/bulk-selection";
 import { InlineLoading } from "@/src/components/skeleton";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Modal,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
   type TextInputProps,
+  useWindowDimensions,
   View,
 } from "react-native";
 
-import { ProductScreen } from "@/src/components/product-ui";
 import { ApiError, api } from "@/src/lib/api";
 import { refreshScreenRead } from "@/src/lib/screen-read";
-import { ToolButton } from "@/src/components/toolkit";
+
 import { syncAlarms, type Alarm } from "@/src/lib/alarms";
-import { theme } from "@/src/theme";
-
-const days = [
-  { short: "Sun", long: "Sunday" },
-  { short: "Mon", long: "Monday" },
-  { short: "Tue", long: "Tuesday" },
-  { short: "Wed", long: "Wednesday" },
-  { short: "Thu", long: "Thursday" },
-  { short: "Fri", long: "Friday" },
-  { short: "Sat", long: "Saturday" },
-] as const;
-
 type Entry = {
   id: string;
   title: string;
@@ -49,14 +47,19 @@ type Entry = {
 };
 
 export default function TimetableScreen() {
-  const activeScreen=useActiveScreen();
-  const { theme, styles } = useThemeStyles(createStyles);
+  const {user}=useAuth();
+  const activeScreen = useActiveScreen();
+  const { theme, styles, isDark } = useThemeStyles(createStyles);
+  const colors = isDark ? timetablePalette.dark : timetablePalette.light;
 
-  const currentDay = new Date().getDay();
-  const [examActive,setExamActive]=useState(false);
-  const [showClasses,setShowClasses]=useState(false);
+  const reduced = useReducedMotionPreference();
+  const insets = useSafeAreaInsets();
+  const [options, setOptions] = useState(false);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [examActive, setExamActive] = useState(false);
+  const [showClasses, setShowClasses] = useState(false);
   const [entries, setEntries] = useState<Entry[]>([]);
-  const [day, setDay] = useState(currentDay);
+
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
   const [code, setCode] = useState("");
@@ -66,40 +69,52 @@ export default function TimetableScreen() {
   const [endsAt, setEndsAt] = useState("10:00");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => new Date());
 
+  const campus = campusNow(now);
+  const selectedDate = picked ?? campus.date;
+  const day = dateAt(selectedDate).getUTCDay();
+  const selectedDay = days[day]!;
+
   useEffect(() => {
-    if(!activeScreen)return;
+    if (!activeScreen) return;
     setNow(new Date());
-    const timer = setInterval(() => setNow(new Date()), 30_000);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      timer = setTimeout(
+        () => {
+          setNow(new Date());
+          schedule();
+        },
+        60020 - (Date.now() % 60000),
+      );
+    };
+    schedule();
+    return () => clearTimeout(timer);
   }, [activeScreen]);
 
   const load = useCallback(async () => {
     try {
       setError("");
-      void api<{period:{active:boolean}}>("/v1/exams").then(exam => setExamActive(Boolean(exam?.period?.active))).catch(() => undefined);
-      await refreshScreenRead<{entries:Entry[]}>("/v1/student/timetable", response => {
-      setEntries(
-        (Array.isArray(response?.entries) ? response.entries : []).filter(
-          (entry) =>
-            Boolean(entry) &&
-            typeof entry.id === "string" &&
-            typeof entry.title === "string" &&
-            typeof entry.starts_at === "string" &&
-            typeof entry.ends_at === "string",
-        ),
-      );
-      setLoading(false);
+      void api<{ period: { active: boolean } }>("/v1/exams")
+        .then((exam) => setExamActive(Boolean(exam?.period?.active)))
+        .catch(() => undefined);
+      await refreshScreenRead<{ entries: Entry[] }>("/v1/student/timetable", (response) => {
+        setEntries(
+          (Array.isArray(response?.entries) ? response.entries : []).filter(
+            (entry) =>
+              Boolean(entry) &&
+              typeof entry.id === "string" &&
+              typeof entry.title === "string" &&
+              typeof entry.starts_at === "string" &&
+              typeof entry.ends_at === "string",
+          ),
+        );
+        setLoading(false);
       });
     } catch (caught) {
-      setError(
-        caught instanceof ApiError
-          ? caught.message
-          : "Your timetable could not be loaded.",
-      );
+      setError(caught instanceof ApiError ? caught.message : "Your timetable could not be loaded.");
     } finally {
       setLoading(false);
     }
@@ -108,29 +123,33 @@ export default function TimetableScreen() {
   useFocusEffect(
     useCallback(() => {
       void load();
-    }, [load]),
+    }, [load, campus.date]),
   );
 
-  const selection = useBulkSelection(entries.map(entry => entry.id), async ids => {
-    await api("/v1/student/timetable/bulk-delete", { method:"POST", body:JSON.stringify({ids}) });
-    await load();
-    const { syncAlarms } = await import("@/src/lib/alarms");
-    const response = await api<{alarms: import("@/src/lib/alarms").Alarm[]}>("/v1/learning/alarms");
-    await syncAlarms(response.alarms).catch(() => undefined);
-  }, "classes");
+  const selection = useBulkSelection(
+    entries.map((entry) => entry.id),
+    async (ids) => {
+      await api("/v1/student/timetable/bulk-delete", { method: "POST", body: JSON.stringify({ ids }) });
+      if(user)await markTimetableChanged(cacheScopeForUser(user));
+      await load();
+      try {
+        const response = await api<{ alarms: Alarm[] }>("/v1/learning/alarms", {cache: "no-store"});
+        await syncAlarms(response.alarms);
+      } catch {
+        setError("Classes removed. Open Alarms to refresh reminders.");
+      }
+    },
+    "classes",
+  );
   const visible = useMemo(
     () =>
       entries
-        .filter((entry) => selection.active || entry.day_of_week === day)
-        .sort((first, second) =>
-          first.starts_at.localeCompare(second.starts_at),
-        ),
-    [day, entries, selection.active],
+        .filter((entry) => selection.active || occursOn(entry, selectedDate))
+        .sort((first, second) => first.starts_at.localeCompare(second.starts_at)),
+    [selectedDate, entries, selection.active],
   );
-  const selectedDay = days[day] ?? days[0];
-  const selectedIsToday = day === now.getDay();
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
-
+  const { height } = useWindowDimensions();
+  const compact = height - insets.top - insets.bottom < 330 + 105 * visible.length;
   const canSave = title.trim().length > 0 && !saving;
 
   async function add() {
@@ -152,6 +171,7 @@ export default function TimetableScreen() {
           reminderEnabled: true,
         }),
       });
+      if(user)await markTimetableChanged(cacheScopeForUser(user));
       setTitle("");
       setCode("");
       setVenue("");
@@ -159,45 +179,14 @@ export default function TimetableScreen() {
       setEditing(false);
       await load();
       try {
-        await syncAlarms(
-          (await api<{ alarms: Alarm[] }>("/v1/learning/alarms")).alarms,
-          true,
-        );
+        await syncAlarms((await api<{ alarms: Alarm[] }>("/v1/learning/alarms")).alarms, true);
       } catch {
         /* Saving a class must not be undone by a device permission failure. */
       }
     } catch (caught) {
-      setError(
-        caught instanceof ApiError
-          ? caught.message
-          : "The activity could not be added.",
-      );
+      setError(caught instanceof ApiError ? caught.message : "The activity could not be added.");
     } finally {
       setSaving(false);
-    }
-  }
-
-  async function remove(id: string) {
-    setDeletingId(id);
-    setError("");
-    try {
-      await api(`/v1/student/timetable/${id}`, { method: "DELETE" });
-      setEntries((items) => items.filter((item) => item.id !== id));
-      try {
-        await syncAlarms(
-          (await api<{ alarms: Alarm[] }>("/v1/learning/alarms")).alarms,
-        );
-      } catch {
-        /* Reconcile when the alarms screen is opened. */
-      }
-    } catch (caught) {
-      setError(
-        caught instanceof ApiError
-          ? caught.message
-          : "The activity could not be removed.",
-      );
-    } finally {
-      setDeletingId(null);
     }
   }
 
@@ -211,400 +200,343 @@ export default function TimetableScreen() {
     void load();
   }
 
-  if(examActive&&!showClasses)return <View style={{flex:1}}><ExamTimetable onViewClasses={()=>setShowClasses(true)}/><Pressable accessibilityRole="button" onPress={()=>setShowClasses(true)} style={{padding:14,backgroundColor:theme.canvas,alignItems:"center"}}><Text style={{fontFamily:theme.font.semibold,color:theme.deepBrand}}>Manage my class timetable</Text></Pressable></View>;
+  function back() {
+    if (selection.active) selection.cancel();
+    else if (editing) toggleEditor();
+    else if (router.canGoBack()) router.back();
+    else router.replace("/");
+  }
+  function selectDate(key: string) {
+    if (!selection.active && !saving) setPicked(key === campus.date ? null : key);
+  }
+  const actions = [
+    {
+      label: "Import timetable",
+      icon: "cloud-upload-outline",
+      run: () => router.push("/timetable-import"),
+    },
+    { label: "Academic calendar", icon: "calendar-outline", run: () => router.push("/academic-calendar") },
+    { label: "Manage alarms", icon: "alarm-outline", run: () => router.push("/alarms") },
+    { label: "Select classes", icon: "checkbox-outline", run: selection.open },
+  ] as const;
+  if (examActive && !showClasses)
+    return (
+      <View style={{ flex: 1 }}>
+        <ExamTimetable onViewClasses={() => setShowClasses(true)} />
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setShowClasses(true)}
+          style={{ padding: 14, backgroundColor: theme.canvas, alignItems: "center" }}
+        >
+          <Text style={{ fontFamily: theme.font.semibold, color: theme.deepBrand }}>
+            Manage my class timetable
+          </Text>
+        </Pressable>
+      </View>
+    );
   return (
-    <ProductScreen>
-      <View style={styles.header}>
-        <Pressable
-          accessibilityLabel="Go back"
-          accessibilityRole="button"
-          hitSlop={4}
-          onPress={() => router.back()}
-          style={({ pressed }) => [
-            styles.backButton,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Ionicons name="arrow-back" size={22} color={theme.text} />
-        </Pressable>
-        <View style={styles.headerCopy}>
-          <Text style={styles.eyebrow}>ACADEMICS</Text>
-          <Text style={styles.pageTitle}>My timetable</Text>
-          <Text style={styles.subtitle}>
-            Courses and activities, with reminders.
-          </Text>
-        </View>
-        <BulkMenu selection={selection} />
-      </View>
-      <BulkToolbar selection={selection} count={entries.length} />
-      <AcademicImportUsage />
-
-      <ScrollView
-        accessibilityLabel="Choose timetable day"
-        contentContainerStyle={styles.dayContent}
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.dayScroller}
-      >
-        {days.map((item, index) => {
-          const selected = day === index;
-          const today = currentDay === index;
-          return (
-            <Pressable
-              accessibilityLabel={`${item.long}${today ? ", today" : ""}`}
-              accessibilityRole="button"
-              accessibilityState={{ selected }}
-              key={item.short}
-              onPress={() => setDay(index)}
-              style={({ pressed }) => [
-                styles.day,
-                selected && styles.dayActive,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={[styles.dayText, selected && styles.dayTextActive]}>
-                {item.short}
-              </Text>
-              <View
-                style={[
-                  styles.todayDot,
-                  today && styles.todayDotVisible,
-                  today && selected && styles.todayDotActive,
-                ]}
-              />
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-
-      <View style={styles.scheduleHeading}>
-        <View>
-          <Text style={styles.sectionTitle}>
-            {currentDay === day ? "Today" : selectedDay.long}
-          </Text>
-          <Text style={styles.sectionMeta}>
-            {visible.length} {visible.length === 1 ? "activity" : "activities"}
-          </Text>
-        </View>
-        <Pressable
-          accessibilityLabel={
-            editing ? "Close activity form" : `Add a course or activity on ${selectedDay.long}`
-          }
-          accessibilityRole="button"
-          onPress={toggleEditor}
-          style={({ pressed }) => [
-            styles.addAction,
-            editing && styles.closeAction,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Ionicons
-            name={editing ? "close" : "add"}
-            size={19}
-            color={editing ? theme.deepBrand : "#FFFFFF"}
-          />
-          <Text
-            style={[styles.addActionText, editing && styles.closeActionText]}
+    <SafeAreaView style={[styles.page, { backgroundColor: colors.calendar[0] }]} edges={["top"]}>
+      {activeScreen && <StatusBar style={isDark ? "light" : "dark"} />}
+      <View style={[styles.frame, { backgroundColor: colors.page }]}>
+        {selection.active ? (
+          <View style={{ paddingHorizontal: 12, paddingVertical: 4 }}>
+            <BulkHeader selection={selection} count={entries.length}
+              description="Selected activities and their class reminders will be removed." />
+          </View>
+        ) : <WeekStrip value={selectedDate} today={campus.date} onBack={back} onChange={selectDate} />}
+        <View style={styles.agendaFrame}>
+          <View style={[styles.inverseCorner, { backgroundColor: colors.paper }]} pointerEvents="none" />
+          <ScrollView
+            key={selectedDate}
+            style={[styles.agenda, { backgroundColor: colors.page }]}
+            contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 18) + 20 }]}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
           >
-            {editing ? "Close" : "Add activity"}
-          </Text>
-        </Pressable>
-      </View>
-
-      {editing ? (
-        <View style={styles.editor}>
-          <View style={styles.editorHeading}>
-            <View style={styles.editorIcon}>
-              <Ionicons
-                name="calendar-outline"
-                size={20}
-                color={theme.deepBrand}
-              />
-            </View>
-            <View style={styles.editorCopy}>
-              <Text style={styles.editorTitle}>
-                New {selectedDay.long} activity
+            <View style={styles.dayHeading}>
+              <Text style={styles.heading}>
+                {selection.active
+                  ? "All classes"
+                  : selectedDate === campus.date
+                    ? "Today"
+                    : selectedDay + ", " + dateAt(selectedDate).getUTCDate()}
               </Text>
-              <Text style={styles.editorHint}>15-minute reminder</Text>
-            </View>
-          </View>
-          <Field
-            autoCapitalize="words"
-            label="Course or activity title"
-            onChangeText={setTitle}
-            placeholder="Data Structures or study group"
-            value={title}
-          />
-          <View style={styles.double}>
-            <View style={styles.half}>
-              <Field
-                autoCapitalize="characters"
-                label="Course code (optional)"
-                onChangeText={setCode}
-                placeholder="CSC 211"
-                value={code}
-              />
-            </View>
-            <View style={styles.half}>
-              <Field
-                autoCapitalize="words"
-                label="Venue"
-                onChangeText={setVenue}
-                placeholder="LT 3"
-                value={venue}
-              />
-            </View>
-          </View>
-          <Field
-            autoCapitalize="words"
-            label="Lecturer (optional)"
-            onChangeText={setLecturer}
-            placeholder="Dr Ehiaguina"
-            value={lecturer}
-          />
-          <View style={styles.double}>
-            <View style={styles.half}>
-              <Field
-                keyboardType="numbers-and-punctuation"
-                label="Starts"
-                onChangeText={setStartsAt}
-                placeholder="09:00"
-                value={startsAt}
-              />
-            </View>
-            <View style={styles.half}>
-              <Field
-                keyboardType="numbers-and-punctuation"
-                label="Ends"
-                onChangeText={setEndsAt}
-                placeholder="10:00"
-                value={endsAt}
-              />
-            </View>
-          </View>
-          {error ? (
-            <Text accessibilityRole="alert" style={styles.formError}>
-              {error}
-            </Text>
-          ) : null}
-          <Pressable
-            accessibilityLabel={saving ? "Saving activity" : "Save activity"}
-            accessibilityRole="button"
-            accessibilityState={{ disabled: !canSave, busy: saving }}
-            disabled={!canSave}
-            onPress={() => void add()}
-            style={({ pressed }) => [
-              styles.save,
-              !canSave && styles.disabled,
-              pressed && canSave && styles.pressed,
-            ]}
-          >
-            {saving ? (
-              <InlineLoading color="#FFFFFF" />
-            ) : (
-              <Text style={[styles.saveText, !canSave && styles.disabledText]}>
-                Save activity
-              </Text>
-            )}
-          </Pressable>
-        </View>
-      ) : null}
-
-      {!editing && error ? (
-        <ErrorNotice message={error} onRetry={retry} />
-      ) : null}
-      {loading ? <TimelineSkeleton /> : null}
-      {!loading && !error && visible.length === 0 ? (
-        <ScheduleEmpty day={selectedDay.long} />
-      ) : null}
-      {!loading && visible.length > 0 ? (
-        <View
-          accessibilityLabel={`${selectedDay.long} course and activity schedule`}
-          style={styles.timeline}
-        >
-          {visible.map((entry, index) => {
-            const endMinutes = timeToMinutes(entry.ends_at);
-            const completed =
-              selectedIsToday &&
-              endMinutes !== null &&
-              currentMinutes >= endMinutes;
-
-            return (
-            <View key={entry.id} style={styles.timelineRow}>
-              <SelectionCheckbox selection={selection} id={entry.id} />
-              <View
-                style={[
-                  styles.timeColumn,
-                  completed && styles.timeColumnCompleted,
-                ]}
-              >
-                <Text style={[styles.start, completed && styles.completedText]}>
-                  {entry.starts_at}
-                </Text>
-                <Text style={[styles.end, completed && styles.completedText]}>
-                  {entry.ends_at}
-                </Text>
-              </View>
-              <View style={styles.railColumn}>
-                <View style={[styles.dot, completed && styles.dotCompleted]} />
-                {index < visible.length - 1 ? (
-                  <View style={[styles.rail, completed && styles.railCompleted]} />
-                ) : null}
-              </View>
-              <View
-                style={[
-                  styles.classBlock,
-                  completed && styles.classBlockCompleted,
-                ]}
-              >
-                {entry.occurs_on?<Text style={{color:theme.textMuted,fontFamily:theme.font.medium,fontSize:11,marginBottom:6}}>One-time · {entry.occurs_on}</Text>:null}
-                <View style={styles.classTopline}>
-                  <View style={styles.codeRow}>
-                    <Text style={[styles.code, completed && styles.completedText]}>
-                      {entry.course_code || "ACTIVITY"}
-                    </Text>
-                    {completed ? (
-                      <View style={styles.completedBadge}>
-                        <Ionicons
-                          name="checkmark-circle"
-                          size={13}
-                          color={theme.textMuted}
-                        />
-                        <Text style={styles.completedBadgeText}>Done</Text>
-                      </View>
-                    ) : null}
-                  </View>
+              {!selection.active && (
+                <>
                   <Pressable
-                    accessibilityHint="Removes this course or activity from your timetable"
-                    accessibilityLabel={`Delete ${entry.title}`}
+                    accessibilityLabel={editing ? "Close activity form" : "Add activity"}
                     accessibilityRole="button"
-                    accessibilityState={{
-                      busy: deletingId === entry.id,
-                      disabled: deletingId !== null,
-                    }}
-                    disabled={deletingId !== null}
-                    hitSlop={4}
-                    onPress={() => void remove(entry.id)}
-                    style={({ pressed }) => [
-                      styles.delete,
-                      pressed && styles.deletePressed,
-                    ]}
+                    onPress={toggleEditor}
+                    disabled={saving}
+                    style={styles.action}
                   >
-                    {deletingId === entry.id ? (
-                      <InlineLoading color={theme.deepBrand} size="small" />
-                    ) : (
-                      <Ionicons
-                        name="trash-outline"
-                        size={18}
-                        color={theme.deepBrand}
-                      />
-                    )}
+                    <Ionicons name={editing ? "close" : "add"} color={theme.accentText} size={24} />
                   </Pressable>
+                  {!editing && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Timetable options"
+                      onPress={() => setOptions(true)}
+                      style={styles.action}
+                    >
+                      <Ionicons name="ellipsis-horizontal" size={21} color={theme.accentText} />
+                    </Pressable>
+                  )}
+                </>
+              )}
+            </View>
+            {editing && !selection.active ? (
+              <View style={styles.editor}>
+                <View style={styles.editorHeading}>
+                  <View style={styles.editorIcon}>
+                    <Ionicons name="calendar-outline" size={20} color={theme.deepBrand} />
+                  </View>
+                  <View style={styles.editorCopy}>
+                    <Text style={styles.editorTitle}>New activity every {selectedDay}</Text>
+                    <Text style={styles.editorHint}>15-minute reminder</Text>
+                  </View>
                 </View>
+                <Field
+                  autoCapitalize="words"
+                  label="Course or activity title"
+                  onChangeText={setTitle}
+                  placeholder="Data Structures or study group"
+                  value={title}
+                />
+                <View style={styles.double}>
+                  <View style={styles.half}>
+                    <Field
+                      autoCapitalize="characters"
+                      label="Course code (optional)"
+                      onChangeText={setCode}
+                      placeholder="CSC 211"
+                      value={code}
+                    />
+                  </View>
+                  <View style={styles.half}>
+                    <Field
+                      autoCapitalize="words"
+                      label="Venue"
+                      onChangeText={setVenue}
+                      placeholder="LT 3"
+                      value={venue}
+                    />
+                  </View>
+                </View>
+                <Field
+                  autoCapitalize="words"
+                  label="Lecturer (optional)"
+                  onChangeText={setLecturer}
+                  placeholder="Dr Ehiaguina"
+                  value={lecturer}
+                />
+                <View style={styles.double}>
+                  <View style={styles.half}>
+                    <Field
+                      keyboardType="numbers-and-punctuation"
+                      label="Starts"
+                      onChangeText={setStartsAt}
+                      placeholder="09:00"
+                      value={startsAt}
+                    />
+                  </View>
+                  <View style={styles.half}>
+                    <Field
+                      keyboardType="numbers-and-punctuation"
+                      label="Ends"
+                      onChangeText={setEndsAt}
+                      placeholder="10:00"
+                      value={endsAt}
+                    />
+                  </View>
+                </View>
+                {error ? (
+                  <Text accessibilityRole="alert" style={styles.formError}>
+                    {error}
+                  </Text>
+                ) : null}
+                <Pressable
+                  accessibilityLabel={saving ? "Saving activity" : "Save activity"}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: !canSave, busy: saving }}
+                  disabled={!canSave}
+                  onPress={() => void add()}
+                  style={({ pressed }) => [
+                    styles.save,
+                    !canSave && styles.disabled,
+                    pressed && canSave && styles.pressed,
+                  ]}
+                >
+                  {saving ? (
+                    <InlineLoading color="#FFFFFF" />
+                  ) : (
+                    <Text style={[styles.saveText, !canSave && styles.disabledText]}>Save activity</Text>
+                  )}
+                </Pressable>
+              </View>
+            ) : null}
+
+            {!editing && error ? <ErrorNotice message={error} onRetry={retry} /> : null}
+            {loading ? (
+              <View
+                accessibilityRole="progressbar"
+                accessibilityLabel="Loading timetable"
+                style={styles.loading}
+              >
+                <InlineLoading color={theme.accentText} />
+              </View>
+            ) : null}
+            {!loading && !error && visible.length === 0 && !editing && (
+              <View style={styles.noClass}>
+                <Ionicons name="calendar-clear-outline" color={theme.brand} size={33} />
+                <Text style={styles.noClassTitle}>No classes for {selectedDay}</Text>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={"Edit " + entry.title}
-                  onPress={() =>
-                    router.push({
-                      pathname: "/timetable-edit",
-                      params: { id: entry.id },
-                    })
-                  }
+                  onPress={() => router.push("/timetable-import")}
+                  style={styles.import}
                 >
-                  <Text
-                    style={[
-                      styles.classTitle,
-                      completed && styles.completedText,
-                    ]}
-                  >
-                    {entry.title}
-                  </Text>
+                  <Text style={styles.importText}>Import timetable</Text>
                 </Pressable>
-                <View style={styles.detailRow}>
-                  <Ionicons
-                    name="location-outline"
-                    size={16}
-                    color={theme.deepBrand}
-                  />
-                  <Text style={styles.detailText}>
-                    {entry.venue ?? "Venue not added"}
-                  </Text>
-                </View>
-                {entry.lecturer ? (
-                  <View style={styles.detailRow}>
-                    <Ionicons
-                      name="person-outline"
-                      size={16}
-                      color={theme.textMuted}
-                    />
-                    <Text style={styles.detailText}>{entry.lecturer}</Text>
-                  </View>
-                ) : null}
-                <View style={styles.reminderRow}>
-                  <Ionicons
-                    name={
-                      entry.reminder_enabled
-                        ? "time-outline"
-                        : "notifications-off-outline"
-                    }
-                    size={15}
-                    color={
-                      entry.reminder_enabled ? theme.deepBrand : theme.textMuted
-                    }
-                  />
-                  <Text
-                    style={[
-                      styles.reminderText,
-                      entry.reminder_enabled && styles.reminderOn,
-                    ]}
-                  >
-                    {entry.reminder_enabled
-                      ? `${entry.reminder_minutes} minutes before`
-                      : "Reminder off"}
-                  </Text>
-                </View>
               </View>
-            </View>
-            );
-          })}
+            )}
+            {!loading &&
+              visible.map((entry, index) => {
+                const phase = selection.active ? "upcoming" : classPhase(entry, selectedDate, campus);
+                const live = phase === "live";
+                const past = phase === "past";
+                const ink = past ? colors.past : theme.text;
+                const detail = past ? colors.past : theme.textMuted;
+                const code = entry.course_code?.trim();
+                const title = entry.title.trim() || code || "Activity";
+                const extra = code && !title.toLowerCase().includes(code.toLowerCase()) ? code : "";
+                const info = [
+                  selection.active ? entry.occurs_on || days[entry.day_of_week] : null,
+                  extra,
+                  entry.venue?.trim(),
+                  entry.lecturer?.trim(),
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                const time = entry.starts_at.slice(0, 5) + " – " + entry.ends_at.slice(0, 5);
+                return (
+                  <SlideIn key={entry.id} from={-14} delay={Math.min(index, 5) * 45} reduced={reduced}>
+                    <View style={[styles.line, compact && styles.compactLine]}>
+                      {selection.active ? (
+                        <SelectionCheckbox selection={selection} id={entry.id} />
+                      ) : (
+                        <View style={styles.gutter}>
+                          {live ? (
+                            <View style={styles.liveLine} />
+                          ) : (
+                            <View
+                              style={[
+                                styles.node,
+                                compact && { marginTop: 14 },
+                                { borderColor: past ? ink : theme.brand },
+                              ]}
+                            />
+                          )}
+                        </View>
+                      )}
+                      <Pressable
+                        onPress={() =>
+                          selection.active
+                            ? selection.toggle(entry.id)
+                            : router.push({ pathname: "/timetable-edit", params: { id: entry.id } })
+                        }
+                        disabled={selection.busy || saving}
+                        delayLongPress={360}
+                        onLongPress={() => selection.start(entry.id)}
+                        accessibilityHint={selection.active ? "Toggle selection" : "Tap to edit. Hold to select."}
+                        accessibilityRole={selection.active ? "checkbox" : "button"}
+                        accessibilityState={selection.active ? {checked: selection.checked.has(entry.id)} : {}}
+                        accessibilityLabel={[
+                          title,
+                          info,
+                          time,
+                          live ? "In progress" : past ? "Completed" : "",
+                          selection.active ? "Select" : "Edit",
+                        ]
+                          .filter(Boolean)
+                          .join(", ")}
+                        style={({ pressed }) => [
+                          styles.row,
+                          compact && !live && styles.compactRow,
+                          live && [styles.liveRow, { backgroundColor: colors.current }],
+                          selection.checked.has(entry.id) && {backgroundColor: colors.current, borderRadius: 14},
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        {live && <Text style={styles.liveCaption}>In progress</Text>}
+                        <View style={styles.titleLine}>
+                          <Text style={[styles.classTitle, { color: ink }]}>
+                            {title}
+                          </Text>
+                          <Text style={[styles.time, { color: past ? ink : theme.accentText }]}>{time}</Text>
+                        </View>
+                        <View style={compact && !live ? styles.detailLine : undefined}>
+                          {info ? <Text style={[styles.info, { color: detail }]}>{info}</Text> : null}
+                          <View style={styles.reminder}>
+                            <Ionicons
+                              name={
+                                entry.reminder_enabled ? "notifications-outline" : "notifications-off-outline"
+                              }
+                              size={13}
+                              color={detail}
+                            />
+                            <Text style={[styles.reminderLabel, { color: detail }]}>
+                              {entry.reminder_enabled
+                                ? entry.reminder_minutes
+                                  ? entry.reminder_minutes + " min before"
+                                  : "At start"
+                                : "Reminder off"}
+                            </Text>
+                          </View>
+                        </View>
+                      </Pressable>
+                    </View>
+                  </SlideIn>
+                );
+              })}
+          </ScrollView>
         </View>
-      ) : null}
-      <ToolButton
-        secondary
-        label="Import timetable"
-        onPress={() => router.push("/timetable-import")}
-      />
-      <ToolButton
-        secondary
-        label="Academic calendar"
-        onPress={() => router.push("/academic-calendar")}
-      />
-      <ToolButton
-        secondary
-        label="Manage alarms"
-        onPress={() => router.push("/alarms")}
-      />
-    </ProductScreen>
+      </View>
+      <Modal
+        transparent
+        visible={options}
+        animationType={reduced ? "none" : "fade"}
+        onRequestClose={() => setOptions(false)}
+      >
+        <View style={styles.sheetFrame}>
+          <Pressable
+            accessibilityLabel="Dismiss options"
+            accessibilityRole="button"
+            onPress={() => setOptions(false)}
+            style={StyleSheet.absoluteFill}
+          />
+          <View
+            accessibilityViewIsModal
+            style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16) }]}
+          >
+            {actions.map(({ label, icon, run }) => (
+              <Pressable
+                key={label}
+                accessibilityRole="button"
+                onPress={() => {
+                  setOptions(false);
+                  run();
+                }}
+                style={styles.option}
+              >
+                <Ionicons name={icon} size={21} color={theme.text} />
+                <Text style={styles.optionText}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      </Modal>
+    </SafeAreaView>
   );
-}
-
-function timeToMinutes(value: string) {
-  const [hoursText, minutesText] = value.split(":");
-  const hours = Number(hoursText);
-  const minutes = Number(minutesText);
-
-  if (
-    !Number.isFinite(hours) ||
-    !Number.isFinite(minutes) ||
-    hours < 0 ||
-    hours > 23 ||
-    minutes < 0 ||
-    minutes > 59
-  ) {
-    return null;
-  }
-
-  return hours * 60 + minutes;
 }
 
 function Field({ label, ...props }: TextInputProps & { label: string }) {
@@ -626,22 +558,12 @@ function Field({ label, ...props }: TextInputProps & { label: string }) {
   );
 }
 
-function ErrorNotice({
-  message,
-  onRetry,
-}: {
-  message: string;
-  onRetry: () => void;
-}) {
+function ErrorNotice({ message, onRetry }: { message: string; onRetry: () => void }) {
   const { theme, styles } = useThemeStyles(createStyles);
 
   return (
     <View accessibilityRole="alert" style={styles.errorNotice}>
-      <Ionicons
-        name="cloud-offline-outline"
-        size={22}
-        color={theme.deepBrand}
-      />
+      <Ionicons name="cloud-offline-outline" size={22} color={theme.deepBrand} />
       <View style={styles.errorCopy}>
         <Text style={styles.errorTitle}>Timetable unavailable</Text>
         <Text style={styles.errorText}>{message}</Text>
@@ -658,162 +580,92 @@ function ErrorNotice({
   );
 }
 
-function TimelineSkeleton() {
-  const { theme, styles } = useThemeStyles(createStyles);
-
-  return (
-    <View
-      accessibilityLabel="Loading timetable"
-      accessibilityRole="progressbar"
-      style={styles.skeletonWrap}
-    >
-      {[0, 1, 2].map((item) => (
-        <View key={item} style={styles.skeletonRow}>
-          <View style={styles.skeletonTime} />
-          <View style={styles.skeletonDot} />
-          <View style={styles.skeletonBlock}>
-            <View style={styles.skeletonShort} />
-            <View style={styles.skeletonLong} />
-            <View style={styles.skeletonMedium} />
-          </View>
-        </View>
-      ))}
-    </View>
-  );
-}
-
-function ScheduleEmpty({ day }: { day: string }) {
-  const { theme, styles } = useThemeStyles(createStyles);
-
-  return (
-    <View style={styles.empty}>
-      <View
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        style={styles.emptyArt}
-      >
-        <View style={styles.emptyPage}>
-          <View style={styles.emptyBinding} />
-          <View style={styles.emptyLineLong} />
-          <View style={styles.emptyLineShort} />
-          <View style={styles.emptyClock}>
-            <Ionicons name="time-outline" size={27} color={theme.deepBrand} />
-          </View>
-        </View>
-      </View>
-      <Text style={styles.emptyTitle}>No {day} activities yet</Text>
-    </View>
-  );
-}
-
 const createStyles = (theme: Theme) =>
   StyleSheet.create({
-    header: {
-      alignItems: "flex-start",
-      flexDirection: "row",
-      gap: 12,
-      paddingBottom: 18,
-      paddingTop: 6,
-    },
-    backButton: {
-      alignItems: "center",
-      height: 44,
-      justifyContent: "center",
-      marginLeft: -10,
-      width: 44,
-    },
-    headerCopy: { flex: 1 },
-    eyebrow: {
-      color: theme.deepBrand,
-      fontFamily: theme.font.bold,
-      fontSize: 11,
-      letterSpacing: 1.15,
-    },
-    pageTitle: {
-      color: theme.text,
-      fontFamily: theme.font.display,
-      fontSize: 27,
-      letterSpacing: -0.45,
-      lineHeight: 33,
-      marginTop: 2,
-    },
-    subtitle: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 14,
-      lineHeight: 21,
-      marginTop: 2,
-    },
-    dayScroller: { marginHorizontal: -20 },
-    dayContent: { gap: 8, paddingHorizontal: 20, paddingVertical: 2 },
-    day: {
-      alignItems: "center",
-      borderColor: theme.border,
-      borderRadius: 12,
-      borderWidth: 1,
-      height: 48,
-      justifyContent: "center",
+    page: { flex: 1 },
+    frame: { flex: 1, width: "100%", maxWidth: 640, alignSelf: "center" },
+    agendaFrame: { flex: 1 },
+    inverseCorner: {
+      position: "absolute",
       width: 54,
+      height: 54,
+      left: 0,
+      top: 0,
     },
-    dayActive: {
-      backgroundColor: theme.sand,
-      borderColor: "rgba(168,70,46,0.28)",
-    },
-    dayText: {
-      color: theme.textMuted,
-      fontFamily: theme.font.medium,
-      fontSize: 13,
-    },
-    dayTextActive: { color: theme.deepBrand, fontFamily: theme.font.bold },
-    todayDot: {
-      backgroundColor: "transparent",
-      borderRadius: 2,
-      height: 4,
-      marginTop: 3,
-      width: 4,
-    },
-    todayDotVisible: { backgroundColor: theme.brand },
-    todayDotActive: { backgroundColor: theme.deepBrand },
-    scheduleHeading: {
-      alignItems: "center",
-      flexDirection: "row",
-      justifyContent: "space-between",
-      marginBottom: 18,
-      marginTop: 24,
-    },
-    sectionTitle: {
+    agenda: { flex: 1, borderTopLeftRadius: 44 },
+    content: { paddingHorizontal: 21, paddingTop: 17 },
+    dayHeading: { flexDirection: "row", alignItems: "center", marginBottom: 12, paddingLeft: 26 },
+    heading: {
+      fontSize: 23,
+      fontFamily: theme.font.displayStrong,
+      letterSpacing: -0.45,
       color: theme.text,
-      fontFamily: theme.font.display,
-      fontSize: 20,
-      lineHeight: 25,
+      flex: 1,
     },
-    sectionMeta: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 13,
-      marginTop: 2,
-    },
-    addAction: {
-      alignItems: "center",
+    action: { width: 44, height: 44, justifyContent: "center", alignItems: "center" },
+    loading: { paddingVertical: 58 },
+    noClass: { alignItems: "center", gap: 14, paddingVertical: 53 },
+    noClassTitle: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 16 },
+    import: {
       backgroundColor: theme.deepBrand,
-      borderRadius: 14,
+      paddingVertical: 14,
+      paddingHorizontal: 22,
+      borderRadius: 16,
+    },
+    importText: { color: "#FFF", fontFamily: theme.font.semibold, fontSize: 14 },
+    line: { flexDirection: "row", alignItems: "stretch", marginBottom: 15 },
+    compactLine: { marginBottom: 9 },
+    compactRow: { paddingVertical: 8, minHeight: 58 },
+    detailLine: { flexDirection: "row", alignItems: "center", columnGap: 13, flexWrap: "wrap" },
+    gutter: { width: 27, alignItems: "flex-start" },
+    node: { marginTop: 18, marginLeft: 3, width: 10, height: 10, borderRadius: 5, borderWidth: 2.5 },
+    liveLine: {
+      flex: 1,
+      width: 8,
+      borderRadius: 5,
+      marginLeft: 4,
+      backgroundColor: theme.brand,
+      marginVertical: 2,
+    },
+    row: { flex: 1, paddingVertical: 12, minHeight: 64 },
+    liveRow: {
+      borderRadius: 21,
+      borderTopRightRadius: 12,
+      paddingHorizontal: 16,
+      paddingVertical: 16,
+    },
+    liveCaption: { color: theme.accentText, fontSize: 12, fontFamily: theme.font.bold, marginBottom: 6 },
+    titleLine: {
       flexDirection: "row",
-      gap: 7,
-      height: 48,
-      justifyContent: "center",
-      paddingHorizontal: 15,
+      alignItems: "baseline",
+      gap: 8,
+      flexWrap: "wrap",
+      justifyContent: "space-between",
     },
-    addActionText: {
-      color: "#FFFFFF",
-      fontFamily: theme.font.semibold,
-      fontSize: 14,
+    classTitle: {
+      fontSize: 17,
+      fontFamily: theme.font.bold,
+      letterSpacing: -0.4,
+      flexGrow: 1,
+      flexShrink: 1,
+      minWidth: 100,
+      lineHeight: 22,
     },
-    closeAction: {
-      backgroundColor: "transparent",
-      borderColor: "rgba(168,70,46,0.35)",
-      borderWidth: 1.5,
+    time: { fontSize: 12, fontFamily: theme.font.semibold, fontVariant: ["tabular-nums"] },
+    info: { fontSize: 14, lineHeight: 20, fontFamily: theme.font.body, marginTop: 4 },
+    reminder: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 6 },
+    reminderLabel: { fontSize: 12, fontFamily: theme.font.medium },
+    sheetFrame: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.42)" },
+    sheet: {
+      backgroundColor: theme.surfaceRaised,
+      borderTopLeftRadius: 26,
+      borderTopRightRadius: 26,
+      paddingTop: 14,
+      paddingHorizontal: 24,
     },
-    closeActionText: { color: theme.deepBrand },
+    option: { flexDirection: "row", alignItems: "center", gap: 16, minHeight: 54 },
+    optionText: { fontFamily: theme.font.medium, fontSize: 16, color: theme.text },
+    pressed: { opacity: 0.75 },
     editor: {
       backgroundColor: theme.surfaceRaised,
       borderColor: theme.border,
@@ -937,262 +789,4 @@ const createStyles = (theme: Theme) =>
       fontFamily: theme.font.semibold,
       fontSize: 13,
     },
-    timeline: { paddingBottom: 8 },
-    timelineRow: {
-      alignItems: "stretch",
-      flexDirection: "row",
-      minHeight: 148,
-    },
-    timeColumn: { paddingTop: 4, width: 50 },
-    timeColumnCompleted: { opacity: 0.62 },
-    start: {
-      color: theme.text,
-      fontFamily: theme.font.bold,
-      fontSize: 13,
-      fontVariant: ["tabular-nums"],
-    },
-    end: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 12,
-      fontVariant: ["tabular-nums"],
-      marginTop: 4,
-    },
-    railColumn: { alignItems: "center", marginHorizontal: 9, width: 14 },
-    dot: {
-      backgroundColor: theme.brand,
-      borderColor: theme.canvas,
-      borderRadius: 7,
-      borderWidth: 3,
-      height: 14,
-      marginTop: 5,
-      width: 14,
-    },
-    dotCompleted: {
-      backgroundColor: theme.textMuted,
-      opacity: 0.55,
-    },
-    rail: {
-      backgroundColor: "rgba(195,93,56,0.22)",
-      flex: 1,
-      marginBottom: -5,
-      width: 2,
-    },
-    railCompleted: {
-      backgroundColor: theme.border,
-    },
-    classBlock: {
-      backgroundColor: theme.surfaceRaised,
-      borderColor: theme.border,
-      borderRadius: 18,
-      borderWidth: 1,
-      flex: 1,
-      marginBottom: 14,
-      paddingBottom: 15,
-      paddingHorizontal: 16,
-      paddingTop: 12,
-    },
-    classBlockCompleted: {
-      backgroundColor: theme.surfaceMuted,
-      opacity: 0.72,
-    },
-    classTopline: {
-      alignItems: "center",
-      flexDirection: "row",
-      justifyContent: "space-between",
-    },
-    codeRow: {
-      alignItems: "center",
-      flexDirection: "row",
-      flexShrink: 1,
-      gap: 7,
-    },
-    code: {
-      color: theme.deepBrand,
-      fontFamily: theme.font.bold,
-      fontSize: 11,
-      letterSpacing: 0.75,
-    },
-    completedBadge: {
-      alignItems: "center",
-      borderColor: theme.border,
-      borderRadius: 8,
-      borderWidth: 1,
-      flexDirection: "row",
-      gap: 3,
-      paddingHorizontal: 6,
-      paddingVertical: 3,
-    },
-    completedBadgeText: {
-      color: theme.textMuted,
-      fontFamily: theme.font.semibold,
-      fontSize: 10.5,
-    },
-    completedText: {
-      color: theme.textMuted,
-    },
-    delete: {
-      alignItems: "center",
-      borderRadius: 10,
-      height: 44,
-      justifyContent: "center",
-      marginRight: -10,
-      marginTop: -8,
-      width: 44,
-    },
-    deletePressed: {
-      backgroundColor: "rgba(168,70,46,0.08)",
-      transform: [{ scale: 0.97 }],
-    },
-    classTitle: {
-      color: theme.text,
-      fontFamily: theme.font.semibold,
-      fontSize: 16,
-      lineHeight: 22,
-      marginBottom: 8,
-      marginTop: -2,
-    },
-    detailRow: {
-      alignItems: "center",
-      flexDirection: "row",
-      gap: 7,
-      marginTop: 5,
-    },
-    detailText: {
-      color: theme.textMuted,
-      flex: 1,
-      fontFamily: theme.font.body,
-      fontSize: 13,
-      lineHeight: 18,
-    },
-    reminderRow: {
-      alignItems: "center",
-      borderTopColor: theme.border,
-      borderTopWidth: 1,
-      flexDirection: "row",
-      gap: 6,
-      marginTop: 11,
-      paddingTop: 10,
-    },
-    reminderText: {
-      color: theme.textMuted,
-      fontFamily: theme.font.medium,
-      fontSize: 12.5,
-    },
-    reminderOn: { color: theme.deepBrand },
-    skeletonWrap: { gap: 15, paddingTop: 2 },
-    skeletonRow: { alignItems: "flex-start", flexDirection: "row" },
-    skeletonTime: {
-      backgroundColor: theme.surfaceMuted,
-      borderRadius: 6,
-      height: 14,
-      marginTop: 5,
-      width: 42,
-    },
-    skeletonDot: {
-      backgroundColor: theme.sand,
-      borderRadius: 7,
-      height: 14,
-      marginHorizontal: 16,
-      marginTop: 5,
-      width: 14,
-    },
-    skeletonBlock: {
-      backgroundColor: theme.surfaceRaised,
-      borderColor: theme.border,
-      borderRadius: 18,
-      borderWidth: 1,
-      flex: 1,
-      gap: 10,
-      padding: 16,
-    },
-    skeletonShort: {
-      backgroundColor: theme.surfaceMuted,
-      borderRadius: 5,
-      height: 10,
-      width: "30%",
-    },
-    skeletonLong: {
-      backgroundColor: theme.surfaceMuted,
-      borderRadius: 6,
-      height: 16,
-      width: "76%",
-    },
-    skeletonMedium: {
-      backgroundColor: theme.surfaceMuted,
-      borderRadius: 5,
-      height: 11,
-      width: "58%",
-    },
-    empty: { alignItems: "center", paddingHorizontal: 18, paddingVertical: 32 },
-    emptyArt: {
-      alignItems: "center",
-      height: 142,
-      justifyContent: "center",
-      width: 180,
-    },
-    emptyPage: {
-      backgroundColor: theme.surfaceRaised,
-      borderColor: "rgba(168,70,46,0.20)",
-      borderRadius: 20,
-      borderWidth: 1.5,
-      height: 116,
-      paddingHorizontal: 19,
-      paddingTop: 27,
-      transform: [{ rotate: "-3deg" }],
-      width: 138,
-    },
-    emptyBinding: {
-      backgroundColor: theme.brand,
-      borderRadius: 4,
-      height: 8,
-      left: 21,
-      position: "absolute",
-      right: 21,
-      top: -4,
-    },
-    emptyLineLong: {
-      backgroundColor: theme.sand,
-      borderRadius: 4,
-      height: 9,
-      width: 82,
-    },
-    emptyLineShort: {
-      backgroundColor: theme.surfaceTint,
-      borderRadius: 4,
-      height: 9,
-      marginTop: 10,
-      width: 58,
-    },
-    emptyClock: {
-      alignItems: "center",
-      backgroundColor: theme.sand,
-      borderColor: theme.canvas,
-      borderRadius: 26,
-      borderWidth: 5,
-      bottom: -22,
-      height: 52,
-      justifyContent: "center",
-      position: "absolute",
-      right: -22,
-      width: 52,
-    },
-    emptyTitle: {
-      color: theme.text,
-      fontFamily: theme.font.display,
-      fontSize: 20,
-      lineHeight: 25,
-      textAlign: "center",
-    },
-    emptyBody: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 14,
-      lineHeight: 21,
-      marginTop: 7,
-      maxWidth: 310,
-      textAlign: "center",
-    },
-    pressed: { opacity: 0.82, transform: [{ scale: 0.97 }] },
   });
-const styles = createStyles(theme);

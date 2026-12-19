@@ -1,5 +1,8 @@
+import { publicBrandList } from "./featured-brands";
+import { STORE_DELIVERY_KOBO } from "../lib/pricing";
 import { cataloguePage, cataloguePageInfo } from '../lib/catalogue-pagination';
 import { learningSearchTerms, learningTypeLabels } from '../../../packages/contracts/src/learning-search';
+import { ageOn } from "../lib/platform-policy";
 import {acquisitionSchema} from '../lib/acquisition';
 import {isSingleCourseCode,courseCodeIdentity} from "../lib/course-code";
 import { sql } from "drizzle-orm";
@@ -37,7 +40,7 @@ import {
 import { deriveHandoffCode } from "../lib/security";
 import { demoStoreCatalogue } from "../lib/store-demo";
 import { fulfilmentSchemaReady } from "../lib/fulfilment";
-import { inclusiveStoreReady,inclusiveListings,storeQuoteSchema,prepareStoreQuote } from '../lib/commerce-pricing';
+import { inclusiveStoreReady,inclusiveListings,storeQuoteSchema,prepareStoreQuote,requireSingleStore } from '../lib/commerce-pricing';
 import { pricedTutorialReady,createPricedTutorial } from '../lib/tutorial-pricing';
 import { materialCommerceReady } from '../lib/material-commerce';
 import { publishingRoutes } from "./publishing";
@@ -84,24 +87,6 @@ function campusClock(at = new Date()) {
     timeZone: defaultCampusTimeZone,
     weekday: weekdayNumber[parts.weekday ?? ""] ?? at.getUTCDay(),
   };
-}
-
-function hasReachedAge(birthDate: string, minimumAge: number) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(birthDate);
-  if (!match) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const parsed = new Date(Date.UTC(year, month - 1, day));
-  if (
-    parsed.getUTCFullYear() !== year ||
-    parsed.getUTCMonth() !== month - 1 ||
-    parsed.getUTCDate() !== day
-  ) return false;
-  const [todayYear = 0, todayMonth = 0, todayDay = 0] = campusClock().date.split("-").map(Number);
-  let age = todayYear - year;
-  if (todayMonth < month || (todayMonth === month && todayDay < day)) age -= 1;
-  return age >= minimumAge;
 }
 
 async function jsonBody(context: { req: { json(): Promise<unknown> } }) {
@@ -347,13 +332,14 @@ studentRoutes.patch("/me/onboarding", async (context) => {
   }
 
   if(parsed.data.admissionYear && parsed.data.graduationYear<parsed.data.admissionYear) throw new AppError(400,"BAD_REQUEST","Expected graduation cannot precede admission.");
-  if (!hasReachedAge(parsed.data.birthDate, 15)) {
-    throw new AppError(
-      403,
-      "INELIGIBLE",
-      "Something went wrong. We couldn’t finish setting up this account.",
-    );
-  }
+  const age = ageOn(parsed.data.birthDate);
+  if (age < 16) throw new AppError(403, "INELIGIBLE", "You must be at least 16 to join KampusOne.");
+  if (age < 18 && parsed.data.parentalConsent !== true)
+    throw new AppError(403, "INELIGIBLE", "You need permission from a parent or guardian to continue.");
+  const existing = firstRow(await database(context.env).execute(sql`
+    select user_id from public.profiles where user_id=${user.id}::uuid and deleted_at is null and onboarding_completed_at is null
+  `));
+  if (!existing) throw new AppError(409, "CONFLICT", "Setup is complete. Edit your details in Account information.");
   let selected;
   if(parsed.data.missingAcademic?.kind==="FACULTY"){
     selected=await database(context.env).execute<{university_id:string}>(sql`
@@ -391,7 +377,7 @@ studentRoutes.patch("/me/onboarding", async (context) => {
       from public.universities universities
       join public.faculties faculties on faculties.university_id = universities.id
       join public.departments departments on departments.faculty_id = faculties.id
-      left join public.courses courses on courses.department_id = departments.id
+      left join public.courses courses on courses.department_id = departments.id and courses.deleted_at is null
       where universities.id = ${parsed.data.universityId}::uuid
         and faculties.id = ${parsed.data.facultyId}::uuid
         and departments.id = ${parsed.data.departmentId}::uuid
@@ -415,7 +401,7 @@ studentRoutes.patch("/me/onboarding", async (context) => {
     where user_id <> ${user.id}::uuid and deleted_at is null
       and (username = ${parsed.data.username}
         or (university_id = ${parsed.data.universityId}::uuid
-          and matriculation_number = ${parsed.data.matriculationNumber}))
+          and matriculation_number = ${parsed.data.matriculationNumber ?? null}))
     limit 1
   `);
   if (firstRow(conflict)) {
@@ -460,7 +446,7 @@ studentRoutes.patch("/me/onboarding", async (context) => {
       limit 1
     `))?.id??null;
   }
-  await database(context.env).execute(sql`
+  const saved = await database(context.env).execute(sql`
     update public.profiles set
       first_name = ${parsed.data.firstName},
       last_name = ${parsed.data.lastName},
@@ -471,16 +457,20 @@ studentRoutes.patch("/me/onboarding", async (context) => {
       department_id = ${parsed.data.missingAcademic && parsed.data.missingAcademic.kind!=="PROGRAMME" ? null : parsed.data.departmentId}::uuid,
       course_id = ${provisionalId ? null : parsed.data.courseId ?? null}::uuid,
       admission_year = ${parsed.data.admissionYear??null},
-      settings = coalesce(settings, '{}'::jsonb) || jsonb_build_object('birthDate', ${parsed.data.birthDate}::text),
+      settings = coalesce(settings, '{}'::jsonb) || jsonb_build_object('birthDate', ${parsed.data.birthDate}::text)
+        || case when ${age < 18} then jsonb_build_object('parentalConsentAt', now()) else '{}'::jsonb end,
+      profile_image_url = coalesce(profile_image_url, ${parsed.data.avatarId ? "k1:avatar:" + parsed.data.avatarId : null}::text),
       provisional_academic_submission_id = ${provisionalId}::uuid,
       current_level = ${parsed.data.currentLevel},
-      matriculation_number = ${parsed.data.matriculationNumber},
+      matriculation_number = ${parsed.data.matriculationNumber ?? null},
       graduation_year = ${parsed.data.graduationYear},
       onboarding_step = 'COMPLETE',
       onboarding_completed_at = coalesce(onboarding_completed_at, now()),
       updated_at = now()
-    where user_id = ${user.id}::uuid and deleted_at is null
+    where user_id = ${user.id}::uuid and deleted_at is null and onboarding_completed_at is null
+    returning user_id
   `);
+  if (!firstRow(saved)) throw new AppError(409, "CONFLICT", "Setup is complete. Edit your details in Account information.");
   if(parsed.data.acquisition)await database(context.env).execute(sql`insert into app_private.user_acquisition(user_id,institution_id,context,source,other_text)
     values(${user.id}::uuid,${parsed.data.universityId}::uuid,'STUDENT',${parsed.data.acquisition.source},${parsed.data.acquisition.source==='OTHER'?parsed.data.acquisition.other:''}) on conflict(user_id,context) do nothing`);
   return context.json({ status: "complete" });
@@ -942,7 +932,12 @@ studentRoutes.post("/gpa", async (context) => {
         grade = excluded.grade, grade_point = excluded.grade_point
     `,
     ),
-  ]);
+  ]).catch((error: unknown) => {
+    if (error instanceof Error && error.message.includes("GPA_SESSION_OVERLAP")) {
+      throw new AppError(409, "CONFLICT", "You already have results for this session. Open the saved record to avoid counting the same courses twice.");
+    }
+    throw error;
+  });
   return context.json({ gpa: Number(gpa.toFixed(3)), earnedUnits: units });
 });
 
@@ -1044,6 +1039,7 @@ studentRoutes.get("/tutorials", async (context) => {
         and (${category == null || category === 'All' || category === 'Tutors'})
         and (${format ?? null}::text is null or listings.format = ${format ?? null})
         and (${cost !== 'Free'} or listings.price_kobo = 0)
+        and (${cost !== 'Paid'} or listings.price_kobo > 0)
         and (${focused ?? null}::uuid is null or listings.id = ${focused ?? null}::uuid)`;
   const resourceCatalogueQuery = sql`select resources.id, resources.listing_id, resources.course_code, resources.title,
         resources.description, resources.resource_type, resources.access_model, resources.cover_url,resources.subject,resources.parts,resources.created_at,
@@ -1069,26 +1065,43 @@ studentRoutes.get("/tutorials", async (context) => {
         and (${category !== 'Tutors'})`;
   const resourceQuery = sql`${resourceCatalogueQuery}
         and (${cost !== 'Free'} or resources.access_model = 'FREE')
+        and (${cost !== 'Paid'} or resources.access_model = 'PAID')
         and (${subject ?? null}::text is null or coalesce(nullif(resources.subject,''),resources.course_code) = ${subject ?? null})
         and (${focused == null})`;
-  const summary = paging.enabled ? await database(context.env).execute<{listings:number;resources:number;subjects:string[]}>(sql`
-    select (select count(*)::int from (${listingQuery}) l) as listings,
-      (select count(*)::int from (${resourceQuery}) r) as resources,
-      (select coalesce(array_agg(distinct coalesce(nullif(r.subject,''),r.course_code) order by coalesce(nullif(r.subject,''),r.course_code)), array[]::text[]) from (${resourceCatalogueQuery}) r) as subjects`) : { rows: [] };
-  const listingCount = Number(summary.rows[0]?.listings ?? 0), resourceCount = Number(summary.rows[0]?.resources ?? 0);
-  // Materials remain newest first, followed by bookable sessions. The two
-  // collections share one 30-item budget, including a page spanning both.
-  const resourceLimit = paging.enabled ? Math.min(30, Math.max(0, resourceCount - paging.offset)) : 150;
-  const listingLimit = paging.enabled ? 30 - resourceLimit : 100;
-  const [listings, resources] = await Promise.all([
-    database(context.env).execute(sql`${listingQuery} order by listings.updated_at desc, listings.id desc
-      limit ${listingLimit} offset ${paging.enabled ? Math.max(0,paging.offset-resourceCount) : 0}`),
-    database(context.env).execute(sql`${resourceQuery} order by resources.created_at desc, resources.id desc
-      limit ${resourceLimit} offset ${paging.enabled ? Math.min(paging.offset,resourceCount) : 0}`),
+  // Materials sort first. Their offset never depends on the session count,
+  // so fetch the page alongside counts and avoid empty session reads entirely.
+  const [summary, resources] = await Promise.all([
+    paging.enabled ? database(context.env).execute<{listings:number;resources:number;subjects:string[]}>(sql`
+      select (select count(*)::int from (${listingQuery}) l) as listings,
+        count(*) filter (where (${cost !== 'Free'} or r.access_model='FREE')
+        and (${cost !== 'Paid'} or r.access_model='PAID')
+          and (${subject ?? null}::text is null or coalesce(nullif(r.subject,''),r.course_code)=${subject ?? null})
+          and (${focused == null}))::int as resources,
+        coalesce(array_agg(distinct coalesce(nullif(r.subject,''),r.course_code)
+          order by coalesce(nullif(r.subject,''),r.course_code)), array[]::text[]) as subjects
+      from (${resourceCatalogueQuery}) r`) : Promise.resolve({ rows: [] }),
+    category==='Tutors'||focused ? Promise.resolve({ rows: [] }) :
+      database(context.env).execute(sql`${resourceQuery} order by resources.created_at desc, resources.id desc
+        limit ${paging.enabled ? paging.pageSize : 150} offset ${paging.offset}`),
   ]);
+  const listingCount = Number(summary.rows[0]?.listings ?? 0), resourceCount = Number(summary.rows[0]?.resources ?? 0);
+  const listingLimit = paging.enabled ? paging.pageSize - resources.rows.length : 100;
+  const listings = listingLimit && (!paging.enabled || listingCount)
+    ? await database(context.env).execute(sql`${listingQuery} order by listings.updated_at desc, listings.id desc
+        limit ${listingLimit} offset ${paging.enabled ? Math.max(0,paging.offset-resourceCount) : 0}`)
+    : { rows: [] };
   const pageMeta = paging.enabled ? { subjects: summary.rows[0]?.subjects ?? [], pagination: cataloguePageInfo(paging, listingCount + resourceCount) } : {};
   if (!listings.rows.length && !resources.rows.length)
     return context.json({ listings: [], resources: [], ...pageMeta });
+  // Do not resolve payment providers or billing migrations for a free page.
+  if (listings.rows.every(row => Number(row.price_kobo) === 0)
+    && resources.rows.every(row => row.access_model !== 'PAID')) {
+    return context.json({
+      ...pageMeta,
+      listings: listings.rows.map(row => ({...row, pricing_ready:true})),
+      resources: resources.rows.map(row => ({...row, pricing_ready:true})),
+    });
+  }
   // Both collections use the same campus policy. Resolve it once, alongside
   // the independent readiness checks, rather than repeating a pricing waterfall.
   const [pricing, tutorialBillingReady, materialReady] = await Promise.all([
@@ -1116,6 +1129,10 @@ studentRoutes.get('/tutors', async c => {
       and not exists(select 1 from public.user_blocks b where (b.blocker_id=${u.id}::uuid and b.blocked_id=a.user_id) or (b.blocked_id=${u.id}::uuid and b.blocker_id=a.user_id))
       and ${terms.length ? sql.join(terms.map(term => sql`concat_ws(' ',a.display_name,a.biography,a.public_details->'categories','tutor tutors tutorial tutorials') ilike ${'%' + term.replace(/[\\%_]/g, '\\$&') + '%'}`), sql` and `) : sql`true`}
   `;
+  if (c.req.query('compact') === '1') {
+    const result=await database(c.env).execute(sql`${tutorQuery} order by a.display_name,a.id limit 6`);
+    return c.json({ tutors: result.rows });
+  }
   const [rows, count] = await Promise.all([
     database(c.env).execute(sql`${tutorQuery} order by a.display_name, a.id limit ${paging.enabled ? 30 : 200} offset ${paging.enabled ? paging.offset : 0}`),
     paging.enabled ? database(c.env).execute<{total:number}>(sql`select count(*)::int as total from (${tutorQuery}) tutors`) : Promise.resolve({ rows: [] }),
@@ -1494,6 +1511,10 @@ studentRoutes.get("/store", async (context) => {
   const category = context.req.query("category")?.trim();
   const query = context.req.query("q")?.trim();
   const paging = cataloguePage(context.req.query('page'), 24);
+  const browseShops = context.req.query("view") === "shops";
+  const vendor = context.req.query("vendor");
+  if (vendor !== undefined && !z.string().uuid().safeParse(vendor).success)
+    throw new AppError(400, "BAD_REQUEST", "Choose a valid shop.");
   const rawIds = context.req.query('includeIds');
   const checkedIds = z.array(z.string().uuid()).max(52).safeParse(rawIds ? rawIds.split(',') : []);
   if (!checkedIds.success) throw new AppError(400, 'BAD_REQUEST', 'Reopen your cart and try again.');
@@ -1501,11 +1522,19 @@ studentRoutes.get("/store", async (context) => {
   if (!featureEnabled(context.env, "STORE_ENABLED")) {
     if (!storeDemoEnabled(context.env)) requireFeature(context.env, "STORE_ENABLED", "The campus store is not enabled in this environment.");
     const demo = demoStoreCatalogue({ category, query });
+    const matching = demo.products.filter(p => !vendor || p.vendor_profile_id === vendor);
+    const shops = demo.sellers.flatMap(seller => {
+      const offers = matching.filter(p => p.vendor_profile_id === seller.id);
+      return offers.length ? [{ ...offers[0], id: seller.id, vendor_description: seller.description,
+        preview_products: offers.slice(0, 2), product_count: offers.length }] : [];
+    });
+    const rows = browseShops ? shops : matching;
     return context.json({ ...demo,
-      products: paging.enabled ? demo.products.slice(paging.offset, paging.offset + paging.pageSize) : demo.products,
+      products: browseShops ? [] : paging.enabled ? rows.slice(paging.offset, paging.offset + paging.pageSize) : rows,
+      ...(browseShops ? { shops } : {}),
       includedProducts: demoStoreCatalogue().products.filter(p => includedIds.includes(p.id)),
-      categories: [...new Set(demoStoreCatalogue().products.map(p => p.category))],
-      ...(paging.enabled ? { pagination: cataloguePageInfo(paging, demo.products.length) } : {}),
+      categories: [...new Set(demoStoreCatalogue().products.filter(p => !vendor || p.vendor_profile_id === vendor).map(p => p.category))],
+      ...(paging.enabled ? { pagination: cataloguePageInfo(paging, rows.length) } : {}),
       catalogueMode: "DEMO" as const, checkoutEnabled: false, deliveryZones: [],
     });
   }
@@ -1515,6 +1544,7 @@ studentRoutes.get("/store", async (context) => {
   const productJoins = sql`from public.vendor_products products
       join public.agent_profiles profiles
         on profiles.id = products.vendor_profile_id
+        and profiles.university_id = products.university_id
         and profiles.agent_type = 'VENDOR'
         and profiles.status = 'ACTIVE'
       join public.vendor_storefronts storefronts
@@ -1528,22 +1558,81 @@ studentRoutes.get("/store", async (context) => {
   const productScope = sql`products.university_id = ${requireUniversity(user)}::uuid and products.status = 'PUBLISHED'
         and products.stock_quantity > 0
         and ${sellerVisible}`;
-  const productFilters = sql`true and (${category ?? null}::text is null or products.category = ${category ?? null})
-        and (${search}::text is null or products.name ilike ${search} or products.description ilike ${search} or products.category ilike ${search} or storefronts.display_name ilike ${search})`;
+  // Include IDs are resolved against the same eligibility rules but separately
+  // from the current shop, so an existing basket survives browsing elsewhere.
+  const shopScope = sql`${productScope} and (${vendor ?? null}::uuid is null or products.vendor_profile_id = ${vendor ?? null}::uuid)`;
+  // Project only the public fields used by the business profile. Keep the
+  // approved order pickup separate from the seller's public location text.
+  const brandName = sql`coalesce(nullif(trim(to_jsonb(profiles)->'public_details'->>'displayName'),''), storefronts.display_name, profiles.display_name)`;
+  const brandFields = sql`${brandName} as vendor_name,
+      coalesce(to_jsonb(profiles)->'public_details'->>'biography', nullif(trim(storefronts.description),''), profiles.biography) as vendor_description,
+      profiles.verified_at is not null as vendor_verified,
+      coalesce(nullif(trim(to_jsonb(profiles)->'public_details'->>'profileImageUrl'),''), owner.profile_image_url) as vendor_avatar,
+      coalesce(nullif(trim(to_jsonb(profiles)->'public_details'->>'coverImageUrl'),''), to_jsonb(owner)->>'cover_image_url') as vendor_cover,
+      coalesce(nullif(trim(to_jsonb(profiles)->'public_details'->>'pickupLocation'),''), storefronts.pickup_location) as vendor_location,
+      to_jsonb(profiles)->'public_details'->'categories' as vendor_categories,
+      owner.username as vendor_username`;
+  const brandOwner = sql`left join public.profiles owner on owner.user_id=profiles.user_id
+      and owner.university_id=profiles.university_id and owner.deleted_at is null`;
+  const productFilters = sql`true and (${category ?? null}::text is null or categories.name = ${category ?? null})
+        and (${search}::text is null or products.name ilike ${search} or products.description ilike ${search} or categories.name ilike ${search} or ${brandName} ilike ${search})`;
   const productDetail = sql`select products.id, products.vendor_profile_id, products.name, products.description,
-        products.category, products.price_kobo, products.stock_quantity, products.image_url, coalesce(to_jsonb(products)->'image_urls','[]'::jsonb) as image_urls,profiles.user_id as vendor_user_id,
-        products.preparation_minutes, storefronts.display_name as vendor_name,
+        categories.name as category, products.price_kobo, products.stock_quantity, products.image_url, coalesce(to_jsonb(products)->'image_urls','[]'::jsonb) as image_urls,profiles.user_id as vendor_user_id,
+        products.preparation_minutes, ${brandFields},
         storefronts.pickup_location,coalesce(to_jsonb(storefronts)->'pickup_locations','[]'::jsonb) as pickup_locations,
         coalesce((to_jsonb(storefronts)->>'pickup_enabled')::boolean,false) as pickup_enabled,
         coalesce((to_jsonb(storefronts)->>'self_delivery_enabled')::boolean,false) as self_delivery_enabled,
-        coalesce(reviews.rating, 0) as rating, coalesce(reviews.review_count, 0)::int as review_count ${productJoins} left join lateral (
+        coalesce(reviews.rating, 0) as rating, coalesce(reviews.review_count, 0)::int as review_count ${productJoins} ${brandOwner} left join lateral (
         select avg(product_reviews.rating)::numeric(3,2) as rating, count(*)::int as review_count
         from public.product_reviews product_reviews
         where product_reviews.product_id = products.id and product_reviews.status = 'PUBLISHED'
           and ${productReviewerVisible}
       ) reviews on true where ${productScope}`;
+  if (browseShops) {
+    // Rank inside a vendor before paging. No paid quote, review or routing
+    // lookups are needed to draw a pair of product photos.
+    const firstShelf = paging.offset===0 && !query && !category;
+    const [shops, summary, included, brands] = await Promise.all([
+      database(context.env).execute(sql`
+        with ranked as (
+          select products.vendor_profile_id, products.id, products.name, categories.name as category,
+            products.image_url, products.stock_quantity, products.updated_at,
+            row_number() over (partition by products.vendor_profile_id order by
+              (nullif(products.image_url, '') is not null) desc, products.updated_at desc, products.id desc) as position,
+            count(*) over (partition by products.vendor_profile_id)::int as product_count,
+            max(products.updated_at) over (partition by products.vendor_profile_id) as last_update
+          ${productJoins} where ${shopScope} and ${productFilters}
+        ), page as (
+          select vendor_profile_id, product_count, last_update,
+            jsonb_agg(jsonb_build_object('id', id, 'name', name, 'image_url', image_url,
+              'category', category, 'stock_quantity', stock_quantity) order by position) as preview_products
+          from ranked where position <= 2 group by vendor_profile_id, product_count, last_update
+          order by last_update desc, vendor_profile_id limit 24 offset ${paging.offset}
+        )
+        select page.vendor_profile_id as id, page.vendor_profile_id, page.product_count, page.preview_products,
+          ${brandFields}
+        from page join public.agent_profiles profiles on profiles.id=page.vendor_profile_id
+        join public.vendor_storefronts storefronts on storefronts.vendor_profile_id=profiles.id and storefronts.university_id=profiles.university_id
+        ${brandOwner}
+        order by page.last_update desc, page.vendor_profile_id`),
+      database(context.env).execute<{total:number; categories:string[]}>(sql`
+        select count(distinct products.vendor_profile_id) filter (where ${productFilters})::int as total,
+          array_agg(distinct categories.name order by categories.name) as categories
+        ${productJoins} where ${shopScope}`),
+      includedIds.length ? database(context.env).execute(sql`${productDetail} and products.id in (${sql.join(includedIds.map(value => sql`${value}::uuid`), sql`, `)})`) : Promise.resolve({ rows: [] }),
+      // One authenticated response and one cache boundary for brands and shops.
+      // A missing promotion table during rollout must not hide the catalogue.
+      firstShelf ? publicBrandList(context.env,user).catch(()=>[]) : Promise.resolve([]),
+    ]);
+    const cart = included.rows.length ? (await inclusiveListings(context.env, universityId, 'STORE', included.rows)).items : [];
+    return context.json({
+      brands, shops: shops.rows, products: [], includedProducts: cart, categories: summary.rows[0]?.categories ?? [],
+      pagination: cataloguePageInfo(paging, Number(summary.rows[0]?.total ?? 0)),
+      catalogueMode: 'LIVE', deliveryZones: [],
+    });
+  }
   const [products, zones, summary, included] = await Promise.all([
-    database(context.env).execute(sql`${productDetail} and ${productFilters}
+    database(context.env).execute(sql`${productDetail} and (${vendor ?? null}::uuid is null or products.vendor_profile_id = ${vendor ?? null}::uuid) and ${productFilters}
       order by products.updated_at desc, products.id desc limit ${paging.enabled ? 24 : 200} offset ${paging.enabled ? paging.offset : 0}`),
     database(context.env).execute(sql`select id, name, base_fee_kobo, operating_hours, max_package_weight_grams,
         max_package_dimension_cm, earning_formula_version
@@ -1551,8 +1640,8 @@ studentRoutes.get("/store", async (context) => {
       where university_id = ${requireUniversity(user)}::uuid and active = true order by base_fee_kobo, name`),
     paging.enabled ? database(context.env).execute<{total:number;categories:string[]}>(sql`
       select count(*) filter (where ${productFilters})::int as total,
-        coalesce(array_agg(distinct products.category order by products.category),array[]::text[]) as categories
-      ${productJoins} where ${productScope}`) : Promise.resolve({ rows: [] }),
+        coalesce(array_agg(distinct categories.name order by categories.name),array[]::text[]) as categories
+      ${productJoins} where ${shopScope}`) : Promise.resolve({ rows: [] }),
     includedIds.length ? database(context.env).execute(sql`${productDetail} and products.id in (${sql.join(includedIds.map(value => sql`${value}::uuid`), sql`, `)})`) : Promise.resolve({ rows: [] }),
   ]);
   const all = [...products.rows, ...included.rows];
@@ -1567,9 +1656,10 @@ studentRoutes.get("/store", async (context) => {
     sellers: [], catalogueMode: "LIVE" as const,
     checkoutEnabled: !!inclusive.policy && featureEnabled(context.env, 'PAYMENTS_ENABLED'), inclusivePricing: !!inclusive.policy,
     riderDeliveryEnabled: featureEnabled(context.env, "LOGISTICS_ENABLED"),
+    riderDeliveryKobo: STORE_DELIVERY_KOBO,
     deliveryZones: await inclusiveStoreReady(context.env) ? (await database(context.env).execute<{id:string;name:string;route_distance_metres:number}>(sql`
       select id,name,route_distance_metres from public.delivery_zones where university_id=${user.universityId}::uuid and active
-    `)).rows.map(zone => ({ ...zone, base_fee_kobo: 0, distance_basis: 'QUOTE_REQUIRED' })) : zones.rows,
+    `)).rows.map(zone => ({ ...zone, base_fee_kobo: STORE_DELIVERY_KOBO, distance_basis: 'QUOTE_REQUIRED' })) : zones.rows,
   });
 });
 
@@ -1613,6 +1703,7 @@ studentRoutes.post("/orders", async (context) => {
     );
   }
   const universityId = requireUniversity(user);
+  await requireSingleStore(context.env, universityId, parsed.data);
   const fulfilmentReady = await fulfilmentSchemaReady(context.env);
   if (!fulfilmentReady && parsed.data.fulfilmentMode !== "RIDER") {
     throw new AppError(503,"FEATURE_DISABLED","Pickup and vendor delivery are awaiting the scheduled database update.");
@@ -1718,7 +1809,53 @@ studentRoutes.post("/orders", async (context) => {
   }
 });
 
+// Ready orders still awaiting a rider use a separate vendor pickup code.
+// Only issue the buyer's code once the recipient can confirm handoff.
+function buyerCanConfirm(mode: unknown, status: unknown) {
+  return mode === "PICKUP"
+    ? status === "READY"
+    : (mode === "VENDOR_DELIVERY" || mode === "RIDER") && status === "IN_DELIVERY";
+}
+
+// This is deliberately a separate buyer-only projection. The marketplace
+// header needs a number, never the address, handoff secret or tutorial history.
+studentRoutes.get("/orders", async (context) => {
+  if (!phase3SchemaReady(context.env)) {
+    throw new AppError(503, "FEATURE_DISABLED", "Order tracking is temporarily unavailable.");
+  }
+  const buyer = currentUser(context);
+  const campus = requireUniversity(buyer);
+  const owned = sql`
+    o.buyer_user_id = ${buyer.id}::uuid and o.university_id = ${campus}::uuid
+    and o.status in ('PENDING_PAYMENT','PAID','ACCEPTED','READY','IN_DELIVERY')
+  `;
+  context.header("Cache-Control", "private, no-store");
+  const db = database(context.env);
+  if (context.req.query("summary") === "1") {
+    const row = firstRow(await db.execute<{ count:number }>(
+      sql`select count(*)::int as count from public.orders o where ${owned}`
+    ));
+    return context.json({ count: row?.count ?? 0 });
+  }
+  const page = Number(context.req.query("page") ?? "1");
+  if (!Number.isSafeInteger(page) || page < 1 || page > 1000) {
+    throw new AppError(400, "BAD_REQUEST", "Choose a valid page.");
+  }
+  const rows = await db.execute(sql`
+    select o.id, o.status, o.total_kobo, o.created_at, o.updated_at,
+      coalesce(to_jsonb(o)->>'fulfilment_mode','RIDER') as fulfilment_mode,
+      vendor.display_name as vendor_name
+    from public.orders o
+    join public.agent_profiles vendor on vendor.id=o.vendor_profile_id and vendor.university_id=o.university_id
+    where ${owned}
+    order by (o.status = 'PENDING_PAYMENT') asc, o.created_at desc, o.id desc
+    limit 21 offset ${(page - 1) * 20}
+  `);
+  return context.json({ orders: rows.rows.slice(0,20), hasMore: rows.rows.length > 20 });
+});
+
 studentRoutes.get("/orders/:id", async (context) => {
+  context.header("Cache-Control", "private, no-store");
   if (!phase3SchemaReady(context.env)) {
     throw new AppError(
       503,
@@ -1731,6 +1868,7 @@ studentRoutes.get("/orders/:id", async (context) => {
     id: string;
     status: string;
     university_id: string;
+    fulfilment_mode: string;
   }>(sql`
     select orders.id, orders.status, orders.university_id,
       orders.subtotal_kobo, orders.delivery_fee_kobo, orders.total_kobo,
@@ -1775,9 +1913,7 @@ studentRoutes.get("/orders/:id", async (context) => {
       order by created_at, id
     `),
   ]);
-  const deliveryCode = ["PAID", "ACCEPTED", "READY", "IN_DELIVERY"].includes(
-    order.status,
-  )
+  const deliveryCode = buyerCanConfirm(order.fulfilment_mode, order.status)
     ? (await deriveHandoffCode(context.env, order.id, "delivery")).code
     : undefined;
   return context.json({
@@ -1840,6 +1976,7 @@ studentRoutes.post("/product-reviews", async (context) => {
 });
 
 studentRoutes.get("/purchases", async (context) => {
+  context.header("Cache-Control", "private, no-store");
   const user = currentUser(context);
   const bookingRecords = phase2SchemaReady(context.env)
     ? database(context.env).execute(sql`
@@ -1888,9 +2025,7 @@ studentRoutes.get("/purchases", async (context) => {
   const ordersWithCodes = await Promise.all(
     orders.rows.map(async (order) => ({
       ...order,
-      ...(["PAID", "ACCEPTED", "READY", "IN_DELIVERY"].includes(
-        String(order.status),
-      )
+      ...(buyerCanConfirm(order.fulfilment_mode, order.status)
         ? {
             delivery_code: (
               await deriveHandoffCode(context.env, String(order.id), "delivery")

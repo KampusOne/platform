@@ -1,3 +1,5 @@
+import { Ionicons } from "@expo/vector-icons";
+import { postPreviewAspect } from "@/src/lib/video-source";
 import {useSignedMedia} from '@/src/lib/signed-media';
 import { createElement, useEffect, useRef, useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
@@ -30,6 +32,7 @@ export function MediaPreview({
   url,
   video = false,
   label = "Attached media",
+  initialAspect,
   playbackMode = "unmanaged",
   onPlaybackHandle,
   suspended = false,
@@ -48,6 +51,10 @@ export function MediaPreview({
   onOpen?: ((state: { position: number; muted: boolean }) => void) | undefined;
 }) {
   const { theme } = useAppearance();
+  const feed = playbackMode === "feed-autoplay";
+  const poster = playbackMode === "unmanaged" && !!onOpen;
+  const [muted, setMuted] = useState(isFeedMuted);
+  const [ratio, setRatio] = useState(initialAspect ?? 16 / 9);
   const signedSource=useSignedMedia(url,video);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -59,7 +66,7 @@ export function MediaPreview({
 
   useEffect(() => {
     if (playbackMode !== "feed-autoplay") return;
-    return subscribeFeedMute(value => { if (videoRef.current) videoRef.current.muted = value; });
+    return subscribeFeedMute(value => { setMuted(value); if (videoRef.current) videoRef.current.muted = value; });
   }, [playbackMode]);
 
   useEffect(() => {
@@ -192,7 +199,12 @@ export function MediaPreview({
           key: `${url}:${attempt}`,
           ref: videoRef,
           src: signedSource||undefined,
-          controls: true,
+          controls: !feed && !poster,
+          loop: feed,
+          onLoadedMetadata: event => {
+            const el = event.currentTarget as HTMLVideoElement;
+            if (el.videoHeight && el.videoWidth) setRatio(el.videoWidth / el.videoHeight);
+          },
           muted: playbackMode === "feed-autoplay" ? isFeedMuted() : false,
           onVolumeChange: (event) => { if (playbackMode === "feed-autoplay") setFeedMuted((event.currentTarget as HTMLVideoElement).muted); },
           preload: "metadata",
@@ -200,10 +212,11 @@ export function MediaPreview({
           "aria-label": label,
           style: {
             width: "100%",
-            maxHeight: 360,
+            maxHeight: 440,
+            aspectRatio: postPreviewAspect(ratio),
             borderRadius: 16,
             background: "#080808",
-            objectFit: "contain",
+            objectFit: feed || poster ? "cover" : "contain",
           },
           onClick: (event) => {
             event.stopPropagation();
@@ -238,6 +251,17 @@ export function MediaPreview({
           }}
         />
       )}
+      {video && poster && !error && <Pressable accessibilityRole="button" accessibilityLabel="Play video full screen"
+        onPress={event => { event.stopPropagation(); onOpen({ position: videoRef.current?.currentTime || 0, muted: false }); }}
+        style={{ position: "absolute", alignSelf: "center", top: "50%", marginTop: -24, backgroundColor: "#1814139D", padding: 12, borderRadius: 25 }}>
+        <Ionicons name="play" color="#fff" size={23} />
+      </Pressable>}
+      {video && feed && !error && <Pressable accessibilityRole="button" accessibilityLabel={muted ? "Unmute video" : "Mute video"}
+        onPress={event => { event.stopPropagation(); setFeedMuted(!muted); }}
+        style={{ position: "absolute", right: 9, bottom: 9, width: 34, height: 34, borderRadius: 17,
+          alignItems: "center", justifyContent: "center", backgroundColor: "#0009" }}>
+        <Ionicons name={muted ? "volume-mute" : "volume-high"} size={17} color="#fff" />
+      </Pressable>}
     </View>
   );
 }

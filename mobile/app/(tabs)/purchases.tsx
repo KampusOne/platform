@@ -47,7 +47,6 @@ type Order = {
   total_kobo: number;
   created_at: string;
   vendor_name: string;
-  delivery_code?: string;
 };
 
 type Purchases = { tutorialBookings: Booking[]; orders: Order[] };
@@ -434,24 +433,6 @@ function OrderRecord({
           Delivery {naira(item.delivery_fee_kobo)}
         </Text>
       </View>
-
-      {item.delivery_code ? (
-        <View
-          accessible
-          accessibilityLabel={`Delivery code ${item.delivery_code}`}
-          style={styles.deliveryCode}
-        >
-          <View style={styles.deliveryCopy}>
-            <Text style={styles.deliveryLabel}>DELIVERY CODE</Text>
-            <Text style={styles.deliveryHelp}>
-              Share only when your order arrives.
-            </Text>
-          </View>
-          <Text selectable style={styles.deliveryValue}>
-            {item.delivery_code}
-          </Text>
-        </View>
-      ) : null}
 
       {item.status === "PENDING_PAYMENT" || canDispute ? (
         <View style={styles.recordActions}>
@@ -1745,41 +1726,6 @@ const createStyles = (theme: Theme) =>
       height: 3,
       opacity: 0.55,
       width: 3,
-    },
-    deliveryCode: {
-      alignItems: "center",
-      backgroundColor: theme.surfaceMuted,
-      borderColor: "rgba(168,70,46,0.22)",
-      borderRadius: 14,
-      borderStyle: "dashed",
-      borderWidth: 1,
-      flexDirection: "row",
-      justifyContent: "space-between",
-      marginLeft: 55,
-      marginTop: 13,
-      paddingHorizontal: 12,
-      paddingVertical: 11,
-    },
-    deliveryCopy: { flex: 1, marginRight: 12 },
-    deliveryLabel: {
-      color: theme.brandPressed,
-      fontFamily: theme.font.bold,
-      fontSize: 9,
-      letterSpacing: 0.7,
-    },
-    deliveryHelp: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 10,
-      lineHeight: 14,
-      marginTop: 3,
-    },
-    deliveryValue: {
-      color: theme.text,
-      fontFamily: theme.font.displayStrong,
-      fontSize: 20,
-      fontVariant: ["tabular-nums"],
-      letterSpacing: 2.5,
     },
     emptyState: { alignItems: "center", paddingHorizontal: 20, paddingTop: 34 },
     emptyIllustration: { height: 142, position: "relative", width: 190 },

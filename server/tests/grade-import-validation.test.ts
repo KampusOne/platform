@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {afterAll,beforeAll,describe,expect,it,vi} from 'vitest';
 import {Hono,type Context,type Next} from 'hono';
 import type {PGlite} from '@electric-sql/pglite';
@@ -38,4 +39,22 @@ describe('single course results with unambiguous units',()=>{
   const valid=await req('/student/gpa',{sessionLabel:'2026/2027',semester:1,levelCode:'200',results:[grade('BIO192'),{...grade('PHY291'),units:2,grade:'B',gradePoint:4}]});expect(valid.status).toBe(200);expect(await valid.json()).toEqual({gpa:4.6,earnedUnits:5});
   expect((await req('/learning/courses',{courses:[{courseCode:'BIO192',title:'Biology',units:3,grade:'A'}]},'PUT')).status).toBe(200);
  });
+});
+
+it('saves a credit weighted combined transcript once and prevents overlapping terms in either order',async()=>{
+  const migration = readFileSync(new URL('../../database/neon/migrations/20261219040000_combined_grade_records.sql', import.meta.url),'utf8');
+  await db.exec(migration);
+  await db.exec(migration);
+  const submit=(semester:number,sessionLabel='2028/2029')=>req('/student/gpa',{sessionLabel,semester,levelCode:'300',results:[
+    {courseCode:'MEE302',courseTitle:'Mechanics',units:3,grade:'A',gradePoint:5},
+    {courseCode:'CPE311',courseTitle:'Logic',units:1,grade:'C',gradePoint:3}
+  ]});
+  const result=await submit(0);
+  expect(await result.json()).toEqual({gpa:4.5,earnedUnits:4});
+  expect((await submit(0)).status).toBe(200);
+  expect((await submit(1)).status).toBe(409);
+  expect((await submit(2)).status).toBe(409);
+  expect((await submit(1,'2030/2031')).status).toBe(200);
+  expect((await submit(0,'2030/2031')).status).toBe(409);
+  expect((await db.query("select id from gpa_terms where session_label='2028/2029'")).rows).toHaveLength(1);
 });

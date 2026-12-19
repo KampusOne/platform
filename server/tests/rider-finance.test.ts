@@ -28,7 +28,8 @@ import {withdrawalCommissionTiers} from "../src/lib/payout-commission";
 import { adminRoutes } from "../src/routes/admin";
 import { AppError } from "../src/lib/errors";
 import { riderFinanceSummary } from "../src/lib/rider-finance";
-import { prepareStoreQuote, storeQuoteSchema } from "../src/lib/commerce-pricing";
+import {checkoutPrice} from "../src/lib/pricing";
+import { approvedCommercePolicy, prepareStoreQuote, storeQuoteSchema } from "../src/lib/commerce-pricing";
 import { deriveHandoffCode } from "../src/lib/security";
 import type { AuthenticatedUser, Bindings } from "../src/types";
 let pg: PGlite;
@@ -1052,21 +1053,27 @@ describe("approved inclusive store checkout", () => {
         live.products.find((p: { id: string }) => p.id === product).price_kobo,
       ),
     ).toBe(365500);
-    expect(Number(live.deliveryZones[0].base_fee_kobo)).toBe(0);
+    expect(live.riderDeliveryKobo).toBe(100000);
+    expect(Number(live.deliveryZones[0].base_fee_kobo)).toBe(100000);
     expect(live.deliveryZones[0].distance_basis).toBe("QUOTE_REQUIRED");
   });
   it('quotes and creates address-only rider orders with automatic coverage and exact idempotent totals',async()=>{
     const input={...quoteInput(),deliveryPlaceId:null,deliveryZoneId:null,deliveryLocation:'Hall 2, Room B12, main gate'};
     const q=await json(await request('/student/order-quotes',buyer,'POST',input),201);
     expect(q.quote.fare).toMatchObject({distanceBasis:'CAMPUS_ADDRESS',pickupLocationBasis:'SAVED_STOREFRONT_ADDRESS',routeMetres:0});
-    expect(q.quote.fare.fareKobo).toBeGreaterThanOrEqual(50000);
+    expect(q.quote.fare.fareKobo).toBe(100000);
+    expect(q.quote.pricing.totalKobo).toBe(q.quote.pricing.listedItemsKobo + 100000 - q.quote.pricing.discountKobo);
     expect((await json(await request('/student/order-quotes',buyer,'POST',input),201)).quote.id).toBe(q.quote.id);
     const payload={...input,quoteId:q.quote.id};
     const order=await json(await request('/student/orders',buyer,'POST',payload),201);
     expect((await json(await request('/student/orders',buyer,'POST',payload),201)).id).toBe(order.id);
     expect((await pg.query('select delivery_zone_id from orders where id=$1',[order.id])).rows[0]).toMatchObject({delivery_zone_id:zone});
     expect((await pg.query('select delivery_location,pickup_location from order_delivery_snapshots where order_id=$1',[order.id])).rows[0]).toMatchObject({delivery_location:input.deliveryLocation,pickup_location:'Approved campus pickup gate'});
-    expect((await pg.query('select status,zone_id from delivery_jobs where order_id=$1',[order.id])).rows[0]).toMatchObject({status:'PAYMENT_PENDING',zone_id:zone});
+    expect((await pg.query('select status,zone_id,fare_kobo,rider_earning_kobo from delivery_jobs where order_id=$1',[order.id])).rows[0]).toMatchObject({status:'PAYMENT_PENDING',zone_id:zone,fare_kobo:100000,rider_earning_kobo:100000});
+    const summary=await json(await request('/payments/summary?resourceType=STORE_ORDER&resourceId='+order.id,buyer));
+    expect(Number(summary.payment.buyer_fee_kobo)).toBe(0);
+    expect(Number(summary.payment.delivery_fee_kobo)).toBe(100000);
+    expect(Number(summary.payment.amount_kobo)).toBe(q.quote.pricing.payableKobo);
     expect((await pg.query('select latitude,longitude from order_delivery_snapshots where order_id=$1',[order.id])).rows[0]).toEqual({latitude:null,longitude:null});
     expect((await request('/student/order-quotes',buyer,'POST',{...input,requestId:crypto.randomUUID(),deliveryLocation:''})).status).toBe(400);
     expect((await request('/student/orders',buyer,'POST',{...payload,deliveryLocation:'A different unreviewed address'})).status).toBe(409);
@@ -1101,10 +1108,10 @@ describe("approved inclusive store checkout", () => {
     expect(first.quote.pricing).toMatchObject({
       listedItemsKobo: 365500,
       discountKobo: 0,
-      fareKobo: 50000,
-      payableKobo: 415500,
+      fareKobo: 100000,
+      payableKobo: 465500,
       cashDueKobo: 0,
-      totalKobo: 415500,
+      totalKobo: 465500,
     });
     for (const hidden of [
       "sellerNetKobo",
@@ -1146,8 +1153,8 @@ describe("approved inclusive store checkout", () => {
       ).status,
     ).toBe(409);
     expect(created).toMatchObject({
-      totalKobo: 415500,
-      payableKobo: 415500,
+      totalKobo: 465500,
+      payableKobo: 465500,
       cashDueKobo: 0,
     });
     expect(
@@ -1245,7 +1252,7 @@ describe("approved inclusive store checkout", () => {
       ),
     );
     expect(Number(summary.payment.amount_kobo)).toBe(365500);
-    expect(Number(summary.payment.cash_due_kobo)).toBe(50000);
+    expect(Number(summary.payment.cash_due_kobo)).toBe(100000);
     fetcher.mockImplementation(async () =>
       Response.json({
         status: true,
@@ -1313,7 +1320,7 @@ describe("approved inclusive store checkout", () => {
     ).rows[0]!;
     expect(settled).toMatchObject({
       seller_net_kobo: 332500,
-      cash_fare_kobo: 50000,
+      cash_fare_kobo: 100000,
       digital_fare_kobo: 0,
       provider_fee_kobo: 15483,
     });
@@ -3080,20 +3087,42 @@ describe('campus combined orders and private learning playlists',()=>{
   try{await expect(pg.exec(migration)).rejects.toThrow('STORE_RELEASE_TRIGGER_REQUIRED');}
   finally{await pg.exec('rollback; alter table orders enable trigger priced_store_earnings_release');}
  });
- it('reserves two vendors once, pays each share once, coordinates pickup and releases only after the buyer code',async()=>{
+ it('rejects new combined orders but still pays each share of historical orders only after the buyer code',async()=>{
   const second=await person(crypto.randomUUID(),campus,'VENDOR'),p2=crypto.randomUUID();
   await pg.query("insert into vendor_storefronts(vendor_profile_id,university_id,display_name,description,contact_phone_e164,pickup_location,opening_hours,status,pickup_enabled,submitted_at,reviewed_at,reviewed_by_user_id,moderated_revision)select $1,university_id,'Second fixture store',description,contact_phone_e164,'Second fixture address',opening_hours,status,true,submitted_at,reviewed_at,reviewed_by_user_id,1 from vendor_storefronts where vendor_profile_id=$2",[second.profile,vendor]);
   await pg.query("insert into vendor_products(id,university_id,vendor_profile_id,name,description,category,category_id,price_kobo,stock_quantity,status,moderated_revision,submitted_at,reviewed_at,reviewed_by_user_id,package_weight_grams,package_length_cm,package_width_cm,package_height_cm,bicycle_delivery_eligible)select $1,university_id,$2,'Second fixture item',description,category,category_id,200000,20,status,1,submitted_at,reviewed_at,reviewed_by_user_id,300,10,10,10,true from vendor_products where id=$3",[p2,second.profile,product]);
   await pg.query("insert into commerce_pickup_hubs(university_id,name,position)values($1,'Engineering',1)on conflict do nothing",[campus]);
   const catalog=await json(await request('/student/store',buyer)),first=catalog.products.find((p:any)=>p.id===product),other=catalog.products.find((p:any)=>p.id===p2);
   const input={...quoteInput('PICKUP'),pickupPointName:'Engineering',items:[{productId:product,quantity:1,expectedUnitPriceKobo:Number(first.price_kobo)},{productId:p2,quantity:2,expectedUnitPriceKobo:Number(other.price_kobo)}]};
-  const q=await json(await request('/student/order-quotes',buyer,'POST',input),201);
-  const o=await json(await request('/student/orders',buyer,'POST',{...input,quoteId:q.quote.id}),201);
+  for (const mode of ['PICKUP','RIDER']) {
+    const rejected=await json(await request('/student/order-quotes',buyer,'POST',{...quoteInput(mode),items:input.items}),409);
+    expect(rejected.error).toContain('one shop');
+  }
+
+  // Seed an old combined quote through the historical database function.
+  // Its settlement, vendor access and dispute recovery must remain intact.
+  const data=storeQuoteSchema.parse(input), quoteId=crypto.randomUUID();
+  const policy=(await approvedCommercePolicy(env,campus,'STORE'))!;
+  const prices=(await pg.query<{id:string;vendor_profile_id:string;price_kobo:number}>(
+    'select id,vendor_profile_id,price_kobo from vendor_products where id=any($1::uuid[])',[[product,p2]])).rows;
+  const lines=data.items.map(item=>{
+    const row=prices.find(p=>p.id===item.productId)!;
+    return {product_id:row.id,vendor_profile_id:row.vendor_profile_id,customer_unit_kobo:item.expectedUnitPriceKobo,
+      base_kobo:Number(row.price_kobo),quantity:item.quantity};
+  });
+  const pricing=checkoutPrice(lines.map(row=>({baseKobo:row.base_kobo,quantity:row.quantity})),policy,null);
+  await pg.query('select * from app_private.create_discounted_store_quote($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11)',
+    [quoteId,campus,buyer,vendor,policy.id,input.requestId,JSON.stringify(data),JSON.stringify(lines),JSON.stringify(pricing),'null','']);
+  expect((await request('/student/orders',buyer,'POST',{...input,quoteId})).status).toBe(409);
+  expect((await request('/student/order-quotes',buyer,'POST',input)).status).toBe(409);
+  const pickup=await deriveHandoffCode(env,quoteId,'pickup'), delivery=await deriveHandoffCode(env,quoteId,'delivery');
+  await pg.query('select * from app_private.create_priced_store_order($1,$2,$3,$4,$5)',[quoteId,buyer,campus,pickup.hash,delivery.hash]);
+  const o={id:quoteId,payableKobo:pricing.payableKobo};
   const allocations=(await pg.query<{vendor_user_id:string;seller_net_kobo:number}>('select * from app_private.order_vendor_allocations where order_id=$1',[o.id])).rows;expect(allocations).toHaveLength(2);
   const snapshot=(await pg.query<{seller_net_kobo:number}>('select seller_net_kobo from app_private.order_price_snapshots where order_id=$1',[o.id])).rows[0]!;
   expect(allocations.reduce((n,a)=>n+Number(a.seller_net_kobo),0)).toBe(Number(snapshot.seller_net_kobo));
   const ref='K1-O-'+crypto.randomUUID();await pg.query("insert into payment_attempts(id,user_id,university_id,resource_type,resource_id,provider_reference,amount_kobo,idempotency_key,status)values($1,$2,$3,'STORE_ORDER',$4,$5,$6,$1::uuid::text,'INITIALIZED')",[crypto.randomUUID(),buyer,campus,o.id,ref,o.payableKobo]);
-  const fee=q.quote.pricing.estimatedProcessingKobo??0;
+  const fee=pricing.estimatedProcessingKobo??0;
   const settled=(await pg.query<{result:string}>('select app_private.record_priced_store_receipt($1,$2,$3,now()) result',[ref,o.payableKobo,fee])).rows[0]!.result;expect(settled).toBe('PAID');
   const pending=await balance(second,'VENDOR_PENDING'),available=await balance(second,'VENDOR_AVAILABLE');expect(pending).toBeGreaterThan(0);expect(available).toBe(0);
   expect((await pg.query<{result:string}>('select app_private.record_priced_store_receipt($1,$2,$3,now()) result',[ref,o.payableKobo,fee])).rows[0]!.result).toBe('ALREADY_PAID');expect(await balance(second,'VENDOR_PENDING')).toBe(pending);

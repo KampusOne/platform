@@ -81,7 +81,10 @@ export async function configureNativeNotifications() {
     const common = {
       importance: Notifications.AndroidImportance.HIGH,
       sound: "default" as const,
-      vibrationPattern: [0, 180, 100, 180],
+      vibrationPattern: [0, 250, 110, 250],
+      showBadge: true,
+      enableLights: true,
+      lightColor: "#A8462E",
       enableVibrate: true,
     };
     await Promise.all([

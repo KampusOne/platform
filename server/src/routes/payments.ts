@@ -629,6 +629,18 @@ paymentRoutes.post('/bachs/webhook', async context => {
       throw error;
     }
   }
+  if(context.env.REPORT_CHECKOUT_ENABLED==="true" && (event.data?.reference?.startsWith("K1-W-")||(!event.data?.reference&&event.data?.checkout_id))){
+    const {reconcileReport}=await import("../lib/report-checkout");
+    const status=await reconcileReport(context.env,event.data.reference,event.data.checkout_id);
+    if(status!=="ignored")return context.json({status});
+  }
+  if(context.env.CONTRIBUTE_CHECKOUT_ENABLED==="true" && (event.data?.reference?.startsWith("K1-C-")||(!event.data?.reference&&event.data?.checkout_id))){
+    const {reconcileContribution}=await import("./contribute");
+    const status=await reconcileContribution(context.env,event.data.reference,event.data.checkout_id);
+    if(status==="pending"||status==="open")throw new AppError(503,"PROVIDER_UNAVAILABLE","Awaiting independent confirmation of this transfer.");
+    if(status!=="ignored")return context.json({status});
+    if(event.data.reference?.startsWith("K1-C-"))return context.json({status:"ignored"});
+  }
   // A signed notification provides an identifier, never authoritative paid amounts.
   const saved = firstRow(await database(context.env).execute<{ reference: string; resourceType: string }>(sql`
     select q.provider_reference as reference,q.resource_type as "resourceType" from app_private.bachs_checkout_quotes q

@@ -1,0 +1,280 @@
+import { Ionicons } from "@expo/vector-icons";
+import { useEffect, useState } from "react";
+import { Image, Modal, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { LinearGradient } from "expo-linear-gradient";
+import { useAppearance } from "@/src/lib/appearance";
+import { useReducedMotionPreference } from "./visual-system";
+import { portraits } from "@/src/lib/student-portraits";
+import { studentAvatarId } from "@/src/lib/student-avatars";
+import { selectionAsync } from "@/src/lib/haptics";
+
+export function ProfileCoverGradient() {
+  const { isDark } = useAppearance();
+  return (
+    <LinearGradient
+      pointerEvents="none"
+      colors={isDark ? ["#602718", "#A9462D", "#E38955"] : ["#E77F53", "#F5B57E", "#FFE7C6"]}
+      start={{ x: 0, y: 0.1 }}
+      end={{ x: 1, y: 0.9 }}
+      style={{ flex: 1, overflow: "hidden" }}
+    >
+      {[110, 166, 224, 286].map((size) => (
+        <View
+          key={size}
+          style={{
+            position: "absolute",
+            width: size,
+            height: size,
+            right: 82 - size / 2,
+            top: 16 - size / 2,
+            borderWidth: 1,
+            borderColor: "#FFFFFF59",
+            borderRadius: size,
+          }}
+        />
+      ))}
+    </LinearGradient>
+  );
+}
+
+const categories = ["gender", "tone", "personality"] as const;
+const labels = { gender: "Gender", tone: "Skin tone", personality: "Personality" };
+const filters = categories.map((key) => ({ key, values: [...new Set(portraits.map((item) => item[key]))] }));
+
+export function AvatarPicker({
+  visible,
+  name,
+  imageUrl,
+  onClose,
+  onSelect,
+  onUpload,
+  busy = false,
+}: {
+  visible: boolean;
+  name: string;
+  imageUrl?: string | null | undefined;
+  onClose: () => void;
+  onSelect: (id: number) => void;
+  onUpload?: () => void;
+  busy?: boolean;
+}) {
+  const { theme } = useAppearance(),
+    reduced = useReducedMotionPreference();
+  const { width } = useWindowDimensions();
+  const [filter, setFilter] = useState({ gender: "", tone: "", personality: "" });
+  const [selected, setSelected] = useState(1);
+  useEffect(() => {
+    if (visible) {
+      setSelected(studentAvatarId(imageUrl, name));
+      setFilter({ gender: "", tone: "", personality: "" });
+    }
+  }, [visible, name, imageUrl]);
+  const shown = portraits.filter((item) =>
+    categories.every((key) => !filter[key] || item[key] === filter[key]),
+  );
+  const size = Math.floor((Math.min(width, 530) - 64) / 4);
+  const text = { fontFamily: theme.font.semibold, color: theme.text, fontSize: 14 };
+  const current = portraits[selected - 1]!;
+  if (!visible) return null;
+  return (
+    <Modal
+      visible
+      transparent
+      animationType={reduced ? "none" : "slide"}
+      onRequestClose={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <View style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "#11090466" }}>
+        <Pressable
+          accessibilityLabel="Dismiss avatar picker"
+          accessibilityRole="button"
+          disabled={busy}
+          style={{ flex: 1 }}
+          onPress={onClose}
+        />
+        <SafeAreaView
+          edges={["bottom"]}
+          accessibilityViewIsModal
+          style={{
+            width: "100%",
+            maxWidth: 530,
+            alignSelf: "center",
+            backgroundColor: theme.canvas,
+            maxHeight: "94%",
+            borderTopLeftRadius: 26,
+            borderTopRightRadius: 26,
+            padding: 16,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingBottom: 12 }}>
+            <Image
+              accessible={false}
+              source={current.source}
+              style={{ width: 64, height: 64, borderRadius: 32 }}
+            />
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={{ ...text, fontFamily: theme.font.displayStrong, fontSize: 22 }}>
+                Choose an avatar
+              </Text>
+              <Text accessibilityLiveRegion="polite" style={{ ...text, color: theme.textMuted }}>
+                {current.name} · {current.personality}
+              </Text>
+            </View>
+            <Pressable
+              disabled={busy}
+              accessibilityRole="button"
+              accessibilityLabel="Close avatar picker"
+              onPress={onClose}
+              style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
+            >
+              <Ionicons name="close" size={25} color={theme.text} />
+            </Pressable>
+          </View>
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            style={{ flexShrink: 1 }}
+            contentContainerStyle={{ paddingBottom: 8 }}
+          >
+            {filters.map(({ key, values }) => (
+              <View key={key} style={{ gap: 4 }}>
+                <Text style={{ ...text, fontSize: 12, color: theme.textMuted }}>{labels[key]}</Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                  {values.map((value) => {
+                    const chosen = filter[key] === value;
+                    return (
+                      <Pressable
+                        key={value}
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: chosen }}
+                        onPress={() => {
+                          setFilter((prev) => ({ ...prev, [key]: chosen ? "" : value }));
+                          if (key === "gender" && !chosen && current.gender !== value) {
+                            const matching = portraits.find(item => item.gender === value
+                              && (!filter.tone || item.tone === filter.tone)
+                              && (!filter.personality || item.personality === filter.personality));
+                            setSelected(matching?.id ?? studentAvatarId(null, name, value));
+                          }
+                        }}
+                        style={{
+                          minHeight: 42,
+                          justifyContent: "center",
+                          paddingHorizontal: 9,
+                          borderRadius: 12,
+                          backgroundColor: chosen ? theme.surfaceTint : theme.surface,
+                        }}
+                      >
+                        <Text
+                          style={{ ...text, fontSize: 13, color: chosen ? theme.accentText : theme.text }}
+                        >
+                          {chosen ? "✓ " : ""}
+                          {value}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ))}
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                minHeight: 45,
+              }}
+            >
+              <Text style={{ ...text, color: theme.textMuted }}>
+                {shown.length === 1 ? "1 avatar" : shown.length + " avatars"}
+              </Text>
+              {shown.length < 30 && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setFilter({ gender: "", tone: "", personality: "" })}
+                  style={{ minHeight: 44, justifyContent: "center" }}
+                >
+                  <Text style={{ ...text, color: theme.accentText }}>Clear filters</Text>
+                </Pressable>
+              )}
+            </View>
+            {shown.length === 0 && <Text style={text}>No matches. Try fewer filters.</Text>}
+            <View accessibilityRole="radiogroup" style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+              {shown.map((item) => (
+                <Pressable
+                  key={item.id}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: item.id === selected }}
+                  accessibilityLabel={[item.name, item.personality, item.gender, item.tone].join(", ")}
+                  disabled={busy}
+                  onPress={() => {
+                    setSelected(item.id);
+                    void selectionAsync();
+                  }}
+                  style={{
+                    padding: 2,
+                    borderWidth: 2,
+                    borderRadius: 16,
+                    borderColor: item.id === selected ? theme.accentText : "transparent",
+                  }}
+                >
+                  <Image
+                    accessible={false}
+                    source={item.source}
+                    style={{ width: size - 8, height: size - 8, borderRadius: 12 }}
+                  />
+                  {item.id === selected && (
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={21}
+                      color={theme.deepBrand}
+                      style={{
+                        position: "absolute",
+                        bottom: 2,
+                        right: 1,
+                        backgroundColor: "#fff",
+                        borderRadius: 12,
+                      }}
+                    />
+                  )}
+                </Pressable>
+              ))}
+            </View>
+          </ScrollView>
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            onPress={() => onSelect(selected)}
+            style={{
+              minHeight: 49,
+              marginTop: 8,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: 16,
+              backgroundColor: "#A8462E",
+            }}
+          >
+            <Text style={{ ...text, color: "#fff" }}>{busy ? "Saving…" : "Use this avatar"}</Text>
+          </Pressable>
+          {onUpload && (
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={onUpload}
+              style={{
+                minHeight: 48,
+                flexDirection: "row",
+                gap: 8,
+                justifyContent: "center",
+                alignItems: "center",
+              }}
+            >
+              <Ionicons name="camera-outline" size={20} color={theme.accentText} />
+              <Text style={{ ...text, color: theme.accentText }}>Upload my own photo</Text>
+            </Pressable>
+          )}
+        </SafeAreaView>
+      </View>
+    </Modal>
+  );
+}

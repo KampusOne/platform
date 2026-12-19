@@ -39,3 +39,21 @@ export function safeVideoRouteUrl(
     return "";
   }
 }
+
+/** Keep portrait previews in a 4:5 window and panoramas no wider than 2:1.
+ * This is presentation only. Source dimensions survive the full-screen handoff. */
+export function postPreviewAspect(value?: number | null) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.max(4 / 5, Math.min(2, value))
+    : 1;
+}
+
+/** Size the editor only. The uploaded clip keeps its original geometry. */
+export function composerClipFrame(width: number, aspect?: number) {
+  const ratio = aspect && Number.isFinite(aspect) && aspect > 0 ? aspect : 9 / 16;
+  const collapsedRatio = Math.max(1, postPreviewAspect(ratio));
+  const full = Math.min(510, Math.max(width / 2.3, width / Math.max(9 / 16, ratio)));
+  // A landscape clip also expands, even when it already fits without cropping.
+  const compact = Math.min(330, width / collapsedRatio, full * 0.85);
+  return { compact, full, collapsedRatio };
+}

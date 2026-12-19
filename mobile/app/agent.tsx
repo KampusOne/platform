@@ -1,10 +1,11 @@
+import { CatalogueFilter } from "@/src/components/catalogue-filter";
 import {VendorAnalytics} from "@/src/components/vendor-analytics";
 import { useLiveRefresh } from "@/src/lib/live-updates";
 import {shareAgentLocation} from '@/src/lib/agent-location';
 import { BrandSwitch } from "@/src/components/brand-switch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { Alert, AppState, Linking, Pressable, Text, View } from "react-native";
+import { Alert, AppState, Linking, Pressable, Text, View, TextInput } from "react-native";
 import { Ionicons } from '@expo/vector-icons';
 import { MediaImage } from '@/src/components/media-image';
 import { RetryIconButton } from '@/src/components/retry-icon-button';
@@ -24,7 +25,7 @@ import { HeaderMenu } from "@/src/components/header-menu";
 import { ScreenSkeleton } from "@/src/components/skeleton";
 type Item = {
   id: string;
-  title?: string;resource_type?:string;
+  title?: string;resource_type?:string; course_code?:string; subject?:string; updated_at?:string;
   name?: string;
   zone_name?: string;
   store_name?: string;
@@ -36,6 +37,8 @@ type Item = {
   pickup_location?: string;
   delivery_note?: string;
   price_kobo?: number;
+  stock_quantity?: number;
+  category?: string;
   image_url?: string | null;
   image_urls?: string[];
   cover_url?: string | null;
@@ -67,6 +70,14 @@ function AccountAgentDashboard() {
   const { theme } = useAppearance();
   const toast = useToast();
   const [items, setItems] = useState<Item[]>([]);
+  const [productQuery, setProductQuery] = useState("");
+  const [productCategory, setProductCategory] = useState("All");
+  const [productStatus, setProductStatus] = useState("All");
+  const [productLimit, setProductLimit] = useState(12);
+  const [tutorQuery,setTutorQuery]=useState("");
+  const [tutorKind,setTutorKind]=useState("All");
+  const [tutorStatus,setTutorStatus]=useState("All");
+  const [tutorLimit,setTutorLimit]=useState(12);
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [rideTab, setRideTab] = useState<"AVAILABLE" | "ACTIVE" | "HISTORY">(
@@ -95,12 +106,12 @@ function AccountAgentDashboard() {
         (role === "VENDOR"
           ? "products"
           : role === "TUTOR"
-            ? "tutorials"
+            ? "tutorials?view=dashboard"
             : "deliveries"),
       {cache:'reload'},
     );
     if(!mounted.current||version!==readVersion.current)return;
-    setItems(role==='TUTOR'?[...(r.resources??[]),...(r.listings??[])]:r.products??r.jobs??[]);
+    setItems(role==='TUTOR'?[...(r.resources??[]),...(r.listings??[])].sort((a,b)=>(b.updated_at??'').localeCompare(a.updated_at??'')):r.products??r.jobs??[]);
     setOnline(r.presence?.online ?? false);
     setRidesSuspended(r.finance?.rides_suspended ?? false);
     setReady(true);
@@ -117,7 +128,7 @@ function AccountAgentDashboard() {
           product?{method:'PATCH',body:JSON.stringify({status:'ARCHIVED'})}:{method:'DELETE'});
       }
       catch(error){
-        const fresh=await api<{products?:Item[];resources?:Item[];listings?:Item[]}>('/v1/agents/'+(product?'products':'tutorials'),{cache:'reload'}).catch(()=>null);
+        const fresh=await api<{products?:Item[];resources?:Item[];listings?:Item[]}>('/v1/agents/'+(product?'products':'tutorials?view=dashboard'),{cache:'reload'}).catch(()=>null);
         if(!mounted.current)return;
         const remaining=product?fresh?.products:item.resource_type?fresh?.resources:fresh?.listings;
         if(!Array.isArray(remaining)||remaining.some(p=>p.id===item.id))throw error;
@@ -139,7 +150,7 @@ function AccountAgentDashboard() {
   }
   function openListing(item: Item) {
     if (role === 'VENDOR') {
-      if (item.status === 'PUBLISHED') router.push({ pathname: '/(tabs)/store', params: { product: item.id } });
+      if (item.status === 'PUBLISHED' && item.stock_quantity!==0) router.push({ pathname: '/(tabs)/store', params: { product: item.id } });
       else editListing(item);
     } else if (item.resource_type) {
       if (item.status === 'PUBLISHED') router.push({ pathname: '/learning-preview', params: { id: item.id } });
@@ -177,8 +188,9 @@ function AccountAgentDashboard() {
       });
       setSelected(null);
       setCode("");
-      await load();
+      setRideTab(type === "complete" ? "HISTORY" : "ACTIVE");
       toast("Delivery updated", "success");
+      await load().catch(error=>setLoadError(error instanceof Error ? error.message : "Refresh to see the updated delivery."));
     } catch (e) {
       toast(
         e instanceof Error ? e.message : "Could not update delivery",
@@ -206,6 +218,23 @@ function AccountAgentDashboard() {
       setBusy(false);
     }
   }
+  const statusLabel=(status:string)=>status.replaceAll('_',' ').toLowerCase().replace(/^./,value=>value.toUpperCase());
+  const matches=role==='TUTOR' ? items.filter(item=>{
+    const kinds:Record<string,string>={VIDEO:'Videos',AUDIOBOOK:'Audiobooks',PDF:'PDFs',NOTE:'Notes',PAST_QUESTION:'Past questions'};
+    if (tutorKind!=='All' && (item.resource_type?'Materials':'Sessions')!==tutorKind && kinds[item.resource_type??'']!==tutorKind) return false;
+    if (tutorStatus!=='All' && statusLabel(item.status)!==tutorStatus) return false;
+    return [item.title,item.course_code,item.subject,item.resource_type].filter(Boolean).join(" ").toLowerCase().includes(tutorQuery.trim().toLowerCase());
+  }) : items;
+  const productMatches = role !== "VENDOR" ? [] : items.filter(item => {
+    if(productCategory !== "All" && productCategory !== item.category) return false;
+    if(productStatus === "Sold out" ? item.stock_quantity !== 0 : productStatus !== "All" && productStatus !== statusLabel(item.status)) return false;
+    return [item.name,item.category].join(" ").toLowerCase().includes(productQuery.trim().toLowerCase());
+  });
+  const rideMatches = role !== "RIDER" ? [] : items.filter(item => {
+    const tab = item.status === "AVAILABLE" ? "AVAILABLE" : ["RESERVED","PICKED_UP"].includes(item.status) ? "ACTIVE" : "HISTORY";
+    return tab === rideTab;
+  });
+  const tutorMaterials=items.filter(item=>!!item.resource_type).length;
   return (
     <ToolPage
       title={
@@ -214,7 +243,7 @@ function AccountAgentDashboard() {
           : role === "TUTOR"
             ? "Tutor dashboard"
             : role === "RIDER"
-              ? "Available rides"
+              ? "Rider dashboard"
               : "Your workspaces"
       }
       action={role==='RIDER'?<HeaderMenu label="Rider options" items={[
@@ -223,10 +252,14 @@ function AccountAgentDashboard() {
         {label:'Refresh available rides',icon:'refresh-outline',onPress:()=>void load().catch(e=>setLoadError(e.message))},
       ]}/>:seller ? <HeaderMenu label="Seller dashboard options" items={[
         { label: "Refresh dashboard", icon: "refresh-outline", onPress: () => void load().catch(e => setLoadError(e.message)), disabled: !profile || busy },
+        { label: "Store settings", icon: "storefront-outline", onPress: () => router.push("/store-settings"), disabled: !profile || temporarilySuspended },
+        { label: "Edit business profile", icon: "create-outline", onPress: () => router.push({ pathname:"/business-profile-edit",params:{id:profile!.id} }), disabled: !profile || temporarilySuspended },
         { label: "Refresh delivery location", icon: "locate-outline", onPress: () => void refreshPosition(), disabled: !profile || busy },
         { label: "Campus capture missions", icon: "map-outline", onPress: () => router.push("/map-capture"), disabled: !profile },
       ]} /> : role === 'TUTOR' ? <HeaderMenu label="Tutor dashboard options" items={[
         { label: "Refresh dashboard", icon: "refresh-outline", onPress: () => void load().catch(e => setLoadError(e.message)), disabled: busy },
+        { label: "Edit tutor profile", icon: "create-outline", disabled: temporarilySuspended, onPress: () => router.push({ pathname: '/business-profile-edit', params: { id: profile!.id } }) },
+        { label: "Bank account", icon: "card-outline", onPress: () => router.push({ pathname: '/bank-account', params: { profileId: profile!.id } }) },
         { label: "View tutor profile", icon: "person-circle-outline", onPress: () => router.push({ pathname: '/student-service', params: { id: profile!.id } }) },
         { label: "Set up booking times & fee", icon: "calendar-outline", disabled: temporarilySuspended, onPress: () => router.push({ pathname: '/agent-create', params: { role: 'TUTOR' } }) },
         { label: "Free trial", icon: "gift-outline", onPress: () => router.push('/trial') },
@@ -234,41 +267,70 @@ function AccountAgentDashboard() {
       ]} /> : undefined}
     >
       {!caps.ready ? <ScreenSkeleton variant="list" compact /> : <>
-      {profile ? <View style={{ gap: 5, paddingVertical: 14 }}>
-        <Text style={{ color: theme.text, fontFamily: theme.font.displayStrong, fontSize: 23 }}>{profile.display_name}</Text>
-        <Text style={{ color: theme.textMuted, fontFamily: theme.font.body, lineHeight: 20 }}>
-          {role==="VENDOR"?"Manage listings, orders and earnings.":
-            role==="TUTOR"?"Manage your teaching, learners and bookings.":
-            "Manage your availability, pickup routes and deliveries."}
-        </Text>
-      </View> : null}
+      {role==="TUTOR" && profile ? <View style={{marginTop:8,marginBottom:14,backgroundColor:'#233B3E',borderRadius:22,overflow:'hidden'}}>
+        <View style={{paddingHorizontal:18,paddingVertical:20,gap:14}}>
+          <Text style={{color:'#FFF9F1',fontFamily:theme.font.displayStrong,fontSize:24}}>{profile.display_name}</Text>
+          {ready && !loadError ? <View style={{flexDirection:'row'}}>
+            {([
+              ['Materials',tutorMaterials],['Sessions',items.length-tutorMaterials],['Published',items.filter(item=>item.status==='PUBLISHED').length]
+            ] as const).map(([name,value],n)=>
+              <Pressable key={name} accessibilityRole="button" accessibilityLabel={'Show '+value+' '+name.toLowerCase()} onPress={()=>{
+                setTutorStatus(name==='Published'?'Published':'All');setTutorKind(name==='Published'?'All':name);setTutorQuery('');setTutorLimit(12);
+              }} style={{flex:1,minHeight:48,gap:3,borderLeftWidth:n?1:0,borderColor:'#567174',paddingLeft:n?12:0}}>
+                <Text style={{color:'white',fontFamily:theme.font.displayStrong,fontSize:22}}>{value}</Text>
+                <Text style={{color:'#D7E8E4',fontFamily:theme.font.medium,fontSize:12}}>{name}</Text>
+              </Pressable>)}
+          </View> : null}
+        </View>
+        <View style={{flexDirection:'row',paddingHorizontal:6,paddingVertical:8,backgroundColor:'#182D30'}}>
+          {[
+            {label:'Learners',icon:'people-outline',onPress:()=>router.push('/tutor-learners')},
+            {label:'Earnings',icon:'wallet-outline',onPress:()=>router.push('/earnings')},
+            {label:'New session',icon:'calendar-outline',onPress:()=>router.push({pathname:'/agent-create',params:{role:'TUTOR'}})},
+          ].map((action,index)=>
+            <Pressable key={action.label} accessibilityRole="button" disabled={index===2&&temporarilySuspended} onPress={action.onPress}
+              style={({pressed})=>({flex:1,alignItems:'center',gap:5,paddingVertical:7,opacity:pressed||index===2&&temporarilySuspended?.55:1})}>
+              <Ionicons name={action.icon as keyof typeof Ionicons.glyphMap} color="#FFBA91" size={21}/>
+              <Text style={{color:'white',textAlign:'center',fontFamily:theme.font.medium,fontSize:12}}>{action.label}</Text>
+            </Pressable>)}
+        </View>
+      </View> : profile ? (
+        <View style={{marginTop:8,marginBottom:16,borderRadius:20,overflow:"hidden",borderColor:theme.border,borderWidth:1,backgroundColor:theme.surface}}>
+          <View style={{padding:17,gap:6,backgroundColor:seller?"#673322":"#203936"}}>
+            <View style={{flexDirection:"row",alignItems:"center",gap:12}}>
+              <View style={{flex:1,gap:5}}>
+                <Text style={{fontFamily:theme.font.displayStrong,color:"white",fontSize:22}}>{profile.display_name}</Text>
+                {ready && !loadError && <Text style={{color:seller?"#FFDBCB":"#CAF1E6",fontFamily:theme.font.medium,fontSize:13}}>
+                  {seller ? items.filter(i=>i.status==="PUBLISHED" && i.stock_quantity!==0).length + " live  ·  " + items.length + " listings" :
+                    online ? "Online for deliveries" : "Offline"}
+                </Text>}
+              </View>
+              {seller ? <Pressable accessibilityRole="button" accessibilityLabel="View public store profile" onPress={()=>router.push({pathname:"/student-service",params:{id:profile.id}})}
+                style={{minWidth:44,minHeight:44,borderRadius:22,backgroundColor:"rgba(255,255,255,.14)",alignItems:"center",justifyContent:"center"}}>
+                <Ionicons name="storefront-outline" size={22} color="white"/>
+              </Pressable> : ready ? <BrandSwitch label="Online for deliveries" value={online} onValueChange={value=>void availability(value)}
+                disabled={busy || temporarilySuspended || (!online && ridesSuspended)} /> : null}
+            </View>
+            {!seller && ready && <Text style={{fontFamily:theme.font.body,color:"#E2F2EA",fontSize:12,lineHeight:18}}>
+              {online ? locationStatus : "Go online to share your location and accept rides."}
+            </Text>}
+          </View>
+          <View style={{flexDirection:"row",paddingVertical:7,paddingHorizontal:4}}>
+            {[
+              seller ? {label:"Orders",icon:"receipt-outline",go:()=>router.push("/vendor-orders")} :
+                {label:"Location",icon:"locate-outline",go:()=>void refreshPosition(),disabled:busy||temporarilySuspended},
+              {label:"Earnings",icon:"wallet-outline",go:()=>router.push("/earnings")},
+              {label:"Profile",icon:"person-outline",go:()=>router.push({pathname:"/business-profile-edit",params:{id:profile.id}}),disabled:temporarilySuspended},
+              {label:"Bank",icon:"card-outline",go:()=>router.push({pathname:"/bank-account",params:{profileId:profile.id}})},
+            ].map(action=><Pressable key={action.label} accessibilityRole="button" accessibilityLabel={action.label} onPress={action.go} disabled={action.disabled}
+              style={({pressed})=>({flex:1,gap:5,paddingVertical:8,alignItems:"center",opacity:pressed || action.disabled ? 0.55 : 1})}>
+              <Ionicons name={action.icon as keyof typeof Ionicons.glyphMap} size={20} color={theme.brandPressed}/>
+              <Text style={{fontFamily:theme.font.medium,color:theme.text,fontSize:12}}>{action.label}</Text>
+            </Pressable>)}
+          </View>
+        </View>
+      ) : null}
       {temporarilySuspended ? <View accessibilityRole="alert" style={{padding:18,marginBottom:18,borderRadius:16,backgroundColor:theme.surfaceTint,gap:8}}><Text style={{color:theme.deepBrand,fontFamily:theme.font.semibold}}>Temporarily suspended until {new Date(profile.suspension_ends_at!).toLocaleDateString('en-NG')}</Text><Text style={{color:theme.text}}>{profile.suspension_reason} You can view your account. Uploads, changes and withdrawals resume after the suspension.</Text></View> : null}
-      {profile?<View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:18}}>{[
-        {label:'Orders',icon:'receipt-outline' as const,path:role==='VENDOR'?'/vendor-orders':role==='TUTOR'?'/tutor-learners':'/agent'},
-        {label:'Earnings',icon:'wallet-outline' as const,path:'/earnings'},
-        {label:'Profile',icon:'person-outline' as const,path:role==='VENDOR'?'/store-settings':'/business-profile-edit'},
-        {label:'Bank',icon:'card-outline' as const,path:'/bank-account'},
-      ].map(action=><Pressable key={action.label} accessibilityRole="button" onPress={()=>router.push({pathname:action.path as '/earnings',params:{profileId:profile.id}})} style={{flex:1,minWidth:65,alignItems:'center',gap:6,paddingVertical:14,backgroundColor:theme.surface,borderWidth:1,borderColor:theme.border,borderRadius:12}}><Ionicons name={action.icon} size={22} color={theme.deepBrand}/><Text style={{color:theme.text,fontFamily:theme.font.semibold,fontSize:12}}>{action.label}</Text></Pressable>)}</View>:null}
-      {ready&&profile&&!loadError ? <View style={{ flexDirection:"row", gap:10, marginBottom:16 }}>
-        <View style={{ flex:1, backgroundColor:theme.surfaceTint, padding:16, borderRadius:15 }}>
-          <Text style={{ fontFamily:theme.font.displayStrong, color:theme.deepBrand, fontSize:27 }}>
-            {role==="RIDER" ? items.filter(i=>i.status==="AVAILABLE").length : items.length}
-          </Text>
-          <Text style={{ color:theme.textMuted, fontFamily:theme.font.body, fontSize:12 }}>
-            {role==="RIDER"?"Available requests":role==="TUTOR"?"Tutorial listings":"Product listings"}
-          </Text>
-        </View>
-        <View style={{ flex:1, backgroundColor:theme.surface, borderColor:theme.border, borderWidth:1,
-          padding:16, borderRadius:15 }}>
-          <Text style={{ fontFamily:theme.font.displayStrong, color:theme.text, fontSize:27 }}>
-            {role==="RIDER" ? items.filter(i=>["RESERVED","PICKED_UP"].includes(i.status)).length :
-              items.filter(i=>["ACTIVE","PUBLISHED","APPROVED"].includes(i.status)).length}
-          </Text>
-          <Text style={{ color:theme.textMuted, fontFamily:theme.font.body, fontSize:12 }}>
-            {role==="RIDER"?"In progress":"Active listings"}
-          </Text>
-        </View>
-      </View> : null}
       {role === "VENDOR" && caps.profiles.length > 1 && (
         <View style={{ flexDirection: "row", gap: 8, marginBottom: 18 }}>
           {caps.profiles.map((p) => (
@@ -324,76 +386,77 @@ function AccountAgentDashboard() {
           }
         />
       ) : null}
-      {role==='RIDER'?<Text style={{color:theme.textMuted,marginVertical:10}}>{online?'Online · available for deliveries':'Offline · go online from the rider options menu'}</Text>:null}
       {role === "RIDER" && (
-        <View style={{ flexDirection: "row", gap: 12, marginVertical: 18 }}>
-          {(["AVAILABLE", "ACTIVE", "HISTORY"] as const).map((tab) => (
-            <Pressable
-              key={tab}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: rideTab === tab }}
-              onPress={() => setRideTab(tab)}
-              style={{
-                paddingVertical: 10,
-                borderBottomWidth: 2,
-                borderColor: tab === rideTab ? theme.brand : "transparent",
-              }}
-            >
-              <Text
-                style={{ fontFamily: theme.font.semibold, color: theme.text }}
-              >
-                {tab === "AVAILABLE"
-                  ? "Available"
-                  : tab === "ACTIVE"
-                    ? "Your deliveries"
-                    : "History"}
+        <View style={{flexDirection:"row",gap:8,marginVertical:12}}>
+          {(["AVAILABLE","ACTIVE","HISTORY"] as const).map(tab=>
+            <Pressable key={tab} accessibilityLabel={tab==="AVAILABLE"?"Available rides":tab==="ACTIVE"?"Active rides":"Ride history"} accessibilityRole="tab" accessibilityState={{selected:rideTab===tab}}
+              onPress={()=>{setSelected(null);setCode("");setRideTab(tab);}}
+              style={{flex:1,minHeight:46,borderBottomWidth:2,borderColor:tab===rideTab?theme.brand:theme.border,alignItems:"center",justifyContent:"center"}}>
+              <Text style={{fontFamily:theme.font.semibold,color:tab===rideTab?theme.brandPressed:theme.textMuted,fontSize:13}}>
+                {tab==="AVAILABLE"?"Available":tab==="ACTIVE"?"Active":"History"}
               </Text>
-            </Pressable>
-          ))}
+            </Pressable>)}
         </View>
       )}
-      {role==='RIDER'&&rideTab==='AVAILABLE'?items.filter(i=>i.status==='AVAILABLE').map(i=><ToolButton key={'route-'+i.id} secondary disabled={busy} label={`Review pickup route · ${i.vendor_name??i.pickup_location??i.zone_name??'Available ride'}`} onPress={()=>void reviewPickup(i)}/>):null}
+      {role==="VENDOR" && ready && items.length>0 && <View style={{gap:10,marginTop:16}}>
+        <Text accessibilityRole="header" style={{color:theme.text,fontFamily:theme.font.displayStrong,fontSize:19}}>Products · {productMatches.length}</Text>
+        <View style={{flexDirection:"row",gap:8,alignItems:"center"}}>
+          <CatalogueFilter label="Filter products" groups={[
+            {key:"category",label:"Category",value:productCategory,options:Array.from(new Set(["All",...items.flatMap(i=>i.category?[i.category]:[]),productCategory]))},
+            {key:"status",label:"Status",value:productStatus,options:Array.from(new Set(["All",...items.map(i=>statusLabel(i.status)),"Sold out",productStatus]))},
+          ]} onApply={values=>{setProductCategory(values.category??"All");setProductStatus(values.status??"All");setProductLimit(12);}}/>
+          <TextInput accessibilityLabel="Search your products" value={productQuery} onChangeText={value=>{setProductQuery(value);setProductLimit(12);}}
+            placeholder="Search your products" placeholderTextColor={theme.textMuted} returnKeyType="search"
+            style={{flex:1,backgroundColor:theme.surface,borderRadius:14,borderWidth:1,borderColor:theme.border,color:theme.text,fontFamily:theme.font.body,minHeight:48,paddingHorizontal:13}}/>
+        </View>
+        {!productMatches.length && <ToolButton secondary label="Clear search and filters" onPress={()=>{setProductQuery("");setProductCategory("All");setProductStatus("All");}}/>}
+      </View>}
       {profile&&!ready&&!loadError?<ScreenSkeleton variant="list" compact/>:null}
-      {ready && !items.length && !loadError ? (
+      {ready && (role==="RIDER" ? !rideMatches.length : !items.length) && !loadError ? (
         <EmptyResult
           title={
             role === "RIDER"
-              ? "No delivery requests"
+              ? rideTab==="ACTIVE" ? "No active deliveries" : rideTab==="HISTORY" ? "No past deliveries" : "No delivery requests"
               : role === "TUTOR"
                 ? "No tutorials yet"
                 : "No products yet"
           }
         />
       ) : null}
-      {items
-        .filter(
-          (item) =>
-            role !== "RIDER" ||
-            (rideTab === "AVAILABLE"
-              ? item.status === "AVAILABLE"
-              : rideTab === "ACTIVE"
-                ? ["RESERVED", "PICKED_UP"].includes(item.status)
-                : !["AVAILABLE", "RESERVED", "PICKED_UP"].includes(
-                    item.status,
-                  )),
-        )
+      {role==='TUTOR' && ready && items.length>0 ? <View style={{gap:12,marginTop:16}}>
+        <Text accessibilityRole="header" style={{color:theme.text,fontFamily:theme.font.displayStrong,fontSize:20}}>Your teaching · {matches.length}</Text>
+        <View style={{flexDirection:'row',gap:10,alignItems:'center'}}>
+          <CatalogueFilter label="Filter your teaching" groups={[
+            {key:"kind",label:"Show",value:tutorKind,options:["All","Materials","Sessions","Videos","Audiobooks","PDFs","Notes","Past questions"]},
+            {key:"status",label:"Status",value:tutorStatus,options:[...new Set(["All",...items.map(item=>statusLabel(item.status)),tutorStatus])]},
+          ]} onApply={values=>{setTutorKind(values.kind??'All');setTutorStatus(values.status??'All');setTutorLimit(12);}}/>
+          <TextInput accessibilityLabel="Search your teaching" value={tutorQuery} onChangeText={value=>{setTutorQuery(value);setTutorLimit(12);}}
+            returnKeyType="search" placeholder="Search by title or course" placeholderTextColor={theme.textMuted}
+            style={{flex:1,minWidth:0,color:theme.text,fontFamily:theme.font.body,paddingHorizontal:14,borderWidth:1,borderColor:theme.border,borderRadius:14,backgroundColor:theme.surface,height:52}}/>
+        </View>
+        {!matches.length ? <Pressable accessibilityRole="button" style={{paddingVertical:14}} onPress={()=>{setTutorQuery('');setTutorKind('All');setTutorStatus('All');}}>
+          <Text style={{color:theme.accentText,fontFamily:theme.font.semibold}}>No matches. Clear search and filters</Text>
+        </Pressable> : null}
+      </View> : null}
+      {(role==="TUTOR" ? matches.slice(0,tutorLimit) : role==="VENDOR" ? productMatches.slice(0,productLimit) : rideMatches)
         .map((item) => (
           <View
             key={(item.resource_type?'resource:':'listing:')+item.id}
             style={{
-              paddingVertical: 18,
+              paddingVertical: role === "VENDOR" ? 11 : 18,
               borderBottomWidth: 1,
               borderColor: theme.border,
+              ...(role === "RIDER" ? {paddingHorizontal:15,backgroundColor:theme.surface,marginBottom:14,borderRadius:18,borderWidth:1} : {}),
             }}
           >
             {role==='VENDOR'||role==='TUTOR'?<View style={{flexDirection:'row',alignItems:'center',gap:4}}>
               <Pressable accessibilityRole="button" accessibilityLabel={`Open ${item.name??item.title??'listing'}`} disabled={Boolean(item.resource_type)&&!['PUBLISHED','DRAFT','REJECTED'].includes(item.status)} onPress={()=>openListing(item)} style={{flex:1,minWidth:0,flexDirection:'row',alignItems:'center',gap:12,paddingVertical:2}}>
-              {item.cover_url||item.image_urls?.[0]||item.image_url?<MediaImage uri={item.cover_url||item.image_urls?.[0]||item.image_url!} accessibilityLabel={`${item.name??item.title??'Listing'} cover photo`} resizeMode="cover" style={{width:72,height:72,borderRadius:12}}/>:
-                <View accessibilityLabel={role==='VENDOR'?'No product photo':'No cover photo'} style={{width:72,height:72,borderRadius:12,backgroundColor:theme.surfaceMuted,alignItems:'center',justifyContent:'center'}}><Ionicons name={role==='VENDOR'?'image-outline':item.resource_type==='VIDEO'?'play-circle-outline':item.resource_type==='AUDIOBOOK'?'headset-outline':item.resource_type?'document-text-outline':'school-outline'} size={25} color={theme.textMuted}/></View>}
+              {item.cover_url||item.image_urls?.[0]||item.image_url?<MediaImage uri={item.cover_url||item.image_urls?.[0]||item.image_url!} accessibilityLabel={`${item.name??item.title??'Listing'} cover photo`} resizeMode="cover" style={{width:72,height:role==="TUTOR"&&item.resource_type?96:72,borderRadius:12}}/>:
+                <View accessibilityLabel={role==='VENDOR'?'No product photo':'No cover photo'} style={{width:72,height:role==="TUTOR"&&item.resource_type?96:72,borderRadius:12,backgroundColor:theme.surfaceMuted,alignItems:'center',justifyContent:'center'}}><Ionicons name={role==='VENDOR'?'image-outline':item.resource_type==='VIDEO'?'play-circle-outline':item.resource_type==='AUDIOBOOK'?'headset-outline':item.resource_type?'document-text-outline':'school-outline'} size={25} color={theme.textMuted}/></View>}
               <View style={{flex:1,minWidth:0,gap:6}}>
                 <Text numberOfLines={2} style={{fontFamily:theme.font.semibold,color:theme.text,fontSize:16}}>{item.name??item.title}</Text>
-                <Text numberOfLines={1} style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:12}}>{item.status.replaceAll('_',' ').toLowerCase().replace(/^./,value=>value.toUpperCase())}{item.resource_type?' · '+(item.resource_type==='PAST_QUESTION'?'Past questions':item.resource_type==='AUDIOBOOK'?'Audiobook':item.resource_type==='NOTE'?'Notes':item.resource_type==='VIDEO'?'Video':item.resource_type):''}</Text>
-                <Text style={{fontFamily:theme.font.semibold,color:theme.deepBrand,fontSize:13}}>{item.access_model==='BOOKING_INCLUDED'?'Included with booking':role==='TUTOR'&&Number(item.price_kobo??0)===0?'Free':money(Number(item.price_kobo??0))}</Text>
+                <Text numberOfLines={1} style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:12}}>{statusLabel(item.status)}{item.resource_type?' · '+(item.resource_type==='PAST_QUESTION'?'Past questions':item.resource_type==='AUDIOBOOK'?'Audiobook':item.resource_type==='NOTE'?'Notes':item.resource_type==='VIDEO'?'Video':item.resource_type):role==='TUTOR'?' · Session':item.stock_quantity!=null?' · '+(item.stock_quantity===0?'Sold out':item.stock_quantity+' in stock'):''}</Text>
+                <Text style={{fontFamily:theme.font.semibold,color:theme.brandPressed,fontSize:13}}>{item.access_model==='BOOKING_INCLUDED'?'Included with booking':role==='TUTOR'&&Number(item.price_kobo??0)===0?'Free':money(Number(item.price_kobo??0))}</Text>
               </View>
               </Pressable>
               <HeaderMenu label={`Options for ${item.name??item.title??'listing'}`} items={[
@@ -401,26 +464,26 @@ function AccountAgentDashboard() {
                 ...(role==='TUTOR'&&!item.resource_type?[{label:'Manage sessions & bookings',icon:'calendar-outline' as const,onPress:()=>router.push({pathname:'/tutorial-manage',params:{id:item.id}})}]:[]),
                 {label:role==='VENDOR'?'Delete product':item.resource_type?'Delete material':'Delete tutorial',icon:'trash-outline',destructive:true,disabled:busy||temporarilySuspended,onPress:()=>confirmDelete(item)},
               ]}/>
-            </View>:<Text
-              style={{
-                fontFamily: theme.font.semibold,
-                color: theme.text,
-                fontSize: 17,
-              }}
-            >
-              {item.vendor_name ??
-                item.store_name ??
-                item.name ??
-                item.title ??
-                item.zone_name}
-            </Text>}
-            {role === 'RIDER' && item.pickups?.map((stop,index)=><View key={index} style={{padding:14,gap:7,marginTop:10,borderWidth:1,borderColor:theme.border,borderRadius:12}}><Text style={{color:theme.text,fontFamily:theme.font.semibold}}>{index+1}. {stop.vendor_name}</Text><Text style={{color:theme.textMuted}}>{stop.address}</Text>{stop.items?.map((line,n)=><Text key={n} style={{color:theme.text}}>{line.quantity} × {line.name}</Text>)}{stop.phone?<ToolButton secondary label="Call vendor" onPress={()=>void Linking.openURL('tel:'+stop.phone)}/>:null}{stop.whatsapp?<ToolButton secondary label="WhatsApp vendor" onPress={()=>void Linking.openURL('https://wa.me/'+stop.whatsapp!.replace(/\D/g,''))}/>:null}</View>)}
+            </View>:<View style={{gap:6}}>
+              <View style={{flexDirection:"row",alignItems:"center",gap:8}}>
+                <Text numberOfLines={2} style={{flex:1,fontFamily:theme.font.displayStrong,fontSize:18,color:theme.text}}>
+                  {item.vendor_name ?? item.store_name ?? item.zone_name ?? "Campus delivery"}
+                </Text>
+                {item.rider_earning_kobo!=null && <Text style={{color:theme.success,fontFamily:theme.font.bold,fontSize:16}}>{money(item.rider_earning_kobo)}</Text>}
+              </View>
+              <Text style={{fontFamily:theme.font.medium,color:theme.textMuted,fontSize:12}}>
+                {statusLabel(item.status)}{item.fare_payment_method ? item.fare_payment_method==="CASH" ? " · Collect cash" : " · Paid in app" : ""}
+              </Text>
+            </View>}
+            {role === 'RIDER' && (item.pickups?.length??0)>1 && item.pickups?.map((stop,index)=><View key={index} style={{padding:14,gap:7,marginTop:10,borderWidth:1,borderColor:theme.border,borderRadius:12}}><Text style={{color:theme.text,fontFamily:theme.font.semibold}}>{index+1}. {stop.vendor_name}</Text><Text style={{color:theme.textMuted}}>{stop.address}</Text>{stop.items?.map((line,n)=><Text key={n} style={{color:theme.text}}>{line.quantity} × {line.name}</Text>)}{stop.phone?<ToolButton secondary label="Call vendor" onPress={()=>void Linking.openURL('tel:'+stop.phone)}/>:null}{stop.whatsapp?<ToolButton secondary label="WhatsApp vendor" onPress={()=>void Linking.openURL('https://wa.me/'+stop.whatsapp!.replace(/\D/g,''))}/>:null}</View>)}
             {role === "RIDER" && (
               <View style={{ gap: 6, marginVertical: 8 }}>
-                <Text style={{ color: theme.textMuted }}>
-                  Pickup ·{" "}
-                  {item.pickup_location || item.zone_name || "Campus store"}
-                </Text>
+                {(item.pickups?.length??0)<=1 && <>
+                  <Text style={{ color: theme.textMuted, fontFamily:theme.font.body }}>
+                    Pickup · {item.pickup_location || item.pickups?.[0]?.address || item.zone_name || "Campus store"}
+                  </Text>
+                  {item.pickups?.[0]?.items?.map((line,n)=><Text key={n} style={{color:theme.text,fontFamily:theme.font.medium}}>{line.quantity} × {line.name}</Text>)}
+                </>}
                 {item.delivery_note && (
                   <Text style={{ color: theme.text }}>
                     Delivery · {item.delivery_note}
@@ -490,20 +553,13 @@ function AccountAgentDashboard() {
                 ) : null}
               </View>
             ) : null}
-            {role==='RIDER'?<Text
-              style={{
-                fontFamily: theme.font.body,
-                color: theme.textMuted,
-                marginVertical: 8,
-              }}
-            >
-              {item.status.replaceAll("_", " ")}
-              {item.price_kobo !== undefined ||
-              item.rider_earning_kobo !== undefined
-                ? " · " +
-                  money(Number(item.price_kobo ?? item.rider_earning_kobo ?? 0))
-                : ""}
-            </Text>:null}
+            {role==="RIDER" && ["AVAILABLE","RESERVED"].includes(item.status) && <Pressable accessibilityRole="button"
+              accessibilityLabel={"Review pickup route for " + (item.vendor_name??item.zone_name??"delivery")}
+              onPress={()=>void reviewPickup(item)} disabled={busy||temporarilySuspended}
+              style={{flexDirection:"row",alignItems:"center",gap:7,minHeight:44}}>
+              <Ionicons name="navigate-outline" size={17} color={theme.brandPressed}/>
+              <Text style={{color:theme.brandPressed,fontFamily:theme.font.semibold,fontSize:13}}>Review pickup route</Text>
+            </Pressable>}
             {role === "RIDER" && item.commission_kobo != null ? (
               <Text style={{ color: theme.textMuted }}>
                 Fare {money(item.fare_kobo ?? 0)} ·{" "}
@@ -517,7 +573,7 @@ function AccountAgentDashboard() {
             {role === "RIDER" && item.status === "AVAILABLE" ? (
               <ToolButton
                 label="Accept delivery"
-                disabled={busy || !online || ridesSuspended}
+                disabled={busy || !online || ridesSuspended || temporarilySuspended}
                 onPress={() => void action(item, "reserve")}
               />
             ) : null}
@@ -531,12 +587,10 @@ function AccountAgentDashboard() {
                     : "Complete delivery"
                 }
                 disabled={busy}
-                onPress={() => setSelected(item)}
+                onPress={() => {setCode("");setSelected(item);}}
               />
             ) : null}
-          </View>
-        ))}
-      {selected ? (
+      {selected?.id === item.id && selected.status === item.status ? (
         <View style={{ marginVertical: 20 }}>
           <ToolField
             label={
@@ -559,6 +613,10 @@ function AccountAgentDashboard() {
           />
         </View>
       ) : null}
+          </View>
+        ))}
+      {role==="VENDOR" && productMatches.length>productLimit && <ToolButton secondary label="Show more products" onPress={()=>setProductLimit(value=>value+12)}/>}
+      {role==='TUTOR'&&matches.length>tutorLimit ? <ToolButton secondary label="Show more" onPress={()=>setTutorLimit(value=>value+12)}/> : null}
       </>}
     </ToolPage>
   );

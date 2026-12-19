@@ -15,10 +15,12 @@ export async function dismissPayment(userId:string,reference:string) {
   if(saved?.reference===reference)await saveOwnedDraft(key(userId),null,revision);
 }
 /** Keep the owned receipt reference before leaving the app; never store a balance. */
-export async function openHostedPayment(userId:string,payment:{reference:string;authorizationUrl:string}) {
+export async function openHostedPayment(userId:string,payment:{reference:string;authorizationUrl:string}, options?:{preserveScreen?:boolean}) {
   if(!validPaymentReference(payment.reference))throw new Error('Checkout did not return a valid payment reference. Your order is saved.');
   const url=new URL(payment.authorizationUrl);
   if(url.protocol!=='https:'||url.username||url.password)throw new Error('Checkout did not return a secure payment link.');
   await saveOwnedDraft(key(userId),{reference:payment.reference,createdAt:Date.now(),authorizationUrl:payment.authorizationUrl});
-  router.replace({pathname:'/checkout' as '/payment-return',params:{reference:payment.reference}});
+  const checkout = {pathname:'/checkout' as const,params:{reference:payment.reference}};
+  if(options?.preserveScreen)router.push(checkout);
+  else router.replace(checkout);
 }

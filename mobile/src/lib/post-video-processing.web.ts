@@ -170,3 +170,9 @@ export async function trimPostVideo(
     durationMs: range.endMs - range.startMs,
   };
 }
+
+// Web already exports the editor's encoded clip.
+export async function compactPostVideo(file:{uri:string;durationMs?:number|undefined},maxMs:number){
+  if(file.durationMs && file.durationMs>maxMs)throw Error(`Trim the video to ${maxMs/1000} seconds or less.`);
+  return file.uri;
+}

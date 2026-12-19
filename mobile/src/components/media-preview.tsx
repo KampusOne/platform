@@ -18,7 +18,7 @@ import { downloadPostMedia } from "@/src/lib/media-downloads";
 import { useToast } from "@/src/components/toast";
 import { readVideoPlaybackSession, writeVideoPlaybackSession } from "@/src/lib/video-playback-session";
 import { isFeedRoutePlaybackActive, subscribeFeedRoutePlayback, isFeedMuted, setFeedMuted, subscribeFeedMute } from "@/src/lib/feed-video-playback";
-import { cachedVideoSource, FAST_VIDEO_BUFFER_OPTIONS } from "@/src/lib/video-source";
+import { cachedVideoSource, FAST_VIDEO_BUFFER_OPTIONS, postPreviewAspect } from "@/src/lib/video-source";
 import { createNativeMediaLifetime } from "@/src/lib/native-media-lifetime";
 
 const playbackSpeeds = [1, 1.25, 1.5, 2] as const;
@@ -43,6 +43,7 @@ type VideoProps = {
   label: string;
   watermark?: string;
   initialAspect?: number | undefined;
+  onAspect?: ((value: number) => void) | undefined;
   playbackMode: MediaPlaybackMode;
   onPlaybackHandle?: ((handle: MediaPlaybackHandle | null) => void) | undefined;
   suspended: boolean;
@@ -57,7 +58,16 @@ function ManagedVideo(props: VideoProps) {
   const visible = useRef(props.playbackMode === 'unmanaged');
   const nativeHandle = useRef<MediaPlaybackHandle | null>(null);
   const mounted = useRef(true);
-  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; nativeHandle.current = null; }; }, []);
+  const [measured, setMeasured] = useState<number>();
+  const release = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      nativeHandle.current = null;
+      if (release.current) clearTimeout(release.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (props.playbackMode === 'unmanaged' || !props.onPlaybackHandle) return;
@@ -67,10 +77,21 @@ function ManagedVideo(props: VideoProps) {
         shell.current.measureInWindow(callback);
       },
       setViewportVisible(value) {
-        if (!mounted.current) return;
+        if (!mounted.current || visible.current === value) return;
         visible.current = value;
-        if (value) setActivated(true);
         nativeHandle.current?.setViewportVisible(value);
+        if (release.current) clearTimeout(release.current);
+        release.current = null;
+        if (value) setActivated(true);
+        else if (props.playbackMode === "feed-autoplay") {
+          // FlatList retains the first cells. Pause immediately, keep brief
+          // scroll reversals smooth, then release their paused network players.
+          release.current = setTimeout(() => {
+            if (!mounted.current || visible.current) return;
+            release.current = null;
+            setActivated(false);
+          }, 1_500);
+        }
       },
     };
     props.onPlaybackHandle(handle);
@@ -81,12 +102,21 @@ function ManagedVideo(props: VideoProps) {
     nativeHandle.current = handle;
     if (mounted.current) handle?.setViewportVisible(visible.current);
   }, []);
-  const aspect = props.initialAspect && Number.isFinite(props.initialAspect) && props.initialAspect > 0 ? props.initialAspect : 16 / 9;
+  const ratio = props.initialAspect ?? measured;
+  const aspect = postPreviewAspect(ratio ?? 16 / 9);
   return <View ref={shell} collapsable={false} style={{ width: '100%' }}>
-    {activated ? <Video {...props} onPlaybackHandle={props.playbackMode === 'unmanaged' ? undefined : registerNativeHandle} /> :
-      <View accessibilityLabel={props.label} style={[styles.videoShell, { aspectRatio: aspect, backgroundColor: '#080808', justifyContent: 'center', alignItems: 'center' }]}>
-        <Ionicons name="videocam-outline" size={30} color="#FFFFFF" />
-      </View>}
+    {activated ? <Video {...props} initialAspect={ratio} onAspect={setMeasured} onPlaybackHandle={props.playbackMode === 'unmanaged' ? undefined : registerNativeHandle} /> :
+      <Pressable accessibilityRole="button" accessibilityLabel={props.label}
+        onPress={e => {
+          e.stopPropagation();
+          if (props.onOpen) props.onOpen({
+            position: readVideoPlaybackSession(props.playbackKey)?.position ?? 0, muted: isFeedMuted(),
+          });
+          else setActivated(true);
+        }}
+        style={[styles.videoShell, { aspectRatio: aspect, maxHeight: 440, backgroundColor: '#080808', justifyContent: 'center', alignItems: 'center' }]}>
+        <Ionicons name="play" size={30} color="#FFFFFF" />
+      </Pressable>}
   </View>;
 }
 
@@ -95,6 +125,7 @@ function Video({
   label,
   watermark,
   initialAspect,
+  onAspect,
   playbackMode,
   onPlaybackHandle,
   suspended,
@@ -124,7 +155,7 @@ function Video({
 
   const signedSource=useSignedMedia(url);
   const player = useVideoPlayer(signedSource?cachedVideoSource(signedSource):null, (instance) => {
-    instance.loop = false;
+    instance.loop = playbackMode === "feed-autoplay";
     instance.playbackRate = 1;
     instance.bufferOptions = FAST_VIDEO_BUFFER_OPTIONS;
     if (playbackMode === "feed-autoplay") instance.muted = isFeedMuted();
@@ -147,9 +178,14 @@ function Video({
   const status = statusEvent?.status ?? player.status;
   const error = statusEvent?.error;
   const managed = playbackMode !== "unmanaged";
+  const feed = playbackMode === "feed-autoplay";
+  const poster = playbackMode === "unmanaged" && !!onOpen;
 
   const setViewportVisible = useCallback((visible: boolean) => {
     if (!lifetime.isActive()) return;
+    if (!visible && viewportVisibleRef.current && playbackMode === "feed-autoplay" && player.status === "readyToPlay") {
+      writeVideoPlaybackSession(playbackKey, Number(player.currentTime), player.muted);
+    }
     viewportVisibleRef.current = visible;
     setIsViewportVisible(visible);
 
@@ -257,17 +293,20 @@ function Video({
       if (Number.isFinite(nextPosition)) setPosition(Math.max(0, nextPosition));
       if (Number.isFinite(nextDuration)) setDuration(Math.max(0, nextDuration));
       const size = player.videoTrack?.size ?? player.availableVideoTracks?.[0]?.size;
-      if (!initialAspect && size && size.width > 0 && size.height > 0) setAspect(size.width / size.height);
+      if (!initialAspect && size && size.width > 0 && size.height > 0) {
+        setAspect(size.width / size.height);
+        onAspect?.(size.width / size.height);
+      }
     };
     update();
     // Off-screen feed videos stay paused without waking React four times per second.
-    const shouldPoll = !managed || (isViewportVisible && !suspended);
+    const shouldPoll = !feed && !poster && (!managed || (isViewportVisible && !suspended));
     const timer = shouldPoll ? setInterval(update, 500) : null;
     return () => {
       if (timer) clearInterval(timer);
       if (seekHintTimer.current) clearTimeout(seekHintTimer.current);
     };
-  }, [initialAspect, isViewportVisible, managed, player, status, suspended, lifetime]);
+  }, [initialAspect, onAspect, isViewportVisible, managed, player, status, suspended, lifetime, feed, poster]);
 
   const progress = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
   function seekBy(seconds: number) {
@@ -321,9 +360,9 @@ function Video({
         accessibilityLabel={label}
         player={player}
         nativeControls={false}
-        contentFit="contain"
+        contentFit={feed || poster ? "cover" : "contain"}
         surfaceType="textureView"
-        style={[styles.video, { aspectRatio: aspect }]}
+        style={[styles.video, { aspectRatio: postPreviewAspect(aspect), maxHeight: 440 }]}
       />
 
       <View style={styles.seekZones}>
@@ -332,29 +371,9 @@ function Video({
       </View>
       {seekHint ? <View pointerEvents="none" style={styles.seekFeedback}><Text style={styles.speedText}>{seekHint}</Text></View> : null}
 
-      {status === "loading" ? (
-        <View
-          pointerEvents="none"
-          accessibilityLabel="Loading video"
-          accessibilityState={{ busy: true }}
-          style={styles.loadingOverlay}
-        >
-          <View style={styles.videoSkeleton}>
-            <SkeletonBlock
-              width="72%"
-              height={8}
-              radius={4}
-              style={styles.videoSkeletonLine}
-            />
-            <SkeletonBlock
-              width="48%"
-              height={8}
-              radius={4}
-              style={styles.videoSkeletonLine}
-            />
-          </View>
-        </View>
-      ) : null}
+      {status === "loading" && !feed ? <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <SkeletonBlock width="100%" height="100%" radius={14} />
+      </View> : null}
 
       {status === "error" ? (
         <View style={styles.errorOverlay}>
@@ -365,7 +384,21 @@ function Video({
         </View>
       ) : null}
 
-      <View style={styles.controls}>
+      {feed ? (
+        <Pressable accessibilityRole="button" accessibilityLabel={isMuted ? "Unmute video" : "Mute video"}
+          hitSlop={6} onPress={event => { event.stopPropagation(); setFeedMuted(!isMuted); }}
+          style={styles.sound}>
+          <Ionicons name={isMuted ? "volume-mute" : "volume-high"} size={17} color="#fff" />
+        </Pressable>
+      ) : poster ? (
+        <Pressable accessibilityRole="button" accessibilityLabel="Play video full screen"
+          onPress={event => { event.stopPropagation(); openViewer(); }}
+          style={[StyleSheet.absoluteFill, { alignItems: "center", justifyContent: "center" }]}>
+          <View style={{ padding: 12, borderRadius: 25, backgroundColor: "#1814139D" }}>
+            <Ionicons name="play" color="#fff" size={23} />
+          </View>
+        </Pressable>
+      ) : <View style={styles.controls}>
         <View style={styles.controlRow}>
           <Pressable accessibilityLabel="Back 10 seconds" onPress={(event) => { event.stopPropagation(); seekBy(-10); }} style={styles.iconButton}>
             <Ionicons name="play-back" size={19} color="#FFFFFF" />
@@ -417,8 +450,7 @@ function Video({
               onPress={(event) => {
                 event.stopPropagation();
                 if (!lifetime.isActive()) return;
-                if (playbackMode === "feed-autoplay") setFeedMuted(!isMuted);
-                else player.muted = !isMuted;
+                player.muted = !isMuted;
               }}
               style={styles.iconButton}
             >
@@ -433,7 +465,7 @@ function Video({
             </Pressable>
           </View>
         </View>
-      </View>
+      </View>}
 
       <Modal visible={menuOpen} transparent animationType="fade" onRequestClose={() => setMenuOpen(false)}>
         <View style={styles.modalRoot}>
@@ -497,6 +529,7 @@ export function MediaPreview({
     <View style={{ marginVertical: 10 }}>
       {video ? (
         <ManagedVideo
+          key={url}
           url={url}
           label={label}
           initialAspect={initialAspect}
@@ -523,8 +556,11 @@ export function MediaPreview({
 }
 
 const styles = StyleSheet.create({
+  sound: { position: "absolute", right: 9, bottom: 9, width: 34, height: 34, borderRadius: 17,
+    justifyContent: "center", alignItems: "center", backgroundColor: "rgba(0,0,0,0.58)" },
   videoShell: {
     width: "100%",
+    maxHeight: 440,
     borderRadius: 14,
     overflow: "hidden",
     position: "relative",
@@ -532,24 +568,6 @@ const styles = StyleSheet.create({
   video: { width: "100%" },
   seekZones: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, flexDirection: "row" },
   seekFeedback: { position: "absolute", top: "30%", alignSelf: "center", padding: 12, borderRadius: 8, backgroundColor: "rgba(0,0,0,0.65)" },
-  loadingOverlay: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "rgba(0,0,0,0.16)",
-  },
-  videoSkeleton: {
-    width: "58%",
-    gap: 9,
-    alignItems: "center",
-  },
-  videoSkeletonLine: {
-    backgroundColor: "rgba(255,255,255,0.52)",
-  },
   errorOverlay: {
     position: "absolute",
     top: 0,

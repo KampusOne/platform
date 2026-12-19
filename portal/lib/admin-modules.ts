@@ -22,7 +22,18 @@ const analyticsColumns = ["name", "screen", "feature", "error_code", "institutio
 // Only implemented routes receive links. The full proposal stays visible as explicitly
 // planned capability text for super administrators, and in the delivery catalogue.
 export const adminGroups: AdminGroup[] = [
-  { id: "overview", label: "Overview", items: [live("overview", "Operational overview", "overview.view", "/admin"), live("pending", "Pending work", "agents.view", "/admin/applications"), table("recent-activity", "Recent activity", "audit.view", "audit", ["created_at", "name", "type", "status"])] },
+  // The daily work. These drive the primary navigation; everything below stays reachable under "All workspaces".
+  { id: "daily", label: "Daily operations", items: [
+    live("today", "Overview", "overview.view", "/admin"),
+    live("official-calendar", "Calendar", "calendar.view", "/admin/calendar"),
+    live("support-queue", "Support", "support.view", "/admin/support"),
+    live("events-moderation", "Events & Moderation", "content.view", "/admin/moderation"),
+    live("kira-studio", "Kira & Studio", "ai.view", "/admin/kira-studio"),
+    live("payments-hub", "Payments", "finance.view", "/admin/payments"),
+    live("app-health", "App Health", "overview.view", "/admin/app-health"),
+    live("milestones", "Milestones", "analytics.view", "/admin/milestones"),
+  ] },
+  { id: "overview", label: "Overview", items: [live("overview", "Operations summary", "overview.view", "/admin/summary"), live("pending", "Pending work", "agents.view", "/admin/applications"), table("recent-activity", "Recent activity", "audit.view", "audit", ["created_at", "name", "type", "status"])] },
   { id: "universities", label: "Universities & campuses", items: [table("universities", "University directory", "universities.view", "universities", ["name", "slug", "state", "status"]), live("campuses", "Campuses, buildings & offices", "universities.view", "/admin/campuses"), live("campus-availability", "Campus availability", "universities.manage", "/admin/universities"), live("communities", "Communities & cohorts", "universities.view", "/admin/communities"), table("academic-submissions", "Missing-data submissions", "academic.view", "academic-submissions", ["institution_id", "faculty_name", "name", "programme_name", "status", "created_at"]), live("academic-structure", "Faculties · departments · programmes", "academic.view", "/admin/academics"), live("source-batches", "Source batches & corrections", "academic.view", "/admin/sources")] },
   { id: "users", label: "Students & users", items: [live("blocklists", "Restrictions & blocklist", "users.view", "/admin/blocklists"), table("users", "All users & academic profiles", "users.view", "users", ["name", "email", "institution_id", "type", "status", "created_at"]), table("active-users", "Active accounts", "users.view", "users", ["name", "email", "institution_id", "status", "created_at"], { status: "ACTIVE" }), planned("privacy-requests", "Transfers & privacy requests", "users.view", "Reviewed transfer and privacy-request workflows", [21, 169])] },
   { id: "staff", label: "Staff & access", items: [live("staff", "Staff accounts & permissions", "staff.manage", "/admin/staff"), table("access-history", "Staff & administrative audit", "audit.view", "audit", ["created_at", "name", "type", "target_id", "status"]), planned("staff-invitations", "Staff invitations", "staff.manage", "Single-use invitation delivery and acceptance", [14, 19])] },
@@ -51,3 +62,40 @@ export const adminGroups: AdminGroup[] = [
 
 export const adminModules = adminGroups.flatMap((group) => group.items);
 export const getAdminModule = (id: string) => adminModules.find((module) => module.id === id);
+
+export type PrimaryNavItem = { id: string; label: string; href: string; permission: string; icon: string; badge?: "support" | "calendar" | "moderation" | "failures" | "payments" };
+/** Ordered around the work, not the database. Each entry is also a registered module above. */
+export const primaryNavigation: PrimaryNavItem[] = [
+  { id: "today", label: "Overview", href: "/admin", permission: "overview.view", icon: "home" },
+  { id: "official-calendar", label: "Calendar", href: "/admin/calendar", permission: "calendar.view", icon: "calendar", badge: "calendar" },
+  { id: "support-queue", label: "Support", href: "/admin/support", permission: "support.view", icon: "inbox", badge: "support" },
+  { id: "events-moderation", label: "Events & Moderation", href: "/admin/moderation", permission: "content.view", icon: "flag", badge: "moderation" },
+  { id: "kira-studio", label: "Kira & Studio", href: "/admin/kira-studio", permission: "ai.view", icon: "spark" },
+  { id: "payments-hub", label: "Payments", href: "/admin/payments", permission: "finance.view", icon: "wallet", badge: "payments" },
+  { id: "app-health", label: "App Health", href: "/admin/app-health", permission: "overview.view", icon: "pulse", badge: "failures" },
+  { id: "milestones", label: "Milestones", href: "/admin/milestones", permission: "analytics.view", icon: "trophy" },
+];
+
+/** Menu visibility is permission based. Never let a saved shortcut or query add access. */
+export function visibleTools(can: (permission: string) => boolean, search = "", groupId = "") {
+  const terms = search.trim().toLowerCase().split(/\s+/);
+  return adminGroups.filter(group => !groupId || group.id === groupId).map(group => ({
+    ...group,
+    items: group.items.filter(item => {
+      if (!can(item.permission)) return false;
+      const text = [group.label, item.label, item.id, item.href, item.dataset].join(" ").replace(/[-/]/g, " ").toLowerCase();
+      return terms.every(term => text.includes(term));
+    }),
+  })).filter(group => group.items.length);
+}
+
+export function shortcuts(can: (permission: string) => boolean, pinned: string[]) {
+  const defaults = ["users", "application-review", "campaigns", "analytics-reports", "order-management"];
+  const active = pinned.filter(id => {
+    const item = getAdminModule(id);
+    return item?.href && can(item.permission);
+  });
+  return (active.length ? active : defaults)
+    .map(getAdminModule)
+    .filter((item): item is AdminModule & { href: string } => !!item?.href && can(item.permission));
+}

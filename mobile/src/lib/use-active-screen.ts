@@ -2,7 +2,7 @@ import { useCallback, useState, useSyncExternalStore } from 'react';
 import { AppState, Platform } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 const listeners=new Set<()=>void>();
-const visible=()=>AppState.currentState==='active'&&(Platform.OS!=='web'||typeof document==='undefined'||document.visibilityState==='visible');
+const visible=()=>(AppState.currentState==null||AppState.currentState==='active')&&(Platform.OS!=='web'||typeof document==='undefined'||document.visibilityState==='visible');
 let active=visible();
 let remove:undefined|(()=>void);
 function publish(){const next=visible();if(next===active)return;active=next;for(const listener of listeners)listener();}

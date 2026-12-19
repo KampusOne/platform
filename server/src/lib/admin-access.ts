@@ -7,11 +7,11 @@ export const ADMIN_PERMISSIONS = [
  'staff.manage','agents.view','agents.review','agents.verify','marketplace.view','marketplace.manage',
  'content.capabilities','content.view','content.create','content.manage','content.delete','academic.view','academic.manage',
  'ai.view','finance.view','finance.review','payouts.approve','analytics.view','audit.view','support.view',
- 'support.manage','system.view','product.manage','broadcasts.view','broadcasts.manage','broadcasts.send','notifications.test','notifications.manage','documents.view','documents.manage',
+ 'support.manage','system.view','product.manage','calendar.view','calendar.manage','calendar.publish','broadcasts.view','broadcasts.manage','broadcasts.send','notifications.test','notifications.manage','documents.view','documents.manage',
 ] as const;
 const legacy: Record<string,readonly string[]> = {
  PLATFORM_ADMIN:ADMIN_PERMISSIONS,
- INSTITUTION_ADMIN:['overview.view','universities.view','users.view','academic.view','academic.manage','agents.view','marketplace.view','marketplace.manage','content.view','content.create','content.manage','content.delete','analytics.view'],
+ INSTITUTION_ADMIN:['overview.view','universities.view','users.view','academic.view','academic.manage','calendar.view','calendar.manage','agents.view','marketplace.view','marketplace.manage','content.view','content.create','content.manage','content.delete','analytics.view'],
  CONTENT_EDITOR:['content.view','content.create','content.manage','content.delete','universities.view'],
  VERIFICATION_REVIEWER:['agents.view','agents.review','agents.verify'],
  SUPPORT:['users.view','support.view','support.manage'],
@@ -63,6 +63,9 @@ export async function resolveAdminScope(env:Bindings,user:AdminUser,requested?:s
 export function permissionForAdminRoute(path:string,method:string):string|null{
  const read=method==='GET'||method==='HEAD';
  if(path==='/access')return 'access';
+ if(path==='/attention')return 'overview.view';
+ // Publishing and restoring the official calendar are separate from preparing a draft.
+ if(path==='/calendar'||path.startsWith('/calendar/'))return read?'calendar.view':/\/(publish|restore)$/.test(path)?'calendar.publish':'calendar.manage';
  if(path.startsWith('/broadcasts'))return read?'broadcasts.view':/(send|test|schedule)$/.test(path)?'broadcasts.send':'broadcasts.manage';
  if(path.startsWith('/staff'))return 'staff.manage';
  if(path.startsWith('/documents'))return read?'documents.view':'documents.manage';

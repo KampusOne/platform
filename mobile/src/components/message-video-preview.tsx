@@ -1,8 +1,28 @@
-import {VideoView,useVideoPlayer} from 'expo-video';
-import {View} from 'react-native';
+import { VideoView, useVideoPlayer } from "expo-video";
+import { useEventListener } from "expo";
+import { useState } from "react";
+import { Text, View } from "react-native";
+import { useAppearance } from "@/src/lib/appearance";
+import { chatVideoRatio } from "@/src/lib/chat-layout";
 
-/** A paused first frame; message videos never autoplay while reading a chat. */
-export function MessageVideoPreview({url,width}:{url:string;width:number}){
- const player=useVideoPlayer(url,p=>{p.muted=true;p.loop=false;});
- return <View pointerEvents="none" style={{width,aspectRatio:16/9,backgroundColor:'#29231F',borderRadius:14,overflow:'hidden'}}><VideoView player={player} nativeControls={false} contentFit="contain" style={{width:'100%',height:'100%'}}/></View>;
+/** The texture respects rounded corners. The parent owns taps and long presses. */
+export function MessageVideoPreview({ url, width }: { url: string; width: number }) {
+  const { theme } = useAppearance();
+  const [seconds, setSeconds] = useState(0);
+  const [aspectRatio, setRatio] = useState(chatVideoRatio);
+  const player = useVideoPlayer(url, p => { p.muted = true; p.loop = false; });
+  useEventListener(player, "sourceLoad", event => {
+    const size = event.availableVideoTracks[0]?.size;
+    setRatio(chatVideoRatio(size?.width, size?.height));
+    setSeconds(Number.isFinite(event.duration) ? Math.max(0, Math.floor(event.duration)) : 0);
+  });
+  return (
+    <View pointerEvents="none" style={{ width, aspectRatio, backgroundColor: theme.surfaceMuted, borderRadius: 16, overflow: "hidden" }}>
+      <VideoView player={player} surfaceType="textureView" nativeControls={false} contentFit="cover" style={{ width: "100%", height: "100%" }} />
+      {seconds > 0 && <Text style={{ position: "absolute", left: 10, bottom: 9, backgroundColor: "#17130ebf", paddingHorizontal: 7,
+        paddingVertical: 3, color: "#fff", fontSize: 11, fontFamily: theme.font.semibold, borderRadius: 7, fontVariant: ["tabular-nums"] }}>
+        {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+      </Text>}
+    </View>
+  );
 }

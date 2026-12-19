@@ -56,6 +56,24 @@ describe("shared feed, comments, reposts and quotes", () => {
     expect(query().sql).toContain("left join lateral");
     expect(query().sql).toContain("posts.status in ('PUBLISHED', 'CORRECTED')");
   });
+  it("ranks eligible posts without exposing viewer signals or shifting the cursor", async () => {
+    const rows = Array.from({length: 11}, (_, i) => ({
+      id: crypto.randomUUID(), source_user_id: crypto.randomUUID(),
+      cursor_at: "2026-09-21T17:00:00.123456Z", published_at: new Date().toISOString(),
+      rank_followed: i === 9, rank_seen: i !== 9, like_count: i === 10 ? 500 : 0,
+    }));
+    mocks.execute.mockResolvedValue({rows});
+    const response = await request("?order=ranked&limit=10");
+    const page = await response.json() as { posts: Array<{id: string}>; nextCursor: string };
+    expect(response.status).toBe(200);
+    expect(page.posts).toHaveLength(10);
+    expect(page.posts[0]?.id).toBe(rows[9]?.id);
+    expect(page.posts.map(row => row.id)).not.toContain(rows[10]?.id);
+    expect(page.nextCursor).toBe(rows[9]?.cursor_at + "|" + rows[9]?.id);
+    expect(JSON.stringify(page)).not.toMatch(/rank_followed|rank_seen/);
+    expect(query().sql).toContain("public.profile_follows");
+    expect(query().sql).toContain("posts.audience->>'visibility' = 'PUBLIC'");
+  });
   it("keeps campus-only and archived quote originals out of the nested preview", async () => {
     mocks.execute.mockResolvedValue({ rows: [{ id, quoted_post: null, can_delete: false }] });
     const response = await request(`/${id}`);

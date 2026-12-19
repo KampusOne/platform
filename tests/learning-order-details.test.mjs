@@ -19,13 +19,15 @@ function harness(path, component, props, overrides = {}) {
   const mocks = {
     react: host.react, 'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'Fragment' },
     'react-native': { Text: 'Text', View: 'View', Pressable: 'Pressable', Platform: { OS: 'android' }, StyleSheet: { create: s => s, absoluteFill: {} } },
-    'expo-router': { router: { push: route => routes.push(route) } }, '@expo/vector-icons': { Ionicons: 'Icon' },
+    'expo-router': { router: { push: route => routes.push(route) } }, '@/src/components/kira-mark':{KiraMark:'KiraMark'},'expo-linear-gradient':{LinearGradient:'Gradient'},'@expo/vector-icons': { Ionicons: 'Icon' },
     '@/src/lib/appearance': { useThemeStyles: factory => ({ theme, styles: factory(theme) }) },
     '@/src/lib/api': { api: async (path, init) => { requests.push([path, init]); return overrides.request ? overrides.request(path, init) : { saved: JSON.parse(init.body).saved }; } },
-    '@/src/lib/digital-billing-policy': { isPlayDistribution: () => overrides.play ?? false }, '@/src/lib/share-content': { shareItem: async () => {} },
+    '@/src/lib/digital-billing-policy': { isPlayDistribution: () => overrides.play ?? false }, '@/src/lib/share-content': { shareItem: async (...args) => overrides.share?.(...args) },
     '@/src/lib/order-presentation': { orderDate, orderStatusLabel }, './toast': { useToast: () => (...args) => notices.push(args) },
   };
   for (const [file, name] of Object.entries({ 'media-image': 'MediaImage', 'profile-avatar': 'ProfileAvatar', 'verified-badge': 'VerifiedBadge' })) mocks['./' + file] = { [name]: name };
+  mocks['./learning-feed'] = { MaterialArtwork:'MaterialArtwork' };
+  mocks['./content-reveal'] = { ContentReveal:'ContentReveal' };
   mocks['./toolkit'] = { ToolPage: 'ToolPage', ToolButton: 'ToolButton' };
   const screen = load(path, mocks);
   const render = () => host.render(() => tree = screen[component](props));
@@ -89,5 +91,25 @@ test('pending and failed orders retain their truthful status and never show a co
     const h = harness('mobile/src/components/order-progress.tsx', 'OrderProgress', { status, pickup: false });
     assert.ok(h.nodes().some(n => n.type === 'Text' && n.props.children === orderStatusLabel(status)));
     assert.equal(h.nodes().some(n => n.type === 'Text' && n.props.children === 'Delivered'), false); h.unmount();
+  }
+});
+
+test('video and audiobook actions enter the viewer and share only the catalogue item', () => {
+  for (const [resource_type, label] of [['VIDEO','Watch lesson'],['AUDIOBOOK','Listen now']]) {
+    const shares = [];
+    const h = details({...resource,resource_type,playback_url:'https://example.invalid/private'}, {share: (...args) => shares.push(args)});
+    h.by('ToolButton',label).props.onPress();
+    assert.equal(h.routes.at(-1).pathname,'/learning-viewer');
+    assert.equal(h.by('KiraMark'),undefined);
+    h.by('Pressable','Share learning resource').props.onPress();
+    assert.deepEqual(shares,[['material',resource.id,resource.title]]);
+    h.unmount();
+  }
+});
+test('rider pickup is distinguished from the store being ready', () => {
+  for (const [status,line] of [['READY','Waiting for the rider to collect your order.'],['IN_DELIVERY','The rider has picked up your order.']]) {
+    const h = harness('mobile/src/components/order-progress.tsx','OrderProgress',{status,pickup:false,rider:true});
+    assert.ok(h.nodes().find(n=>n.props?.children===line));
+    h.unmount();
   }
 });

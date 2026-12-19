@@ -1,3 +1,4 @@
+import {inferenceEndpoint,paddleText} from './kira-inference';
 import {extractImages} from 'unpdf';
 import {extractAIPdf} from './ai-document';
 import {AIProviderError} from './ai-error';
@@ -33,11 +34,13 @@ export async function readPrivateAIPdf(env:AIEnvironment,bytes:Uint8Array,option
     if(!images.length)return null;
     if(images.length>2||imagesRead+images.length>8)throw new AIProviderError(422,'AI_DOCUMENT_TOO_LONG','This scan contains too many page images for one request. Upload a smaller section.');
     const config=workersAIConfiguration(env,'standard',true);
-    if(!config.configured&&!academicGatewayConfigured(env))throw new AIProviderError(503,'AI_DOCUMENT_READER_UNAVAILABLE','Scanned document reading is temporarily unavailable. Your file is kept.');
+    if(!config.configured&&!academicGatewayConfigured(env)&&!inferenceEndpoint(env,'ocr'))throw new AIProviderError(503,'AI_DOCUMENT_READER_UNAVAILABLE','Scanned document reading is temporarily unavailable. Your file is kept.');
     const texts:string[]=[];
     for(const image of images){
       imagesRead++;await options.onProgress?.();const png=await scanImagePng(image);
       let binary='';for(let i=0;i<png.length;i+=8192)binary+=String.fromCharCode(...png.subarray(i,i+8192));
+      const paddle = await paddleText(env,{mimeType:'image/png',data:btoa(binary)},deadline);
+      if (paddle) { texts.push(paddle); continue; }
       const timeout=Math.min(35000,deadline-Date.now());
       if(timeout<=0)throw new AIProviderError(504,'AI_TIMEOUT','Reading took too long. Your file is kept; try a smaller section.');
       let result:unknown,timer:ReturnType<typeof setTimeout>|undefined;

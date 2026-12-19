@@ -58,6 +58,7 @@ export const unifiedMigrations = [
   "20261015110000_exclusive_agent_roles.sql",
   "20261017120000_campus_release.sql",
   "20261017183000_alumni_public_badges.sql",
+  "20261218090000_published_calendar.sql",
 ];
 
 /** Schema only. No production rows, passwords or provider credentials. */

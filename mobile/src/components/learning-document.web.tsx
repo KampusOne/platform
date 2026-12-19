@@ -14,5 +14,5 @@ export function LearningDocument({ url, title, onRefresh }: { url: string; title
     };
     window.addEventListener('message', receive); return () => window.removeEventListener('message', receive);
   }, [onRefresh]);
-  return <iframe ref={frame} title={title} src="/documents/viewer.html?v=3" onLoad={() => { if (!ready) setReady(1); }} style={{ width: '100%', height: '100%', minHeight: 0, flex: 1, border: 0, display: 'block' }} sandbox="allow-scripts allow-same-origin" />;
+  return <iframe ref={frame} title={title} src="/documents/viewer.html?v=4" onLoad={() => { if (!ready) setReady(1); }} style={{ width: '100%', height: '100%', minHeight: 0, flex: 1, border: 0, display: 'block' }} sandbox="allow-scripts allow-same-origin" />;
 }

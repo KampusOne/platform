@@ -20,6 +20,7 @@ type Notice={
 export function preferenceCategoryFor(dedupeKey:string,_notice?:Notice|null):NotificationCategory{
  if(dedupeKey.startsWith('commerce:'))return 'orders';
  if(dedupeKey.startsWith('managed-profile-post:'))return 'newsletter';
+ if(dedupeKey.startsWith('voice-group:'))return 'messages';
  if(dedupeKey.startsWith('message:'))return 'messages';
  if(dedupeKey.startsWith('feed-favourite:'))return 'likes';
  if(dedupeKey.startsWith('feed-like:'))return 'likes';
@@ -33,6 +34,7 @@ export function preferenceCategoryFor(dedupeKey:string,_notice?:Notice|null):Not
  if(dedupeKey.startsWith('post-mention:'))return 'mentions';
  if(dedupeKey.startsWith('announcement-push:'))return 'announcements';
  if(dedupeKey.startsWith('community-urgent:'))return 'announcements';
+ if(dedupeKey.startsWith('circle-info:'))return 'announcements';
  if(dedupeKey.startsWith('community-post:'))return 'announcements';
  if(dedupeKey.startsWith('class-reminder:'))return 'classReminders';
  return 'campusUpdates';
@@ -45,6 +47,11 @@ export async function deliverCommunityPush(env:Bindings){
  for(let offset=0;offset<pending.rows.length;offset+=8)await Promise.all(pending.rows.slice(offset,offset+8).map(async row=>{
   const maxAge=row.dedupe_key.startsWith('class-reminder:')?30*60*1000:row.dedupe_key.startsWith('community-urgent:')||row.dedupe_key.startsWith('announcement-push:')?60*60*1000:24*60*60*1000;
   if(Date.now()-Date.parse(row.created_at)>maxAge){await db.execute(sql`update app_private.notification_outbox set state='FAILED',last_error_code='PUSH_EXPIRED',completed_at=now() where id=${row.id}::uuid`);return;}
+  if(row.dedupe_key.startsWith('voice-group:')){
+   const active=firstRow(await db.execute(sql`select r.id from app_private.voice_rooms r where r.id=${row.dedupe_key.split(':')[1]}::uuid and r.ended_at is null and r.empty_until is null and r.kind='group'
+     and exists(select from app_private.voice_source(${row.user_id}::uuid,r.institution_id,r.kind,r.thread_id))`));
+   if(!active){await db.execute(sql`update app_private.notification_outbox set state='FAILED',last_error_code='CALL_EXPIRED',completed_at=now() where id=${row.id}::uuid`);return;}
+  }
   if(row.dedupe_key.startsWith('post-mention:')){
    const postId=row.dedupe_key.split(':')[1];
    const eligible=firstRow(await db.execute(sql`select post.id from public.feed_posts post join public.users author on author.id=post.author_user_id and author.status::text='ACTIVE' and author.deleted_at is null join public.profiles actor on actor.user_id=author.id and actor.deleted_at is null join public.profiles recipient on recipient.user_id=${row.user_id}::uuid and recipient.deleted_at is null where post.id=${postId}::uuid and post.status in('PUBLISHED','CORRECTED') and post.published_at<=now() and(post.audience->>'visibility'='PUBLIC' or recipient.university_id=post.university_id) and exists(select 1 from regexp_matches(post.body,'(^|[^[:alnum:]_@])@([a-zA-Z0-9_]{1,30})','g') as mention(parts) where lower((mention.parts)[2])=lower(recipient.username)) and not exists(select 1 from public.account_restrictions r where r.user_id=author.id and r.revoked_at is null and r.starts_at<=now() and(r.ends_at is null or r.ends_at>now())) and not exists(select 1 from public.user_blocks b where(b.blocker_id=recipient.user_id and b.blocked_id=author.id)or(b.blocker_id=author.id and b.blocked_id=recipient.user_id))`));
@@ -52,7 +59,11 @@ export async function deliverCommunityPush(env:Bindings){
   }
   if(row.dedupe_key.startsWith('community-post:')||row.dedupe_key.startsWith('community-urgent:')){
    const postId=row.dedupe_key.split(':')[1];
-   const eligible=firstRow(await db.execute(sql`select post.id from public.student_group_posts post join public.student_groups g on g.id=post.group_id and g.institution_id=post.institution_id join public.student_group_members member on member.group_id=g.id and member.user_id=${row.user_id}::uuid and member.notifications_enabled join public.profiles recipient on recipient.user_id=member.user_id and recipient.university_id=g.institution_id and recipient.deleted_at is null join public.users author on author.id=post.author_user_id and author.status::text='ACTIVE' and author.deleted_at is null where post.id=${postId}::uuid and not exists(select 1 from public.user_blocks b where(b.blocker_id=member.user_id and b.blocked_id=post.author_user_id)or(b.blocker_id=post.author_user_id and b.blocked_id=member.user_id))`));
+   const eligible=firstRow(await db.execute(sql`select post.id from public.student_group_posts post join public.student_groups g on g.id=post.group_id and g.institution_id=post.institution_id join public.student_group_members member on member.group_id=g.id and member.user_id=${row.user_id}::uuid and member.notifications_enabled join public.profiles recipient on recipient.user_id=member.user_id and recipient.university_id=g.institution_id and recipient.deleted_at is null join public.users author on author.id=post.author_user_id and author.status::text='ACTIVE' and author.deleted_at is null where g.kind='COMMUNITY' and post.author_role='ADMIN' and post.id=${postId}::uuid and not exists(select 1 from public.user_blocks b where(b.blocker_id=member.user_id and b.blocked_id=post.author_user_id)or(b.blocker_id=post.author_user_id and b.blocked_id=member.user_id))`));
+   if(!eligible){await db.execute(sql`update app_private.notification_outbox set state='FAILED',last_error_code='GROUP_MEMBERSHIP_CHANGED',completed_at=now() where id=${row.id}::uuid`);return;}
+  }
+  if(row.dedupe_key.startsWith('circle-info:')){
+   const eligible=firstRow(await db.execute(sql`select n.id from app_private.circle_messages n join app_private.circles g on g.id=n.circle_id and g.kind='info' and g.owner=n.author join app_private.circle_members m on m.circle_id=g.id and m.state='joined' and m.user_id=${row.user_id}::uuid join public.profiles p on p.user_id=m.user_id and p.deleted_at is null and p.university_id=g.institution_id where m.notifications_enabled and n.deleted_at is null and n.id=${row.dedupe_key.split(':')[1]}::uuid and not exists(select 1 from public.user_blocks b where (b.blocker_id=m.user_id and b.blocked_id=n.author) or (b.blocker_id=n.author and b.blocked_id=m.user_id))`));
    if(!eligible){await db.execute(sql`update app_private.notification_outbox set state='FAILED',last_error_code='GROUP_MEMBERSHIP_CHANGED',completed_at=now() where id=${row.id}::uuid`);return;}
   }
   if(row.dedupe_key.startsWith('managed-profile-post:')){

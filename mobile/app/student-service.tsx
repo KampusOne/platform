@@ -1,3 +1,4 @@
+import { ProfileRail, useProfileRail } from "@/src/components/profile-rail";
 import { useCallback, useRef, useState } from "react";
 import {
   Pressable,
@@ -17,7 +18,7 @@ import { validPostId } from "@/src/lib/feed-posts";
 import { ProfileAvatar } from "@/src/components/profile-avatar";
 import { VerifiedBadge } from "@/src/components/verified-badge";
 import { MediaImage } from "@/src/components/media-image";
-import { ScreenSkeleton } from "@/src/components/skeleton";
+import { PublicProfileHeader, PublicProfileSkeleton } from "@/src/components/public-profile";
 import { useToast } from "@/src/components/toast";
 
 type Product = {
@@ -100,14 +101,17 @@ export default function StudentService() {
   const [data, setData] = useState<Result>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const scope = `${user?.id}:${id}:${product}`;
+  const loaded = useRef("");
   const current = useRef(scope);
   current.current = scope;
   const generation = useRef(0);
-  const load = useCallback(async () => {
+  const load = useCallback(async (manual = false) => {
     const n = ++generation.current;
     setLoading(true);
+    setRefreshing(manual);
     setError("");
     try {
       const target = product ?? id;
@@ -120,19 +124,26 @@ export default function StudentService() {
       if (n === generation.current && scope === current.current)
         setData(result);
     } catch (e) {
-      if (n === generation.current && scope === current.current)
+      if (n === generation.current && scope === current.current) {
+        if (e instanceof Error && "status" in e && [403, 404].includes(Number(e.status))) setData(undefined);
         setError(
           e instanceof Error ? e.message : "This business could not load.",
         );
+      }
     } finally {
-      if (n === generation.current && scope === current.current)
+      if (n === generation.current && scope === current.current) {
         setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [scope, id, product]);
   useFocusEffect(
     useCallback(() => {
       const target = product ?? id;
-      setData(validPostId(target) ? peekApiCache<Result>(`/v1/people/${product ? "products" : "services"}/${target}`) : undefined);
+      if (loaded.current !== scope) {
+        loaded.current = scope;
+        setData(validPostId(target) ? peekApiCache<Result>(`/v1/people/${product ? "products" : "services"}/${target}`) : undefined);
+      }
       void load();
       return () => {
         generation.current++;
@@ -150,8 +161,9 @@ export default function StudentService() {
           body: JSON.stringify({ follow: !data.service.followed }),
         },
       );
+      if (scope !== current.current) return;
       setData((previous) =>
-        previous
+        previous && previous.service.id === data.service.id
           ? { ...previous, service: { ...previous.service, ...result } }
           : previous,
       );
@@ -175,6 +187,7 @@ export default function StudentService() {
           body: JSON.stringify({ userId: data.service.user_id }),
         },
       );
+      if (scope !== current.current) return;
       router.push({
         pathname: "/conversation",
         params: { id: result.thread.id },
@@ -188,7 +201,8 @@ export default function StudentService() {
       setBusy(false);
     }
   }
-  const b = data?.service;
+  const b = loaded.current === scope ? data?.service : undefined;
+  const rail = useProfileRail(scope);
   const body = {
     fontFamily: theme.font.body,
     color: theme.text,
@@ -199,89 +213,17 @@ export default function StudentService() {
   const items = data?.selectedProductId
     ? data.products.filter((p) => p.id === data.selectedProductId)
     : (data?.products ?? []);
-  const iconButton = (
-    icon: keyof typeof Ionicons.glyphMap,
-    label: string,
-    onPress: () => void,
-  ) => (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={{
-        width: 44,
-        height: 44,
-        justifyContent: "center",
-        alignItems: "center",
-      }}
-    >
-      <Ionicons name={icon} color={theme.text} size={22} />
-    </Pressable>
-  );
-  const contact = (
-    label: string,
-    icon: keyof typeof Ionicons.glyphMap,
-    onPress: () => void,
-  ) => (
-    <Pressable
-      key={label}
-      accessibilityRole="button"
-      disabled={busy}
-      onPress={onPress}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 7,
-        minHeight: 44,
-        paddingHorizontal: 12,
-        borderWidth: 1,
-        borderColor: theme.border,
-        borderRadius: 10,
-      }}
-    >
-      <Ionicons name={icon} size={18} color={theme.text} />
-      <Text style={body}>{label}</Text>
-    </Pressable>
-  );
   return (
-    <SafeAreaView
-      edges={["top", "bottom"]}
-      style={{ flex: 1, backgroundColor: theme.canvas }}
-    >
-      <View
-        style={{ flex: 1, width: "100%", maxWidth: 660, alignSelf: "center" }}
-      >
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            paddingHorizontal: 8,
-            minHeight: 54,
-          }}
-        >
-          {iconButton("arrow-back", "Go back", () =>
-            router.canGoBack() ? router.back() : router.replace("/(tabs)/feed"),
-          )}
-          <Text
-            style={{
-              ...body,
-              fontFamily: theme.font.semibold,
-              fontSize: 17,
-              flex: 1,
-            }}
-          >
-            {b ? labels[b.agent_type] : "Business profile"}
-          </Text>
-          {b
-            ? iconButton("share-outline", "Share business profile", () => {
-                void shareItem("business", b.id, b.display_name).catch(() => toast("Sharing could not open.", "error"));
-              })
-            : null}
-        </View>
+    <SafeAreaView edges={["top", "bottom"]} style={{ flex: 1, backgroundColor: theme.surface }}>
+      <View style={{ flex: 1, width: "100%", maxWidth: 660, alignSelf: "center" }}>
+        <ProfileRail collapsed={!!b && rail.collapsed} name={b?.display_name ?? ""}
+          cover={b?.cover_image_url} caption={b ? labels[b.agent_type] : ""}
+          onBack={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/feed")}
+          onShare={b ? () => void shareItem("business", b.id, b.display_name).catch(() => toast("Sharing could not open.", "error")) : undefined} />
         {loading && !data ? (
-          <ScreenSkeleton />
+          <PublicProfileSkeleton business />
         ) : !data ? (
-          <View style={{ padding: 24, gap: 18 }}>
+          <View style={{ padding: 24, paddingTop: 76, gap: 18 }}>
             <Text accessibilityRole="alert" style={body}>
               {error}
             </Text>
@@ -293,12 +235,12 @@ export default function StudentService() {
               <Text style={{ ...body, color: theme.brand }}>Try again</Text>
             </Pressable>
           </View>
-        ) : b ? (
-          <ScrollView
+        ) : b && data ? (
+          <ScrollView onScroll={rail.onScroll} scrollEventThrottle={24}
             refreshControl={
               <RefreshControl
-                refreshing={loading}
-                onRefresh={() => void load()}
+                refreshing={refreshing}
+                onRefresh={() => void load(true)}
                 tintColor={theme.brand}
               />
             }
@@ -309,374 +251,45 @@ export default function StudentService() {
                 {error}
               </Text>
             ) : null}
-            {b.cover_image_url ? (
-              <MediaImage
-                uri={b.cover_image_url}
-                accessibilityLabel={`${b.display_name} cover`}
-                style={{ width: "100%", height: 164 }}
-                resizeMode="cover"
-              />
-            ) : (
-              <View
-                style={{
-                  height: 134,
-                  backgroundColor: theme.sand,
-                  padding: 24,
-                  justifyContent: "center",
-                }}
-              >
-                <Ionicons
-                  name={
-                    b.agent_type === "VENDOR"
-                      ? "storefront-outline"
-                      : b.agent_type === "TUTOR"
-                        ? "school-outline"
-                        : "bicycle-outline"
-                  }
-                  size={52}
-                  color={theme.deepBrand}
-                />
-              </View>
-            )}
-            <View style={{ paddingHorizontal: 20 }}>
-              <View
-                style={{
-                  flexDirection: "row",
-                  justifyContent: "space-between",
-                  alignItems: "flex-end",
-                  marginTop: -35,
-                }}
-              >
-                <View
-                  style={{
-                    borderWidth: 4,
-                    borderColor: theme.canvas,
-                    borderRadius: 23,
-                    backgroundColor: theme.canvas,
-                  }}
-                >
-                  <ProfileAvatar
-                    name={b.display_name}
-                    imageUrl={b.profile_image_url}
-                    size={88}
-                    square
-                  />
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ disabled: busy }}
-                  disabled={busy}
-                  onPress={() =>
-                    data.isOwner
-                      ? router.push({
-                          pathname: "/business-profile-edit",
-                          params: { id: b.id },
-                        })
-                      : void follow()
-                  }
-                  style={{
-                    borderWidth: 1,
-                    borderColor:
-                      data.isOwner || b.followed
-                        ? theme.border
-                        : theme.deepBrand,
-                    backgroundColor:
-                      data.isOwner || b.followed
-                        ? theme.surface
-                        : theme.deepBrand,
-                    borderRadius: 12,
-                    minHeight: 42,
-                    paddingHorizontal: 18,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    opacity: busy ? 0.5 : 1,
-                  }}
-                >
-                  <Text
-                    style={{
-                      ...body,
-                      fontFamily: theme.font.semibold,
-                      color: data.isOwner || b.followed ? theme.text : "#fff",
-                    }}
-                  >
-                    {data.isOwner
-                      ? "Edit profile"
-                      : b.followed
-                        ? "Following"
-                        : "Follow"}
-                  </Text>
-                </Pressable>
-              </View>
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 8,
-                  marginTop: 14,
-                }}
-              >
-                <Text
-                  style={{
-                    ...body,
-                    fontFamily: theme.font.displayStrong,
-                    fontSize: 27,
-                    lineHeight: 34,
-                    flexShrink: 1,
-                  }}
-                >
-                  {b.display_name}
+            <View onLayout={rail.measure}><PublicProfileHeader key={b.id} business name={b.display_name} cover={b.cover_image_url}
+              avatar={b.profile_image_url} biography={b.biography} detail={b.pickup_location || ""}
+              owner={data.isOwner} followed={b.followed} pending={busy} messaging={busy}
+              onEdit={() => router.push({ pathname: "/business-profile-edit", params: { id: b.id } })}
+              onFollow={() => void follow()} onMessage={() => void message()}
+              byline={<Pressable accessibilityRole="button" accessibilityLabel={"View " + b.owner_name + "’s personal profile"}
+                onPress={() => router.push({ pathname: "/student-profile", params: { id: b.user_id } })}
+                hitSlop={6} style={{ alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 4, minHeight: 31 }}>
+                <Text style={{ ...muted, flexShrink: 1, fontSize: 13 }}>
+                  {b.owner_name !== b.display_name ? b.owner_name + (b.username ? " · " : "") : ""}
+                  {b.username ? "@" + b.username : b.owner_name === b.display_name ? "View owner" : ""}
                 </Text>
-                {b.verified === true ? (
-                  <VerifiedBadge size={20} label={`Verified ${b.agent_type.toLowerCase()}`} />
-                ) : null}
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`View ${b.owner_name}'s personal profile`}
-                onPress={() =>
-                  router.push({
-                    pathname: "/student-profile",
-                    params: { id: b.user_id },
-                  })
-                }
-                style={{ paddingTop: 4, minHeight: 44 }}
-              >
-                <Text style={{ ...body, fontFamily: theme.font.medium }}>
-                  {b.owner_name}
-                </Text>
-                {b.username ? <Text style={muted}>@{b.username}</Text> : null}
-              </Pressable>
-              {b.categories.length ? (
-                <View
-                  style={{
-                    flexDirection: "row",
-                    flexWrap: "wrap",
-                    gap: 7,
-                    marginTop: 12,
-                  }}
-                >
-                  {b.categories.map((category) => (
-                    <View
-                      key={category}
-                      style={{
-                        backgroundColor: theme.surfaceMuted,
-                        borderRadius: 6,
-                        paddingHorizontal: 9,
-                        paddingVertical: 5,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          ...body,
-                          color: theme.accentText,
-                          fontSize: 12,
-                          lineHeight: 17,
-                        }}
-                      >
-                        {category}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-              {b.biography ? (
-                <Text selectable style={{ ...body, marginTop: 14 }}>
-                  {b.biography}
-                </Text>
-              ) : null}
-              {b.pickup_location ? (
-                <View style={{ flexDirection: "row", gap: 6, marginTop: 12 }}>
-                  <Ionicons
-                    name="location-outline"
-                    size={18}
-                    color={theme.textMuted}
-                  />
-                  <Text style={{ ...muted, flex: 1 }}>{b.pickup_location}</Text>
-                </View>
-              ) : null}
-              <View
-                style={{
-                  flexDirection: "row",
-                  flexWrap: "wrap",
-                  gap: 16,
-                  padding: 16,
-                  marginVertical: 17,
-                  borderRadius: 16,
-                  backgroundColor: theme.surfaceMuted,
-                }}
-              >
-                <Text style={muted}>
-                  <Text
-                    style={{
-                      color: theme.text,
-                      fontFamily: theme.font.semibold,
-                    }}
-                  >
-                    {b.follower_count.toLocaleString()}{" "}
-                  </Text>
-                  followers
-                </Text>
-                <Text style={muted}>
-                  <Text
-                    style={{
-                      color: theme.text,
-                      fontFamily: theme.font.semibold,
-                    }}
-                  >
-                    {(b.agent_type === "VENDOR"
-                      ? b.product_count
-                      : b.agent_type === "TUTOR"
-                        ? b.tutorial_count
-                        : b.completed_trip_count
-                    ).toLocaleString()}{" "}
-                  </Text>
-                  {b.agent_type === "VENDOR"
-                    ? "products"
-                    : b.agent_type === "TUTOR"
-                      ? "tutorials"
-                      : "completed rides"}
-                </Text>
-              </View>
-              <View
-                style={{
-                  flexDirection: "row",
-                  flexWrap: "wrap",
-                  gap: 8,
-                  paddingBottom: 22,
-                }}
-              >
-                {!data.isOwner
-                  ? contact(
-                      "Contact agent",
-                      "chatbubble-outline",
-                      () => void message(),
-                    )
-                  : null}
-              </View>
-            </View>
-            <View
-              style={{
-                borderTopWidth: 1,
-                borderBottomWidth: 1,
-                borderColor: theme.border,
-                paddingVertical: 20,
-              }}
-            >
-              <View
-                style={{
-                  paddingHorizontal: 20,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 12,
-                }}
-              >
-                <Text
-                  style={{
-                    ...body,
-                    fontFamily: theme.font.semibold,
-                    fontSize: 18,
-                  }}
-                >
-                  Reviews
-                </Text>
-                <Text style={muted}>
-                  {b.review_count
-                    ? `★ ${b.rating.toFixed(1)} · ${b.review_count}`
-                    : "No ratings yet"}
-                </Text>
-              </View>
-              {data.reviewPurchase?<Pressable accessibilityRole="button" onPress={()=>{
-                const purchase=data.reviewPurchase!;
-                if(purchase.resourceType==='STORE_ORDER')router.push({pathname:'/order-detail',params:{id:purchase.resourceId,review:'1'}});
-                else router.push('/(tabs)/purchases');
-              }} style={({pressed})=>({paddingHorizontal:20,paddingTop:16,opacity:pressed?0.6:1})}><Text style={{...body,color:theme.accentText,fontFamily:theme.font.semibold}}>Review your purchase</Text></Pressable>:null}
-              {data.reviews.length ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={{
-                    gap: 12,
-                    padding: 20,
-                    paddingBottom: 0,
-                  }}
-                >
-                  {data.reviews.map((review) => (
-                    <View
-                      key={review.id}
-                      style={{
-                        width: 275,
-                        padding: 16,
-                        backgroundColor: theme.surface,
-                        borderWidth: 1,
-                        borderColor: theme.border,
-                        borderRadius: 14,
-                        gap: 8,
-                      }}
-                    >
-                      <View
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 9,
-                        }}
-                      >
-                        <ProfileAvatar
-                          name={review.reviewer_name}
-                          imageUrl={review.reviewer_image_url}
-                          size={32}
-                        />
-                        <Text
-                          numberOfLines={1}
-                          style={{
-                            ...body,
-                            fontFamily: theme.font.semibold,
-                            flex: 1,
-                          }}
-                        >
-                          {review.reviewer_name}
-                        </Text>
-                      </View>
-                      <Text
-                        accessibilityLabel={`${review.rating} out of 5 stars`}
-                        style={{ color: theme.brand, letterSpacing: 3 }}
-                      >
-                        {"★".repeat(review.rating)}
-                        {"☆".repeat(5 - review.rating)}
-                      </Text>
-                      {review.body ? (
-                        <Text style={body}>{review.body}</Text>
-                      ) : null}
-                      <Text
-                        numberOfLines={1}
-                        style={{ ...muted, fontSize: 12 }}
-                      >
-                        Verified purchase · {review.item_name}
-                      </Text>
-                      <Text style={{ ...muted, fontSize: 11 }}>
-                        {new Date(review.created_at).toLocaleDateString()}
-                      </Text>
-                    </View>
-                  ))}
+                <Ionicons name="chevron-forward" size={14} color={theme.textMuted} />
+              </Pressable>}
+              stats={[
+                { label: b.follower_count === 1 ? "Follower" : "Followers", value: b.follower_count.toLocaleString(),
+                  onPress: () => router.push({ pathname: "/social-connections", params: { id: b.user_id, kind: "followers" } }) },
+                b.agent_type === "VENDOR" ? { label: "Products", value: b.product_count } :
+                  b.agent_type === "TUTOR" ? { label: "Tutorials", value: b.tutorial_count } :
+                    { label: "Rides", value: b.completed_trip_count },
+                { label: "Rating", value: b.review_count ? "★ " + Number(b.rating).toFixed(1) : "—" },
+              ]}
+              footer={b.categories.length ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 7 }}>
+                  {b.categories.map(category => <View key={category} style={{ backgroundColor: theme.surfaceMuted, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6 }}>
+                    <Text style={{ ...body, color: theme.accentText, fontSize: 12, lineHeight: 18 }}>{category}</Text>
+                  </View>)}
                 </ScrollView>
-              ) : (
-                <Text
-                  style={{ ...muted, paddingHorizontal: 20, paddingTop: 12 }}
-                >
-                  {b.agent_type === "RIDER"
-                    ? "No reviews yet."
-                    : "Reviews from completed purchases appear here. You can leave yours from your orders."}
-                </Text>
-              )}
-            </View>
+              ) : null}>
+              {b.verified === true ? <VerifiedBadge size={18} label={"Verified " + b.agent_type.toLowerCase()} /> : null}
+            </PublicProfileHeader></View>
             {b.agent_type !== "RIDER" ? (
-              <View style={{ padding: 20 }}>
+              <View style={{ padding: 18, borderTopWidth: 1, borderTopColor: theme.border }}>
                 <Text
                   style={{
                     ...body,
                     fontFamily: theme.font.semibold,
                     fontSize: 19,
-                    marginBottom: 18,
+                    marginBottom: 12,
                   }}
                 >
                   {data.selectedProductId
@@ -710,15 +323,11 @@ export default function StudentService() {
                               params: { product: item.id },
                             })
                           }
-                          style={{
+                          style={({ pressed }) => ({
                             width: data.selectedProductId ? "100%" : "47.5%",
-                            marginBottom: 4,
-                            backgroundColor: theme.surface,
-                            borderWidth: 1,
-                            borderColor: theme.border,
-                            borderRadius: 18,
-                            padding: 9,
-                          }}
+                            marginBottom: 8,
+                            opacity: pressed ? 0.72 : 1,
+                          })}
                         >
                           {item.image_url ? (
                             <MediaImage
@@ -726,8 +335,8 @@ export default function StudentService() {
                               accessibilityLabel={item.name}
                               style={{
                                 width: "100%",
-                                aspectRatio: 1,
-                                borderRadius: 12,
+                                aspectRatio: data.selectedProductId ? 1 : 0.86,
+                                borderRadius: 17,
                               }}
                               resizeMode="cover"
                             />
@@ -735,8 +344,8 @@ export default function StudentService() {
                             <View
                               style={{
                                 width: "100%",
-                                aspectRatio: 1,
-                                borderRadius: 12,
+                                aspectRatio: data.selectedProductId ? 1 : 0.86,
+                                borderRadius: 17,
                                 backgroundColor: theme.surfaceMuted,
                                 alignItems: "center",
                                 justifyContent: "center",
@@ -853,6 +462,121 @@ export default function StudentService() {
                 )}
               </View>
             ) : null}
+            <View
+              style={{
+                borderTopWidth: 1,
+                borderBottomWidth: 1,
+                borderColor: theme.border,
+                paddingVertical: 20,
+              }}
+            >
+              <View
+                style={{
+                  paddingHorizontal: 20,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                }}
+              >
+                <Text
+                  style={{
+                    ...body,
+                    fontFamily: theme.font.semibold,
+                    fontSize: 18,
+                  }}
+                >
+                  Reviews
+                </Text>
+                <Text style={muted}>
+                  {b.review_count
+                    ? `★ ${Number(b.rating).toFixed(1)} · ${b.review_count}`
+                    : "No ratings yet"}
+                </Text>
+              </View>
+              {data.reviewPurchase?<Pressable accessibilityRole="button" onPress={()=>{
+                const purchase=data.reviewPurchase!;
+                if(purchase.resourceType==='STORE_ORDER')router.push({pathname:'/order-detail',params:{id:purchase.resourceId,review:'1'}});
+                else router.push('/(tabs)/purchases');
+              }} style={({pressed})=>({paddingHorizontal:20,paddingTop:16,opacity:pressed?0.6:1})}><Text style={{...body,color:theme.accentText,fontFamily:theme.font.semibold}}>Review your purchase</Text></Pressable>:null}
+              {data.reviews.length ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{
+                    gap: 12,
+                    padding: 20,
+                    paddingBottom: 0,
+                  }}
+                >
+                  {data.reviews.map((review) => (
+                    <View
+                      key={review.id}
+                      style={{
+                        width: 275,
+                        padding: 16,
+                        backgroundColor: theme.surface,
+                        borderWidth: 1,
+                        borderColor: theme.border,
+                        borderRadius: 14,
+                        gap: 8,
+                      }}
+                    >
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 9,
+                        }}
+                      >
+                        <ProfileAvatar
+                          name={review.reviewer_name}
+                          imageUrl={review.reviewer_image_url}
+                          size={32}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={{
+                            ...body,
+                            fontFamily: theme.font.semibold,
+                            flex: 1,
+                          }}
+                        >
+                          {review.reviewer_name}
+                        </Text>
+                      </View>
+                      <Text
+                        accessibilityLabel={`${review.rating} out of 5 stars`}
+                        style={{ color: theme.brand, letterSpacing: 3 }}
+                      >
+                        {"★".repeat(review.rating)}
+                        {"☆".repeat(5 - review.rating)}
+                      </Text>
+                      {review.body ? (
+                        <Text style={body}>{review.body}</Text>
+                      ) : null}
+                      <Text
+                        numberOfLines={1}
+                        style={{ ...muted, fontSize: 12 }}
+                      >
+                        Verified purchase · {review.item_name}
+                      </Text>
+                      <Text style={{ ...muted, fontSize: 11 }}>
+                        {new Date(review.created_at).toLocaleDateString()}
+                      </Text>
+                    </View>
+                  ))}
+                </ScrollView>
+              ) : (
+                <Text
+                  style={{ ...muted, paddingHorizontal: 20, paddingTop: 12 }}
+                >
+                  {b.agent_type === "RIDER"
+                    ? "No reviews yet."
+                    : "Reviews from completed purchases appear here. You can leave yours from your orders."}
+                </Text>
+              )}
+            </View>
           </ScrollView>
         ) : null}
       </View>

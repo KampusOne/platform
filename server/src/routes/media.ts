@@ -66,6 +66,28 @@ export async function canReadMedia(env: Bindings, user: AuthenticatedUser, media
       `),
     );
     if (allowed) return;
+    if (user.universityId && media.institution_id === user.universityId) {
+      const circleFile = firstRow(await database(env).execute(sql`
+        select g.id from app_private.circles g
+        join app_private.circle_members m on m.circle_id=g.id and m.state='joined' and m.user_id=${user.id}::uuid
+        where g.institution_id=${user.universityId}::uuid
+          and not exists(select 1 from public.user_blocks b
+            where (b.blocker_id=m.user_id and b.blocked_id=${media.owner_user_id}::uuid)
+               or (b.blocked_id=m.user_id and b.blocker_id=${media.owner_user_id}::uuid))
+          and ((g.private and g.owner=${media.owner_user_id}::uuid and ${media.id}::uuid in (g.avatar_media_id,g.cover_media_id))
+            or exists(select 1 from app_private.circle_messages a
+              where a.circle_id=g.id and a.author=${media.owner_user_id}::uuid and a.media_id=${media.id}::uuid and a.deleted_at is null
+                and not exists(select 1 from app_private.circle_hidden h where h.message_id=a.id and h.user_id=m.user_id)))
+        union all
+        select p.group_id from public.student_group_posts p
+        join public.student_group_members m on m.group_id=p.group_id and m.institution_id=p.institution_id and m.user_id=${user.id}::uuid
+        where p.institution_id=${user.universityId}::uuid and p.media_id=${media.id}::uuid and p.author_user_id=${media.owner_user_id}::uuid
+        and not exists(select 1 from app_private.student_group_hidden h where h.post_id=p.id and h.user_id=m.user_id)
+        and not exists(select 1 from public.user_blocks b where (b.blocker_id=m.user_id and b.blocked_id=p.author_user_id) or (b.blocked_id=m.user_id and b.blocker_id=p.author_user_id))
+        limit 1
+      `));
+      if (circleFile) return;
+    }
     throw new AppError(
       403,
       "FORBIDDEN",
@@ -176,8 +198,15 @@ function looksLikeUtf8Text(bytes: Uint8Array) {
     return false;
   }
 }
+// GIFs are private chat attachments. Do not extend public post or avatar types.
+function messageGif(bytes: Uint8Array) {
+  if (bytes.length < 14 || !["GIF87a", "GIF89a"].includes(String.fromCharCode(...bytes.subarray(0, 6)))) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint16(6, true), height = view.getUint16(8, true);
+  return width && height && width * height <= 16_777_216 ? "image/gif" : null;
+}
 export function verifiedMessageMime(bytes:Uint8Array,declaredMime:string,originalName:string){
- const detected=detectedMime(bytes);if(detected)return detected;
+ const detected=detectedMime(bytes) ?? messageGif(bytes);if(detected)return detected;
  const inferred=openXmlDocumentMimes.has(declaredMime)||legacyDocumentMimes.has(declaredMime)||textDocumentMimes.has(declaredMime)?declaredMime:documentMimeFromName(originalName);
  const zip=bytes[0]===0x50&&bytes[1]===0x4b&&[0x03,0x05,0x07].includes(bytes[2]??-1);
  const compound=[0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1].every((v,i)=>bytes[i]===v);
@@ -360,7 +389,7 @@ mediaRoutes.post("/", requireAuth, async (c) => {
   }
 
   const byteView = new Uint8Array(bytes);
-  let mime = detectedMime(byteView);
+  let mime = detectedMime(byteView) ?? (kind === "message" ? messageGif(byteView) : null);
   if (!mime && ["message","operations-document"].includes(kind)) {
     const inferredDocumentMime =
       openXmlDocumentMimes.has(declaredMime) || legacyDocumentMimes.has(declaredMime) || textDocumentMimes.has(declaredMime)

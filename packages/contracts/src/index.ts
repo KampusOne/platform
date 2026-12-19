@@ -126,7 +126,9 @@ export const onboardingProfileSchema = z.object({
     .string()
     .trim()
     .regex(/^[1-9]00$/),
-  matriculationNumber: z.string().trim().min(3).max(40),
+  matriculationNumber: z.string().trim().min(3).max(40).nullish(),
+  parentalConsent: z.boolean().optional(),
+  avatarId: z.number().int().min(1).max(30).optional(),
   graduationYear: z.number().int().min(2020).max(2200),
 });
 
@@ -152,7 +154,7 @@ export const gpaResultSchema = z.object({
 
 export const gpaTermSchema = z.object({
   sessionLabel: z.string().trim().min(4).max(24),
-  semester: z.number().int().min(1).max(2),
+  semester: z.number().int().min(0).max(2),
   levelCode: z.string().trim().min(3).max(12),
   results: z.array(gpaResultSchema).min(1).max(40),
 });
@@ -683,6 +685,7 @@ export const directMessageInputSchema = z
     body: z.string().trim().max(5000).default(""),
     mediaId: z.string().uuid().optional(),
     replyToMessageId: z.string().uuid().optional(),
+    storyId: z.string().uuid().optional(),
   })
   .strict()
   .refine(

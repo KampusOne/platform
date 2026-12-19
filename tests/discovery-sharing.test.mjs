@@ -210,8 +210,8 @@ test("web associations require actual release signing identifiers", () => {
 
 test('all shared feature links are branded and resolve to a safe app screen',()=>{
  const l=links(),a=load('portal/lib/app-link-association.ts');
- for(const kind of ['community','study-group','class-community','message']){
-  const url=l.sharedLink(kind,uuid);assert.ok(url.startsWith('https://links.kampusone.app/s/'));assert.ok(l.approvedSharedUrl(url));assert.ok(a.validSharedPath(kind,uuid));
+ for(const kind of ['community','study-group','class-community','message','contribute','circle','event']){
+  const url=l.sharedLink(kind,uuid);assert.ok(url.startsWith('https://kampusone.app/s/'));assert.ok(l.approvedSharedUrl(url));assert.ok(a.validSharedPath(kind,uuid));
  }
  for(const [kind,id] of [['ai','kira'],['streak','today'],['exam-period','2026-10-26_2026-11-20']]){
   assert.ok(l.approvedSharedUrl(l.sharedLink(kind,id)));assert.ok(a.validSharedPath(kind,id));
@@ -222,4 +222,18 @@ test('all shared feature links are branded and resolve to a safe app screen',()=
  const countdown=load('mobile/src/lib/exam-period.ts');
  assert.deepEqual({...countdown.countdownParts(Date.parse('2026-10-26T00:00:00+01:00'),Date.parse('2026-10-24T22:58:58Z'))},{days:1,hours:0,minutes:1,seconds:2});
  assert.equal(countdown.examPeriodStart({startsOn:'2026-10-26'}),Date.parse('2026-10-25T23:00:00Z'));
+});
+
+test('links open on cold launches and in the foreground without accepting an ID override',()=>{
+ const linksModule=load('packages/contracts/src/payment-links.ts');
+ const {redirectSystemPath}=load('mobile/app/+native-intent.tsx',{'../../packages/contracts/src/payment-links':linksModule});
+ for(const initial of [true,false]) {
+  for(const scheme of ['https://kampusone.app/', 'https://links.kampusone.app/', 'kampusone:///', 'kampusone://']){
+   const path=scheme+'s/event/'+uuid+'/?utm_medium=share&id=evil#foo';
+   assert.equal(redirectSystemPath({path,initial}),'/s/event/'+uuid);
+  }
+  for(const path of ['https://links.kampusone.app.evil.example/s/event/'+uuid,'https://user@kampusone.app/s/post/'+uuid,'kampusone:///s/event/%2fadmin'])assert.equal(redirectSystemPath({path,initial}),'/');
+ }
+ const dest = links().sharedDestination('event',uuid);
+ assert.equal(dest.pathname,'/events'); assert.equal(dest.params.id,uuid);
 });

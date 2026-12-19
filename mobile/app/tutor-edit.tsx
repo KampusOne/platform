@@ -6,7 +6,7 @@ import { useAppearance } from '@/src/lib/appearance';
 import { api } from '@/src/lib/api';
 import { getDeviceCacheRevision } from '@/src/lib/device-cache';
 import { cacheScopeForUser } from '@/src/lib/request-policy';
-import { pickAndUpload } from '@/src/lib/uploads';
+import { pickLearningCover } from '@/src/lib/uploads';
 import { useOwnedDraftRestore } from '@/src/lib/use-owned-draft-restore';
 import { useOwnedDraftSave } from '@/src/lib/use-owned-draft-save';
 import { restoreTutorEditDraft, tutorEditForm, tutorEditMatches, tutorEditPayload, type TutorEditForm, type TutorListing } from '@/src/lib/tutor-listing-editor';
@@ -67,7 +67,7 @@ function TutorEditScreen() {
     if (busy || uploading || photoLock.current || !ready || conflict) return;
     photoLock.current = true; setUploading(true); setError('');
     const ownerRevision = getDeviceCacheRevision();
-    try { const image = await pickAndUpload('product'); if (alive.current && ownerRevision === getDeviceCacheRevision() && image) change('cover', image.url); }
+    try { const image = await pickLearningCover(); if (alive.current && ownerRevision === getDeviceCacheRevision() && image) change('cover', image.url); }
     catch (caught) { if (alive.current) setError(caught instanceof Error ? caught.message : 'Cover upload failed.'); }
     finally { photoLock.current = false; if (alive.current) setUploading(false); }
   }
@@ -104,7 +104,7 @@ function TutorEditScreen() {
     {saved.warning ? <Text accessibilityRole="alert" style={{ color: theme.error }}>{saved.warning}</Text> : null}
     {ready && form ? <View style={{ gap: 16 }}>
       {material ? <>
-        {form.cover ? <MediaImage uri={form.cover} accessibilityLabel="Material cover photo" resizeMode="cover" style={{ width: '100%', aspectRatio: 16 / 9, borderRadius: 14 }} /> : null}
+        {form.cover ? <MediaImage uri={form.cover} accessibilityLabel="Material cover photo" resizeMode="cover" style={{ width: 132, alignSelf: 'center', aspectRatio: 3 / 4, borderRadius: 14 }} /> : null}
         <ToolButton secondary label={uploading ? 'Uploading cover…' : form.cover ? 'Change cover photo' : 'Add cover photo'} disabled={!editable} onPress={() => void photo()} />
         {form.cover ? <ToolButton secondary label="Remove cover photo" disabled={!editable} onPress={() => change('cover', '')} /> : null}
       </> : null}

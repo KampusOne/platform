@@ -33,17 +33,17 @@ export function VendorAnalytics() {
   const total = (days ?? []).reduce((n, d) => n + Number(d.net_kobo), 0);
   const orders = (days ?? []).reduce((n, d) => n + Number(d.orders), 0);
   const delivered = (days ?? []).reduce((n, d) => n + Number(d.delivered), 0);
-  return <View style={{ padding: 18, borderWidth: 1, borderColor: theme.border, borderRadius: 16, backgroundColor: theme.surface, gap: 12, marginBottom: 20 }}>
-    <Text style={{ color: theme.text, fontFamily: theme.font.displayStrong, fontSize: 20 }}>Your sales · last 14 days</Text>
+  return <View style={{ padding: 15, borderWidth: 1, borderColor: theme.border, borderRadius: 16, backgroundColor: theme.surface, gap: 7, marginBottom: 14 }}>
+    <Text style={{ color: theme.text, fontFamily: theme.font.displayStrong, fontSize: 16 }}>Your sales · last 14 days</Text>
     {days === null && loading ? <View accessibilityLabel="Loading sales" accessibilityState={{ busy: true }} style={{ gap: 12 }}>
-      <SkeletonBlock width="48%" height={28} /><SkeletonBlock width="70%" /><SkeletonBlock height={105} />
+      <SkeletonBlock width="48%" height={28} /><SkeletonBlock width="70%" /><SkeletonBlock height={52} />
     </View> : null}
     {days !== null ? <>
-      <Text style={{ color: theme.deepBrand, fontFamily: theme.font.semibold, fontSize: 24 }}>{currency.format(total / 100)}</Text>
+      <Text style={{ color: theme.brandPressed, fontFamily: theme.font.displayStrong, fontSize: 24 }}>{currency.format(total / 100)}</Text>
       <Text style={{ color: theme.textMuted, fontFamily: theme.font.body, fontSize: 12 }}>{orders} paid orders · {delivered} delivered</Text>
-      <View accessibilityLabel={days.map(d => `${d.day}: ${d.orders} orders, ${currency.format(Number(d.net_kobo) / 100)}`).join('. ')} style={{ height: 105, flexDirection: 'row', alignItems: 'flex-end', gap: 4 }}>
-        {days.map(d => <View key={d.day} style={{ flex: 1, height: Math.max(3, 95 * Number(d.net_kobo) / max), borderTopLeftRadius: 3, borderTopRightRadius: 3, backgroundColor: Number(d.net_kobo) > 0 ? theme.deepBrand : theme.border }} />)}
-      </View>
+      {orders > 0 && <View accessibilityLabel={days.map(d => `${d.day}: ${d.orders} orders, ${currency.format(Number(d.net_kobo) / 100)}`).join('. ')} style={{ height: 52, flexDirection: 'row', alignItems: 'flex-end', gap: 4 }}>
+        {days.map(d => <View key={d.day} style={{ flex: 1, height: Math.max(3, 48 * Number(d.net_kobo) / max), borderTopLeftRadius: 3, borderTopRightRadius: 3, backgroundColor: Number(d.net_kobo) > 0 ? theme.deepBrand : theme.border }} />)}
+      </View>}
       {!orders ? <Text style={{ color: theme.textMuted, fontFamily: theme.font.body }}>No paid sales in this period yet.</Text> : null}
       {loading ? <Text accessibilityLiveRegion="polite" style={{ color: theme.textMuted }}>Updating sales…</Text> : null}
     </> : null}
@@ -51,6 +51,6 @@ export function VendorAnalytics() {
       <Text accessibilityRole="alert" style={{ flex: 1, color: theme.error }}>{days !== null ? 'Showing the last loaded sales. ' : ''}{error}</Text>
       <RetryIconButton label="Retry sales" busy={loading} onPress={() => void load()} />
     </View> : null}
-    <Text style={{ color: theme.textMuted, fontFamily: theme.font.body, fontSize: 11 }}>Vendor share of paid sales. Undelivered orders remain pending in Earnings.</Text>
+    <Text style={{ color: theme.textMuted, fontFamily: theme.font.body, fontSize: 11 }}>Sales remain pending until delivery.</Text>
   </View>;
 }

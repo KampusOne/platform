@@ -1,6 +1,6 @@
 /** A navigation reference is never proof of payment; the owned API receipt is. */
 export function validPaymentReference(value: unknown): value is string {
-  return typeof value === 'string' && /^K1-(?:B-)?(?:AI|O|T|M|L|RC)-[A-Za-z0-9-]{1,80}$/.test(value);
+  return typeof value === 'string' && /^K1-(?:W|(?:B-)?(?:AI|O|T|M|L|RC))-[A-Za-z0-9-]{1,80}$/.test(value);
 }
 
 export function paymentReturnPath(reference?: unknown) {

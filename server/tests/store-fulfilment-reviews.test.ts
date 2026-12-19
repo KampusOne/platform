@@ -203,6 +203,16 @@ describe("store fulfilment and optional reviews", () => {
       totalKobo: 100000,
     });
     const detail = await req(`/student/orders/${order.id}`);
+    const active = await req("/student/orders");
+    expect(active.orders).toHaveLength(1);
+    expect(active.orders[0]).toMatchObject({id:order.id,status:"PENDING_PAYMENT",fulfilment_mode:"PICKUP"});
+    expect(active.orders[0]).not.toHaveProperty("delivery_code");
+    expect(active.orders[0]).not.toHaveProperty("recipient_phone_e164");
+    expect(await req("/student/orders?summary=1")).toEqual({count:1});
+    expect(await req("/student/orders?summary=1",200,"GET",undefined,owner)).toEqual({count:0});
+    expect((await req("/student/orders",200,"GET",undefined,buyer,otherCampus)).orders).toEqual([]);
+    await req("/student/orders?page=0",400);
+    expect(detail.order.delivery_code).toBeUndefined();
     expect(detail.order).toMatchObject({
       fulfilment_mode: "PICKUP",
       delivery_location: "Approved campus pickup gate",
@@ -237,6 +247,7 @@ describe("store fulfilment and optional reviews", () => {
       rating: 4,
     });
     const code = (await deriveHandoffCode(env, order.id, "delivery")).code;
+    expect((await req(`/student/orders/${order.id}`)).order.delivery_code).toBe(code);
     const wrong = code === "000000" ? "111111" : "000000";
     await req(
       `/agents/orders/${order.id}/handoff`,
@@ -275,6 +286,8 @@ describe("store fulfilment and optional reviews", () => {
         (e: { status: string }) => e.status,
       ),
     ).toEqual(["PENDING_PAYMENT", "PAID", "ACCEPTED", "READY", "DELIVERED"]);
+    expect(await req("/student/orders?summary=1")).toEqual({count:0});
+    expect((await req("/student/orders")).orders).toEqual([]);
     const reminders = await pg.query<{ due_at: Date }>(
       "select due_at from app_private.purchase_review_reminders where resource_id=$1",
       [order.id],
@@ -369,6 +382,7 @@ describe("store fulfilment and optional reviews", () => {
     );
     const order = await create("VENDOR_DELIVERY");
     await ready(order.id);
+    expect((await req(`/student/orders/${order.id}`)).order.delivery_code).toBeUndefined();
     const code = (await deriveHandoffCode(env, order.id, "delivery")).code;
     await req(
       `/agents/orders/${order.id}/handoff`,
@@ -468,6 +482,19 @@ describe("store fulfilment and optional reviews", () => {
     ).jobs[0];
     expect(accepted.delivery_location).toBe("Synthetic hostel gate");
     expect(accepted.vendor_phone).toBe("+2348012345678");
+    const detailPath = `/student/orders/${order.id}`;
+    expect((await req(detailPath)).order.delivery_code).toBeUndefined();
+    const rider = riders.find((r) => r.profile === winner)!.user;
+    await req(detailPath, 404, "GET", undefined, rider);
+    const pickup = await req(`/agents/orders/${order.id}/pickup-code`, 200, "GET", undefined, owner);
+    await req(`/agents/deliveries/${job}/pickup`, 200, "POST", { code: pickup.code }, rider);
+    const inTransit = (await req(detailPath)).order;
+    expect(inTransit.status).toBe("IN_DELIVERY");
+    expect(inTransit.delivery_code).toBe((await deriveHandoffCode(env, order.id, "delivery")).code);
+    expect((await req("/student/orders")).orders[0]).not.toHaveProperty("delivery_code");
+    await req(`/agents/deliveries/${job}/complete`, 200, "POST", { code: inTransit.delivery_code }, rider);
+    expect((await req(detailPath)).order.delivery_code).toBeUndefined();
+    expect(await req("/student/orders?summary=1")).toEqual({ count: 0 });
   });
   it("returns the stored payable total only to its buyer and leaves checkout gated on settlement readiness", async () => {
     const order = await create();

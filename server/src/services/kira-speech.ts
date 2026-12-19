@@ -1,0 +1,44 @@
+import {sql} from "drizzle-orm";
+import type {Bindings,AuthenticatedUser} from "../types";
+import {database,firstRow} from "../lib/database";
+import {AppError} from "../lib/errors";
+import {sha256} from "../lib/security";
+import {inferenceRequest,inferenceEndpoint} from "../lib/kira-inference";
+import {studentExperienceReady,studentAIPolicy} from "../lib/student-ai-policy";
+
+type Speech = {text:string; voice:"marius"|"alba"};
+const pending = new Map<string,Promise<string>>();
+
+async function synthesize(env:Bindings, user:AuthenticatedUser, request:Speech, scope:string) {
+  const policy=await studentAIPolicy(env,user);
+  const allowed=firstRow(await database(env).execute<{ok:boolean}>(sql`
+    select app_private.consume_request_rate_limit('KIRA_SPEECH',${scope},${policy.pro?240:120},3600,3600) as ok`));
+  if(!allowed?.ok)throw new AppError(429,"RATE_LIMITED","Audio generation is paused. Your transcript is saved.");
+  try {
+    const response=await inferenceRequest(env,"speech",{...request,scope},70_000);
+    const size=Number(response.headers.get("Content-Length"));
+    if(!response.headers.get("Content-Type")?.startsWith("audio/mpeg") || !Number.isSafeInteger(size) || size<128 || size>1_400_000)
+      throw new Error("Invalid audio response");
+    const bytes=new Uint8Array(await response.arrayBuffer());
+    if(bytes.length!==size)throw new Error("Incomplete voice");
+    let binary="";
+    for(let n=0;n<size;n+=8192)binary+=String.fromCharCode(...bytes.subarray(n,n+8192));
+    return btoa(binary);
+  } catch {
+    throw new AppError(503,"PROVIDER_UNAVAILABLE","Studio voice could not load. Your transcript is saved.");
+  }
+}
+
+// The account-scoped digest coalesces concurrent requests in this isolate.
+// The private inference service also caches completed segments across retries.
+export async function narrate(env:Bindings,user:AuthenticatedUser,request:Speech) {
+  if(!inferenceEndpoint(env,"speech") || !await studentExperienceReady(env))
+    throw new AppError(503,"PROVIDER_UNAVAILABLE","Studio voice is unavailable.");
+  const scope=await sha256(JSON.stringify([user.id,user.universityId]));
+  const hash=await sha256(JSON.stringify([scope,request.text,request.voice]));
+  const running=pending.get(hash);
+  if(running)return running;
+  const work=synthesize(env,user,request,scope).finally(()=>pending.delete(hash));
+  pending.set(hash,work);
+  return work;
+}

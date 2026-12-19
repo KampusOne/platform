@@ -1,48 +1,302 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Modal, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { router, useLocalSearchParams } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
+import { randomUUID } from "expo-crypto";
+import { useAuth } from "@/src/auth/auth-context";
 import { useActiveScreen } from "@/src/lib/use-active-screen";
-import {useCallback,useEffect,useRef,useState} from 'react';
-import {Pressable,Text,View} from 'react-native';
-import {router,useFocusEffect,useLocalSearchParams} from 'expo-router';
-import {randomUUID} from 'expo-crypto';
-import {useAuth} from '@/src/auth/auth-context';
-import {ToolButton,ToolPage} from '@/src/components/toolkit';
-import {ScreenSkeleton} from '@/src/components/skeleton';
-import {useAppearance} from '@/src/lib/appearance';
-import {api} from '@/src/lib/api';
-type Insights={active:{id:string;started_at:string}|null;members:{user_id:string;display_name:string;username:string;today_seconds:number;week_seconds:number;month_seconds:number;studying_now:boolean}[];days:{user_id:string;display_name:string;day:string;seconds:number}[]};
-const clock=(seconds:number)=>{const whole=Math.max(0,Math.floor(seconds));return `${String(Math.floor(whole/3600)).padStart(2,'0')}:${String(Math.floor(whole%3600/60)).padStart(2,'0')}:${String(whole%60).padStart(2,'0')}`;};
-const duration=(seconds:number)=>`${Math.floor(seconds/3600)}h ${Math.floor(seconds%3600/60)}m`;
-export default function StudyHistory(){
-  const activeScreen=useActiveScreen();
- const {id,name}=useLocalSearchParams<{id?:string;name?:string}>(),{theme}=useAppearance(),{user}=useAuth();const [data,setData]=useState<Insights|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[now,setNow]=useState(Date.now()),[goal,setGoal]=useState(25),[selected,setSelected]=useState<string|null>(null);const requestId=useRef(randomUUID());
- const base='/v1/communities/groups/'+id+'/study';
- const load=useCallback(async()=>{if(!id)return;setError('');try{setData(await api<Insights>(base));}catch(e){setError(e instanceof Error?e.message:'Could not load study time.');}},[base,id]);
- useFocusEffect(useCallback(()=>{void load();},[load]));
- useEffect(()=>{if(!data?.active||!activeScreen)return;setNow(Date.now());const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer);},[data?.active,activeScreen]);
- const elapsed=data?.active?Math.min(12*3600,Math.max(0,(now-Date.parse(data.active.started_at))/1000)):0;
- async function start(){setBusy(true);setError('');try{await api(base+'/start',{method:'POST',body:JSON.stringify({requestId:requestId.current})});setNow(Date.now());await load();}catch(e){setError(e instanceof Error?e.message:'Could not start your study session.');}finally{setBusy(false);}}
- async function stop(){if(!data?.active)return;setBusy(true);setError('');try{await api(base+'/stop',{method:'POST',body:JSON.stringify({sessionId:data.active.id})});requestId.current=randomUUID();await load();}catch(e){setError(e instanceof Error?e.message:'Could not save your session. Keep this screen open and retry.');}finally{setBusy(false);}}
- const text={fontFamily:theme.font.body,color:theme.text,fontSize:14,lineHeight:23};
- const chosen=selected??user?.id;const days=data?.days.filter(day=>day.user_id===chosen)??[];
- return <ToolPage title={name??'Study time'} onRefresh={()=>void load()}>
- {!id?<><Text style={text}>Open one of your study groups to track a session and see the group’s progress.</Text><ToolButton label="Open study groups" onPress={()=>router.push('/communities')}/><ToolButton secondary label="Kira conversation history" onPress={()=>router.push('/ai?history=1')}/></>:<>
- {error?<View style={{padding:14,borderRadius:12,backgroundColor:theme.surfaceMuted,marginBottom:14}}><Text accessibilityRole="alert" style={[text,{color:theme.error}]}>{error}</Text><ToolButton secondary label="Try again" onPress={()=>void load()}/></View>:null}
- {!data&&!error?<ScreenSkeleton/>:data?<>
- <View style={{padding:24,marginBottom:20,borderRadius:20,backgroundColor:theme.surface,borderWidth:1,borderColor:theme.border,alignItems:'center',gap:14}}>
- <Text style={{fontFamily:theme.font.semibold,color:theme.deepBrand,fontSize:12,letterSpacing:1}}>{data.active?'STUDYING NOW':'YOUR FOCUS TIME'}</Text>
- <Text accessibilityLiveRegion="none" style={{fontFamily:theme.font.displayStrong,color:theme.text,fontSize:46,fontVariant:['tabular-nums']}}>{clock(data.active?elapsed:0)}</Text>
- <Text style={[text,{color:theme.textMuted,textAlign:'center'}]}>{data.active?elapsed>=goal*60?'Your focus goal is complete. Stop when you finish.':clock(goal*60-elapsed)+' left in your focus goal':'Pick a focus goal, then start studying.'}</Text>
- {!data.active?<View style={{flexDirection:'row',gap:8}}>{[25,50,90].map(minutes=><Pressable key={minutes} accessibilityRole="button" accessibilityState={{selected:goal===minutes}} onPress={()=>setGoal(minutes)} style={{padding:12,borderRadius:12,backgroundColor:goal===minutes?theme.surfaceTint:theme.surfaceMuted,borderWidth:1,borderColor:goal===minutes?theme.deepBrand:theme.border}}><Text style={text}>{minutes} min</Text></Pressable>)}</View>:null}
- <View style={{alignSelf:'stretch'}}><ToolButton disabled={busy} label={busy?'Saving…':data.active?'Stop and save session':'Start studying'} onPress={()=>void(data.active?stop():start())}/></View>
- <Text style={[text,{fontSize:12,color:theme.textMuted,textAlign:'center'}]}>Your time stays active when you leave this screen. Completed sessions are shared only with this study group.</Text>
- </View>
- <Text style={{fontFamily:theme.font.displayStrong,color:theme.text,fontSize:21,marginBottom:12}}>Group insights</Text>
- <Text style={[text,{fontSize:12,color:theme.textMuted,marginBottom:14}]}>Times use your campus day. Tap a member to see their study calendar.</Text>
- {data.members.map(member=><Pressable key={member.user_id} accessibilityRole="button" accessibilityState={{selected:chosen===member.user_id}} onPress={()=>setSelected(member.user_id)} style={{padding:16,borderRadius:16,borderWidth:1,borderColor:chosen===member.user_id?theme.deepBrand:theme.border,backgroundColor:chosen===member.user_id?theme.surfaceTint:theme.surface,marginBottom:10,gap:10}}>
- <Text style={[text,{fontFamily:theme.font.semibold}]}>{member.display_name}{member.user_id===user?.id?' · You':''}{member.studying_now?' · Studying now':''}</Text><View style={{flexDirection:'row',justifyContent:'space-between',gap:8}}>{[['Today',member.today_seconds],['This week',member.week_seconds],['This month',member.month_seconds]].map(([label,seconds])=><View key={String(label)}><Text style={[text,{fontSize:11,color:theme.textMuted}]}>{label}</Text><Text style={[text,{fontFamily:theme.font.semibold}]}>{duration(Number(seconds))}</Text></View>)}</View>
- </Pressable>)}
- <Text style={{fontFamily:theme.font.displayStrong,color:theme.text,fontSize:20,marginTop:20,marginBottom:12}}>Study calendar</Text>
- {days.length?days.map(day=><View key={day.day} style={{paddingVertical:13,borderBottomWidth:1,borderColor:theme.border,flexDirection:'row',justifyContent:'space-between'}}><Text style={text}>{new Date(day.day+'T12:00:00Z').toLocaleDateString('en-NG',{day:'numeric',month:'short',year:'numeric'})}</Text><Text style={[text,{fontFamily:theme.font.semibold}]}>{duration(day.seconds)}</Text></View>):<Text style={[text,{color:theme.textMuted}]}>No completed sessions yet.</Text>}
- </>:null}
- </>}
- </ToolPage>;
+import { api } from "@/src/lib/api";
+import { validSharedId } from "@/src/lib/shared-links";
+import {
+  groupBase,
+  studyClock,
+  elapsedStudy,
+  duration,
+  type Insights,
+  type ActiveSession,
+} from "@/src/lib/group-study";
+import { useCampus, row, Action, Hint, useAction } from "@/src/components/campus-ui";
+import { ToolPage } from "@/src/components/toolkit";
+import { ScreenSkeleton } from "@/src/components/skeleton";
+import { StatusBar } from "expo-status-bar";
+import { LinearGradient } from "expo-linear-gradient";
+import { StudyFloat } from "@/src/components/study-float";
+import { KeyboardScrollView } from "@/src/components/keyboard-viewport";
+import { StudyInsights } from "@/src/components/study-insights";
+
+export default function StudyHistory() {
+  const { id, name, circle } = useLocalSearchParams<{ id?: string; name?: string; circle?: string }>();
+  const { user } = useAuth(),
+    { copy } = useCampus();
+  if (!validSharedId(id))
+    return (
+      <ToolPage title="Study time">
+        <View style={{ gap: 14 }}>
+          <Text style={copy}>Open a study group to track your time and see group insights.</Text>
+          <Action text="Open study groups" onPress={() => router.push("/communities")} />
+          <Action
+            variant="link"
+            text="Kira conversation history"
+            onPress={() => router.push("/ai?history=1")}
+          />
+        </View>
+      </ToolPage>
+    );
+  return (
+    <Timer
+      key={[id, circle, user?.id, user?.universityId].join(":")}
+      base={groupBase(id, circle !== "1")}
+      name={name || "Study group"}
+    />
+  );
+}
+function Timer({ base, name }: { base: string; name: string }) {
+  const { title, label, clay, t, line, pale, sub, copy, ink } = useCampus(),
+    focused = useActiveScreen(),
+    { run, busy, error, fail } = useAction(),
+    { width } = useWindowDimensions();
+  const [data, set] = useState<Insights>(),
+    [goal, choose] = useState(25),
+    [now, tick] = useState(Date.now()),
+    [done, save] = useState<number>(),
+    [ask, confirm] = useState(false);
+  const session = data?.active,
+    version = useRef(0),
+    synced = useRef(now),
+    request = useRef(randomUUID());
+  function received(value: Insights) {
+    synced.current = Date.now();
+    tick(synced.current);
+    set(value);
+    if (value.active) choose(value.active.goal_minutes || 25);
+  }
+  const load = useCallback(async () => {
+    const turn = ++version.current;
+    try {
+      const next = await api<Insights>(base + "/study", { cache: "no-store" });
+      if (turn === version.current) {
+        received(next);
+        fail("");
+      }
+    } catch (e) {
+      if (turn === version.current) fail(e instanceof Error ? e.message : "Couldn’t load study time.");
+    }
+  }, [base, fail]);
+  useEffect(() => {
+    if (!focused) return;
+    void load();
+    return () => {
+      version.current++;
+    };
+  }, [focused, load]);
+  const elapsed = session ? elapsedStudy(session, now, synced.current) : 0;
+  useEffect(() => {
+    if (!session || !focused) return;
+    tick(Date.now());
+    const timer = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [session, focused]);
+  useEffect(() => {
+    if (elapsed >= 43200 && focused) void load();
+  }, [elapsed >= 43200, focused, load]);
+  async function start() {
+    const turn = ++version.current;
+    const r = await api<{ active: ActiveSession }>(base + "/study/start", {
+      method: "POST",
+      body: JSON.stringify({ requestId: request.current, goalMinutes: goal }),
+    });
+    if (turn === version.current) {
+      save(undefined);
+      received({ members: data?.members ?? [], days: data?.days ?? [], active: r.active });
+    }
+  }
+  async function stop() {
+    if (!session) return;
+    const turn = ++version.current;
+    const r = await api<{ session: { seconds: number } }>(base + "/study/stop", {
+      method: "POST",
+      body: JSON.stringify({ sessionId: session.id }),
+    });
+    if (turn !== version.current) return;
+    confirm(false);
+    save(r.session.seconds);
+    request.current = randomUUID();
+    set(undefined);
+    await load();
+  }
+  const exit = () => (router.canGoBack() ? router.back() : router.replace("/communities"));
+  const close = () => {
+    if (!busy) confirm(false);
+  };
+  if (done !== undefined && data && !session)
+    return (
+      <ToolPage title={name} onBack={exit} onRefresh={() => void load()}>
+        <View style={{ gap: 18 }}>
+          <Text style={title}>{duration(done)} studied</Text>
+          <Text style={copy}>Session saved to your group profile.</Text>
+          <StudyInsights base={base} saved={data} open={() => save(undefined)} />
+        </View>
+      </ToolPage>
+    );
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: t.canvas }}>
+      <View style={{ flex: 1, width: "100%", maxWidth: session ? undefined : 610, alignSelf: "center" }}>
+        {session ? (
+          <LinearGradient
+            colors={[t.canvas, pale, t.canvas]}
+            style={{ flex: 1, justifyContent: "center", alignItems: "center", paddingHorizontal: 18 }}
+          >
+            {focused && <StatusBar hidden />}
+            <Text
+              adjustsFontSizeToFit
+              numberOfLines={1}
+              accessibilityLiveRegion="none"
+              style={{
+                fontSize: Math.min(150, width * 0.205),
+                fontFamily: t.font.displayStrong,
+                fontVariant: ["tabular-nums"],
+                color: ink,
+                letterSpacing: -1,
+              }}
+            >
+              {studyClock(elapsed)}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={() => {
+                fail("");
+                confirm(true);
+              }}
+              style={({ pressed }) => ({
+                marginTop: 36,
+                borderRadius: 32,
+                minWidth: 150,
+                minHeight: 54,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: t.surface,
+                borderWidth: 1,
+                borderColor: line,
+                opacity: pressed ? 0.7 : 1,
+              })}
+            >
+              <Text style={{ ...label, color: clay, fontSize: 17 }}>Finish</Text>
+            </Pressable>
+            {!!error && !ask && <Hint retry={() => void load()}>{error}</Hint>}
+            <StudyFloat key={session.id} />
+          </LinearGradient>
+        ) : (
+          <>
+            <View style={{ ...row, padding: 8, borderBottomColor: line, borderBottomWidth: 1 }}>
+              <Action icon="arrow-back" hint="Back to group" variant="link" onPress={exit} />
+              <Text style={{ ...label, fontSize: 16, flex: 1 }} numberOfLines={1}>
+                {name}
+              </Text>
+            </View>
+            <KeyboardScrollView
+              contentContainerStyle={{
+                paddingHorizontal: 20,
+                paddingBottom: 82,
+                flexGrow: 1,
+                gap: 15,
+                justifyContent: "center",
+                alignItems: "center",
+              }}
+            >
+              {!!error && !ask && <Hint retry={() => void load()}>{error}</Hint>}
+              {!data ? (
+                !error ? (
+                  <ScreenSkeleton />
+                ) : null
+              ) : (
+                <>
+                  <View style={{ backgroundColor: pale, borderRadius: 32, padding: 15 }}>
+                    <Ionicons name={"timer-outline"} size={29} color={clay} />
+                  </View>
+                  <Text style={{ ...label, color: clay, letterSpacing: 1.2, fontSize: 12 }}>FOCUS TIME</Text>
+                  <Text
+                    accessibilityLiveRegion="none"
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    style={{
+                      fontSize: Math.min(86, width * 0.175),
+                      fontFamily: t.font.displayStrong,
+                      fontVariant: ["tabular-nums"],
+                      color: ink,
+                    }}
+                  >
+                    {studyClock(elapsed)}
+                  </Text>
+                  <Text style={copy}>Choose a focus goal</Text>
+                  <View style={{ ...row, flexWrap: "wrap", justifyContent: "center" }}>
+                    {[25, 50, 90].map((n) => (
+                      <Pressable
+                        key={n}
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked: goal === n }}
+                        disabled={busy}
+                        onPress={() => choose(n)}
+                        style={{
+                          minHeight: 45,
+                          borderRadius: 12,
+                          borderWidth: 1,
+                          borderColor: goal === n ? clay : line,
+                          backgroundColor: goal === n ? pale : t.surface,
+                          justifyContent: "center",
+                          paddingHorizontal: 12,
+                        }}
+                      >
+                        <Text style={{ ...label, color: goal === n ? clay : ink }}>{n} min</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <Action
+                    text={busy ? "Starting…" : "Start studying"}
+                    icon="play"
+                    onPress={() => void run(start)}
+                    disabled={busy}
+                  />
+                  <Text style={{ ...sub, textAlign: "center", maxWidth: 280 }}>
+                    Your group sees your active status and completed study time. Sessions end after 12 hours.
+                  </Text>
+                </>
+              )}
+            </KeyboardScrollView>
+          </>
+        )}
+        <Modal transparent visible={ask && !!session} onRequestClose={close}>
+          <View style={{ flex: 1, backgroundColor: "#0008", justifyContent: "center", padding: 22 }}>
+            <View
+              accessibilityViewIsModal
+              style={{
+                gap: 14,
+                padding: 20,
+                width: "100%",
+                maxWidth: 410,
+                alignSelf: "center",
+                borderRadius: 20,
+                backgroundColor: t.surface,
+              }}
+            >
+              <Text style={title}>End study session?</Text>
+              <Text style={copy}>
+                Save {studyClock(elapsed)} to {name} and update your study stats.
+              </Text>
+              {!!error && <Hint>{error}</Hint>}
+              <View style={{ ...row, justifyContent: "flex-end", flexWrap: "wrap" }}>
+                <Action text="Cancel" variant="link" disabled={busy} onPress={close} />
+                <Action
+                  text={busy ? "Saving…" : "End and save"}
+                  disabled={busy}
+                  onPress={() => void run(stop)}
+                />
+              </View>
+            </View>
+          </View>
+        </Modal>
+      </View>
+    </SafeAreaView>
+  );
 }

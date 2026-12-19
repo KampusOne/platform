@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import {
@@ -7,6 +8,7 @@ import {
 } from "./helpers/database";
 import { createSession } from "../src/services/sessions";
 import { requireFullKyc } from "../src/lib/kyc";
+import { hashOtp } from "../src/lib/security";
 import type { Bindings } from "../src/types";
 import { app } from "../src/app";
 
@@ -34,6 +36,7 @@ const env: Bindings = {
   PAYMENTS_ENABLED: "false",
   AI_ASSISTANT_ENABLED: "false",
   JWT_SECRET: "test-only-signing-key-not-for-deployment-12345678",
+  OTP_PEPPER: "test-only-otp-pepper-not-for-deployment",
   KYC_FINGERPRINT_SECRET: "test-only-keyed-identity-fingerprint-secret-12345",
   TUTORIALS_ENABLED: "true",
 };
@@ -125,13 +128,42 @@ describe("unified HTTP routes against the saved database schema", () => {
     });
   });
   it("edits only the signed-in profile and creates an audit event", async () => {
+    await db.exec(
+      readFileSync(
+        new URL(
+          "../../database/neon/migrations/20261218090005_student_profile_changes.sql",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    );
+    const edit = {
+      firstName: "Ada",
+      lastName: "Test",
+      username: "ada_test",
+      biography: "Computer engineering",
+    };
+    await json(await request("/account/profile", "PATCH", edit), 403);
+    expect(
+      (await db.query("select display_name from public.profiles where user_id=$1", [user])).rows,
+    ).toEqual([{ display_name: "Student 0" }]);
+
+    const verificationCode = "427159";
+    const email = "student0@example.invalid";
+    const tokenHash = await hashOtp(
+      env,
+      JSON.stringify(["profile", user, email, "IDENTITY", verificationCode]),
+    );
+    await db.query(
+      "update public.users set email_verified_at=now() where id=$1 and email=$2",
+      [user, email],
+    );
+    await db.query(
+      "insert into app_private.profile_change_codes(user_id,purpose,token_hash) values($1,'IDENTITY',$2)",
+      [user, tokenHash],
+    );
     await json(
-      await request("/account/profile", "PATCH", {
-        firstName: "Ada",
-        lastName: "Test",
-        username: "ada_test",
-        biography: "Computer engineering",
-      }),
+      await request("/account/profile", "PATCH", { ...edit, verificationCode }),
     );
     const rows = (
       await db.query<{ user_id: string; display_name: string }>(

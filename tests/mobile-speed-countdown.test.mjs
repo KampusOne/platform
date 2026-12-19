@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { hookRenderer, virtualClock } from './helpers/hook-renderer.mjs';
 import { typescript as ts } from './helpers/typescript.mjs';
 import { applyPostViewCounts } from '../mobile/src/lib/feed-view-state.ts';
+import * as layout from '../mobile/src/lib/chat-layout.ts';
 import * as exams from '../mobile/src/lib/exam-period.ts';
 
 const jsx = (type, props) => ({ type, props });
@@ -92,20 +93,27 @@ test('session restoration starts while the native connectivity check is unresolv
 test('typing 60 characters keeps the conversation cell renderer and message array stable', async () => {
   const host = hookRenderer(), time = virtualClock();
   const theme = { font: {}, deepBrand: '#A8462E' }, styles = new Proxy({}, { get: (_target, key) => key });
+  let signal, lastTyping, peerTyping=[], reads=0, requests=0;
   const account = { id: 'self' }, messages = Array.from({ length: 50 }, (_, i) => ({ id: String(i), sender_id: i % 2 ? 'self' : 'peer', body: 'Message ' + i, created_at: '2026-10-17T17:00:00Z', reactions: [] }));
   const data = { thread: { status: 'ACCEPTED', initiator_id: 'self', recipient_id: 'peer' }, profile: { user_id: 'peer', display_name: 'Student' }, messages };
+  let response = data;
   const modules = {
     react: host.react, 'react/jsx-runtime': { jsx, jsxs: jsx },
-    'react-native': { FlatList: 'FlatList', TextInput: 'TextInput', Text: 'Text', View: 'View', Pressable: 'Pressable', Image: 'Image', Keyboard: { dismiss() {} }, Platform: { OS: 'android' }, StyleSheet: { create: value => value }, AppState: { addEventListener: () => ({ remove() {} }) }, useWindowDimensions: () => ({ width: 393, height: 850 }) },
+    'react-native': { FlatList: 'FlatList', TextInput: 'TextInput', Text: 'Text', View: 'View', Pressable: 'Pressable', Image: 'Image', Keyboard: { dismiss() {} }, Platform: { OS: 'android' }, StyleSheet: { create: value => value }, AppState: { currentState:'active', addEventListener: () => ({ remove() {} }) }, useWindowDimensions: () => ({ width: 393, height: 850 }) },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' }, '@expo/vector-icons': { Ionicons: 'Ionicons' }, 'expo-blur': { BlurTargetView: 'BlurTargetView' },
     'expo-router': { useLocalSearchParams: () => ({ id: 'thread' }), useFocusEffect: fn => host.react.useEffect(fn, [fn]), router: {} },
     '@/src/auth/auth-context': { useAuth: () => ({ user: account }) },
     '@/src/lib/appearance': { useThemeStyles: () => ({ theme, styles }) },
-    '@/src/lib/live-updates': { useLiveRefresh() {} }, '@/src/lib/message-read': { markConversationRead: async () => {} },
+    '@/src/lib/live-updates': { useLiveRefresh() {} }, '@/src/lib/message-read': { markConversationRead: async () => {reads++;} },
     '@/src/lib/screen-read': { refreshScreenRead: async (_path, publish) => { publish(data); return data; } },
+    '@/src/components/direct-header': { DirectHeader:'DirectHeader',DirectTyping:'DirectTyping',useAgentNotice:()=>true },
+    '@/src/lib/group-typing': { useTypingPulse:(_id,_kind,_enabled,fn)=>{ signal=fn;return {onTyping:text=>{lastTyping=text;},typing:peerTyping}; } },
+    '@/src/lib/secure-snapshots.native-adapter': { secureSnapshots: { write:async()=>{} } },
     '@/src/lib/message-drafts': { readConversationDraft: async () => null, onPendingTextChange: () => () => {}, onTextDelivered: () => () => {}, saveConversationDraft: async () => {} },
     '@/src/lib/request-policy': { cacheScopeForUser: () => 'scope' }, '@/src/lib/device-cache': { getDeviceCacheRevision: () => 0 },
-    '@/src/lib/message-links': {}, '@/src/lib/share-content': {}, '@/src/lib/message-upload': {}, '@/src/lib/private-media-download': {}, '@/src/lib/text-retry-coordinator': {}, '@/src/lib/text-transfer': {}, '@/src/lib/api': {},
+    '@/src/lib/private-media-cache': {warmMediaUri:()=>''},
+    '@/src/components/direct-reactions': {findSticker:()=>undefined},
+    '@/src/lib/chat-layout': layout, '@/src/components/visual-system':{useReducedMotionPreference:()=>false}, '@/src/lib/message-links': {}, '@/src/lib/share-content': {}, '@/src/lib/message-upload': {}, '@/src/lib/private-media-download': {}, '@/src/lib/text-retry-coordinator': {}, '@/src/lib/text-transfer': {}, '@/src/lib/api': {api:async()=>{requests++;return response;}},
     'expo-crypto': {}, 'expo-document-picker': {}, 'expo-image-picker': {}, 'expo-image-manipulator': {},
   };
   const { default: Screen } = load('mobile/app/conversation.tsx', modules, { setTimeout: time.schedule, clearTimeout: time.cancel });
@@ -113,8 +121,22 @@ test('typing 60 characters keeps the conversation cell renderer and message arra
   render(); await flush(); let tree = render();
   const list = nodes(tree).find(node => node.type === 'FlatList');
   assert.equal(list.props.data.length, 50);
+  assert.equal(list.props.inverted, true);
+  const composer = nodes(tree).find(node => node.type === 'TextInput');
+  assert.equal(composer.props.submitBehavior,'newline');
+  composer.props.onContentSizeChange({ nativeEvent: { contentSize: { height: 180 } } });
   const renderer = list.props.renderItem, rows = list.props.data;
   const NativeList = nativeFlatList(), native = new NativeList(list.props);
+  const cell = renderer({ item:rows[0], index:0 });
+  const hold = nodes(cell).find(node=>node.type==="SwipeReplyMessage");
+  hold.props.onLongPress({ nativeEvent:{pageY:244} });
+  const menu = nodes(render()).find(node=>node.type==="MessageActionOverlay");
+  assert.equal(menu.props.target.id, rows[0].id);
+  assert.equal(menu.props.target.pageY, 244);
+  assert.equal(typeof menu.props.onReaction, "function");
+  assert.equal(typeof menu.props.onEdit, "function");
+  menu.props.onClose();
+  tree=render();
   const nativeRenderer = native.render().props.renderItem;
   for (let i = 0; i < 60; i++) {
     nodes(tree).find(node => node.type === 'TextInput').props.onChangeText('a'.repeat(i + 1));
@@ -125,9 +147,53 @@ test('typing 60 characters keeps the conversation cell renderer and message arra
     native.props = current.props;
     assert.equal(native.render().props.renderItem, nativeRenderer, 'React Native must keep its cell renderer stable too');
   }
+  const grown = nodes(tree).find(node => node.type === 'TextInput');
+  assert.equal(grown.props.scrollEnabled, true);
+  assert.equal(grown.props.style[1].height,132);
   assert.equal(list.props.windowSize, 7);
   assert.equal(list.props.strictMode, true);
+  assert.equal(lastTyping,'a'.repeat(60));
+  assert.equal(reads,1);
+  assert.equal(nodes(tree).find(node=>node.type==='DirectHeader').props.compact,false);
+  list.props.onTouchStart({nativeEvent:{pageX:40,pageY:100}});
+  list.props.onTouchMove({nativeEvent:{pageX:40,pageY:65}});
+  peerTyping=[{display_name:'Student',avatar_url:'portrait'}];
+  tree=render();
+  assert.equal(nodes(tree).find(node=>node.type==='DirectHeader').props.compact,true);
+  assert.equal(nodes(tree).find(node=>node.type==='DirectTyping').props.imageUrl,'portrait');
+  peerTyping=[];
+  response={...data,messages:[...messages,{id:'incoming',sender_id:'peer',body:'Hello again',created_at:'2026-10-17T17:00:01Z'}]};
+  await signal();
+  tree=render();
+  assert.equal(nodes(tree).find(node=>node.type==='FlatList').props.data[0].body,'Hello again');
+  assert.equal(reads,2);
+  const delivered = nodes(tree).find(node=>node.type==='FlatList').props.data;
+  await signal();
+  assert.equal(nodes(render()).find(node=>node.type==='FlatList').props.data, delivered, 'identical refresh preserves list');
+  assert.equal(reads,2,'No second receipt for unchanged unread boundary');
+  response={...response,thread:{...data.thread,padi_waiting:true}};
+  await signal();
+  tree=render();
+  assert.ok(!nodes(tree).some(node=>node.type==='TextInput'),'accepting a Padi request alone cannot unlock the sender');
+  assert.equal(requests,3);
+  // Consecutive batches must not swallow images after the first ten or create
+  // empty virtualized cells. A pinned image keeps its own visible row.
+  const pics=Array.from({length:12},(_,i)=>({id:'pic'+String(i).padStart(2,'0'),sender_id:'peer',
+    media_id:'photo'+i,media_type:'image/jpeg',body:'',created_at:'2026-10-17T17:01:00Z'}));
+  response={...data,messages:pics};
+  await signal();
+  let gallery=nodes(render()).find(node=>node.type==='FlatList').props;
+  assert.equal(gallery.data.length,53);
+  assert.equal(gallery.data[0].id,'pic10');
+  assert.equal(gallery.data[1].id,'pic00');
+  response={...data,messages:[{...pics[8],pinned:true}]};
+  await signal();
+  gallery=nodes(render()).find(node=>node.type==='FlatList').props;
+  assert.equal(gallery.data[0].id,'pic08');
+  assert.equal(requests,5);
   host.unmount();
+  await signal();
+  assert.equal(requests,5,'background thread must not poll');
 });
 
 test('exam countdown advances from upcoming through ongoing to completed in Nigeria time', () => {
@@ -170,5 +236,40 @@ test('profile countdown stays inset, switches to days left, and pauses offscreen
   assert.equal(clock.timers.size, 0);
   user = { id: 'two', universityId: 'another-campus' };
   assert.equal(render(), null);
+  host.unmount();
+});
+
+test('agent notice gates the first composer once per account and conversation', async()=>{
+  const host=hookRenderer(), notices=[], values=new Map();
+  const modules={
+    react:host.react,'react/jsx-runtime':{jsx,jsxs:jsx},
+    'react-native':{Alert:{alert:(title,body,buttons)=>notices.push({title,body,buttons})}},
+    'expo-router':{useFocusEffect:fn=>host.react.useEffect(fn,[fn])},
+    '@expo/vector-icons':{},'@/src/lib/appearance':{},
+    'expo-linear-gradient':{},'./profile-avatar':{},'./profile-actions':{},'./visual-system':{},
+    '@/src/lib/secure-snapshots.native-adapter':{secureSnapshots:{
+      read:async key=>values.get(key),write:async(key,data)=>values.set(key,{data}),
+    }},
+  };
+  const {useAgentNotice}=load('mobile/src/components/direct-header.tsx',modules);
+  const render=(account,thread,restricted=true)=>host.render(()=>useAgentNotice(account,thread,restricted));
+  assert.equal(render('one','thread',false),true);
+  await flush();
+  assert.equal(notices.length,0);
+  assert.equal(render('one','thread'),false);
+  await flush();
+  assert.match(notices[0].body,/bank account/);
+  notices[0].buttons[0].onPress();
+  assert.equal(render('one','thread'),true);
+  assert.equal(render('two','thread'),false);
+  await flush();
+  assert.equal(notices.length,2);
+  notices[1].buttons[0].onPress();
+  render('two','thread');
+  render('one','thread'); await flush();
+  assert.equal(render('one','thread'),true);
+  assert.equal(notices.length,2);
+  assert.equal(render('one','other'),false); await flush();
+  assert.equal(notices.length,3);
   host.unmount();
 });

@@ -1,1261 +1,813 @@
-import { readMigratedPrivateCache } from "@/src/lib/private-cache-migration";
-import { KeyboardModal as Modal } from '@/src/components/keyboard-viewport';
-import { InlineLoading } from "@/src/components/skeleton";
-import { useThemeStyles, type Theme } from "@/src/lib/appearance";
+import { useCallback, useEffect, useState } from "react";
+import { BackHandler, Image, Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
+import { router, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { router } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AccessibilityInfo,
-  FlatList,
-  findNodeHandle,
-  Image,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-
 import { useAuth } from "@/src/auth/auth-context";
+import { AuthField, AuthShell, FormError, PrimaryButton, TextLink } from "@/src/components/auth-ui";
+import { useThemeStyles, type Theme } from "@/src/lib/appearance";
+import { api, ApiError, authApi } from "@/src/lib/api";
+import { writeCache } from "@/src/lib/device-cache";
+import { useOwnedDraftSave } from "@/src/lib/use-owned-draft-save";
+import { useOwnedDraftRestore } from "@/src/lib/use-owned-draft-restore";
+import { restoreOnboardingDraft } from "@/src/lib/form-drafts";
+import { readMigratedPrivateCache } from "@/src/lib/private-cache-migration";
+import { DraftRecovery } from "@/src/components/draft-recovery";
+import { cacheScopeForUser } from "@/src/lib/request-policy";
+import { useReducedMotionPreference } from "@/src/components/visual-system";
+import { SlideIn } from "@/src/components/slide-in";
+import { InlineLoading } from "@/src/components/skeleton";
+import { Selector, useAcademicDirectory } from "@/src/components/academic-selector";
 import {
-  AuthField,
-  AuthShell,
-  FormError,
-  PrimaryButton,
-  TextLink,
-} from "@/src/components/auth-ui";
-import { ApiError, api } from "@/src/lib/api";
-import { readCache, writeCache } from "@/src/lib/device-cache";
-import { useOwnedDraftSave } from '@/src/lib/use-owned-draft-save';
-import { useOwnedDraftRestore } from '@/src/lib/use-owned-draft-restore';
-import { restoreOnboardingDraft } from '@/src/lib/form-drafts';
-import { DraftRecovery } from '@/src/components/draft-recovery';
-import { cacheScopeForUser } from '@/src/lib/request-policy';
-import { theme } from "@/src/theme";
+  academicChoices,
+  admissionChoices,
+  birthDateIso,
+  graduationChoices,
+  levelChoices,
+  parentalPermission,
+  studentAge,
+} from "@/src/lib/student-setup";
+import { ProfileAvatar } from "@/src/components/profile-avatar";
+import { AvatarPicker } from "@/src/components/avatar-picker";
+import { studentAvatarId } from "@/src/lib/student-avatars";
 
-const DEEP_TERRACOTTA = "#A8462E";
-const levels = ["100", "200", "300", "400", "500", "600"] as const;
-
-type Item = {
-  id: string;
-  name: string;
-  university_id?: string;
-  faculty_id?: string;
-  department_id?: string;
-  code?: string;
-  award?: string | null;
-  normal_duration_years?: string | number | null;
-  slug?: string;
-  aliases?: string[];
-};
-type Catalog = {
-  universities: Item[];
-  faculties: Item[];
-  departments: Item[];
-  courses: Item[];
-};
-
-function formatBirthDateInput(value: string) {
-  const digits = value.replace(/\D/g, "").slice(0, 8);
-  if (digits.length <= 2) return digits;
-  if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
-  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
-}
-
-function birthDateIso(value: string) {
-  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value.trim());
-  if (!match) return null;
-  const day = Number(match[1]);
-  const month = Number(match[2]);
-  const year = Number(match[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) return null;
-  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-}
-
-function useReducedMotionPreference() {
-  const [reducedMotion, setReducedMotion] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    void AccessibilityInfo.isReduceMotionEnabled().then((value) => {
-      if (live) setReducedMotion(value);
-    });
-    const subscription = AccessibilityInfo.addEventListener(
-      "reduceMotionChanged",
-      setReducedMotion,
-    );
-    return () => {
-      live = false;
-      subscription.remove();
-    };
-  }, []);
-
-  return reducedMotion;
-}
-
-const stepCopy = [
-  {
-    title: "Choose your school",
-    subtitle:
-      "We’ll use this to show the right classes, updates and campus places.",
-  },
-  {
-    title: "Your student details",
-    subtitle:
-      "Add the details that connect your account to your academic profile.",
-  },
-  {
-    title: "Where are you now?",
-    subtitle:
-      "Set your current level and expected graduation year. You can update these later.",
-  },
+const steps = [
+  ["What’s your name?", "Use the name you want classmates to see."],
+  ["When’s your birthday?", "Your date of birth stays private. You must be at least 16 to join."],
+  ["Where do you study?", "Choose the university you attend."],
+  ["Which faculty?", "Choose your faculty, college or school."],
+  ["Which department?", "Find your department within your faculty."],
+  ["What do you study?", "Choose your programme if it’s listed, or skip this step."],
+  ["Your study years", "When did you start and when do you expect to graduate?"],
+  ["What level are you in?", "Choose your current level. You can update it in Account information."],
+  ["Add your matric number?", "It stays private. You can skip this and add it later in Account information."],
+  [
+    "Meet your classmates",
+    "Choose a username and an avatar. You can upload a photo from your profile later.",
+  ],
+  ["One last thing", "How did you hear about KampusOne? This question is optional."],
 ] as const;
-
-function Selector({
-  label,
-  items,
-  selected,
-  onSelect,
-  disabled = false,
-  optional = false,
-}: {
-  label: string;
-  items: Item[];
-  selected: string;
-  onSelect: (id: string) => void;
-  disabled?: boolean;
-  optional?: boolean;
-}) {
-  const { theme, styles } = useThemeStyles(createStyles);
-
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const modalHeadingRef = useRef<View>(null);
-  const reducedMotion = useReducedMotionPreference();
-  const activeItem = items.find((item) => item.id === selected);
-  const filteredItems = useMemo(() => {
-    const normalize = (text: string) => text.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-    const words = normalize(query).trim().split(/\s+/).filter(Boolean);
-    if (!words.length) return items;
-    return items.filter((item) => {
-      const text = normalize(`${item.code ?? ""} ${item.slug ?? ""} ${item.name} ${(item.aliases || []).join(" ")}`);
-      return words.every((word) => text.includes(word));
-    });
-  }, [items, query]);
-  const close = useCallback(() => {
-    setOpen(false);
-    setQuery("");
-  }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    const frame = requestAnimationFrame(() => {
-      const node = findNodeHandle(modalHeadingRef.current);
-      if (node !== null) AccessibilityInfo.setAccessibilityFocus(node);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [open]);
-
-  return (
-    <>
-      <View style={styles.selectorGroup}>
-        <Text style={styles.fieldLabel}>
-          {label}
-          {optional ? <Text style={styles.optional}> · Optional</Text> : null}
-        </Text>
-        <Pressable
-          accessibilityLabel={`${label}: ${activeItem?.name ?? "not selected"}`}
-          accessibilityRole="button"
-          accessibilityState={{
-            disabled: disabled || !items.length,
-            expanded: open,
-          }}
-          disabled={disabled || !items.length}
-          onPress={() => setOpen(true)}
-          style={({ pressed }) => [
-            styles.selector,
-            (disabled || !items.length) && styles.selectorDisabled,
-            pressed && styles.selectorPressed,
-          ]}
-        >
-          <View style={styles.selectorCopy}>
-            <Text
-              numberOfLines={1}
-              style={[
-                styles.selectorValue,
-                !activeItem && styles.selectorPlaceholder,
-              ]}
-            >
-              {activeItem
-                ? `${activeItem.code ? `${activeItem.code} · ` : ""}${activeItem.name}`
-                : `Select ${label.toLowerCase()}`}
-            </Text>
-          </View>
-          <Ionicons color={theme.textMuted} name="chevron-down" size={19} />
-        </Pressable>
-      </View>
-
-      <Modal
-        animationType={reducedMotion ? "none" : "slide"}
-        onRequestClose={close}
-        statusBarTranslucent
-        transparent
-        visible={open}
-      >
-        <View style={styles.modalBackdrop}>
-          <SafeAreaView
-            accessibilityViewIsModal
-            edges={["bottom"]}
-            onAccessibilityEscape={close}
-            style={styles.sheet}
-          >
-            <View
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              style={styles.sheetHandle}
-            />
-            <View style={styles.sheetHeader}>
-              <View
-                accessible
-                accessibilityLabel={`Select ${label.toLowerCase()}`}
-                accessibilityRole="header"
-                ref={modalHeadingRef}
-              >
-                <Text style={styles.sheetEyebrow}>ACADEMIC PROFILE</Text>
-                <Text style={styles.sheetTitle}>
-                  Select {label.toLowerCase()}
-                </Text>
-              </View>
-              <Pressable
-                accessibilityLabel={`Close ${label.toLowerCase()} choices`}
-                accessibilityRole="button"
-                onPress={close}
-                style={({ pressed }) => [
-                  styles.close,
-                  pressed && styles.closePressed,
-                ]}
-              >
-                <Ionicons color={theme.text} name="close" size={23} />
-              </Pressable>
-            </View>
-            <AuthField
-              autoCapitalize="none"
-              autoCorrect={false}
-              hideLabel
-              icon="search-outline"
-              label={`Search ${label.toLowerCase()}`}
-              onChangeText={setQuery}
-              placeholder={`Search ${label.toLowerCase()}`}
-              value={query}
-            />
-            <FlatList
-              contentContainerStyle={styles.optionList}
-              data={filteredItems}
-              style={styles.optionListViewport}
-              keyboardShouldPersistTaps="handled"
-              keyExtractor={(item) => item.id}
-              ListEmptyComponent={
-                <Text style={styles.noOptions}>
-                  No matching option. Try another search.
-                </Text>
-              }
-              renderItem={({ item }) => {
-                const checked = item.id === selected;
-                return (
-                  <Pressable
-                    accessibilityRole="radio"
-                    accessibilityState={{ checked }}
-                    onPress={() => {
-                      onSelect(item.id);
-                      close();
-                    }}
-                    style={({ pressed }) => [
-                      styles.option,
-                      checked && styles.optionSelected,
-                      pressed && styles.optionPressed,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.optionText,
-                        checked && styles.optionTextSelected,
-                      ]}
-                    >
-                      {item.code ? `${item.code} · ` : ""}
-                      {item.name}
-                    </Text>
-                    {checked ? (
-                      <Ionicons
-                        color={DEEP_TERRACOTTA}
-                        name="checkmark-circle"
-                        size={21}
-                      />
-                    ) : null}
-                  </Pressable>
-                );
-              }}
-              showsVerticalScrollIndicator={false}
-            />
-          </SafeAreaView>
-        </View>
-      </Modal>
-    </>
-  );
-}
+const sources = ["Facebook", "TikTok", "WhatsApp", "Instagram", "Friends", "Other"].map((name) => ({
+  id: name.toUpperCase(),
+  name,
+}));
+const thisYear = new Date().getFullYear();
+const birthYears = Array.from({ length: thisYear - 1899 }, (_, i) => {
+  const id = String(thisYear - i);
+  return { id, name: id };
+});
+const admissions = admissionChoices(thisYear);
+type Missing = "FACULTY" | "DEPARTMENT" | "PROGRAMME" | "";
 
 export default function OnboardingScreen() {
-  const {user}=useAuth();return <OnboardingForm key={user?cacheScopeForUser(user):'signed-out'}/>;
+  const { user } = useAuth();
+  return <OnboardingForm key={user ? cacheScopeForUser(user) : "signed-out"} />;
 }
 function OnboardingForm() {
   const { theme, styles } = useThemeStyles(createStyles);
-
+  const reduced = useReducedMotionPreference();
   const { profile, user, reloadProfile, signOut } = useAuth();
-  const [step, setStep] = useState(0);
-  const [catalog, setCatalog] = useState<Catalog | null>(null);
-  const [academicStructure, setAcademicStructure] = useState<{
-    universityId: string;
-    data: Catalog;
-  } | null>(null);
-  const [catalogLoading, setCatalogLoading] = useState(true);
-  const [structureLoading, setStructureLoading] = useState(false);
-  const [structureError, setStructureError] = useState("");
-  const [structureRetry, setStructureRetry] = useState(0);
-  const [universityId, setUniversityId] = useState("");
-  const [facultyId, setFacultyId] = useState("");
-  const [departmentId, setDepartmentId] = useState("");
-  const [courseId, setCourseId] = useState("");
-  const [missingAcademic, setMissingAcademic] = useState(false);
-  const [missingKind, setMissingKind] = useState<"FACULTY" | "DEPARTMENT" | "PROGRAMME" | null>(null);
-  const [missingFaculty, setMissingFaculty] = useState("");
-  const [missingDepartment, setMissingDepartment] = useState("");
-  const [missingProgramme, setMissingProgramme] = useState("");
-  const [firstName, setFirstName] = useState(profile?.first_name ?? "");
-  const [lastName, setLastName] = useState(profile?.last_name ?? "");
-  const [username, setUsername] = useState("");
-  const [usernameState,setUsernameState]=useState<'idle'|'checking'|'available'|'taken'|'error'>('idle');
-  useEffect(()=>{if(username.length<3){setUsernameState('idle');return;}let active=true;setUsernameState('checking');const timer=setTimeout(()=>{void api<{available:boolean}>(`/v1/student/username-availability?username=${encodeURIComponent(username)}`).then(r=>{if(active)setUsernameState(r.available?'available':'taken');}).catch(()=>{if(active)setUsernameState('error');});},450);return()=>{active=false;clearTimeout(timer);};},[username]);
-  const [birthDate, setBirthDate] = useState("");
-  const [matriculationNumber, setMatriculationNumber] = useState("");
-  const [currentLevel, setCurrentLevel] = useState("");
-  const [heardSource,setHeardSource]=useState(""),[heardOther,setHeardOther]=useState("");
-  const [admissionYear, setAdmissionYear] = useState("");
-  const [graduationYear, setGraduationYear] = useState("");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
-  const restored=useOwnedDraftRestore<string>(`onboarding.${user?.id}`,value=>{
-    if(value===null)return;
-    const saved=restoreOnboardingDraft(value);
-    setHeardSource(saved.heardSource);setHeardOther(saved.heardOther);setFirstName(saved.firstName);setLastName(saved.lastName);setUsername(saved.username);setBirthDate(saved.birthDate);setMatriculationNumber(saved.matriculationNumber);setCurrentLevel(saved.currentLevel);setAdmissionYear(saved.admissionYear);setGraduationYear(saved.graduationYear);setUniversityId(saved.universityId);setFacultyId(saved.facultyId);setDepartmentId(saved.departmentId);setCourseId(saved.courseId);setStep(saved.step);
-  },Boolean(user?.id),()=>readMigratedPrivateCache(`k1.onboarding.${user?.id}`,`onboarding.${user?.id}`,user?.id??''));
-  const draftReady=restored.ready;
-  const draftSave=useOwnedDraftSave(`onboarding.${user?.id}`,JSON.stringify({heardSource,heardOther,firstName,lastName,username,birthDate,matriculationNumber,currentLevel,admissionYear,graduationYear,universityId,facultyId,departmentId,courseId,step}),draftReady&&Boolean(user?.id));
-
-  const loadCatalog = useCallback(async () => {
-    setCatalogLoading(true);
-    setError("");
-    try {
-      const cached = await readCache<Catalog>('academic-catalog.institutions');
-      if (cached?.universities?.length) { setCatalog(cached); setCatalogLoading(false); }
-      const data = await api<Catalog>("/v1/student/catalog?institutionsOnly=true");
-      setCatalog(data);
-      void writeCache('academic-catalog.institutions', data, 30 * 86400_000);
-      setUniversityId((current) =>
-        data.universities.some((item) => item.id === current) ? current : "",
-      );
-    } catch (caught) {
-      setError(
-        caught instanceof ApiError
-          ? caught.message
-          : "School details could not be loaded.",
-      );
-    } finally {
-      setCatalogLoading(false);
-    }
-  }, []);
+  const directory = useAcademicDirectory();
+  const [step, setStep] = useState(0),
+    [direction, setDirection] = useState(1);
+  const [firstName, setFirstName] = useState(profile?.first_name ?? ""),
+    [lastName, setLastName] = useState(profile?.last_name ?? "");
+  const [date, setDate] = useState(""),
+    [birthYear, setBirthYear] = useState(""),
+    [consent, setConsent] = useState(false);
+  const [universityId, setUniversityId] = useState(""),
+    [facultyId, setFacultyId] = useState(""),
+    [departmentId, setDepartmentId] = useState(""),
+    [courseId, setCourseId] = useState("");
+  const [missingKind, setMissingKind] = useState<Missing>(""),
+    [missingFaculty, setMissingFaculty] = useState(""),
+    [missingDepartment, setMissingDepartment] = useState(""),
+    [missingProgramme, setMissingProgramme] = useState("");
+  const [admissionYear, setAdmissionYear] = useState(""),
+    [graduationYear, setGraduationYear] = useState(""),
+    [currentLevel, setCurrentLevel] = useState("");
+  const [matriculationNumber, setMatriculationNumber] = useState(""),
+    [addMatric, setAddMatric] = useState(false);
+  const [username, setUsername] = useState(""),
+    [availability, setAvailability] = useState<"idle" | "checking" | "taken" | "available" | "error">("idle");
+  const [avatarId, setAvatarId] = useState(""),
+    [avatars, setAvatars] = useState(false);
+  const [heardSource, setHeardSource] = useState(""),
+    [heardOther, setHeardOther] = useState("");
+  const [loading, setLoading] = useState(false),
+    [signingOut, setSigningOut] = useState(false),
+    [error, setError] = useState("");
+  const busy = loading || signingOut;
+  const draftKey = "onboarding." + user?.id;
+  const birthDate = date + "/" + birthYear;
+  const restored = useOwnedDraftRestore<string>(
+    draftKey,
+    (value) => {
+      if (value === null) return;
+      const saved = restoreOnboardingDraft(value);
+      setFirstName(saved.firstName);
+      setLastName(saved.lastName);
+      setUsername(saved.username);
+      const dayMonth = saved.birthDate.slice(0, 5).replace(/\/$/, ""),
+        year = saved.birthDate.slice(6);
+      setDate(dayMonth);
+      setBirthYear(year);
+      setUniversityId(saved.universityId);
+      setFacultyId(saved.facultyId);
+      setDepartmentId(saved.departmentId);
+      setCourseId(saved.courseId);
+      setAdmissionYear(saved.admissionYear);
+      setGraduationYear(saved.graduationYear);
+      setCurrentLevel(saved.currentLevel);
+      setMatriculationNumber(saved.matriculationNumber);
+      setAddMatric(Boolean(saved.matriculationNumber));
+      setHeardSource(saved.heardSource);
+      setHeardOther(saved.heardOther);
+      setMissingFaculty(saved.missingFaculty);
+      setMissingDepartment(saved.missingDepartment);
+      setMissingProgramme(saved.missingProgramme);
+      if (
+        saved.missingKind === "FACULTY" ||
+        saved.missingKind === "DEPARTMENT" ||
+        saved.missingKind === "PROGRAMME"
+      )
+        setMissingKind(saved.missingKind);
+      setAvatarId(saved.avatarId);
+      // A draft never stands in for fresh parental permission.
+      const age = studentAge(birthDateIso(dayMonth, year));
+      setStep(saved.step > 1 && (age === null || age < 18) ? 1 : saved.step);
+    },
+    Boolean(user?.id),
+    () => readMigratedPrivateCache("k1." + draftKey, draftKey, user?.id ?? ""),
+  );
+  const draftSave = useOwnedDraftSave(
+    draftKey,
+    JSON.stringify({
+      version: 2,
+      heardSource,
+      heardOther,
+      firstName,
+      lastName,
+      username,
+      birthDate,
+      matriculationNumber,
+      currentLevel,
+      admissionYear,
+      graduationYear,
+      universityId,
+      facultyId,
+      departmentId,
+      courseId,
+      step,
+      missingFaculty,
+      missingDepartment,
+      missingProgramme,
+      missingKind,
+      avatarId,
+    }),
+    restored.ready && Boolean(user?.id),
+  );
 
   useEffect(() => {
-    void loadCatalog();
-  }, [loadCatalog]);
-  useEffect(() => {
-    setStructureError("");
-    if (!universityId) {
-      setAcademicStructure(null);
-      setStructureLoading(false);
+    if (username.length < 3) {
+      setAvailability("idle");
       return;
     }
-    let live = true;
-    let hasCachedStructure = false;
-    setStructureLoading(true);
-    void (async () => {
-      const cached = await readCache<Catalog>('academic-catalog.' + universityId);
-      if (live && cached?.universities?.some(item => item.id === universityId)) {
-        hasCachedStructure = true;
-        setAcademicStructure({ universityId, data: cached });
-        setStructureLoading(false);
-      }
-      const data = await api<Catalog>(`/v1/student/catalog?universityId=${encodeURIComponent(universityId)}`);
-      void writeCache('academic-catalog.' + universityId, data, 30 * 86400_000);
-      return data;
-    })()
-      .then((data) => {
-        if (!live) return;
-        if (!data.universities.some((item) => item.id === universityId)) {
-          throw new Error("The selected university is no longer available.");
-        }
-        setAcademicStructure({ universityId, data });
-        // Do not leave a student at an unusable set of empty pickers.
-        if (!data.faculties.length) {
-          setMissingKind("FACULTY");
-          setMissingAcademic(true);
-        }
-      })
-      .catch(() => {
-        if (live && !hasCachedStructure) setStructureError("Your school’s departments could not load. Try again, or enter your details for review.");
-      })
-      .finally(() => { if (live) setStructureLoading(false); });
-    return () => { live = false; };
-  }, [universityId, structureRetry]);
-  useEffect(() => {
-    setFirstName((current) => current || profile?.first_name || "");
-    setLastName((current) => current || profile?.last_name || "");
-  }, [profile?.first_name, profile?.last_name]);
+    let active = true;
+    setAvailability("checking");
+    const timer = setTimeout(() => {
+      void api<{ available: boolean }>(
+        "/v1/student/username-availability?username=" + encodeURIComponent(username),
+      )
+        .then((result) => {
+          if (active) setAvailability(result.available ? "available" : "taken");
+        })
+        .catch(() => {
+          if (active) setAvailability("error");
+        });
+    }, 400);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [username]);
 
-  const faculties = useMemo(
-    () =>
-      academicStructure?.universityId === universityId ? academicStructure.data.faculties.filter(
-        (item) => item.university_id === universityId,
-      ) : [],
-    [academicStructure, universityId],
+  const { university, faculty, faculties, department, departments, courses } = academicChoices(
+    directory.catalog,
+    universityId,
+    facultyId,
+    departmentId,
   );
-  const departments = useMemo(
-    () =>
-      academicStructure?.universityId === universityId
-        ? academicStructure.data.departments.filter((item) => item.faculty_id === facultyId && faculties.some((faculty) => faculty.id === item.faculty_id))
-        : [],
-    [academicStructure, universityId, faculties, facultyId],
-  );
-  const courses = useMemo(
-    () =>
-      academicStructure?.universityId === universityId
-        ? academicStructure.data.courses.filter((item) => item.department_id === departmentId && departments.some((department) => department.id === item.department_id))
-        : [],
-    [academicStructure, universityId, departments, departmentId],
-  );
-
-  useEffect(() => {
-    if (!structureLoading && academicStructure?.universityId === universityId && facultyId && !faculties.some((item) => item.id === facultyId))
-      setFacultyId("");
-  }, [faculties, facultyId, structureLoading, academicStructure, universityId]);
-  useEffect(() => {
-    if (!structureLoading && academicStructure?.universityId === universityId && departmentId && !departments.some((item) => item.id === departmentId))
-      setDepartmentId("");
-  }, [departments, departmentId, structureLoading, academicStructure, universityId]);
-  useEffect(() => {
-    if (!structureLoading && academicStructure?.universityId === universityId && courseId && !courses.some((item) => item.id === courseId)) setCourseId("");
-  }, [courseId, courses, structureLoading, academicStructure, universityId]);
-  const courseOptions = useMemo<Item[]>(() => courses, [courses]);
-
-  const university = catalog?.universities.find(
-    (item) => item.id === universityId,
-  );
-  const department = departments.find((item) => item.id === departmentId);
   const course = courses.find((item) => item.id === courseId);
   const duration = Number(course?.normal_duration_years);
-  const suggestedGraduation = /^\d{4}$/.test(admissionYear) && duration >= 1 && duration <= 10
-    ? String(Number(admissionYear) + Math.ceil(duration)) : null;
-  const yearOptions = useMemo<Item[]>(() => {
-    const thisYear = new Date().getFullYear();
-    return Array.from({ length: 9 }, (_, index) => {
-      const year = String(thisYear + index);
-      return { id: year, name: year };
-    });
-  }, []);
-  const normalizedBirthDate = useMemo(() => birthDateIso(birthDate), [birthDate]);
+  const suggested =
+    admissionYear && duration >= 1 && duration <= 10
+      ? String(Number(admissionYear) + Math.ceil(duration))
+      : "";
+  const graduation = graduationChoices(admissionYear);
+  const iso = birthDateIso(date, birthYear),
+    age = studentAge(iso);
+  const name = (firstName + " " + lastName).trim();
+  const avatarStyle = profile && "gender" in profile && typeof profile.gender === "string" ? profile.gender : null;
+  const avatar = studentAvatarId(avatarId ? "k1:avatar:" + avatarId : null, name, avatarStyle);
+  const customFaculty = missingKind === "FACULTY",
+    customDepartment = customFaculty || missingKind === "DEPARTMENT";
+  const valid = [
+    !!firstName.trim() && !!lastName.trim(),
+    parentalPermission(age, consent),
+    !!university,
+    customFaculty ? missingFaculty.trim().length >= 2 : !!faculty,
+    customDepartment ? missingDepartment.trim().length >= 2 : !!department,
+    missingKind === "PROGRAMME" ? missingProgramme.trim().length >= 2 : !courseId || !!course,
+    admissions.some((y) => y.id === admissionYear) && graduation.some((y) => y.id === graduationYear),
+    levelChoices.some((item) => item.id === currentLevel),
+    !addMatric || matriculationNumber.trim().length >= 3,
+    /^[a-z0-9_]{3,30}$/.test(username) && availability !== "taken" && availability !== "checking",
+    heardSource !== "OTHER" || !!heardOther.trim(),
+  ];
 
-  const missingAcademicComplete =
-    missingKind === "FACULTY"
-      ? missingFaculty.trim().length >= 2 && missingDepartment.trim().length >= 2
-      : missingKind === "DEPARTMENT"
-        ? Boolean(facultyId) && missingDepartment.trim().length >= 2
-        : missingKind === "PROGRAMME"
-          ? Boolean(facultyId && departmentId) && missingProgramme.trim().length >= 2
-          : false;
-  const schoolStepComplete = Boolean(
-    universityId && normalizedBirthDate && !structureLoading &&
-    ((missingAcademic && missingKind === "FACULTY") ||
-      (!structureError && academicStructure?.universityId === universityId)) &&
-    (missingAcademic ? missingAcademicComplete : facultyId && departmentId) &&
-    (!courseId || courses.some((item) => item.id === courseId)),
-  );
-  const identityStepComplete =
-    firstName.trim().length >= 1 &&
-    lastName.trim().length >= 1 &&
-    username.trim().length >= 3 && usernameState !== "taken" && usernameState !== "checking" &&
-    matriculationNumber.trim().length >= 3;
-  const timelineStepComplete =
-    levels.includes(currentLevel as (typeof levels)[number]) &&
-    /^\d{4}$/.test(admissionYear) &&
-    Number(admissionYear) >= 1950 &&
-    Number(admissionYear) <= new Date().getFullYear() + 1 &&
-    Boolean(graduationYear) &&
-    Number(graduationYear) >= Number(admissionYear);
-  const canContinue =
-    step === 0
-      ? schoolStepComplete
-      : step === 1
-        ? identityStepComplete
-        : timelineStepComplete;
-
-  function nextStep() {
-    if (!draftReady || !canContinue) return;
-    setError("");
-    setStep((current) => Math.min(current + 1, stepCopy.length - 1));
+  function changeSchool(id: string) {
+    if (id === universityId) return;
+    setUniversityId(id);
+    setFacultyId("");
+    setDepartmentId("");
+    setCourseId("");
+    setMissingKind("");
+    setMissingFaculty("");
+    setMissingDepartment("");
+    setMissingProgramme("");
+    setMatriculationNumber("");
+    setAddMatric(false);
   }
+  function chooseFaculty(id: string) {
+    if (id === facultyId && !customFaculty) return;
+    setFacultyId(id);
+    setDepartmentId("");
+    setCourseId("");
+    setMissingKind("");
+    setMissingFaculty("");
+    setMissingDepartment("");
+    setMissingProgramme("");
+  }
+  function chooseDepartment(id: string) {
+    if (id === departmentId && !customDepartment) return;
+    setDepartmentId(id);
+    setCourseId("");
+    setMissingKind("");
+    setMissingDepartment("");
+    setMissingProgramme("");
+  }
+  const move = useCallback(
+    (target: number) => {
+      if (busy) return;
+      Keyboard.dismiss();
+      setError("");
+      setDirection(target < step ? -1 : 1);
+      setStep(target);
+    },
+    [busy, step],
+  );
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        if (step === 0) return false;
+        move(step - 1);
+        return true;
+      });
+      return () => sub.remove();
+    }, [move, step]),
+  );
 
   async function submit() {
-    if (!draftReady || !canContinue) return;
+    if (!restored.ready || busy) return;
+    const invalid = valid.findIndex((item) => !item);
+    if (invalid >= 0) {
+      move(invalid);
+      setError("Check this step to finish setup.");
+      return;
+    }
     setLoading(true);
     setError("");
     try {
       await api("/v1/student/me/onboarding", {
         method: "PATCH",
         body: JSON.stringify({
-          ...(heardSource&& (heardSource!=="OTHER"||heardOther.trim())?{acquisition:{source:heardSource,other:heardOther.trim()}}:{}),
           firstName: firstName.trim(),
           lastName: lastName.trim(),
-          username: username.trim(),
-          birthDate: normalizedBirthDate ?? "",
+          username,
+          birthDate: iso,
+          parentalConsent: age !== null && age < 18 && consent,
+          avatarId: avatar,
           universityId,
-          facultyId: missingKind === "FACULTY" ? null : facultyId || null,
-          departmentId:
-            missingKind === "FACULTY" || missingKind === "DEPARTMENT"
-              ? null
-              : departmentId || null,
-          courseId: missingAcademic ? null : courseId || null,
-          ...(missingAcademic && missingKind
+          facultyId: customFaculty ? null : facultyId,
+          departmentId: customDepartment ? null : departmentId,
+          courseId: missingKind ? null : courseId || null,
+          ...(missingKind
             ? {
                 missingAcademic: {
                   kind: missingKind,
-                  ...(missingFaculty.trim()
-                    ? { facultyName: missingFaculty.trim() }
-                    : {}),
-                  ...(missingDepartment.trim()
-                    ? { departmentName: missingDepartment.trim() }
-                    : {}),
-                  ...(missingProgramme.trim()
-                    ? { programmeName: missingProgramme.trim() }
-                    : {}),
+                  ...(customFaculty ? { facultyName: missingFaculty.trim() } : {}),
+                  ...(customDepartment ? { departmentName: missingDepartment.trim() } : {}),
+                  ...(missingProgramme.trim() ? { programmeName: missingProgramme.trim() } : {}),
                 },
               }
             : {}),
-          currentLevel,
-          matriculationNumber: matriculationNumber.trim(),
-          graduationYear: Number(graduationYear),
           admissionYear: Number(admissionYear),
+          graduationYear: Number(graduationYear),
+          currentLevel,
+          matriculationNumber: addMatric ? matriculationNumber.trim() : null,
+          ...(heardSource
+            ? {
+                acquisition: { source: heardSource, other: heardSource === "OTHER" ? heardOther.trim() : "" },
+              }
+            : {}),
         }),
       });
-      draftSave.discard();if(user?.id) await writeCache(`onboarding.${user.id}`,null);
+      draftSave.discard();
+      await writeCache(draftKey, null).catch(() => {});
+      await authApi.refresh().catch(() => null);
       await reloadProfile();
       router.replace("/");
     } catch (caught) {
-      setError(
-        caught instanceof ApiError
-          ? caught.message
-          : "Your profile could not be completed.",
-      );
+      if (
+        caught instanceof ApiError &&
+        caught.code === "CONFLICT" &&
+        caught.message.includes("Setup is complete")
+      ) {
+        await reloadProfile()
+          .then(() => router.replace("/"))
+          .catch(() => setError("Reconnect to load your completed profile."));
+      } else setError(caught instanceof Error ? caught.message : "Your profile could not be completed.");
     } finally {
       setLoading(false);
     }
   }
-
   async function switchAccount() {
     setSigningOut(true);
     setError("");
     try {
-      const signedOut = await signOut();
-      if (signedOut) {
-        router.replace("/(auth)/sign-in");
-      } else {
-        setError(
-          "You are still signed in. Check your connection and try switching accounts again.",
-        );
-      }
+      if (await signOut()) router.replace("/(auth)/sign-in");
+      else setError("Check your connection and try signing out again.");
     } catch {
-      setError(
-        "You are still signed in. Check your connection and try switching accounts again.",
-      );
+      setError("You’re still signed in. Try again.");
     } finally {
       setSigningOut(false);
     }
   }
 
-  const copy = stepCopy[step] ?? stepCopy[0];
+  if (!restored.ready)
+    return (
+      <AuthShell
+        gradient
+        title="Your saved details"
+        subtitle="Restore your previous work before continuing your setup."
+      >
+        <DraftRecovery error={restored.error} loading={restored.loading} onRetry={restored.retry} />
+        <FormError message={error} />
+        <PrimaryButton disabled={signingOut} loading={signingOut} onPress={() => void switchAccount()}>
+          Switch account
+        </PrimaryButton>
+      </AuthShell>
+    );
 
-  if(!draftReady)return <AuthShell title="Your saved details" subtitle="Restore your previous work before continuing your setup.">
-    <DraftRecovery error={restored.error} loading={restored.loading} onRetry={restored.retry}/>
-    <FormError message={error}/>
-    <PrimaryButton disabled={signingOut} loading={signingOut} onPress={()=>void switchAccount()}>Switch account</PrimaryButton>
-  </AuthShell>;
-
+  const [title, subtitle] = steps[step]!;
+  const skipMatric = () => {
+    setMatriculationNumber("");
+    setAddMatric(false);
+    move(step + 1);
+  };
   return (
     <AuthShell
+      gradient
+      key={step}
+      title={title}
+      subtitle={subtitle}
       back={step > 0}
-      eyebrow={`Step ${step + 1} of ${stepCopy.length}`}
-      onBack={() => {
-        setError("");
-        setStep((current) => Math.max(current - 1, 0));
-      }}
-      subtitle={copy.subtitle}
-      title={copy.title}
+      onBack={() => move(step - 1)}
+      eyebrow={"Step " + (step + 1) + " of " + steps.length}
     >
       <View
-        accessibilityLabel={`Academic setup step ${step + 1} of ${stepCopy.length}`}
+        accessibilityRole="progressbar"
+        accessibilityLabel="Setup progress"
+        accessibilityValue={{ min: 1, max: steps.length, now: step + 1 }}
         style={styles.progress}
       >
-        {stepCopy.map((item, index) => (
-          <View
-            key={item.title}
-            style={[
-              styles.progressBar,
-              index <= step && styles.progressBarActive,
-            ]}
-          />
+        {steps.map(([key], index) => (
+          <View key={key} style={[styles.bar, index <= step && { backgroundColor: theme.accentText }]} />
         ))}
       </View>
-
-      {step === 0 ? (
-        <>
-          <Image
-            accessible={false}
-            accessibilityElementsHidden
-            accessibilityIgnoresInvertColors
-            importantForAccessibility="no-hide-descendants"
-            resizeMode="contain"
-            source={require("@/assets/illustrations/onboarding-walk-v2.png")}
-            style={styles.illustration}
-          />
-          {catalogLoading ? (
-            <View accessibilityLiveRegion="polite" style={styles.loadingState}>
-              {[0, 1, 2].map((row) => (
-                <View
-                  key={row}
-                  style={{
-                    height: 54,
-                    width: "100%",
-                    borderRadius: 12,
-                    backgroundColor: theme.surfaceMuted,
-                    marginBottom: 12,
-                  }}
+      <SlideIn from={direction * 30} reduced={reduced}>
+        {step === 0 && (
+          <>
+            <Image
+              accessible={false}
+              resizeMode="contain"
+              source={require("@/assets/illustrations/onboarding-walk-v2.png")}
+              style={styles.illustration}
+            />
+            <AuthField
+              label="First name"
+              icon="person-outline"
+              autoComplete="given-name"
+              value={firstName}
+              maxLength={60}
+              onChangeText={setFirstName}
+            />
+            <AuthField
+              label="Last name"
+              icon="person-outline"
+              autoComplete="family-name"
+              value={lastName}
+              maxLength={60}
+              onChangeText={setLastName}
+            />
+          </>
+        )}
+        {step === 1 && (
+          <>
+            <Selector
+              label="Birth year"
+              selected={birthYear}
+              items={birthYears}
+              onSelect={(year) => {
+                setBirthYear(year);
+                setConsent(false);
+              }}
+            />
+            <AuthField
+              label="Day and month"
+              icon="calendar-outline"
+              placeholder="DD/MM"
+              keyboardType="number-pad"
+              value={date}
+              maxLength={5}
+              onChangeText={(value) => {
+                const digits = value.replace(/\D/g, "").slice(0, 4);
+                setDate(digits.length > 2 ? digits.slice(0, 2) + "/" + digits.slice(2) : digits);
+                setConsent(false);
+              }}
+            />
+            {date.length === 5 && birthYear && !iso ? (
+              <FormError message="Enter a valid day and month." />
+            ) : null}
+            {age !== null && age < 16 && (
+              <FormError message="You need to be at least 16 to join KampusOne." />
+            )}
+            {age !== null && age >= 16 && age < 18 && (
+              <Pressable
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: consent }}
+                onPress={() => setConsent(!consent)}
+                style={styles.row}
+              >
+                <Ionicons name={consent ? "checkbox" : "square-outline"} size={25} color={theme.accentText} />
+                <Text style={[styles.body, { flex: 1 }]}>
+                  I have my parent’s or guardian’s permission to use KampusOne.
+                </Text>
+              </Pressable>
+            )}
+          </>
+        )}
+        {step >= 2 && step <= 5 && (
+          <>
+            {directory.loading ? (
+              <InlineLoading />
+            ) : directory.error ? (
+              <View style={{ marginBottom: 12 }}>
+                <FormError
+                  message={directory.error + (directory.catalog ? " Showing your saved choices." : "")}
                 />
-              ))}
-              <Text style={styles.loadingText}>
-                Loading your school choices…
-              </Text>
-            </View>
-          ) : null}
-          {!catalogLoading && catalog ? (
-            <View>
-              <AuthField
-                icon="calendar-outline"
-                keyboardType="number-pad"
-                label="Date of birth"
-                maxLength={10}
-                onChangeText={(value) => setBirthDate(formatBirthDateInput(value))}
-                placeholder="DD/MM/YYYY"
-                value={birthDate}
-                error={Boolean(birthDate && !normalizedBirthDate)}
-              />
-              <Text style={styles.privacy}>
-                This stays private and is used to set up your account.
-              </Text>
-              {birthDate && !normalizedBirthDate ? (
-                <Text style={styles.help}>Check the date and use DD/MM/YYYY.</Text>
-              ) : null}
+                <TextLink onPress={directory.retry}>Try again</TextLink>
+              </View>
+            ) : null}
+            {step === 2 && (
               <Selector
-                items={catalog.universities}
                 label="University"
-                onSelect={(id) => {
-                  setUniversityId(id);
-                  setFacultyId("");
-                  setDepartmentId("");
-                  setCourseId("");
-                  setMissingAcademic(false);
-                  setMissingKind(null);
-                  setMissingFaculty("");
-                  setMissingDepartment("");
-                  setMissingProgramme("");
-                }}
+                items={directory.catalog?.universities ?? []}
                 selected={universityId}
+                onSelect={changeSchool}
               />
-              {structureLoading ? <View accessibilityLiveRegion="polite" style={styles.loadingState}><InlineLoading /><Text style={styles.help}>Loading faculties and departments…</Text></View> : null}
-              {structureError ? (
-                <View>
-                  <Text accessibilityRole="alert" style={styles.help}>{structureError}</Text>
-                  <TextLink onPress={() => setStructureRetry((value) => value + 1)}>Try again</TextLink>
-                </View>
-              ) : null}
-              {universityId && !structureLoading && !structureError && !faculties.length ? (
-                <Text style={styles.help}>Your school is listed. Its faculty and department directory is still being reviewed; enter your own details below to continue.</Text>
-              ) : null}
-              {!missingAcademic ? (
+            )}
+            {step === 3 &&
+              (customFaculty ? (
                 <>
-                  <Selector
-                    disabled={!universityId || structureLoading}
-                    items={faculties}
-                    label="Faculty"
-                    onSelect={(id) => {
-                      setFacultyId(id);
-                      setDepartmentId("");
-                      setCourseId("");
-                    }}
-                    selected={facultyId}
+                  <AuthField
+                    label="Faculty or college"
+                    icon="school-outline"
+                    value={missingFaculty}
+                    maxLength={180}
+                    onChangeText={setMissingFaculty}
                   />
-                  {universityId ? (
-                    <TextLink
-                      onPress={() => {
-                        setMissingKind("FACULTY");
-                        setMissingAcademic(true);
-                        setFacultyId("");
-                        setDepartmentId("");
-                        setCourseId("");
-                        setMissingFaculty("");
-                        setMissingDepartment("");
-                        setMissingProgramme("");
-                      }}
-                    >
-                      My faculty / college isn’t listed
-                    </TextLink>
-                  ) : null}
-                  <Selector
-                    disabled={!facultyId}
-                    items={departments}
-                    label="Department"
-                    onSelect={(id) => {
-                      setDepartmentId(id);
-                      setCourseId("");
-                    }}
-                    selected={departmentId}
-                  />
-                  {facultyId ? (
-                    <TextLink
-                      onPress={() => {
-                        setMissingKind("DEPARTMENT");
-                        setMissingAcademic(true);
-                        setMissingFaculty("");
-                        setMissingDepartment("");
-                        setMissingProgramme("");
-                        setDepartmentId("");
-                        setCourseId("");
-                      }}
-                    >
-                      My department isn’t listed
-                    </TextLink>
-                  ) : null}
-                  <Selector
-                    disabled={!departmentId}
-                    items={courseOptions}
-                    label="Programme"
-                    onSelect={setCourseId}
-                    optional
-                    selected={courseId}
-                  />
-                  {departmentId ? (
-                    <TextLink
-                      onPress={() => {
-                        setMissingKind("PROGRAMME");
-                        setMissingAcademic(true);
-                        setMissingFaculty("");
-                        setMissingDepartment("");
-                        setMissingProgramme("");
-                        setCourseId("");
-                      }}
-                    >
-                      My programme isn’t listed
-                    </TextLink>
-                  ) : null}
+                  <TextLink onPress={() => chooseFaculty("")}>Back to listed faculties</TextLink>
                 </>
               ) : (
                 <>
-                  {missingKind === "FACULTY" ? (
-                    <AuthField
-                      label="Faculty / college"
-                      icon="school-outline"
-                      value={missingFaculty}
-                      onChangeText={setMissingFaculty}
-                      maxLength={180}
-                    />
-                  ) : null}
-                  {missingKind !== "PROGRAMME" ? (
-                    <AuthField
-                      label="Department"
-                      icon="school-outline"
-                      value={missingDepartment}
-                      onChangeText={setMissingDepartment}
-                      maxLength={180}
-                    />
-                  ) : null}
-                  <AuthField
-                    label={missingKind === "PROGRAMME" ? "Programme / degree" : "Programme / degree (optional)"}
-                    icon="school-outline"
-                    value={missingProgramme}
-                    onChangeText={setMissingProgramme}
-                    maxLength={180}
-                  />
-                  <Text style={styles.help}>
-                    We’ll send this to the academic review queue. You can continue now, and an approved item will be added to your university’s list.
-                  </Text>
+                  <Selector label="Faculty" items={faculties} selected={facultyId} onSelect={chooseFaculty} />
                   <TextLink
                     onPress={() => {
-                      setMissingAcademic(false);
-                      setMissingKind(null);
-                      setMissingFaculty("");
-                      setMissingDepartment("");
-                      setMissingProgramme("");
+                      chooseFaculty("");
+                      setMissingKind("FACULTY");
                     }}
                   >
-                    Back to the listed options
+                    My faculty isn’t listed
                   </TextLink>
                 </>
-              )}
-            </View>
-          ) : null}
-          {!catalogLoading && !catalog ? (
-            <View style={styles.retry}>
-              <TextLink onPress={() => void loadCatalog()}>
-                Try loading school choices again
+              ))}
+            {step === 4 &&
+              (customDepartment ? (
+                <>
+                  <AuthField
+                    label="Department"
+                    icon="library-outline"
+                    value={missingDepartment}
+                    maxLength={180}
+                    onChangeText={setMissingDepartment}
+                  />
+                  {!customFaculty && (
+                    <TextLink onPress={() => chooseDepartment("")}>Back to listed departments</TextLink>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Selector
+                    label="Department"
+                    items={departments}
+                    selected={departmentId}
+                    onSelect={chooseDepartment}
+                  />
+                  <TextLink
+                    onPress={() => {
+                      chooseDepartment("");
+                      setMissingKind("DEPARTMENT");
+                    }}
+                  >
+                    My department isn’t listed
+                  </TextLink>
+                </>
+              ))}
+            {step === 5 &&
+              (missingKind ? (
+                <>
+                  <AuthField
+                    label={customDepartment ? "Programme (optional)" : "Programme"}
+                    icon="book-outline"
+                    value={missingProgramme}
+                    maxLength={180}
+                    onChangeText={setMissingProgramme}
+                  />
+                  <Text style={styles.help}>
+                    We’ll review your missing details. You can finish setup now.
+                  </Text>
+                  {!customDepartment && (
+                    <TextLink
+                      onPress={() => {
+                        setMissingKind("");
+                        setMissingProgramme("");
+                      }}
+                    >
+                      Back to listed programmes
+                    </TextLink>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Selector
+                    label="Programme"
+                    optional
+                    items={courses}
+                    selected={courseId}
+                    onSelect={setCourseId}
+                  />
+                  <TextLink
+                    onPress={() => {
+                      setCourseId("");
+                      setMissingKind("PROGRAMME");
+                    }}
+                  >
+                    My programme isn’t listed
+                  </TextLink>
+                </>
+              ))}
+          </>
+        )}
+        {step === 6 && (
+          <>
+            <Selector
+              label="Admission year"
+              items={admissions}
+              selected={admissionYear}
+              onSelect={(value) => {
+                setAdmissionYear(value);
+                if (Number(graduationYear) < Number(value)) setGraduationYear("");
+              }}
+            />
+            <Selector
+              label="Expected graduation year"
+              items={graduation}
+              selected={graduationYear}
+              disabled={!admissionYear}
+              onSelect={setGraduationYear}
+            />
+            {suggested && graduation.some((y) => y.id === suggested) ? (
+              <TextLink onPress={() => setGraduationYear(suggested)}>
+                {"Use " + suggested + " for this programme"}
               </TextLink>
-            </View>
-          ) : null}
-        </>
-      ) : null}
-
-      {step === 1 ? (
-        <View>
+            ) : null}
+          </>
+        )}
+        {step === 7 && (
+          <View accessibilityRole="radiogroup" style={styles.levels}>
+            {levelChoices.map((level) => (
+              <Pressable
+                key={level.id}
+                accessibilityRole="radio"
+                accessibilityLabel={level.name}
+                accessibilityState={{ checked: currentLevel === level.id }}
+                style={[styles.level, currentLevel === level.id && { backgroundColor: theme.deepBrand }]}
+                onPress={() => setCurrentLevel(level.id)}
+              >
+                <Text style={[styles.body, currentLevel === level.id && { color: "white" }]}>{level.id}</Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+        {step === 8 && addMatric && (
           <AuthField
-            label="First name"
-            icon="person-outline"
-            value={firstName}
-            onChangeText={setFirstName}
-            maxLength={40}
-            autoComplete="given-name"
-          />
-          <AuthField
-            label="Last name"
-            icon="person-outline"
-            value={lastName}
-            onChangeText={setLastName}
-            maxLength={40}
-            autoComplete="family-name"
-          />
-          <AuthField
-            autoCapitalize="none"
-            autoComplete="username-new"
-            autoCorrect={false}
-            icon="at-outline"
-            label="Username"
-            maxLength={30}
-            onChangeText={(value) =>
-              setUsername(value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
-            }
-            placeholder="Choose your username"
-            textContentType="username"
-            value={username}
-          />
-          {usernameState!=='idle'?<Text accessibilityLiveRegion="polite" style={[styles.help,{color:usernameState==='available'?'#24764e':usernameState==='taken'?theme.error:theme.textMuted}]}>{usernameState==='available'?'✓ Username available':usernameState==='taken'?'This username is taken. Choose another.':usernameState==='checking'?'Checking username…':'Availability could not be checked. Your details are still here.'}</Text>:null}
-          <Text style={styles.help}>
-            Use letters, numbers and underscores. This can be different from
-            your full name.
-          </Text>
-          <AuthField
+            label="Matric number"
+            icon="id-card-outline"
+            value={matriculationNumber}
             autoCapitalize="characters"
             autoCorrect={false}
-            icon="id-card-outline"
-            label="Matriculation number"
+            maxLength={40}
             onChangeText={setMatriculationNumber}
-            placeholder="Enter your matric number"
-            value={matriculationNumber}
           />
-          <Text style={styles.privacy}>
-            Your matriculation number is private and only used for account and
-            school verification.
-          </Text>
-        </View>
-      ) : null}
-
-      {step === 2 ? (
-        <View>
-          <AuthField
-            label="Admission / entry year"
-            icon="calendar-outline"
-            value={admissionYear}
-            onChangeText={(value) => setAdmissionYear(value.replace(/\D/g, ""))}
-            keyboardType="number-pad"
-            maxLength={4}
-            placeholder="Enter your admission year"
-          />
-          <Text style={styles.fieldLabel}>Current level</Text>
-          <View accessibilityRole="radiogroup" style={styles.levels}>
-            {levels.map((level) => {
-              const selected = currentLevel === level;
-              return (
-                <Pressable
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: selected }}
-                  key={level}
-                  onPress={() => setCurrentLevel(level)}
-                  style={({ pressed }) => [
-                    styles.level,
-                    selected && styles.levelSelected,
-                    pressed && styles.levelPressed,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.levelText,
-                      selected && styles.levelTextSelected,
-                    ]}
-                  >
-                    {level}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-          <Selector
-            items={yearOptions}
-            label="Expected graduation year"
-            onSelect={setGraduationYear}
-            selected={graduationYear}
-          />
-          {suggestedGraduation && yearOptions.some(item => item.id === suggestedGraduation) ? <Pressable accessibilityRole="button" onPress={() => setGraduationYear(suggestedGraduation)} style={{ paddingVertical: 12 }}><Text style={[styles.help, { color: theme.deepBrand }]}>Use {suggestedGraduation} · {duration}-year programme</Text></Pressable> : null}
-
-          <Selector label="Where did you hear about KampusOne?" selected={heardSource} onSelect={setHeardSource} items={[{id:'FACEBOOK',name:'Facebook'},{id:'TIKTOK',name:'TikTok'},{id:'WHATSAPP',name:'WhatsApp'},{id:'INSTAGRAM',name:'Instagram'},{id:'FRIENDS',name:'Friends'},{id:'OTHER',name:'Other'}]}/>
-          {heardSource==='OTHER'?<AuthField label="Tell us where" icon="chatbubble-outline" value={heardOther} onChangeText={setHeardOther} maxLength={240} placeholder="A society, event or somewhere else"/>:null}
-          <View style={styles.summary}>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>School</Text>
-              <Text numberOfLines={2} style={styles.summaryValue}>
-                {university?.name ?? "Not selected"}
-              </Text>
+        )}
+        {step === 9 && (
+          <>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Choose an avatar"
+              onPress={() => setAvatars(true)}
+              style={styles.row}
+            >
+              <ProfileAvatar name={name} size={82} imageUrl={"k1:avatar:" + avatar} />
+              <Text style={[styles.body, { color: theme.accentText }]}>Choose an avatar</Text>
+              <Ionicons name="chevron-forward" size={18} color={theme.accentText} />
+            </Pressable>
+            <View style={styles.levels} accessibilityRole="radiogroup" accessibilityLabel="Avatar style">
+              {["Female", "Male"].map((style, index) => {
+                const checked = !!avatarId && (avatar - 1) % 2 === index;
+                return (
+                  <Pressable key={style} accessibilityRole="radio" accessibilityState={{ checked }}
+                    style={[styles.level, { flex: 1, minHeight: 44 }, checked && { backgroundColor: theme.deepBrand }]}
+                    onPress={() => setAvatarId(String(studentAvatarId(null, name, style)))}>
+                    <Text style={[styles.body, checked && { color: "white" }]}>{style} avatar</Text>
+                  </Pressable>
+                );
+              })}
             </View>
-            <View style={styles.summaryRule} />
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Programme</Text>
-              <Text numberOfLines={2} style={styles.summaryValue}>
-                {missingAcademic
-                  ? `${missingProgramme || missingDepartment} · pending review`
-                  : (course?.name ?? department?.name ?? "Not selected")}
-              </Text>
-            </View>
-          </View>
-        </View>
-      ) : null}
-
-      <FormError message={error} />
-      {draftSave.warning?<Text accessibilityRole="alert" style={[styles.help,{color:theme.error}]}>{draftSave.warning}</Text>:null}
-      <PrimaryButton
-        disabled={!canContinue || catalogLoading || signingOut}
-        loading={loading}
-        onPress={() =>
-          void (step === stepCopy.length - 1 ? submit() : nextStep())
-        }
-      >
-        {step === stepCopy.length - 1 ? "Finish setup" : "Continue"}
-      </PrimaryButton>
+            <AvatarPicker
+              visible={avatars}
+              name={name}
+              imageUrl={"k1:avatar:" + avatar}
+              onClose={() => setAvatars(false)}
+              onSelect={(id) => {
+                setAvatarId(String(id));
+                setAvatars(false);
+              }}
+            />
+            <AuthField
+              label="Username"
+              icon="at-outline"
+              value={username}
+              maxLength={30}
+              autoCorrect={false}
+              autoCapitalize="none"
+              autoComplete="username-new"
+              onChangeText={(value) => setUsername(value.toLowerCase().replace(/[^a-z0-9_]/g, ""))}
+            />
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[styles.help, availability === "taken" && { color: theme.error }]}
+            >
+              {
+                {
+                  idle: "Use at least three letters, numbers or underscores.",
+                  checking: "Checking username…",
+                  available: "Username available",
+                  taken: "This username is taken. Choose another.",
+                  error: "We’ll check availability again when you finish.",
+                }[availability]
+              }
+            </Text>
+          </>
+        )}
+        {step === 10 && (
+          <>
+            <Selector
+              label="Where did you hear about us?"
+              optional
+              selected={heardSource}
+              items={sources}
+              onSelect={setHeardSource}
+            />
+            {heardSource === "OTHER" && (
+              <AuthField
+                label="Tell us where"
+                icon="chatbubble-outline"
+                value={heardOther}
+                onChangeText={setHeardOther}
+                maxLength={240}
+              />
+            )}
+            <Text style={styles.help}>
+              {[
+                university?.name,
+                course?.name || department?.name || missingDepartment,
+                currentLevel + " level",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </Text>
+          </>
+        )}
+        <FormError message={error || draftSave.warning} />
+        {step === 8 && !addMatric ? (
+          <PrimaryButton onPress={() => setAddMatric(true)}>Yes, add my matric number</PrimaryButton>
+        ) : (
+          <PrimaryButton
+            disabled={busy || !valid[step]}
+            loading={loading}
+            onPress={() => (step === 10 ? void submit() : move(step + 1))}
+          >
+            {step === 10
+              ? "Finish setup"
+              : step === 5 && !courseId && !missingProgramme
+                ? "Skip programme"
+                : "Continue"}
+          </PrimaryButton>
+        )}
+        {step === 8 && <TextLink onPress={skipMatric}>Skip for now</TextLink>}
+        {step === 5 && (courseId || missingKind === "PROGRAMME" || missingProgramme) && (
+          <TextLink
+            onPress={() => {
+              setCourseId("");
+              setMissingProgramme("");
+              if (missingKind === "PROGRAMME") setMissingKind("");
+              move(step + 1);
+            }}
+          >
+            Skip programme
+          </TextLink>
+        )}
+        {step === 10 && heardSource && (
+          <TextLink
+            onPress={() => {
+              setHeardSource("");
+              setHeardOther("");
+            }}
+          >
+            Clear answer
+          </TextLink>
+        )}
+      </SlideIn>
       <Pressable
-        accessibilityLabel="Switch account or sign out"
         accessibilityRole="button"
-        accessibilityState={{
-          busy: signingOut,
-          disabled: loading || signingOut,
-        }}
-        disabled={loading || signingOut}
+        accessibilityLabel="Switch account or sign out"
+        disabled={busy}
         onPress={() => void switchAccount()}
-        style={({ pressed }) => [
-          styles.switchAccount,
-          pressed && styles.closePressed,
-        ]}
+        style={styles.switch}
       >
-        <Text style={styles.switchAccountText}>
+        <Text style={[styles.body, { fontSize: 13, color: theme.textMuted }]}>
           {signingOut ? "Signing out…" : "Switch account / Sign out"}
         </Text>
       </Pressable>
     </AuthShell>
   );
 }
-
 const createStyles = (theme: Theme) =>
   StyleSheet.create({
-    progress: {
-      flexDirection: "row",
-      gap: 8,
-      marginBottom: 24,
-    },
-    progressBar: {
-      backgroundColor: theme.border,
-      borderRadius: 2,
-      flex: 1,
-      height: 4,
-    },
-    progressBarActive: {
-      backgroundColor: DEEP_TERRACOTTA,
-    },
-    illustration: {
-      alignSelf: "center",
-      height: 176,
-      marginBottom: 18,
-      marginTop: -14,
-      width: "100%",
-    },
-    loadingState: {
-      alignItems: "center",
-      gap: 10,
-      paddingVertical: 42,
-    },
-    loadingText: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 13,
-    },
-    selectorGroup: {
-      marginBottom: 15,
-    },
-    fieldLabel: {
-      color: theme.text,
-      fontFamily: theme.font.semibold,
-      fontSize: 13,
-      marginBottom: 7,
-    },
-    optional: {
-      color: theme.textSubtle,
-      fontFamily: theme.font.body,
-      fontSize: 11.5,
-    },
-    selector: {
-      alignItems: "center",
-      backgroundColor: "rgba(255,253,252,0.72)",
-      borderColor: theme.clay,
-      borderRadius: 14,
-      borderWidth: 1.25,
-      flexDirection: "row",
-      minHeight: 56,
-      paddingHorizontal: 15,
-    },
-    selectorDisabled: {
-      backgroundColor: "#EFEAE5",
-      borderColor: theme.border,
-      opacity: 0.64,
-    },
-    selectorPressed: {
-      backgroundColor: theme.surfaceSoft,
-    },
-    selectorCopy: {
-      flex: 1,
-      paddingRight: 10,
-    },
-    selectorValue: {
-      color: theme.text,
-      fontFamily: theme.font.medium,
-      fontSize: 14,
-    },
-    selectorPlaceholder: {
-      color: theme.textSubtle,
-      fontFamily: theme.font.body,
-    },
-    retry: {
-      alignItems: "center",
-      marginBottom: 24,
-    },
+    progress: { flexDirection: "row", gap: 5, marginBottom: 27 },
+    bar: { height: 4, borderRadius: 3, flex: 1, backgroundColor: theme.border },
+    illustration: { width: "100%", height: 135, marginTop: -15, marginBottom: 15 },
+    body: { fontFamily: theme.font.semibold, fontSize: 15, lineHeight: 22, color: theme.text },
     help: {
-      color: theme.textSubtle,
       fontFamily: theme.font.body,
-      fontSize: 11.5,
-      lineHeight: 17,
-      marginBottom: 20,
-      marginTop: -7,
-    },
-    privacy: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 12,
-      lineHeight: 18,
-      marginBottom: 26,
-      marginTop: -6,
-    },
-    levels: {
-      flexDirection: "row",
-      flexWrap: "wrap",
-      gap: 8,
-      marginBottom: 24,
-    },
-    level: {
-      alignItems: "center",
-      backgroundColor: "rgba(255,253,252,0.72)",
-      borderColor: theme.border,
-      borderRadius: 12,
-      borderWidth: 1,
-      height: 48,
-      justifyContent: "center",
-      minWidth: "30%",
-      paddingHorizontal: 14,
-    },
-    levelSelected: {
-      backgroundColor: DEEP_TERRACOTTA,
-      borderColor: DEEP_TERRACOTTA,
-    },
-    levelPressed: {
-      opacity: 0.75,
-    },
-    levelText: {
-      color: theme.text,
-      fontFamily: theme.font.semibold,
       fontSize: 13,
-    },
-    levelTextSelected: {
-      color: "#FFFFFF",
-    },
-    summary: {
-      borderBottomColor: theme.border,
-      borderBottomWidth: 1,
-      borderTopColor: theme.border,
-      borderTopWidth: 1,
-      marginBottom: 24,
-      marginTop: 12,
-      paddingVertical: 4,
-    },
-    summaryRow: {
-      alignItems: "flex-start",
-      flexDirection: "row",
-      gap: 16,
-      justifyContent: "space-between",
-      paddingVertical: 13,
-    },
-    summaryLabel: {
       color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 12.5,
-    },
-    summaryValue: {
-      color: theme.text,
-      flex: 1,
-      fontFamily: theme.font.semibold,
-      fontSize: 12.5,
-      lineHeight: 18,
-      textAlign: "right",
-    },
-    summaryRule: {
-      backgroundColor: theme.border,
-      height: StyleSheet.hairlineWidth,
-    },
-    modalBackdrop: {
-      backgroundColor: "rgba(41,35,31,0.42)",
-      flex: 1,
-      justifyContent: "flex-end",
-    },
-    sheet: {
-      backgroundColor: theme.canvas,
-      borderTopLeftRadius: 26,
-      borderTopRightRadius: 26,
-      maxHeight: "82%",
-      paddingHorizontal: 22,
-      paddingTop: 10,
-    },
-    sheetHandle: {
-      alignSelf: "center",
-      backgroundColor: "#CFC3BB",
-      borderRadius: 2,
-      height: 4,
-      marginBottom: 14,
-      width: 40,
-    },
-    sheetHeader: {
-      alignItems: "center",
-      flexDirection: "row",
-      justifyContent: "space-between",
+      lineHeight: 19,
       marginBottom: 18,
     },
-    sheetEyebrow: {
-      color: DEEP_TERRACOTTA,
-      fontFamily: theme.font.bold,
-      fontSize: 9,
-      letterSpacing: 1.1,
-    },
-    sheetTitle: {
-      color: theme.text,
-      fontFamily: theme.font.display,
-      fontSize: 22,
-      marginTop: 3,
-    },
-    close: {
+    row: { flexDirection: "row", gap: 12, alignItems: "center", marginBottom: 22, minHeight: 48 },
+    levels: { flexDirection: "row", gap: 10, flexWrap: "wrap", marginBottom: 20 },
+    level: {
+      width: "30%",
+      borderWidth: 1,
+      borderRadius: 16,
+      borderColor: theme.border,
+      minHeight: 56,
       alignItems: "center",
-      height: 44,
       justifyContent: "center",
-      width: 44,
+      backgroundColor: theme.surface,
     },
-    closePressed: {
-      opacity: 0.55,
-    },
-    optionList: {
-      paddingBottom: 24,
-    },
-    optionListViewport: {
-      flexGrow: 0,
-      maxHeight: 420,
-    },
-    option: {
-      alignItems: "center",
-      borderBottomColor: theme.border,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      flexDirection: "row",
-      minHeight: 58,
-      paddingHorizontal: 4,
-      paddingVertical: 10,
-    },
-    optionSelected: {
-      borderBottomColor: theme.clay,
-    },
-    optionPressed: {
-      backgroundColor: theme.surfaceSoft,
-    },
-    optionText: {
-      color: theme.text,
-      flex: 1,
-      fontFamily: theme.font.body,
-      fontSize: 14,
-      lineHeight: 20,
-      paddingRight: 12,
-    },
-    optionTextSelected: {
-      color: DEEP_TERRACOTTA,
-      fontFamily: theme.font.semibold,
-    },
-    noOptions: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 13,
-      lineHeight: 20,
-      paddingVertical: 32,
-      textAlign: "center",
-    },
-    switchAccount: {
-      alignItems: "center",
-      flexDirection: "row",
-      gap: 8,
-      justifyContent: "center",
-      minHeight: 44,
-      paddingHorizontal: 16,
-    },
-    switchAccountText: {
-      color: DEEP_TERRACOTTA,
-      fontFamily: theme.font.semibold,
-      fontSize: 13,
-    },
+    switch: { minHeight: 50, alignItems: "center", justifyContent: "center", marginTop: 6 },
   });
-const styles = createStyles(theme);

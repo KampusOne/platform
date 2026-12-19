@@ -7,6 +7,7 @@ const read = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf
 test("background bookkeeping does not invalidate content, mutations stay scoped", () => {
   assert.deepEqual(invalidationTargets("/v1/student/feed/id/view"), []);
   assert.deepEqual(invalidationTargets("/v1/student/events"), []);
+  assert.deepEqual(invalidationTargets("/v1/link-preview"), []);
   assert.deepEqual(invalidationTargets("/v1/notifications/alarm-events"), []);
   assert.deepEqual(invalidationTargets("/v1/notifications/devices"), []);
   assert.deepEqual(invalidationTargets("/v1/account/streak"), ["/v1/account/streak", "/v1/student/home"]);

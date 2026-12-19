@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { useLocalSearchParams } from "expo-router";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { ToolButton, ToolPage } from "@/src/components/toolkit";
-import { ScreenSkeleton } from "@/src/components/skeleton";
+import { SkeletonBlock } from "@/src/components/skeleton";
 import { LearningResourceDetails, type LearningResource } from "@/src/components/learning-resource-details";
 import { api } from "@/src/lib/api";
 import { useAuth } from "@/src/auth/auth-context";
@@ -48,6 +48,14 @@ export default function LearningPreview() {
     {error && !loading ? <>
       <Text accessibilityRole="alert" style={{ color: theme.text, fontFamily: theme.font.body }}>{error}</Text>
       <ToolButton label="Retry" onPress={() => setRetry(n => n + 1)} />
-    </> : <ScreenSkeleton />}
+    </> : <View accessibilityLabel="Opening resource" accessibilityState={{ busy: true }} style={{gap:18}}>
+      <SkeletonBlock height={232} radius={18}/>
+      <SkeletonBlock width="42%" height={12}/><SkeletonBlock width="92%" height={26}/><SkeletonBlock width="48%"/>
+      <View style={{flexDirection:"row", alignItems:"center", gap:12}}>
+        <SkeletonBlock width={42} height={42} radius={21}/><SkeletonBlock width="47%" height={18}/>
+      </View>
+      <SkeletonBlock width="56%" height={18}/><SkeletonBlock/><SkeletonBlock width="80%"/>
+      <SkeletonBlock height={126} radius={22}/>
+    </View>}
   </ToolPage>;
 }

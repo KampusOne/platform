@@ -2,7 +2,6 @@ import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { router } from "expo-router";
 import { useState } from "react";
 import {
-  Image,
   Linking,
   Pressable,
   StyleSheet,
@@ -21,14 +20,13 @@ import {
   TextLink,
 } from "@/src/components/auth-ui";
 import { ApiError, authApi } from "@/src/lib/api";
-import { theme } from "@/src/theme";
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function SignUpScreen() {
-  const { theme, styles } = useThemeStyles(createStyles);
+  const { styles } = useThemeStyles(createStyles);
 
-  const { width } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
@@ -42,7 +40,7 @@ export default function SignUpScreen() {
   const passwordLongEnough = password.length >= 10;
   const passwordsMatch =
     Boolean(confirmPassword) && password === confirmPassword;
-  const compactNames = width < 370;
+  const compactNames = width < 345 || fontScale > 1.1;
   const canSubmit = Boolean(
     firstName.trim() &&
     lastName.trim() &&
@@ -53,6 +51,7 @@ export default function SignUpScreen() {
   );
 
   async function submit() {
+    if (loading) return;
     if (!firstName.trim() || !lastName.trim()) {
       setError("Enter your first and last name.");
       return;
@@ -107,17 +106,9 @@ export default function SignUpScreen() {
   }
 
   return (
-    <AuthShell title="Create account">
-      <Image
-        accessible={false}
-        accessibilityIgnoresInvertColors
-        resizeMode="contain"
-        source={require("@/assets/illustrations/auth-study-v2.png")}
-        style={styles.illustration}
-      />
-
+    <AuthShell gradient title="Create account">
       <View style={[styles.nameRow, compactNames && styles.nameRowCompact]}>
-        <View style={styles.nameField}>
+        <View style={!compactNames && styles.nameField}>
           <AuthField
             autoCapitalize="words"
             autoComplete="given-name"
@@ -130,7 +121,7 @@ export default function SignUpScreen() {
             value={firstName}
           />
         </View>
-        <View style={styles.nameField}>
+        <View style={!compactNames && styles.nameField}>
           <AuthField
             autoCapitalize="words"
             autoComplete="family-name"
@@ -260,13 +251,6 @@ export default function SignUpScreen() {
 
 const createStyles = (theme: Theme) =>
   StyleSheet.create({
-    illustration: {
-      alignSelf: "center",
-      height: 190,
-      marginBottom: 18,
-      marginTop: -14,
-      width: "100%",
-    },
     nameRow: {
       flexDirection: "row",
       gap: 10,
@@ -321,7 +305,7 @@ const createStyles = (theme: Theme) =>
       lineHeight: 18,
     },
     termsLink: {
-      color: theme.deepBrand,
+      color: theme.accentText,
       fontFamily: theme.font.semibold,
     },
     footer: {
@@ -338,4 +322,3 @@ const createStyles = (theme: Theme) =>
       fontSize: 13.5,
     },
   });
-const styles = createStyles(theme);

@@ -1,3 +1,4 @@
+import { PopularShops, type FeaturedBrand } from "@/src/components/popular-shops";
 import { Pagination } from '@/src/components/pagination';
 import { MARKETPLACE_PAGE_SIZE, type PageInfo } from '@/src/lib/pagination';
 import {cacheScopeForUser} from '@/src/lib/request-policy';
@@ -5,8 +6,8 @@ import {ProductPreview} from '@/src/components/product-preview';
 import {MediaImage} from '@/src/components/media-image';
 import { useAuth } from "@/src/auth/auth-context";
 import { getDeviceCacheRevision } from "@/src/lib/device-cache";
+import { OngoingOrdersButton } from "@/src/components/ongoing-orders-button";
 import { useMarketplaceCart } from "@/src/lib/marketplace-cart";
-import { SearchLoading } from "@/src/components/search-loading";
 import { SyncStatus } from "@/src/components/sync-status";
 import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
 import { KeyboardModal as Modal } from '@/src/components/keyboard-viewport';
@@ -21,6 +22,7 @@ import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  BackHandler,
   Animated,
   Easing,
   FlatList,
@@ -37,19 +39,35 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { PopularShops } from "@/src/components/popular-shops";
+import { CatalogueFilter } from "@/src/components/catalogue-filter";
+import { VerifiedBadge } from "@/src/components/verified-badge";
 import { CreateAction } from "@/src/components/create-action";
 import { RetryIconButton } from '@/src/components/retry-icon-button';
 
 import { useReducedMotionPreference } from "@/src/components/visual-system";
-import { ApiError, api } from "@/src/lib/api";
+import { ApiError, api, peekApiCache } from "@/src/lib/api";
 import { checkoutRecipientErrors, checkoutServerFieldErrors, normalizeNigerianPhone, type CheckoutFieldErrors } from '@/src/lib/store-checkout-validation';
 import { useToast } from "@/src/components/toast";
 import { theme } from "@/src/theme";
 
-export type Product = {
-  id: string;
+type Vendor = {
   vendor_profile_id: string;
+  vendor_name: string;
+  vendor_description?: string | null;
+  vendor_avatar?: string | null;
+  vendor_cover?: string | null;
+  vendor_verified?: boolean;
+  vendor_location?: string | null;
+  vendor_username?: string | null;
+  vendor_categories?: string[] | null;
+};
+type Shop = Vendor & {
+  id: string;
+  product_count: number;
+  preview_products: Pick<Product, "id" | "image_url" | "stock_quantity" | "category" | "name">[];
+};
+export type Product = Vendor & {
+  id: string;
   vendor_user_id?: string;
   name: string;
   description: string;
@@ -61,7 +79,6 @@ export type Product = {
   image_urls?: string[];
   rating?: number;
   review_count?: number;
-  vendor_name: string;
   pickup_enabled?: boolean;
   rider_pickup_ready?: boolean;
   self_delivery_enabled?: boolean;
@@ -90,6 +107,8 @@ type CheckoutQuote = {
 type CatalogIssue = { code: string; message: string };
 type CatalogueMode = "DEMO" | "LIVE";
 type CatalogResponse = {
+  brands?:FeaturedBrand[];
+  shops?: Shop[];
   products: Product[];
   includedProducts?: Product[];
   categories?: string[];
@@ -98,7 +117,29 @@ type CatalogResponse = {
   catalogueMode?: CatalogueMode;
   checkoutEnabled?: boolean;
   riderDeliveryEnabled?: boolean;
+  riderDeliveryKobo?: number;
 };
+
+// During a staged rollout the previous server returns individual products.
+// Show a single entry per shop even on those pages.
+function shopsFromProducts(products: Product[]) {
+  const grouped = new Map<string, Shop>();
+  for (const product of products) {
+    const id = product.vendor_profile_id;
+    const shop = grouped.get(id) ?? { ...product, id, preview_products: [] as Product[], product_count: 0 };
+    if (shop.preview_products.length < 2) shop.preview_products.push(product);
+    shop.product_count++;
+    grouped.set(id, shop);
+  }
+  return [...grouped.values()];
+}
+
+const firstShelfPath="/v1/student/store?page=1&view=shops";
+function availableShops(data:CatalogResponse,offers:Product[]){
+  return (data.shops??shopsFromProducts(offers)).map(row=>({
+    ...row,preview_products:row.preview_products.filter(p=>Number(p.stock_quantity)>0).slice(0,2)
+  })).filter(row=>row.preview_products.length>0);
+}
 
 const naira = (kobo: number) =>
   new Intl.NumberFormat("en-NG", {
@@ -129,18 +170,30 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   const contentWidth = Math.min(windowWidth, 540);
   const horizontalPadding = compactPhone ? 14 : 20;
   const [preview,setPreview]=useState<Product|null>(null);
+  const closePreview=()=>{
+    setPreview(null);
+    setCheckoutError("");
+    if(focusedProduct)router.setParams({product:undefined});
+  };
   const directBuy = useRef('');
-  const entry = useRef(new Animated.Value(0)).current;
+  const entry = useRef(new Animated.Value(1)).current;
+  // A warm return can paint before the first effect runs. Never initialise
+  // checkout, cart prices or a deep link from the directory preview.
+  const [shelf] = useState(()=>checkoutScreen||focusedProduct?undefined:peekApiCache?.<CatalogResponse>(firstShelfPath));
+  const [brands,setBrands]=useState<FeaturedBrand[]|undefined>(shelf?.brands);
+  const [shops, setShops] = useState<Shop[]>(()=>shelf?availableShops(shelf,shelf.products??[]):[]);
+  const [shop, setShop] = useState<Shop|null>(null);
+  const browsing = !shop && !checkoutScreen && !focusedProduct;
   const [products, setProducts] = useState<Product[]>([]);
   const [checkoutProducts, setCheckoutProducts] = useState<Product[]>([]);
   const [catalogueCategories, setCatalogueCategories] = useState<string[]>([]);
   const [pagination, setPagination] = useState<PageInfo | null>(null);
   const [pageSelection, setPageSelection] = useState({ key: '', page: 1 });
-  const catalogueList = useRef<FlatList<Product>>(null);
-  const resultsOffset = useRef(0);
+  const catalogueList = useRef<FlatList<Product | Shop>>(null);
   const readEpoch = useRef(0);
-  const [loadedCataloguePath, setLoadedCataloguePath] = useState('');
+  const [loadedCataloguePath, setLoadedCataloguePath] = useState(shelf?firstShelfPath:'');
   const [zones, setZones] = useState<Zone[]>([]);
+  const [riderDeliveryKobo, setRiderDeliveryKobo] = useState<number | null>(null);
   const [riderDeliveryEnabled, setRiderDeliveryEnabled] = useState(false);
   const [fulfilmentMode, setFulfilmentMode] = useState<
     "RIDER" | "PICKUP" | "VENDOR_DELIVERY"
@@ -161,9 +214,10 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
     return () => clearTimeout(timer);
   }, [query]);
   const [selectedCategory, setSelectedCategory] = useState("All");
-  const filterKey = JSON.stringify([searchTerm, selectedCategory, focusedProduct ?? '']);
+  const filterKey = JSON.stringify([searchTerm, selectedCategory, shop?.id, focusedProduct ?? '']);
   const currentPage = pageSelection.key === filterKey ? pageSelection.page : 1;
   const cataloguePath = '/v1/student/store?page=' + currentPage
+    + (browsing ? '&view=shops' : shop ? '&vendor=' + encodeURIComponent(shop.vendor_profile_id) : '')
     + (searchTerm ? '&q=' + encodeURIComponent(searchTerm) : '')
     + (selectedCategory !== 'All' ? '&category=' + encodeURIComponent(selectedCategory) : '');
   const includedIds = [...new Set([...Object.keys(cart), focusedProduct, immediateProduct].filter((value): value is string => Boolean(value)))].sort().join(',');
@@ -171,7 +225,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   const pageLoading = loadedCataloguePath !== cataloguePath;
   const changePage = (next: number) => {
     setPageSelection({ key: filterKey, page: next });
-    catalogueList.current?.scrollToOffset({ offset: resultsOffset.current, animated: false });
+    catalogueList.current?.scrollToOffset({ offset: 0, animated: false });
   };
 
   const [selectedZoneId, setSelectedZoneId] = useState("");
@@ -180,10 +234,10 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   const [cartOpen, setCartOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const [noteFocused, setNoteFocused] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!shelf);
   const [busy, setBusy] = useState(false);
   const checkoutLock=useRef(false);
-  const [catalogueMode, setCatalogueMode] = useState<CatalogueMode>("LIVE");
+  const [catalogueMode, setCatalogueMode] = useState<CatalogueMode>(shelf?.catalogueMode??"LIVE");
   const [checkoutEnabled, setCheckoutEnabled] = useState(false);
   const [catalogIssue, setCatalogIssue] = useState<CatalogIssue | null>(null);
   const [discountCode,setDiscountCode]=useState("");
@@ -199,9 +253,29 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   const toast = useToast();
   const [notice, setNotice] = useState("");
   const [singlePickup,setSinglePickup]=useState("");
-  const [bulkPickup,setBulkPickup]=useState("Engineering");
-  const [pickupHubs,setPickupHubs]=useState<{name:string}[]>([]);
-  useEffect(()=>{void api<{hubs:{name:string}[]}>('/v1/student/pickup-hubs').then(result=>{setPickupHubs(result.hubs);if(result.hubs[0])setBulkPickup(result.hubs[0].name);}).catch(()=>undefined);},[]);
+  const previousSearch = useRef({query: "", category: "All", page: {key: "", page: 1}});
+  const closeShop = useCallback(() => {
+    const old = previousSearch.current;
+    setShop(null);
+    setQuery(old.query);
+    setSearchTerm(old.query.trim().toLocaleLowerCase("en-NG"));
+    setSelectedCategory(old.category);
+    setPageSelection(old.page);
+    return true;
+  }, []);
+  useFocusEffect(useCallback(() => {
+    if (!shop || Platform.OS !== "android") return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", closeShop);
+    return () => subscription.remove();
+  }, [shop, closeShop]));
+  function visitShop(next: Shop) {
+    Keyboard.dismiss();
+    previousSearch.current = { query, category: selectedCategory, page: pageSelection };
+    setQuery("");
+    setSearchTerm("");
+    setSelectedCategory("All");
+    setShop(next);
+  }
   const reducedMotion = useReducedMotionPreference();
 
   useEffect(() => {
@@ -210,9 +284,9 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
       entry.setValue(1);
       return;
     }
-    entry.setValue(0);
+    entry.setValue(.88);
     const animation = Animated.timing(entry, {
-      duration: theme.motion.screen,
+      duration: 150,
       easing: Easing.out(Easing.cubic),
       toValue: 1,
       useNativeDriver: true,
@@ -228,23 +302,12 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
       await refreshScreenRead<CatalogResponse>(catalogueReadPath, data => {
       if (turn !== readEpoch.current) return;
       const mode = data.catalogueMode ?? "LIVE";
-      setProducts(
-        (Array.isArray(data?.products) ? data.products : [])
-          .filter((product) => Boolean(product && typeof product.id === "string"))
-          .map((product) => ({
-            ...product,
-            name: typeof product.name === "string" ? product.name : "Product",
-            description:
-              typeof product.description === "string" ? product.description : "",
-            category:
-              typeof product.category === "string" ? product.category : "Other",
-            vendor_name:
-              typeof product.vendor_name === "string"
-                ? product.vendor_name
-                : "Vendor",
-          })),
-      );
-      setCheckoutProducts([...new Map([...(data.products ?? []), ...(data.includedProducts ?? [])].map(product => [product.id, product])).values()]);
+      const eligible = (p:Product) => p && typeof p.id === "string" && !!p.vendor_profile_id && Number(p.stock_quantity) > 0;
+      const offers = (data.products ?? []).filter(eligible);
+      setProducts(offers.filter(p => !shop || p.vendor_profile_id === shop.vendor_profile_id));
+      if(browsing && currentPage===1 && !searchTerm && selectedCategory==="All")setBrands(data.brands);
+      setShops(availableShops(data,offers));
+      setCheckoutProducts([...new Map([...offers, ...(data.includedProducts ?? []).filter(eligible)].map(product => [product.id, product])).values()]);
       setCatalogueCategories(data.categories ?? []);
       setPagination(data.pagination ?? null);
       setLoadedCataloguePath(cataloguePath);
@@ -255,9 +318,15 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
         ),
       );
       setRiderDeliveryEnabled(data.riderDeliveryEnabled === true);
+      setRiderDeliveryKobo(data.riderDeliveryKobo ?? null);
       setCatalogueMode(mode);
       setCheckoutEnabled(data.checkoutEnabled ?? mode === "LIVE");
       setLoading(false);
+      },()=>{
+        // A fresh access denial invalidates any previously hydrated data.
+        if(turn!==readEpoch.current)return;
+        setBrands([]);setShops([]);setProducts([]);setCheckoutProducts([]);
+        setCatalogueCategories([]);setCheckoutEnabled(false);setLoadedCataloguePath('');
       });
     } catch (caught) {
       if (turn !== readEpoch.current) return;
@@ -272,7 +341,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
     } finally {
       if (turn === readEpoch.current) setLoading(false);
     }
-  }, [catalogueReadPath, cataloguePath, currentPage, filterKey]);
+  }, [catalogueReadPath, cataloguePath, currentPage, filterKey, shop, browsing, searchTerm, selectedCategory]);
 
   useFocusEffect(
     useCallback(() => {
@@ -281,9 +350,12 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
     }, [load]),
   );
 
-  const columns=2;
+  const columns=browsing ? 1 : 2;
   const productWidth=(contentWidth-horizontalPadding*2-(columns-1)*12)/columns;
-  useEffect(()=>{if(focusedProduct){const found=checkoutProducts.find(product=>product.id===focusedProduct);if(found)setPreview(found);}},[focusedProduct,checkoutProducts]);
+  useEffect(()=>{
+    if (focusedProduct) setPreview(checkoutProducts.find(product=>product.id===focusedProduct)??null);
+    else setPreview(current=>current ? checkoutProducts.find(item=>item.id===current.id)??null : null);
+  },[focusedProduct,checkoutProducts]);
 
   const categories = useMemo(
     () => [
@@ -330,6 +402,10 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   const selectedZone = zones.find((zone) => zone.id === selectedZoneId);
   const vendorProduct = cartItems[0]?.product;
   const multiVendor=new Set(cartItems.map(item=>item.product.vendor_profile_id)).size>1;
+  const unresolvedCart = Object.keys(cart).some(id => !checkoutProducts.some(item => item.id === id));
+  const cartTooLarge = cartItems.length > 30;
+  const cartConflict = multiVendor || cartTooLarge || (!immediateProduct && unresolvedCart);
+  const showShopCart = !!shop && cartReady && cartCount > 0 && vendorProduct?.vendor_profile_id === shop.vendor_profile_id;
   const riderReady = riderDeliveryEnabled && cartItems.length > 0;
   const fulfilmentModes = (
     ["RIDER", "PICKUP"] as const
@@ -337,15 +413,12 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
     mode === "RIDER"
       ? riderReady
       : mode === "PICKUP"
-        ? multiVendor || vendorProduct?.pickup_enabled
+        ? vendorProduct?.pickup_enabled
         : vendorProduct?.self_delivery_enabled,
   );
   const effectiveMode = fulfilmentModes.includes(fulfilmentMode as "RIDER"|"PICKUP")
     ? fulfilmentMode
     : fulfilmentModes[0];
-  const deliveryFee =
-    effectiveMode === "RIDER" ? Number(reviewedQuote?.quote?.pricing?.fareKobo ?? 0) : 0;
-  const total = subtotal + deliveryFee;
   const agreedPickup = effectiveMode === "PICKUP" && pickupHandoff === "AGREED";
   const orderNote = [
     agreedPickup ? `Agreed pickup meeting point: ${meetingPoint.trim()}` : "",
@@ -353,15 +426,15 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   ].filter(Boolean).join("\n");
   const cartAvailable = cartItems.every(item => item.quantity > 0 && item.quantity <= Number(item.product.stock_quantity));
   const checkoutReady =
-    cartAvailable && !!effectiveMode && (effectiveMode !== "RIDER" || deliveryLocation.trim().length >= 5) &&
+    !cartConflict && cartAvailable && !!effectiveMode && (effectiveMode !== "RIDER" || deliveryLocation.trim().length >= 5) &&
     (!agreedPickup || meetingPoint.trim().length >= 5) && orderNote.length <= 500;
-  const checkoutBlockedLabel = !cartAvailable ? "Update the unavailable items in your cart" : !effectiveMode ? "This seller has no delivery or pickup option yet" : orderNote.length > 500
+  const checkoutBlockedLabel = cartConflict ? "Review your cart before checkout" : !cartAvailable ? "Update the unavailable items in your cart" : !effectiveMode ? "This seller has no delivery or pickup option yet" : orderNote.length > 500
     ? "Shorten your handoff note to continue"
     : agreedPickup && meetingPoint.trim().length < 5
       ? "Enter the agreed pickup point"
       : effectiveMode === 'RIDER' ? "Enter your delivery address" : "Check your order details";
   const orderPayload = JSON.stringify({
-    pickupPointName:effectiveMode==='PICKUP'?(multiVendor?bulkPickup:singlePickup||vendorProduct?.pickup_location):null,
+    pickupPointName:effectiveMode==='PICKUP'?(singlePickup||vendorProduct?.pickup_location):null,
     vendorProfileId: cartItems[0]?.product.vendor_profile_id,
     ...(discountCode?{discountCode}:{}),
     fulfilmentMode: effectiveMode,
@@ -379,6 +452,10 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
     })),
   });
   const validQuote = reviewedQuote?.payload === orderPayload && Date.parse(reviewedQuote.quote.expiresAt) > Date.now() ? reviewedQuote.quote : null;
+  // Quotes take precedence over the catalogue estimate, including old saved
+  // quotes. During a staged rollout old servers may not advertise a flat fee.
+  const deliveryFee = effectiveMode === "RIDER" ? validQuote?.pricing.fareKobo ?? riderDeliveryKobo : 0;
+  const total = validQuote?.pricing.totalKobo ?? (deliveryFee == null ? null : subtotal + deliveryFee);
   const featureDisabled = catalogIssue?.code === "FEATURE_DISABLED";
 
   function retryLoad() {
@@ -401,16 +478,29 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
     setCartOpen(true);
   }
 
-  function add(product: Product) {
+  function confirmShopChange(product: Product, proceed: () => void) {
+    if (!unresolvedCart && !multiVendor && (!vendorProduct || vendorProduct.vendor_profile_id === product.vendor_profile_id)) return false;
+    Alert.alert("Start a new cart?", "Each order is from one shop. Replace the current cart with items from " + product.vendor_name + "?", [
+      {text: "Keep cart", style: "cancel"},
+      {text: "Start new cart", onPress: proceed},
+    ]);
+    return true;
+  }
+  function add(product: Product, replace=false) {
     if (!cartReady || busy) return;
     const activeVendor = cartItems[0]?.product.vendor_profile_id;
     const stock = Number(product.stock_quantity);
     if (stock <= 0) return;
-    if (!activeVendor) {
+    if (!replace && confirmShopChange(product, () => add(product, true))) return;
+    if (!replace && !cart[product.id] && Object.keys(cart).length >= 30) {
+      toast("Each order can contain up to 30 different products.", "error");
+      return;
+    }
+    if (!activeVendor || replace) {
       setPickupHandoff("STORE");
       setMeetingPoint("");
     }
-    setCart((current) => ({
+    setCart((current) => replace ? { [product.id]: 1 } : ({
       ...current,
       [product.id]: Math.min((current[product.id] ?? 0) + 1, stock, 99),
     }));
@@ -438,21 +528,25 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   }
 
   async function proceedToCheckout() {
-    if (checkoutLock.current || !cartReady || !cartItems.length) return;
+    if (checkoutLock.current || !cartReady || !cartItems.length || cartConflict) return;
     checkoutLock.current = true; setBusy(true); setCheckoutError("");
     try { await sharedCart.flush(); Keyboard.dismiss(); setCartOpen(false); router.push('/marketplace-checkout'); }
     catch (error) { setCheckoutError(error instanceof Error ? error.message : 'Your cart could not be saved. Try again.'); }
     finally { checkoutLock.current = false; setBusy(false); }
   }
 
-  async function buyNow(product: Product) {
+  async function buyNow(product: Product, replace=false) {
     if (checkoutLock.current || !cartReady || Number(product.stock_quantity) <= 0) return;
-    const activeVendor = cartItems[0]?.product.vendor_profile_id;
+    if (!replace && confirmShopChange(product, () => void buyNow(product, true))) return;
+    if (!replace && !cart[product.id] && Object.keys(cart).length >= 30) {
+      setCheckoutError("Check out your current cart first. Each order can contain up to 30 different products.");
+      return;
+    }
 
     checkoutLock.current = true; setBusy(true); setCheckoutError("");
     try {
       // Buy the selected product immediately; other same-seller items remain in the cart.
-      setCart(current => ({ ...current, [product.id]: current[product.id] ?? 1 }));
+      setCart(current => replace ? { [product.id]: 1 } : ({ ...current, [product.id]: current[product.id] ?? 1 }));
       await sharedCart.flush(); setPreview(null);
       router.push({pathname:'/marketplace-checkout',params:{buyNow:product.id}});
     } catch (error) { setCheckoutError(error instanceof Error ? error.message : 'Your cart could not be saved. Try again.'); }
@@ -579,14 +673,23 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   }, [checkoutScreen, immediateProduct, cartReady, loading, busy, checkoutProducts]);
 
   if (checkoutScreen) return <SafeAreaView edges={['top','bottom']} style={{flex:1,backgroundColor:theme.canvas}}>
-    <View style={{flexDirection:'row',alignItems:'center',paddingHorizontal:16,paddingVertical:8,gap:12}}>
+    <View style={{flexDirection:'row',alignItems:'center',paddingHorizontal:12,paddingVertical:5,gap:8}}>
       <Pressable accessibilityRole="button" accessibilityLabel="Back to marketplace" disabled={busy} onPress={()=>router.back()} style={{width:44,height:44,alignItems:'center',justifyContent:'center'}}><Ionicons name="arrow-back" size={24} color={theme.text}/></Pressable>
-      <Text style={styles.modalTitle}>Checkout</Text>
+      <Text style={[styles.modalTitle,{flex:1}]}>Checkout</Text>
+      <Ionicons name="shield-checkmark-outline" color={theme.brandPressed} size={21} style={{marginRight:8}}/>
     </View>
     <ScrollView ref={checkoutScroll} style={{flex:1,minHeight:0}} contentContainerStyle={{padding:16,paddingBottom:24,width:'100%',maxWidth:580,alignSelf:'center'}} keyboardShouldPersistTaps="handled">
       {loading || !cartReady ? <><Text style={styles.modalSubtitle}>Restoring your cart…</Text>{sharedCart.error ? <StateMessage title="Your cart needs recovery" body={sharedCart.error} actionLabel="Try again" onAction={sharedCart.retry} icon="alert-circle-outline"/> : null}</> : null}
       {catalogIssue ? <StateMessage title="Store could not refresh" body={catalogIssue.message} actionLabel="Try again" onAction={retryLoad} icon="cloud-offline-outline"/> : null}
-      {cartReady && !loading && !cartItems.length ? <StateMessage title="Your cart is empty" body="Choose a product before starting checkout." actionLabel="Continue shopping" onAction={()=>router.back()} icon="cart-outline"/> : null}
+      {cartConflict && !loading ? <StateMessage title="Review your cart" body="Some items are unavailable or from another shop. Review your cart to continue." actionLabel="Back to cart" onAction={()=>router.back()} icon="cart-outline"/> : null}
+      {cartReady && !loading && !cartConflict && !cartItems.length ? <StateMessage title="Your cart is empty" body="Choose a product before starting checkout." actionLabel="Continue shopping" onAction={()=>router.back()} icon="cart-outline"/> : null}
+      {vendorProduct && !cartConflict && <View style={styles.checkoutBrand}>
+        {vendorProduct.vendor_avatar ? <MediaImage uri={vendorProduct.vendor_avatar} style={{width:36,height:36,borderRadius:18}}/>
+          : <Ionicons name="storefront-outline" size={21} color={theme.brandPressed}/>}
+        <Text numberOfLines={1} style={[styles.shopName,{fontSize:17}]}>{vendorProduct.vendor_name}</Text>
+        {vendorProduct.vendor_verified && <VerifiedBadge label="Verified vendor" size={15}/>}
+        <Text style={[styles.totalLabel,{marginLeft:"auto"}]}>{cartCount} {cartCount===1?"item":"items"}</Text>
+      </View>}
               {cartItems.map(({ product, quantity }) => (
                 <View key={product.id} style={styles.cartItem}>
                   {product.image_url ? (
@@ -624,8 +727,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
               ))}
       {sharedCart.error ? <Text accessibilityRole="alert" style={styles.checkoutErrorText}>{sharedCart.error}</Text> : null}
       {cartItems.length && !loading && !checkoutEnabled ? <StateMessage title="Checkout is unavailable" body="Your items are kept. The store is not accepting payment yet. Refresh to check availability." actionLabel="Check again" onAction={retryLoad} icon="information-circle-outline"/> : null}
-      {cartItems.length && checkoutEnabled ? <>
-                  <DiscountCodeField scope="STORE" disabled={busy} onApply={setDiscountCode}/>
+      {cartItems.length && !cartConflict && checkoutEnabled ? <>
                   {checkoutError ? (
                     <View
                       accessibilityRole="alert"
@@ -642,65 +744,25 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                     </View>
                   ) : null}
 
-                  {!multiVendor&&effectiveMode==='PICKUP'&&(vendorProduct?.pickup_locations?.length??0)>1?<View style={{gap:8,marginVertical:14}}><Text style={styles.sectionLabel}>Vendor pickup point</Text>{vendorProduct!.pickup_locations!.map(point=><Pressable key={point} accessibilityRole="radio" accessibilityState={{selected:(singlePickup||vendorProduct?.pickup_location)===point}} onPress={()=>setSinglePickup(point)} style={[styles.zone,(singlePickup||vendorProduct?.pickup_location)===point&&styles.zoneSelected]}><Text style={styles.zoneName}>{point}</Text></Pressable>)}</View>:null}
-                  {multiVendor && effectiveMode==='PICKUP' ? <View style={{gap:8,marginVertical:14}}><Text style={styles.sectionLabel}>KampusOne pickup point</Text>{pickupHubs.map(hub=><Pressable key={hub.name} accessibilityRole="radio" accessibilityState={{selected:bulkPickup===hub.name}} onPress={()=>setBulkPickup(hub.name)} style={[styles.zone,bulkPickup===hub.name&&styles.zoneSelected]}><Text style={styles.zoneName}>{hub.name}</Text></Pressable>)}</View> : null}
-                  <Text style={styles.sectionLabel}>
-                    How would you like your order?
-                  </Text>
-                  <View accessibilityRole="radiogroup" style={styles.zoneList}>
-                    {fulfilmentModes.map((mode) => (
-                      <Pressable
-                        key={mode}
-                        accessibilityRole="radio"
-                        accessibilityState={{
-                          selected: effectiveMode === mode,
-                          disabled: busy,
-                        }}
-                        disabled={busy}
-                        onPress={() => {
-                          setFulfilmentMode(mode);
-                          setCheckoutError("");
-                        }}
-                        style={({ pressed }) => [
-                          styles.zone,
-                          effectiveMode === mode && styles.zoneSelected,
-                          pressed && styles.pressed,
-                        ]}
-                      >
-                        <View style={styles.zoneCopy}>
-                          <Text style={styles.zoneName}>
-                            {mode === "RIDER"
-                              ? "Rider delivery"
-                              : mode === "PICKUP"
-                                ? "Pick up at the store"
-                                : "Delivery by the vendor"}
-                          </Text>
-                          <Text style={styles.zoneFee}>
-                            {mode === "RIDER"
-                              ? "A campus rider collects your order"
-                              : mode === "PICKUP"
-                                ? (vendorProduct?.pickup_location ??
-                                  "Collect from the vendor")
-                                : "The vendor brings the order to your address"}
-                          </Text>
+                  <Text style={styles.checkoutHeading}>Delivery method</Text>
+                  <View accessibilityRole="radiogroup" style={{flexDirection:"row",gap:10}}>
+                    {fulfilmentModes.map(mode => {
+                      const selected = effectiveMode === mode;
+                      return <Pressable key={mode} accessibilityRole="radio" accessibilityState={{selected, disabled:busy}}
+                        disabled={busy} onPress={()=>{setFulfilmentMode(mode);setCheckoutError("");}}
+                        style={({pressed})=>[styles.method,selected && styles.zoneSelected,pressed&&styles.pressed]}>
+                        <View style={{flexDirection:"row",justifyContent:"space-between",alignItems:"center"}}>
+                          <Ionicons name={mode==="RIDER"?"bicycle-outline":"storefront-outline"} size={22} color={selected?theme.brandPressed:theme.textMuted}/>
+                          <Ionicons name={selected?"radio-button-on":"radio-button-off"} size={18} color={selected?theme.brandPressed:theme.textMuted}/>
                         </View>
-                        <Ionicons
-                          name={
-                            effectiveMode === mode
-                              ? "radio-button-on"
-                              : "radio-button-off"
-                          }
-                          size={22}
-                          color={
-                            effectiveMode === mode
-                              ? theme.brandPressed
-                              : theme.textSubtle
-                          }
-                        />
-                      </Pressable>
-                    ))}
-
+                        <Text style={styles.zoneName}>{mode==="RIDER"?"Rider delivery":"Store pickup"}</Text>
+                        <Text style={styles.totalLabel}>{mode==="RIDER"
+                          ? riderDeliveryKobo == null ? "Review for price" : naira(riderDeliveryKobo) + " flat rate"
+                          : "Free"}</Text>
+                      </Pressable>;
+                    })}
                   </View>
+                  {!multiVendor&&effectiveMode==='PICKUP'&&(vendorProduct?.pickup_locations?.length??0)>1?<View style={{gap:8,marginVertical:14}}><Text style={styles.sectionLabel}>Vendor pickup point</Text>{vendorProduct!.pickup_locations!.map(point=><Pressable key={point} accessibilityRole="radio" accessibilityState={{selected:(singlePickup||vendorProduct?.pickup_location)===point}} onPress={()=>setSinglePickup(point)} style={[styles.zone,(singlePickup||vendorProduct?.pickup_location)===point&&styles.zoneSelected]}><Text style={styles.zoneName}>{point}</Text></Pressable>)}</View>:null}
                   {!fulfilmentModes.length && vendorProduct ? <Pressable accessibilityRole="button" accessibilityLabel="Contact vendor about pickup" disabled={busy} onPress={()=>void contactVendor()} style={styles.vendorContact}><Ionicons name="chatbubble-outline" size={16} color={theme.brandPressed}/><Text style={styles.vendorContactText}>Contact vendor</Text><Ionicons name="chevron-forward" size={14} color={theme.brandPressed}/></Pressable>:null}
                   {(effectiveMode === "PICKUP" || effectiveMode === "RIDER") && vendorProduct ? (
                     <View style={styles.pickupDetails}>
@@ -709,12 +771,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                         <Text style={styles.zoneName}>Pickup from {vendorProduct.vendor_name}</Text>
                       </View>
                       <Text selectable style={styles.pickupAddress}>
-                        {vendorProduct.pickup_location?.trim() || "Ask the vendor to confirm the pickup address."}
-                      </Text>
-                      <Text style={styles.pickupHelp}>
-                        {effectiveMode === "RIDER"
-                          ? "Your rider collects from the vendor’s saved pickup point. Review the route and total before you confirm."
-                          : "Collect from this address, or use a meeting point already agreed with the vendor."}
+                        {(effectiveMode === "PICKUP" && singlePickup) || vendorProduct.pickup_location?.trim() || "Ask the vendor to confirm the pickup address."}
                       </Text>
                       <Pressable disabled={busy} accessibilityRole="button" onPress={()=>void contactVendor()} style={styles.vendorContact}>
                         <Ionicons name="chatbubble-outline" size={16} color={theme.brandPressed} />
@@ -809,6 +866,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                   />
                   {orderNote.length > 500 ? <Text accessibilityRole="alert" style={styles.checkoutErrorText}>Keep the meeting point and note within 500 characters.</Text> : null}
 
+                  <View style={{marginTop:12}}><DiscountCodeField scope="STORE" disabled={busy} onApply={setDiscountCode}/></View>
                   <View style={styles.totals}>
                     <View style={styles.totalRow}>
                       <Text style={styles.totalLabel}>Items</Text>
@@ -817,11 +875,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                     <View style={styles.totalRow}>
                       <Text style={styles.totalLabel}>Delivery</Text>
                       <Text style={styles.totalValue}>
-                        {effectiveMode !== "RIDER"
-                          ? naira(0)
-                          : selectedZone
-                            ? validQuote ? naira(validQuote.pricing.fareKobo) : "Review route for fare"
-                            : "Select a zone"}
+                        {deliveryFee == null ? "Review for price" : deliveryFee === 0 ? "Free" : naira(deliveryFee)}
                       </Text>
                     </View>
                     {Number(validQuote?.pricing.discountKobo) > 0 ? (
@@ -834,14 +888,8 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                     ) : null}
                     {Number(validQuote?.pricing.visibleProcessingKobo) > 0 ? (
                       <View style={styles.totalRow}>
-                        <Text style={styles.totalLabel}>Processing (included)</Text>
+                        <Text style={styles.totalLabel}>Gateway fee (included)</Text>
                         <Text style={styles.totalValue}>{naira(validQuote!.pricing.visibleProcessingKobo!)}</Text>
-                      </View>
-                    ) : null}
-                    {validQuote?.pricing.pricingAdjustmentKobo ? (
-                      <View style={styles.totalRow}>
-                        <Text style={styles.totalLabel}>Price rounding (included)</Text>
-                        <Text style={styles.totalValue}>{validQuote.pricing.pricingAdjustmentKobo < 0 ? "−" : "+"}{naira(Math.abs(validQuote.pricing.pricingAdjustmentKobo))}</Text>
                       </View>
                     ) : null}
                     {validQuote?.fare?.distanceBasis === 'OSM_BICYCLE_NETWORK' ? (
@@ -854,15 +902,14 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                     <View style={[styles.totalRow, styles.grandTotal]}>
                       <Text style={styles.grandLabel}>Total</Text>
                       <Text style={styles.grandValue}>
-                        {effectiveMode==="RIDER"&&!validQuote?"Review route for total":naira(validQuote?.pricing.totalKobo ?? total)}
+                        {total == null ? "Review for total" : naira(total)}
                       </Text>
                     </View>
-                    {validQuote?.pricing.pricingNotice ? <Text style={styles.pricingNotice}>{validQuote.pricing.pricingNotice}</Text> : null}
                   </View>
 
       </> : null}
     </ScrollView>
-    {cartItems.length && checkoutEnabled ? <View style={styles.checkoutFooter}>
+    {cartItems.length && !cartConflict && checkoutEnabled ? <View style={styles.checkoutFooter}>
                   <Pressable
                     accessibilityLabel={
                       busy
@@ -909,33 +956,32 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                           {checkoutReady
                             ? validQuote
                               ? `Confirm order · Pay ${naira(validQuote.pricing.payableKobo)}`
-                              : "Review total"
+                              : total == null ? "Review total" : "Review total · " + naira(total)
                             : checkoutBlockedLabel}
                         </Text>
                       </>
                     )}
                   </Pressable>
-                  <Text style={styles.paymentHelp}>
-                    Payment opens on the provider’s secure page after your order
-                    is created.
-                  </Text>
+                  {validQuote && <Text style={styles.paymentHelp}>Confirm to continue to secure payment.</Text>}
     </View> : null}
   </SafeAreaView>;
 
-  const resultTotal = focusedProduct ? filtered.length : pagination?.total ?? filtered.length;
+  const visibleCount = browsing ? shops.length : filtered.length;
+  const resultTotal = focusedProduct ? filtered.length : pagination?.total ?? visibleCount;
   const resultPaging = focusedProduct ? { page: 1, pageSize: MARKETPLACE_PAGE_SIZE, total: resultTotal, totalPages: 1 } : pagination ?? { page: currentPage, pageSize: MARKETPLACE_PAGE_SIZE, total: resultTotal, totalPages: Math.max(1, Math.ceil(resultTotal / MARKETPLACE_PAGE_SIZE)) };
   const pageProducts = pagination ? filtered.slice(0, MARKETPLACE_PAGE_SIZE) : filtered.slice((currentPage - 1) * MARKETPLACE_PAGE_SIZE, currentPage * MARKETPLACE_PAGE_SIZE);
-  const catalogueData =
-    !loading && !featureDisabled && !pageLoading && (products.length > 0 || focusedProduct) ? pageProducts : [];
-  const catalogueEmpty = loading ? (
-    <CatalogSkeleton />
+  const catalogueData: (Product | Shop)[] =
+    !loading && !featureDisabled && !pageLoading ? browsing ? shops : pageProducts : [];
+  const topShelf = browsing && !featureDisabled && catalogueMode === "LIVE" && !query.trim() && selectedCategory === "All" && currentPage === 1;
+  const catalogueEmpty = (loading || pageLoading) && !catalogIssue ? (
+    <CatalogSkeleton shops={browsing} topShelf={topShelf} cardWidth={productWidth}/>
   ) : featureDisabled ? (
     <StateMessage
       body="We’re finishing vendor verification, delivery safeguards, and secure checkout before opening the campus pilot."
       icon="storefront-outline"
       title="The store is opening soon"
     />
-  ) : catalogIssue && !products.length ? (
+  ) : catalogIssue && !visibleCount ? (
     <StateMessage
       actionLabel="Try again"
       body={catalogIssue.message}
@@ -944,9 +990,11 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
       title="Store unavailable"
       tone="error"
     />
-  ) : !catalogIssue && !products.length && (searchTerm || selectedCategory !== 'All') ? (
+  ) : focusedProduct && !visibleCount ? (
+    <StateMessage actionLabel="Browse shops" body="This listing has closed or sold out." icon="storefront-outline" onAction={closePreview} title="Product unavailable" />
+  ) : !catalogIssue && !visibleCount && (searchTerm || selectedCategory !== 'All') ? (
     <StateMessage actionLabel="Clear filters" body="Try another product name, seller, or category." icon="search-outline" onAction={clearFilters} title="Nothing matches your search" />
-  ) : !catalogIssue && !products.length ? (
+  ) : !catalogIssue && !visibleCount ? (
     <StateMessage
       actionLabel="Refresh"
       body="Published products from approved campus vendors will appear here."
@@ -954,20 +1002,10 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
       onAction={retryLoad}
       title="No products yet"
     />
-  ) : !searchPending && products.length > 0 && !filtered.length ? (
-    <StateMessage
-      actionLabel="Clear filters"
-      body="Try a different product name, seller, or category."
-      icon="search-outline"
-      onAction={clearFilters}
-      title="Nothing matches your search"
-    />
   ) : null;
 
   return (
     <SafeAreaView edges={["top"]} style={styles.safe}>
-      <View pointerEvents="none" style={styles.ambientTop} />
-      <View pointerEvents="none" style={styles.ambientBottom} />
       <Animated.View
         style={[
           styles.listFrame,
@@ -987,26 +1025,30 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
       >
         <FlatList
           ref={catalogueList}
-          accessibilityLabel="Campus store products"
+          accessibilityLabel={browsing ? "Campus shops" : "Shop products"}
           columnWrapperStyle={columns===2?styles.productRow:undefined}
           contentContainerStyle={[
             styles.listContent,
             compactPhone && styles.listContentCompact,
+            showShopCart && { paddingBottom: 192 },
           ]}
           data={catalogueData}
           extraData={cart}
-          initialNumToRender={8}
+          initialNumToRender={browsing ? 4 : 8}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
           keyExtractor={(product) => product.id}
-          ListEmptyComponent={pageLoading && catalogIssue ? <StateMessage title="This page could not load" body={catalogIssue.message} actionLabel="Try again" onAction={retryLoad} icon="cloud-offline-outline" /> : pageLoading && !catalogIssue ? <View accessibilityLabel="Loading products" style={{padding:24,gap:12}}><InlineLoading /><Text style={{color:theme.textMuted,fontFamily:theme.font.body}}>Loading products…</Text></View> : catalogueEmpty}
-          ListFooterComponent={!featureDisabled ? <Pagination {...resultPaging} label="Products" disabled={busy || pageLoading || searchPending} onChange={changePage} /> : null}
+          ListEmptyComponent={pageLoading && catalogIssue ? <StateMessage title="This page could not load" body={catalogIssue.message} actionLabel="Try again" onAction={retryLoad} icon="cloud-offline-outline" /> : catalogueEmpty}
+          ListFooterComponent={!featureDisabled && !pageLoading ? <Pagination {...resultPaging} label={browsing ? "Shops" : "Products"} disabled={busy || pageLoading || searchPending} onChange={changePage} /> : null}
           ListHeaderComponent={
             <>
               {sharedCart.error ? <StateMessage title="Your cart needs attention" body={sharedCart.error} actionLabel="Try again" onAction={sharedCart.retry} icon="alert-circle-outline"/> : null}
               <SyncStatus path={catalogueReadPath}/>
-              {searchPending?<SearchLoading label="Searching products and sellers…" shape="products" hasResults={filtered.length>0}/>:null}
+              {shop && <ShopHeader shop={products[0]?.vendor_profile_id === shop.vendor_profile_id ? { ...shop, ...products[0], id:shop.id } : shop} onBack={closeShop} />}
               <View style={styles.storeToolbar}>
+                {!featureDisabled && browsing && <CatalogueFilter label="Filter shops"
+                  groups={[{key:"category",label:"Product category",value:selectedCategory,options:categories}]}
+                  onApply={values=>setSelectedCategory(values.category ?? "All")}/>}
                 {!featureDisabled ? (
                   <View
                     style={[
@@ -1026,7 +1068,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                       onBlur={() => setSearchFocused(false)}
                       onChangeText={setQuery}
                       onFocus={() => setSearchFocused(true)}
-                      placeholder="Search products or vendors"
+                      placeholder={windowWidth<380 ? "Search" : browsing ? "Search shops" : "Search this shop"}
                       placeholderTextColor={theme.textSubtle}
                       returnKeyType="search"
                       style={styles.searchInput}
@@ -1053,6 +1095,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                   </View>
                 ) : null}
 
+                {!featureDisabled && <OngoingOrdersButton/>}
                 <Pressable
                   accessibilityLabel={
                     cartCount
@@ -1082,23 +1125,21 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                 </Pressable>
               </View>
 
+              {topShelf && !pageLoading && !loading ? <PopularShops brands={brands}/> : null}
               {!featureDisabled && query.trim() ? (
                 <View accessibilityLiveRegion="polite"
                   style={{ flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 6, paddingTop: 10, paddingBottom: 8 }}>
-                  <Ionicons name={searchPending ? "search-outline" : "checkmark-circle-outline"} size={17}
+                  <Ionicons name={searchPending || pageLoading ? "search-outline" : "checkmark-circle-outline"} size={17}
                     color={theme.brandPressed} />
                   <Text style={{ color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 12, flex: 1 }}>
-                    {searchPending
+                    {searchPending || pageLoading
                       ? "Searching products and sellers…"
                       : `${resultTotal} ${resultTotal === 1 ? "result" : "results"} for “${query.trim()}”`}
                   </Text>
                 </View>
               ) : null}
 
-              {!featureDisabled && catalogueMode === "LIVE" && (
-                <PopularShops />
-              )}
-              {!featureDisabled && categories.length > 1 ? (
+              {!featureDisabled && shop && !pageLoading && categories.length > 1 ? (
                 <ScrollView
                   accessibilityLabel="Product categories"
                   contentContainerStyle={[
@@ -1185,7 +1226,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
               catalogIssue &&
               !pageLoading &&
               !featureDisabled &&
-              products.length ? (
+              visibleCount ? (
                 <View accessibilityRole="alert" style={styles.partialError}>
                   <Ionicons
                     name="cloud-offline-outline"
@@ -1209,8 +1250,8 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                 </View>
               ) : null}
 
-              {!loading && !featureDisabled && products.length > 0 ? (
-                <View onLayout={event=>{resultsOffset.current=event.nativeEvent.layout.y;}} style={styles.resultsHeader}>
+              {!loading && !pageLoading && !featureDisabled && visibleCount > 0 && (focusedProduct || selectedCategory !== "All" && browsing) ? (
+                <View style={styles.resultsHeader}>
                   <Text style={styles.resultsTitle}>
                     {selectedCategory === "All"
                       ? catalogueMode === "DEMO"
@@ -1219,7 +1260,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                       : selectedCategory}
                   </Text>
                   <Text style={styles.resultsCount}>
-                    {resultTotal} {resultTotal === 1 ? "item" : "items"}
+                    {resultTotal} {browsing ? resultTotal===1 ? "shop" : "shops" : resultTotal === 1 ? "item" : "items"}
                   </Text>
                 </View>
               ) : null}
@@ -1234,7 +1275,9 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
               : undefined
           }
           removeClippedSubviews={Platform.OS === "android"}
-          renderItem={({ item: product }) => (
+          renderItem={({ item: product }) => "preview_products" in product ? (
+            <ShopCard shop={product} onOpen={()=>visitShop(product)}/>
+          ) : (
             <ProductCard
               onPreview={()=>setPreview(product)}
               onAdd={() => add(product)}
@@ -1251,7 +1294,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
         />
       </Animated.View>
 
-      <Modal visible={Boolean(preview)} animationType={reducedMotion?"none":"slide"} onRequestClose={()=>setPreview(null)}>{preview?<ProductPreview key={preview.id} product={preview} quantity={cart[preview.id]??0} onClose={()=>setPreview(null)} onAdd={()=>add(preview)} onBuyNow={()=>void buyNow(preview)} busy={busy} cartReady={cartReady} error={checkoutError || sharedCart.error}/>:null}</Modal>
+      <Modal visible={Boolean(preview)} animationType={reducedMotion?"none":"slide"} onRequestClose={closePreview}>{preview?<ProductPreview key={preview.id} product={preview} quantity={cart[preview.id]??0} onClose={closePreview} onAdd={()=>add(preview)} onBuyNow={()=>void buyNow(preview)} busy={busy} cartReady={cartReady} error={checkoutError || sharedCart.error}/>:null}</Modal>
 
       <Modal
         animationType={reducedMotion ? "none" : "slide"}
@@ -1279,7 +1322,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
             <View style={styles.sheetHandle} />
             <View style={styles.modalTop}>
               <View style={styles.modalHeading}>
-                <Text style={styles.modalTitle}>Your cart</Text>
+                <Text numberOfLines={1} style={styles.modalTitle}>{!multiVendor && vendorProduct ? vendorProduct.vendor_name : "Your cart"}</Text>
                 <Text style={styles.modalSubtitle}>
                   {cartCount} {cartCount === 1 ? "item" : "items"}
                 </Text>
@@ -1310,7 +1353,15 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
             >
-              {!cartItems.length ? (
+              {cartConflict ? <View style={{gap:10}}>
+                <Text accessibilityRole="alert" style={styles.modalSubtitle}>{multiVendor ? "Check out one shop at a time. Choose which items to keep." : cartTooLarge ? "Remove items until your cart has at most 30 different products." : "Some products are no longer listed."}</Text>
+                {(!cartTooLarge || multiVendor) && [...new Map(cartItems.map(({product:p})=>[p.vendor_profile_id,p])).values()].map(p=>
+                  <Pressable key={p.vendor_profile_id} accessibilityRole="button" style={styles.zone} onPress={()=>setCart(Object.fromEntries(cartItems.filter(item=>item.product.vendor_profile_id===p.vendor_profile_id).map(item=>[item.product.id,item.quantity])))}>
+                    <Text style={styles.zoneName}>Keep only {p.vendor_name} items</Text>
+                  </Pressable>)}
+                <Pressable accessibilityRole="button" style={styles.zone} onPress={()=>setCart({})}><Text style={styles.zoneName}>Clear cart</Text></Pressable>
+              </View> : null}
+              {!cartItems.length && !cartConflict ? (
                 <StateMessage
                   actionLabel="Continue shopping"
                   body="Choose an item from a campus seller to begin your cart."
@@ -1361,17 +1412,94 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
             <View style={[styles.checkoutFooter, { paddingBottom: Math.max(16, insets.bottom) }]}>
               {(sharedCart.error || checkoutError) ? <Text accessibilityRole="alert" style={styles.checkoutErrorText}>{sharedCart.error || checkoutError}</Text> : null}
               <View style={styles.totalRow}><Text style={styles.totalLabel}>Items subtotal</Text><Text style={styles.grandValue}>{naira(subtotal)}</Text></View>
-              <Pressable accessibilityRole="button" accessibilityLabel="Proceed to checkout" disabled={!cartReady || !cartItems.length || busy} onPress={()=>void proceedToCheckout()} style={[styles.checkout, (!cartReady || !cartItems.length || busy) && styles.checkoutDisabled]}>
-                {busy ? <InlineLoading color="#FFFFFF"/> : <><Text style={styles.checkoutText}>Proceed to checkout</Text><Ionicons name="arrow-forward" size={20} color="#FFFFFF"/></>}
+              <Pressable accessibilityRole="button" accessibilityLabel="Proceed to checkout" disabled={!cartReady || !cartItems.length || cartConflict || busy} onPress={()=>void proceedToCheckout()} style={[styles.checkout, (!cartReady || !cartItems.length || cartConflict || busy) && styles.checkoutDisabled]}>
+                {busy ? <InlineLoading color="#FFFFFF"/> : <><Text style={[styles.checkoutText,(!cartReady || !cartItems.length || cartConflict) && styles.checkoutTextDisabled]}>Proceed to checkout</Text><Ionicons name="arrow-forward" size={20} color={!cartReady || !cartItems.length || cartConflict ? theme.textMuted : "#FFFFFF"}/></>}
               </Pressable>
               {!cartReady && sharedCart.error ? <Pressable accessibilityRole="button" onPress={sharedCart.retry} style={{minHeight:44,justifyContent:'center'}}><Text style={styles.paymentHelp}>Try restoring your cart again</Text></Pressable> : null}
             </View>
           </View>
         </KeyboardAvoidingView>
       </Modal>
-      <CreateAction role="VENDOR" />
+      {showShopCart ? (
+        <Pressable accessibilityRole="button" accessibilityLabel="Review this shop’s cart" onPress={openCart}
+          style={({pressed})=>[styles.shopCart,{bottom:94+insets.bottom},pressed&&styles.pressed]}>
+          <View style={styles.trayBag}><Ionicons name="bag-outline" color={theme.brandPressed} size={21}/></View>
+          <View style={{flex:1,gap:2}}>
+            <Text style={{color:theme.textMuted,fontFamily:theme.font.medium,fontSize:12}}>{cartCount} {cartCount===1?"item":"items"}</Text>
+            <Text numberOfLines={1} adjustsFontSizeToFit style={{color:theme.text,fontFamily:theme.font.bold,fontSize:16}}>{naira(subtotal)}</Text>
+          </View>
+          <View style={styles.trayAction}>
+            <Text style={{color:"#fff",fontFamily:theme.font.semibold,fontSize:14}}>View cart</Text>
+            <Ionicons name="arrow-forward" color="#fff" size={17}/>
+          </View>
+        </Pressable>
+      ) : browsing ? <CreateAction role="VENDOR" /> : null}
     </SafeAreaView>
   );
+}
+
+function ShopCard({shop,onOpen}: {shop:Shop;onOpen:()=>void}) {
+  const { theme, styles } = useThemeStyles(createStyles);
+  const photos=shop.preview_products;
+  const caption=shop.vendor_description?.trim() || photos.map(product=>product.name).join(' · ');
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={`Shop ${shop.vendor_name}${shop.vendor_verified?", verified":""}. ${caption}`}
+      onPress={onOpen} style={({pressed})=>[styles.shopCard,pressed&&styles.pressed]}>
+      <View style={styles.shopPhotos}>
+        {photos.map(product=>
+          <View key={product.id} style={styles.shopPhoto}>
+            {product.image_url
+              ? <MediaImage uri={product.image_url} resizeMode="cover" accessibilityLabel={product.name} style={{width:'100%',height:'100%'}}/>
+              : <Ionicons name={productIcon(product)} size={34} color={theme.brandPressed}/>}
+          </View>)}
+      </View>
+      <View style={styles.shopFooter}>
+        {shop.vendor_avatar ? <MediaImage uri={shop.vendor_avatar} accessible={false} style={{width:40,height:40,borderRadius:20}}/> : null}
+        <View style={{flex:1,gap:4}}>
+          <View style={styles.shopNameRow}>
+            <Text style={styles.shopName} numberOfLines={1}>{shop.vendor_name}</Text>
+            {shop.vendor_verified===true ? <VerifiedBadge label="Verified vendor" size={15}/> : null}
+          </View>
+          <Text style={styles.shopDescription} numberOfLines={2}>{caption}</Text>
+        </View>
+        <Ionicons size={19} name="chevron-forward" color={theme.textMuted}/>
+      </View>
+    </Pressable>
+  );
+}
+
+function ShopHeader({shop,onBack}:{shop:Shop;onBack:()=>void}) {
+  const { theme, styles } = useThemeStyles(createStyles);
+  const cover=shop.vendor_cover || shop.preview_products[0]?.image_url;
+  const details = [shop.vendor_username ? "@" + shop.vendor_username.replace(/^@/,"") : null, shop.vendor_location].filter(Boolean).join("  ·  ");
+  const specialties = Array.isArray(shop.vendor_categories) ? shop.vendor_categories.filter(name=>typeof name==="string").slice(0, 3).join(" · ") : "";
+  return <View style={{gap:7,paddingBottom:12}}>
+    <View style={styles.shopBanner}>
+      {cover ? <MediaImage uri={cover} accessible={false} resizeMode="cover" style={{width:'100%',height:'100%'}}/> : null}
+      <Pressable accessibilityRole="button" accessibilityLabel="Back to shops" onPress={onBack}
+        style={[styles.bannerButton,{left:10}]}><Ionicons name="arrow-back" size={20} color={theme.text}/></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="View seller profile"
+        onPress={()=>router.push({pathname:'/student-service',params:{id:shop.vendor_profile_id}})}
+        style={[styles.bannerButton,{right:10}]}><Ionicons name="person-outline" size={20} color={theme.text}/></Pressable>
+    </View>
+    <Pressable accessibilityLabel="Open business details" accessibilityRole="button"
+      onPress={()=>router.push({pathname:'/student-service',params:{id:shop.vendor_profile_id}})}
+      style={{flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:4}}>
+      <View style={styles.shopAvatar}>
+        {shop.vendor_avatar ? <MediaImage uri={shop.vendor_avatar} accessible={false} style={{width:'100%',height:'100%'}}/>
+          : <Ionicons name="storefront-outline" color={theme.brandPressed} size={25}/>}
+      </View>
+      <View style={{flex:1,gap:3}}>
+        <View style={styles.shopNameRow}>
+          <Text numberOfLines={1} style={[styles.shopName,{fontSize:21}]}>{shop.vendor_name}</Text>
+          {shop.vendor_verified===true ? <VerifiedBadge label="Verified vendor" size={16}/> : null}
+        </View>
+        {!!(details || specialties) && <Text numberOfLines={1} style={styles.shopDescription}>{details || specialties}</Text>}
+      </View>
+      <Ionicons name="chevron-forward" size={16} color={theme.textMuted}/>
+    </Pressable>
+    {!!(shop.vendor_description || details && specialties) && <Text numberOfLines={2} style={[styles.shopDescription,{paddingHorizontal:5}]}>{shop.vendor_description || specialties}</Text>}
+  </View>
 }
 
 function ProductCard({
@@ -1407,20 +1535,9 @@ function ProductCard({
             </View>
           </View>
         )}
-        <View style={{ position: "absolute", left: 9, top: 9, paddingHorizontal: 9, paddingVertical: 5,
-          borderRadius: 7, backgroundColor: outOfStock ? theme.surface : theme.deepBrand }}>
-          <Text style={{ fontFamily: theme.font.semibold, fontSize: 10, color: outOfStock ? theme.error : "#FFFFFF" }}>
-            {outOfStock ? "Sold out" : "Available"}
-          </Text>
-        </View>
       </Pressable>
       <View style={styles.cardBody}>
         <Pressable accessibilityRole="button" accessibilityLabel={`View ${product.name} details`} onPress={onPreview}>
-        <View style={styles.categoryRow}>
-          <Text numberOfLines={2} style={styles.category}>
-            {product.category}
-          </Text>
-        </View>
         <Text
           android_hyphenationFrequency="none"
           numberOfLines={2}
@@ -1429,15 +1546,6 @@ function ProductCard({
         >
           {product.name}
         </Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`View ${product.vendor_name}'s seller profile`}
-          onPress={() => router.push({ pathname: "/student-service", params: { id: product.vendor_profile_id } })}
-          style={styles.vendor}>
-          <Ionicons name="storefront-outline" size={14} color={theme.brandPressed} />
-          <Text numberOfLines={1} style={styles.vendorText}>{product.vendor_name}</Text>
-          <Ionicons name="chevron-forward" size={13} color={theme.textMuted} />
         </Pressable>
         <View style={styles.priceRow}>
           <Text
@@ -1450,9 +1558,7 @@ function ProductCard({
           >
             {naira(product.price_kobo)}
           </Text>
-          <Text style={[styles.stock, outOfStock && styles.outOfStock]}>
-            {outOfStock ? "Out of stock" : `${product.stock_quantity} in stock`}
-          </Text>
+          {Number(product.stock_quantity) <= 3 && <Text style={styles.stock}>{product.stock_quantity} left</Text>}
         </View>
         {quantity ? (
           <QuantityStepper
@@ -1481,7 +1587,7 @@ function ProductCard({
             <Ionicons
               name="add"
               size={18}
-              color={outOfStock ? theme.textSubtle : "#FFFFFF"}
+              color={outOfStock ? theme.textSubtle : theme.brandPressed}
             />
             <Text
               style={[
@@ -1498,7 +1604,7 @@ function ProductCard({
   );
 }
 
-function productIcon(product: Product): keyof typeof Ionicons.glyphMap {
+function productIcon(product: Pick<Product, "name">): keyof typeof Ionicons.glyphMap {
   const name = product.name.toLowerCase();
   if (name.includes("calculator")) return "calculator-outline";
   if (name.includes("notebook")) return "book-outline";
@@ -1574,34 +1680,40 @@ function QuantityStepper({
   );
 }
 
-function CatalogSkeleton() {
-  const { theme, styles } = useThemeStyles(createStyles);
-
-  return (
-    <View
-      accessibilityLabel="Loading products"
-      accessibilityRole="progressbar"
-      style={styles.skeletonSection}
-    >
-      <View style={styles.loadingLine}>
-        <InlineLoading color={theme.brand} size="small" />
-        <Text style={styles.loadingText}>Loading campus products…</Text>
+function CatalogSkeleton({shops,topShelf,cardWidth}:{shops:boolean;topShelf:boolean;cardWidth:number}) {
+  const {theme,styles}=useThemeStyles(createStyles);
+  return <View accessibilityLabel={shops?"Opening campus shops":"Opening products"} accessibilityState={{busy:true}}>
+    {topShelf&&<View style={{marginTop:17,gap:12}}>
+      <View style={[styles.skeletonBar,{width:166,height:20}]}/>
+      <View style={{flexDirection:"row",gap:6,overflow:"hidden"}}>
+        {[0,1,2,3,4,5].map(i=><View key={i} style={{alignItems:"center",gap:9,width:94}}>
+          <View style={{width:58,height:58,borderRadius:29,backgroundColor:theme.surfaceMuted}}/>
+          <View style={[styles.skeletonBar,{width:64}]}/>
+        </View>)}
       </View>
-      <View style={styles.grid}>
-        {[0, 1, 2, 3].map((item) => (
-          <View key={item} style={styles.skeletonCard}>
-            <View style={styles.skeletonImage} />
-            <View style={styles.skeletonBody}>
-              <View style={[styles.skeletonBar, styles.skeletonBarShort]} />
-              <View style={styles.skeletonBar} />
-              <View style={[styles.skeletonBar, styles.skeletonBarMedium]} />
-              <View style={styles.skeletonButton} />
-            </View>
-          </View>
-        ))}
+    </View>}
+    {shops?[0,1].map(i=><View key={i} style={styles.shopCard}>
+      <View style={styles.shopPhotos}>
+        {[0,1].map(j=><View key={j} style={[styles.shopPhoto,{backgroundColor:theme.surfaceMuted}]}/>)}
       </View>
-    </View>
-  );
+      <View style={styles.shopFooter}>
+        <View style={{width:40,height:40,borderRadius:20,backgroundColor:theme.surfaceMuted}}/>
+        <View style={{flex:1,gap:8}}>
+          <View style={[styles.skeletonBar,{width:"54%",height:16}]}/>
+          <View style={[styles.skeletonBar,styles.skeletonBarMedium]}/>
+        </View>
+      </View>
+    </View>):<View style={[styles.grid,{marginTop:18}]}>
+      {[0,1,2,3].map(i=><View key={i} style={[styles.skeletonCard,{width:cardWidth}]}>
+        <View style={styles.skeletonImage}/>
+        <View style={styles.skeletonBody}>
+          <View style={styles.skeletonBar}/>
+          <View style={[styles.skeletonBar,styles.skeletonBarShort]}/>
+          <View style={styles.skeletonButton}/>
+        </View>
+      </View>)}
+    </View>}
+  </View>;
 }
 
 function StateMessage({
@@ -1661,24 +1773,20 @@ function StateMessage({
 const createStyles = (theme: Theme) =>
   StyleSheet.create({
     safe: { backgroundColor: theme.canvas, flex: 1, overflow: "hidden" },
-    ambientTop: {
-      backgroundColor: "rgba(233,177,142,0.13)",
-      borderRadius: 130,
-      height: 250,
-      position: "absolute",
-      right: -150,
-      top: -122,
-      width: 250,
-    },
-    ambientBottom: {
-      backgroundColor: "rgba(241,223,200,0.20)",
-      borderRadius: 120,
-      height: 220,
-      left: -170,
-      position: "absolute",
-      top: 620,
-      width: 220,
-    },
+    shopCart: { ...theme.floatingShadow, position:"absolute", alignSelf:"center", flexDirection:"row", alignItems:"center", gap:10,
+      backgroundColor:theme.surface, padding:10, borderRadius:20, width:"92%", maxWidth:510, borderColor:theme.border, borderWidth:1 },
+    trayBag: { width:40,height:40,borderRadius:13,backgroundColor:theme.surfaceTint,alignItems:"center",justifyContent:"center" },
+    trayAction: { backgroundColor:theme.deepBrand, borderRadius:13,paddingHorizontal:15,minHeight:44,gap:7,alignItems:"center",flexDirection:"row" },
+    shopCard: { marginTop: 20, marginBottom: 4, gap: 12 },
+    shopPhotos: { flexDirection: "row", gap: 8, width: "100%", aspectRatio: 2.16 },
+    shopPhoto: { flex: 1, alignItems: "center", justifyContent: "center", borderRadius: 14, overflow: "hidden", backgroundColor: theme.surfaceTint },
+    shopFooter: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 2 },
+    shopNameRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+    shopName: { fontFamily: theme.font.displayStrong, fontSize: 19, color: theme.text, flexShrink: 1 },
+    shopDescription: { fontFamily: theme.font.body, fontSize: 13, lineHeight: 19, color: theme.textMuted },
+    shopBanner: { width: "100%", aspectRatio: 3.5, backgroundColor: theme.surfaceTint, borderRadius: 16, overflow: "hidden" },
+    shopAvatar: { width: 66, height: 66, borderRadius: 33, borderWidth: 3, borderColor: theme.canvas, backgroundColor: theme.surface, overflow: "hidden", alignItems: "center", justifyContent: "center", marginTop: -26 },
+    bannerButton: { position: "absolute", top: 10, width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: theme.surface },
     listFrame: { alignSelf: "center", flex: 1 },
     catalogue: { flex: 1 },
     listContent: { paddingBottom: 118, paddingHorizontal: 20, paddingTop: 8 },
@@ -1688,21 +1796,16 @@ const createStyles = (theme: Theme) =>
     storeToolbar: {
       alignItems: "center",
       flexDirection: "row",
-      gap: 10,
+      gap: 7,
       justifyContent: "flex-end",
     },
     toolbarSearch: { flex: 1 },
     cartButton: {
       alignItems: "center",
-      backgroundColor: theme.surface,
-      borderColor: theme.border,
-      borderRadius: 15,
-      borderWidth: 1,
-      height: 52,
+      height: 46,
       justifyContent: "center",
       position: "relative",
-      width: 52,
-      ...theme.shadow,
+      width: 44,
     },
     cartBadge: {
       alignItems: "center",
@@ -1739,6 +1842,7 @@ const createStyles = (theme: Theme) =>
     },
     inputFocused: { borderColor: theme.brand, borderWidth: 1.5 },
     searchInput: {
+      minWidth: 0,
       color: theme.text,
       flex: 1,
       fontFamily: theme.font.body,
@@ -1751,33 +1855,21 @@ const createStyles = (theme: Theme) =>
       justifyContent: "center",
       width: 44,
     },
-    categoryScroller: { marginHorizontal: -20, marginTop: 12 },
+    categoryScroller: { marginHorizontal: -20, marginTop: 4, marginBottom: 12 },
     categoryScrollerCompact: { marginHorizontal: -14 },
-    categories: { gap: 8, paddingHorizontal: 20 },
+    categories: { gap: 16, paddingHorizontal: 20 },
     categoriesCompact: { paddingHorizontal: 14 },
     categoryChip: {
       alignItems: "center",
-      backgroundColor: theme.surface,
-      borderColor: theme.border,
-      borderRadius: 12,
-      borderWidth: 1,
+      borderBottomWidth: 2,
+      borderBottomColor: "transparent",
       justifyContent: "center",
       minHeight: 44,
-      paddingHorizontal: 15,
+      paddingHorizontal: 2,
     },
-    categoryChipSelected: {
-      backgroundColor: theme.deepBrand,
-      borderColor: theme.deepBrand,
-    },
-    categoryChipText: {
-      color: theme.textMuted,
-      fontFamily: theme.font.medium,
-      fontSize: 13,
-    },
-    categoryChipTextSelected: {
-      color: "#FFFFFF",
-      fontFamily: theme.font.semibold,
-    },
+    categoryChipSelected: { borderBottomColor: theme.accentText },
+    categoryChipText: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 13 },
+    categoryChipTextSelected: { color: theme.accentText, fontFamily: theme.font.semibold },
     notice: {
       alignItems: "flex-start",
       backgroundColor: theme.surface,
@@ -1818,6 +1910,7 @@ const createStyles = (theme: Theme) =>
       marginTop: 22,
     },
     resultsTitle: {
+      flex: 1,
       color: theme.text,
       fontFamily: theme.font.display,
       fontSize: 19,
@@ -1860,18 +1953,18 @@ const createStyles = (theme: Theme) =>
     card: {
       backgroundColor: theme.surface,
       borderColor: theme.border,
-      borderRadius: 18,
+      borderRadius: 15,
       borderWidth: 1,
       overflow: "hidden",
     },
     productImage: {
-      aspectRatio: 1,
+      aspectRatio: 1.24,
       backgroundColor: theme.surfaceMuted,
       width: "100%",
     },
     productFallback: {
       alignItems: "center",
-      aspectRatio: 1,
+      aspectRatio: 1.24,
       backgroundColor: theme.surfaceMuted,
       justifyContent: "center",
       overflow: "hidden",
@@ -1886,65 +1979,26 @@ const createStyles = (theme: Theme) =>
       transform: [{ rotate: "-7deg" }],
       width: 66,
     },
-    cardBody: { padding: 12 },
-    categoryRow: { alignItems: "center", flexDirection: "row", gap: 6, minHeight: 24 },
-    category: {
-      color: theme.brandPressed,
-      flex: 1,
-      fontFamily: theme.font.semibold,
-      fontSize: 11,
-      lineHeight: 15,
-    },
-    demoLabel: {
-      backgroundColor: theme.surfaceTint,
-      borderRadius: 6,
-      color: theme.brandPressed,
-      fontFamily: theme.font.bold,
-      fontSize: 9,
-      lineHeight: 14,
-      overflow: "hidden",
-      paddingHorizontal: 5,
-      textTransform: "uppercase",
-    },
+    cardBody: { paddingHorizontal: 9, paddingTop: 6, paddingBottom: 9 },
     name: {
       color: theme.text,
       fontFamily: theme.font.semibold,
-      fontSize: 14.5,
-      lineHeight: 19,
+      fontSize: 14,
+      lineHeight: 18,
       marginTop: 4,
-      minHeight: 38,
+      minHeight: 36,
     },
-    description: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 12,
-      lineHeight: 17,
-      marginTop: 4,
-      minHeight: 34,
-    },
-    vendor: {
-      alignItems: "center",
-      flexDirection: "row",
-      gap: 5,
-      marginTop: 9,
-      minHeight: 44,
-    },
-    vendorText: {
-      color: theme.textMuted,
-      flex: 1,
-      fontFamily: theme.font.medium,
-      fontSize: 11.5,
-    },
-    priceRow: { marginTop: 12 },
+    priceRow: { marginTop: 4, alignItems:"center", flexDirection:"row", gap:4 },
     price: {
+      flex: 1,
       color: theme.text,
       fontFamily: theme.font.display,
-      fontSize: 17,
+      fontSize: 16,
       fontVariant: ["tabular-nums"],
       lineHeight: 21,
     },
     stock: {
-      color: theme.success,
+      color: theme.warning,
       fontFamily: theme.font.medium,
       fontSize: 11.5,
       marginTop: 3,
@@ -1952,12 +2006,12 @@ const createStyles = (theme: Theme) =>
     outOfStock: { color: theme.error },
     addButton: {
       alignItems: "center",
-      backgroundColor: theme.deepBrand,
+      backgroundColor: theme.surfaceTint,
       borderRadius: 12,
       flexDirection: "row",
       gap: 6,
       justifyContent: "center",
-      marginTop: 12,
+      marginTop: 7,
       minHeight: 44,
     },
     addButtonDisabled: {
@@ -1966,7 +2020,7 @@ const createStyles = (theme: Theme) =>
       borderWidth: 1,
     },
     addButtonText: {
-      color: "#FFFFFF",
+      color: theme.brandPressed,
       fontFamily: theme.font.semibold,
       fontSize: 12.5,
       flexShrink: 1,
@@ -1982,7 +2036,7 @@ const createStyles = (theme: Theme) =>
       borderWidth: 1,
       flexDirection: "row",
       justifyContent: "space-between",
-      marginTop: 12,
+      marginTop: 7,
       minHeight: 46,
     },
     stepperCompact: { alignSelf: "auto", marginTop: 0, minHeight: 44 },
@@ -2002,18 +2056,6 @@ const createStyles = (theme: Theme) =>
       minWidth: 20,
       textAlign: "center",
     },
-    skeletonSection: { marginTop: 22 },
-    loadingLine: {
-      alignItems: "center",
-      flexDirection: "row",
-      gap: 9,
-      marginBottom: 14,
-    },
-    loadingText: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 13,
-    },
     skeletonCard: {
       backgroundColor: theme.surface,
       borderColor: theme.border,
@@ -2023,7 +2065,7 @@ const createStyles = (theme: Theme) =>
       width: "48%",
     },
     skeletonImage: {
-      aspectRatio: 1.04,
+      aspectRatio: 1.24,
       backgroundColor: theme.surfaceMuted,
       width: "100%",
     },
@@ -2150,6 +2192,9 @@ const createStyles = (theme: Theme) =>
       width: 44,
     },
     cartContent: { paddingBottom: 16, paddingTop: 16 },
+    checkoutBrand: { flexDirection:"row",alignItems:"center",gap:8,paddingVertical:8 },
+    checkoutHeading: { color:theme.text,fontFamily:theme.font.displayStrong,fontSize:18,marginTop:20,marginBottom:12 },
+    method: { backgroundColor:theme.surface, borderWidth:1, borderColor:theme.border, padding:13, gap:7, flex:1, borderRadius:16 },
     checkoutFooter: { paddingHorizontal: 16, paddingVertical: 12, borderTopWidth: 1, borderTopColor: theme.border, backgroundColor: theme.surface, gap: 8 },
     cartItem: {
       alignItems: "center",
@@ -2244,11 +2289,11 @@ const createStyles = (theme: Theme) =>
       color: theme.text,
       fontFamily: theme.font.semibold,
       fontSize: 13.5,
-      marginBottom: 9,
-      marginTop: 22,
+      marginBottom: 7,
+      marginTop: 15,
     },
     optional: { color: theme.textMuted, fontFamily: theme.font.body },
-    pickupDetails: { backgroundColor: theme.surfaceMuted, borderRadius: 14, padding: 16, gap: 8, marginTop: 16 },
+    pickupDetails: { backgroundColor: theme.surface, borderRadius: 14, paddingHorizontal: 14, paddingTop:12, gap: 4, marginTop: 12 },
     pickupHeading: { flexDirection: "row", alignItems: "center", gap: 8 },
     pickupAddress: { color: theme.text, fontFamily: theme.font.medium, fontSize: 14, lineHeight: 21 },
     pickupHelp: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 12.5, lineHeight: 19, marginTop: 6 },
@@ -2268,8 +2313,8 @@ const createStyles = (theme: Theme) =>
       paddingVertical: 9,
     },
     zoneSelected: {
-      backgroundColor: "rgba(241,223,200,0.46)",
-      borderColor: "rgba(168,70,46,0.40)",
+      backgroundColor: theme.surfaceTint,
+      borderColor: theme.brandPressed,
     },
     zoneCopy: { flex: 1, paddingRight: 12 },
     zoneName: {
@@ -2298,22 +2343,24 @@ const createStyles = (theme: Theme) =>
       lineHeight: 18,
     },
     noteInput: {
+      backgroundColor: theme.surface,
       borderColor: theme.border,
       borderRadius: 14,
       borderWidth: 1,
       color: theme.text,
       fontFamily: theme.font.body,
       fontSize: 14,
-      minHeight: 92,
+      minHeight: 49,
       paddingHorizontal: 13,
       paddingVertical: 12,
       textAlignVertical: "top",
     },
     totals: {
-      borderTopColor: theme.border,
-      borderTopWidth: 1,
-      marginTop: 22,
-      paddingTop: 12,
+      borderRadius: 16,
+      backgroundColor: theme.surface,
+      marginTop: 16,
+      padding: 15,
+      gap: 4,
     },
     totalRow: {
       alignItems: "center",
@@ -2332,7 +2379,7 @@ const createStyles = (theme: Theme) =>
       fontSize: 13,
       fontVariant: ["tabular-nums"],
     },
-    grandTotal: { marginTop: 4, paddingTop: 10 },
+    grandTotal: { borderTopWidth:1,borderTopColor:theme.border,marginTop: 4, paddingTop: 12 },
     grandLabel: {
       color: theme.text,
       fontFamily: theme.font.semibold,
@@ -2351,8 +2398,7 @@ const createStyles = (theme: Theme) =>
       flexDirection: "row",
       gap: 8,
       justifyContent: "center",
-      marginTop: 16,
-      minHeight: 54,
+      minHeight: 52,
       paddingHorizontal: 16,
     },
     checkoutDisabled: {

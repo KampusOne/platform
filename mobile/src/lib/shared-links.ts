@@ -13,10 +13,13 @@ export const shareKinds = [
   "ai",
   "streak",
   "exam-period",
+  "circle",
+  "contribute",
+  "event",
 ] as const;
 export type ShareKind = (typeof shareKinds)[number];
 const configured =
-  process.env.EXPO_PUBLIC_SHARE_ORIGIN || "https://links.kampusone.app";
+  process.env.EXPO_PUBLIC_SHARE_ORIGIN || "https://kampusone.app";
 const origin = new URL(configured);
 if (
   origin.protocol !== "https:" ||
@@ -58,6 +61,9 @@ export function sharedDestination(
     | "/shared-message"
     | "/ai"
     | "/streak"
+    | "/circle"
+    | "/contribute"
+    | "/events"
     | "/exam-countdown";
   params: Record<string, string>;
 } | null {
@@ -69,6 +75,9 @@ export function sharedDestination(
     return null;
   }
   if (!validSharedId(id)) return null;
+  if(kind==="circle")return {pathname:"/circle",params:{invite:id}};
+  if(kind==="event")return {pathname:"/events",params:{id}};
+  if(kind==="contribute")return {pathname:"/contribute",params:{id}};
   if(kind==='community'||kind==='study-group'||kind==='class-community')return {pathname:'/community',params:{id,...(kind==='class-community'?{}:{kind:kind==='study-group'?'STUDY_GROUP':'COMMUNITY'})}};
   if(kind==='message')return {pathname:'/shared-message',params:{id}};
   if (kind === "post") return { pathname: "/post", params: { id } };
@@ -93,7 +102,7 @@ export function approvedSharedUrl(value: string) {
       url.port ||
       url.hash ||
       url.protocol !== "https:" ||
-      ![APP_ORIGIN, SHARE_ORIGIN].includes(url.origin)
+      ![APP_ORIGIN, SHARE_ORIGIN, "https://links.kampusone.app", "https://kampusone.app"].includes(url.origin)
     )
       return false;
     if (url.pathname === "/" && !url.search) return true;

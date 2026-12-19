@@ -95,3 +95,14 @@ test('a corrupt foreground clock cannot throw Invalid time value during screen c
  sampler.setForeground(true);await time.advance(30000);sampler.setForeground(false);assert.equal(samples,0);assert.ok(errors>0);assert.equal(time.timers.size,0);
  now=Date.now();sampler.setForeground(true);now+=10000;sampler.stop();assert.equal(samples,1);assert.equal(time.timers.size,0);
 });
+test("browser timer APIs never receive a poller instance as their receiver", () => {
+  let cancelled = false;
+  const { ForegroundPoller } = load("foreground-poller.ts", {}, {
+    setTimeout() { assert.equal(this, undefined); return 5; },
+    clearTimeout(id) { assert.equal(this, undefined); assert.equal(id, 5); cancelled = true; },
+  });
+  const reader = new ForegroundPoller(async () => "done", { intervalMs: 1250, maxAttempts: 2 });
+  reader.setAvailable(true);
+  reader.stop();
+  assert.equal(cancelled, true);
+});

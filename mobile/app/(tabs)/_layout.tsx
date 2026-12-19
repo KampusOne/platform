@@ -39,16 +39,10 @@ const primaryItems = [
     activeIcon: "newspaper" as IconName,
   },
   {
-    name: "explore",
-    label: "Explore",
-    icon: "compass-outline" as IconName,
-    activeIcon: "compass" as IconName,
-  },
-  {
     name: "map",
     label: "Map",
-    icon: "map-outline" as IconName,
-    activeIcon: "map" as IconName,
+    icon: "location-outline" as IconName,
+    activeIcon: "location" as IconName,
   },
   {
     name: "profile",
@@ -60,11 +54,11 @@ const primaryItems = [
 
 const activeParent: Record<string, (typeof primaryItems)[number]["name"]> = {
   campus: "map",
-  gpa: "explore",
+  gpa: "index",
   purchases: "profile",
-  store: "explore",
-  timetable: "explore",
-  tutorials: "explore",
+  store: "index",
+  timetable: "index",
+  tutorials: "index",
 };
 
 function NavItem({
@@ -170,7 +164,7 @@ function KampusTabBar({ state, navigation }: KampusTabBarProps) {
   const routeName = state.routes[state.index]?.name ?? "index";
   const activeName = activeParent[routeName] ?? routeName;
 
-  if (keyboardVisible) return null;
+  if (keyboardVisible || routeName === "timetable") return null;
 
   return (
     <View
@@ -264,7 +258,7 @@ export default function TabLayout() {
     >
       <Tabs.Screen name="index" />
       <Tabs.Screen name="feed" />
-      <Tabs.Screen name="explore" />
+      <Tabs.Screen name="explore" options={{ href: null }} />
       <Tabs.Screen name="map" />
       <Tabs.Screen name="profile" />
       <Tabs.Screen name="campus" options={{ href: null }} />
@@ -287,10 +281,9 @@ const createStyles = (theme: Theme) =>
     },
     navPosition: {
       alignSelf: "center",
-      left: 10,
-      maxWidth: 520,
+      width: "74%",
+      maxWidth: 278,
       position: "absolute",
-      right: 10,
     },
     glassDock: {
       alignItems: "center",
@@ -299,7 +292,7 @@ const createStyles = (theme: Theme) =>
       borderRadius: 28,
       borderWidth: 1,
       flexDirection: "row",
-      height: 72,
+      height: 62,
       overflow: "hidden",
       paddingHorizontal: 5,
       ...theme.floatingShadow,
@@ -323,7 +316,7 @@ const createStyles = (theme: Theme) =>
     navItem: {
       alignItems: "center",
       flex: 1,
-      height: 62,
+      height: 58,
       justifyContent: "center",
       minWidth: 0,
       position: "relative",
@@ -331,7 +324,7 @@ const createStyles = (theme: Theme) =>
     navPill: {
       backgroundColor: "rgba(233,177,142,0.27)",
       borderRadius: 21,
-      height: 54,
+      height: 50,
       position: "absolute",
       maxWidth: 62,
       minWidth: 48,

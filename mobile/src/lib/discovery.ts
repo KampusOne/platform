@@ -1,6 +1,7 @@
 import type { SocialFeedPost } from "./feed-social";
-export const searchTabs = ["TOP", "LATEST", "PEOPLE", "MEDIA"] as const;
+export const searchTabs = ["ALL", "TOP", "LATEST", "PEOPLE", "MEDIA"] as const;
 export type SearchTab = (typeof searchTabs)[number];
+type SearchSource = Exclude<SearchTab, "ALL">;
 export type SearchFilters = {
   from: string;
   since: string;
@@ -63,7 +64,7 @@ export type SearchPage = {
   ready: boolean;
   results: SearchResult[];
   nextCursor: string | null;
-  tab: SearchTab;
+  tab: SearchSource;
 };
 export function searchFilterError(filters: SearchFilters): string {
   if (filters.from && !/^@?[A-Za-z0-9_.]{1,40}$/.test(filters.from.trim()))
@@ -82,7 +83,7 @@ export function searchFilterError(filters: SearchFilters): string {
 }
 export function discoveryPath(
   q: string,
-  tab: SearchTab,
+  tab: SearchSource,
   filters: SearchFilters,
   cursor?: string | null,
 ) {
@@ -91,13 +92,7 @@ export function discoveryPath(
     tab: q.trim().startsWith("@") ? "PEOPLE" : tab,
   });
   if (params.get("tab") !== "PEOPLE") {
-    for (const key of [
-      "from",
-      "since",
-      "until",
-      "language",
-      "activity",
-    ] as const)
+    for (const key of ["from", "since", "until", "language", "activity"] as const)
       if (filters[key]) params.set(key, filters[key].trim());
     params.set("excludeReplies", String(filters.excludeReplies));
   }
@@ -115,4 +110,50 @@ export function mergeSearchResults(old: SearchResult[], next: SearchResult[]) {
       return true;
     }),
   ];
+}
+
+export type SearchRequest = { source: SearchSource; cursor?: string };
+// A leading @ forces a people-only response on the existing server.
+// Preserve it for usernames and search for the same text on the other tabs.
+export function searchTerm(term: string, source: SearchSource) {
+  return source === "PEOPLE" ? term : term.trim().replace(/^@+/, "").trim();
+}
+
+export function initialSearch(tab: SearchTab): SearchRequest[] {
+  // Top already contains replies and media. Latest is a different sort order.
+  return tab === "ALL" ? [{ source: "PEOPLE" }, { source: "TOP" }] : [{ source: tab }];
+}
+
+export async function searchAcross(
+  requests: SearchRequest[],
+  fetchPage: (request: SearchRequest) => Promise<SearchPage>,
+) {
+  const pages = await Promise.allSettled(requests.map(fetchPage));
+  const next: SearchRequest[] = [];
+  const people: SearchResult[] = [];
+  const content: SearchResult[] = [];
+  let ready = true;
+  let warning = "";
+  for (const [i, result] of pages.entries()) {
+    const request = requests[i]!;
+    if (result.status === "rejected") {
+      if (pages.every((page) => page.status === "rejected")) throw result.reason;
+      next.push(request);
+      warning = request.source === "PEOPLE" ? "Couldn’t load people." : "Couldn’t load posts and replies.";
+      continue;
+    }
+    const page = result.value;
+    ready = ready && page.ready;
+    if (page.nextCursor) next.push({ source: request.source, cursor: page.nextCursor });
+    if (request.source === "PEOPLE") people.push(...page.results);
+    else content.push(...page.results);
+  }
+  // Put a small set of profiles first, then alternate so a long list of names
+  // never pushes every conversation below the first page.
+  const results = people.splice(0, 2);
+  for (let i = 0; i < Math.max(people.length, content.length); i++) {
+    if (i < content.length) results.push(content[i]!);
+    if (i < people.length) results.push(people[i]!);
+  }
+  return { results, next, ready, warning };
 }

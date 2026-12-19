@@ -16,6 +16,23 @@ public class KampusAlarmService extends Service {
   public static void command(Context c,String action,String id,int snoozeMinutes) { Intent intent=new Intent(c,KampusAlarmService.class).setAction(action).putExtra("alarmId",id);if(snoozeMinutes>0)intent.putExtra("snoozeMinutes",Math.max(1,Math.min(30,snoozeMinutes)));try{c.startService(intent);}catch(Exception e){android.util.Log.w("KampusAlarms","Alarm action unavailable",e);} }
   @Override public IBinder onBind(Intent intent){return null;}
   PendingIntent action(String command){Intent intent=new Intent(this,KampusAlarmService.class).setAction(command).putExtra("alarmId",alarm.optString("id"));return PendingIntent.getService(this,command.hashCode(),intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);}
+  static boolean isClassReminder(JSONObject alarm) {
+    if (hasText(alarm, "timetable_entry_id")) return true;
+    return !hasText(alarm, "exam_id") && (hasText(alarm, "class_starts_at") || hasText(alarm, "course_code"));
+  }
+  // Resolve at delivery, including after reboot. A dated class may displace a weekly one for just one day.
+  private static boolean classRingsToday(JSONObject alarm) {
+    JSONObject plan = alarm.optJSONObject("classSounds");
+    if (plan == null) return false;
+    java.text.SimpleDateFormat clock = new java.text.SimpleDateFormat("yyyy-MM-ddEEE", java.util.Locale.US);
+    clock.setTimeZone(java.util.TimeZone.getTimeZone("Africa/Lagos"));
+    String today = clock.format(new java.util.Date());
+    return plan.optBoolean(today.substring(0, 10), plan.optBoolean(today.substring(10), false));
+  }
+  private static boolean hasText(JSONObject alarm, String field) {
+    String value = alarm.optString(field, "").trim();
+    return !value.isEmpty() && !"null".equalsIgnoreCase(value) && !"undefined".equalsIgnoreCase(value);
+  }
   void channels(){if(Build.VERSION.SDK_INT>=26){NotificationManager manager=getSystemService(NotificationManager.class);NotificationChannel ring=new NotificationChannel(CHANNEL,"Ringing alarms",NotificationManager.IMPORTANCE_HIGH);ring.setDescription("Dismiss or snooze your KampusOne alarm");ring.setSound(null,null);ring.enableVibration(false);manager.createNotificationChannel(ring);manager.createNotificationChannel(new NotificationChannel(MISSED,"Missed alarms",NotificationManager.IMPORTANCE_DEFAULT));}}
   Notification.Builder builder(String channel){return Build.VERSION.SDK_INT>=26?new Notification.Builder(this,channel):new Notification.Builder(this);}
   @Override public int onStartCommand(Intent intent,int flags,int startId){
@@ -32,7 +49,7 @@ public class KampusAlarmService extends Service {
       JSONObject incoming=new JSONObject(intent.getStringExtra("alarm"));
       if(alarm!=null){KampusAlarmScheduler.record(this,alarm,"missed",firedAt);stopAudio();handler.removeCallbacksAndMessages(null);}
       alarm=incoming;firedAt=System.currentTimeMillis();channels();
-      boolean classAlarm=!alarm.isNull("timetable_entry_id")&&!alarm.optString("timetable_entry_id","").isEmpty();
+      boolean classAlarm=isClassReminder(alarm);
       String label=alarm.optString("label","KampusOne alarm");
       String courseCode=alarm.optString("course_code","").trim();
       String title=classAlarm&&!courseCode.isEmpty()?courseCode:label;
@@ -47,13 +64,15 @@ public class KampusAlarmService extends Service {
       }else detail="Time for your reminder · tap to open";
       Intent screen = new Intent(this,KampusAlarmActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
       PendingIntent ringScreen = PendingIntent.getActivity(this,73411,screen,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-      Notification notification=builder(CHANNEL).setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle(title).setContentText(detail).setCategory(Notification.CATEGORY_ALARM).setOngoing(true).setVisibility(Notification.VISIBILITY_PUBLIC).setContentIntent(ringScreen).setFullScreenIntent(ringScreen,true).addAction(new Notification.Action.Builder(null,"Snooze",action("snooze")).build()).addAction(new Notification.Action.Builder(null,"Dismiss",action("dismiss")).build()).build();
+      Notification.Builder alert=builder(CHANNEL).setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle(title).setContentText(detail).setCategory(Notification.CATEGORY_ALARM).setOngoing(true).setVisibility(Notification.VISIBILITY_PUBLIC).setContentIntent(ringScreen).setFullScreenIntent(ringScreen,true);
+      if (!classAlarm) alert.addAction(new Notification.Action.Builder(null, "Snooze", action("snooze")).build());
+      Notification notification=alert.addAction(new Notification.Action.Builder(null, classAlarm ? "Got it" : "Dismiss", action("dismiss")).build()).build();
       if(Build.VERSION.SDK_INT>=29)startForeground(NOTIFICATION_ID,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);else startForeground(NOTIFICATION_ID,notification);
       JSONObject active=new JSONObject(alarm.toString()).put("firedAt",firedAt).put("endsAt",firedAt+180000);KampusAlarmScheduler.prefs(this).edit().putString("active",active.toString()).apply();
       KampusAlarmScheduler.record(this,alarm,"ringing",firedAt);
       sendBroadcast(new Intent(KampusAlarmModule.CHANGE_ACTION).setPackage(getPackageName()));
       wakeLock=((PowerManager)getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"KampusOne:alarm");wakeLock.acquire(185000);
-      if(!alarm.optString("sound","default").equals("silent"))play();
+      if((!classAlarm || classRingsToday(alarm)) && !alarm.optString("sound","default").equals("silent"))play();
       if(alarm.optBoolean("vibration",true)){vibrator=(Vibrator)getSystemService(VIBRATOR_SERVICE);if(vibrator!=null){long[] pattern=new long[]{0,600,400,600,1000};if(Build.VERSION.SDK_INT>=26)vibrator.vibrate(VibrationEffect.createWaveform(pattern,0));else vibrator.vibrate(pattern,0);}}
       handler.postDelayed(()->finish("missed"),180000);
     }catch(Exception e){android.util.Log.e("KampusAlarms","Unable to ring",e);finish("missed");}
@@ -93,7 +112,7 @@ public class KampusAlarmService extends Service {
   }
   void finish(String outcome){
     handler.removeCallbacksAndMessages(null);stopAudio();
-    if(alarm!=null){KampusAlarmScheduler.record(this,alarm,outcome,firedAt);if("missed".equals(outcome)){channels();Notification notice=builder(MISSED).setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("Missed alarm: "+alarm.optString("label","Reminder")).setContentText("Your alarm rang for three minutes. Check your timetable for what is next.").setAutoCancel(true).setContentIntent(KampusAlarmScheduler.open(this,alarm.optString("id"))).build();getSystemService(NotificationManager.class).notify(alarm.optString("id").hashCode(),notice);}}
+    if(alarm!=null){KampusAlarmScheduler.record(this,alarm,outcome,firedAt);if("missed".equals(outcome)){channels();Notification notice=builder(isClassReminder(alarm)?CHANNEL:MISSED).setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("Missed alarm: "+alarm.optString("label","Reminder")).setContentText("Your alarm rang for three minutes. Check your timetable for what is next.").setAutoCancel(true).setContentIntent(KampusAlarmScheduler.open(this,alarm.optString("id"))).build();getSystemService(NotificationManager.class).notify(alarm.optString("id").hashCode(),notice);}}
     alarm=null;KampusAlarmScheduler.prefs(this).edit().remove("active").apply();sendBroadcast(new Intent(KampusAlarmModule.CHANGE_ACTION).setPackage(getPackageName()));stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
   }
   void stopAudio(){if(player!=null){try{player.stop();}catch(Exception ignored){}player.release();player=null;}if(vibrator!=null)vibrator.cancel();if(wakeLock!=null&&wakeLock.isHeld())wakeLock.release();}

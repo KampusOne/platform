@@ -96,7 +96,7 @@ function WebVideoEditor({ request }: { request: VideoEditRequest }) {
   const { theme } = useAppearance();
   const durationMs = request.video.durationMs;
   const [range, setRange] = useState<VideoTrimRange>(() =>
-    initialVideoTrimRange(durationMs),
+    initialVideoTrimRange(durationMs, request.video.maxDurationMs),
   );
   const [frames, setFrames] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -139,8 +139,8 @@ function WebVideoEditor({ request }: { request: VideoEditRequest }) {
     setRange((previous) => {
       const next =
         side === "start"
-          ? setVideoTrimStart(previous, milliseconds, durationMs)
-          : setVideoTrimEnd(previous, milliseconds, durationMs);
+          ? setVideoTrimStart(previous, milliseconds, durationMs, request.video.maxDurationMs)
+          : setVideoTrimEnd(previous, milliseconds, durationMs, request.video.maxDurationMs);
       seek(side === "start" ? next.startMs : next.endMs);
       return next;
     });
@@ -437,7 +437,7 @@ function WebVideoEditor({ request }: { request: VideoEditRequest }) {
 
         <Text style={[styles.hint, { color: theme.textMuted }]}>
           Drag either handle on the filmstrip. Clips can be up to{" "}
-          {MAX_POST_VIDEO_DURATION_MS / 1000} seconds.
+          {(request.video.maxDurationMs ?? MAX_POST_VIDEO_DURATION_MS) / 1000} seconds.
         </Text>
 
         <Pressable

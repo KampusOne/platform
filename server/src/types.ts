@@ -1,6 +1,19 @@
 export type RuntimeEnvironment = "local" | "staging" | "production";
 
-export type Bindings = {
+export type Bindings = import("./lib/kira-inference").InferenceSettings & {
+  VOICE_PILOT_MODE?: string;
+  LIVEKIT_URL?: string;
+  LIVEKIT_API_KEY?: string;
+  LIVEKIT_API_SECRET?: string;
+  LINK_PREVIEWS_ENABLED?: string;
+  WRITING_REVIEW_ENABLED?: string;
+  WRITING_REVIEW_PROVIDER?: string;
+  WRITING_REVIEW_URL?: string;
+  WRITING_REVIEW_API_KEY?: string;
+  WRITING_REVIEW_SIGNING_SECRET?: string;
+  TIMETABLE_OCR_ENABLED?: string;
+  REPORT_CHECKOUT_ENABLED?: string;
+  CONTRIBUTE_CHECKOUT_ENABLED?: string;
   LIVE_USERS?: DurableObjectNamespace;
   /** Remains disabled until the scoped hub passes staging and deployment verification. */
   LIVE_UPDATES_ENABLED?: string;
@@ -110,6 +123,9 @@ export type Bindings = {
   GA4_MEASUREMENT_ID?: string;
   GA4_API_SECRET?: string;
   GA4_REPORTING_ENABLED?: string;
+  /** Official-calendar photo OCR. Only "fixture" exists today and it is ignored in production. */
+  CALENDAR_OCR_PROVIDER?: string;
+  SUPPORT_PUBLIC_NAMES?: string;
   GA4_PROPERTY_ID?: string;
   GA4_SERVICE_ACCOUNT_JSON?: string;
   GA4_CUSTOM_DIMENSIONS_READY?: string;

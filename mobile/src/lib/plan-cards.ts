@@ -1,0 +1,122 @@
+export const plans = [
+  {
+    id: "free",
+    name: "Free",
+    price: 0,
+    discount: 0,
+    features: [
+      "Timetables, alarms and exam countdown",
+      "Campus map, feed and communities",
+      "Materials, marketplace and Padi",
+      "Kira chat, notes and practice quizzes",
+      "Two audio overviews every three days",
+    ],
+  },
+  {
+    id: "squad",
+    name: "Squad",
+    price: 2000,
+    discount: 0,
+    features: [
+      "Four students, each with a separate account",
+      "Everything in Free",
+      "Try Standard study tools with lower limits",
+      "Turn notes into flashcards and audio lessons",
+    ],
+  },
+  {
+    id: "standard",
+    name: "Standard",
+    price: 5500,
+    discount: 10,
+    features: [
+      "Everything in Free",
+      "More document imports and study sessions",
+      "Audio lessons and flashcards from notes",
+    ],
+  },
+  {
+    id: "pro",
+    name: "Pro",
+    price: 12000,
+    discount: 15,
+    features: [
+      "Everything in Standard",
+      "Longer conversations and larger sources",
+      "In-depth practice quizzes and explanations",
+      "Two-voice podcast overviews",
+    ],
+  },
+  {
+    id: "premium",
+    name: "Premium",
+    price: 19000,
+    discount: 33,
+    features: [
+      "Everything in Pro",
+      "Higher audio and video limits",
+      "Extended research across notebooks",
+      "Priority help from the support team",
+    ],
+  },
+] as const;
+export function planTotal(p: { price: number; discount: number }, annual: boolean) {
+  return annual ? Math.round((p.price * 12 * (100 - p.discount)) / 100) : p.price;
+}
+export type PlanId = (typeof plans)[number]["id"];
+export type SubscriptionAccess = {
+  complimentary?: boolean;
+  currentTier?: "standard" | "pro";
+  paidTier?: "standard" | "pro" | null;
+  currentPeriodEnd?: string | null;
+};
+
+// Standard is also the model used by free accounts. Only a paid period
+// or complimentary access identifies an upgraded account.
+export function currentPlan(access: SubscriptionAccess, now: number) {
+  if (access.complimentary) return "pro";
+  if (access.currentPeriodEnd && Date.parse(access.currentPeriodEnd) <= now) return "free";
+  if (access.paidTier !== undefined) return access.paidTier ?? "free";
+  if (access.currentTier === "pro") return "pro";
+  if (access.currentPeriodEnd && Date.parse(access.currentPeriodEnd) > now) return "standard";
+  return "free";
+}
+
+export function checkoutTier(
+  id: PlanId,
+  annual: boolean,
+  live: boolean,
+  pending: boolean,
+  catalogue:
+    | {
+        tier?: "standard" | "pro";
+        active: boolean;
+        available: boolean;
+        checkoutEnabled: boolean;
+        amountKobo: number;
+        listedAmountKobo: number;
+        yearlyAmountKobo?: number | null;
+      }
+    | null
+    | undefined,
+) {
+  if (pending || !live || (id !== "standard" && id !== "pro")) return;
+  if (!catalogue?.active || !catalogue.available || !catalogue.checkoutEnabled) return;
+  const plan = plans.find((p) => p.id === id)!;
+  const listed = catalogue.listedAmountKobo;
+  if (catalogue.tier ? catalogue.tier !== id : listed !== plan.price*100) return;
+  if (!Number.isSafeInteger(listed) || !Number.isSafeInteger(catalogue.amountKobo) ||
+      catalogue.amountKobo<=0 || catalogue.amountKobo>listed) return;
+  // Untyped legacy catalogues may only confirm the published price.
+  if (!catalogue.tier && catalogue.amountKobo!==listed) return;
+  if (annual && (catalogue.amountKobo!==listed || catalogue.yearlyAmountKobo!==listed*12*(100-plan.discount)/100)) return;
+  return id;
+}
+
+export function monthlyCheckoutTier(...args: Parameters<typeof checkoutTier>) {
+  return args[1] ? undefined : checkoutTier(...args);
+}
+
+export function currentAndHigherPlans(current: PlanId | null) {
+  return plans.slice(current ? Math.max(0, plans.findIndex(plan=>plan.id===current)) : 0);
+}

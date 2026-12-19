@@ -18,11 +18,13 @@ export function waitForRequest<T>(operation: Promise<T>, signal?: AbortSignal | 
 /** Background bookkeeping never evicts unrelated screen data. */
 export function invalidationTargets(path: string): string[] | null {
   const resource = path.split("?")[0] ?? "";
+  if (resource === "/v1/voice/action" || resource === "/v1/link-preview") return [];
   if (/^\/v1\/student\/feed\/[^/]+\/view$/.test(resource) ||
-      ["/v1/student/events", "/v1/analytics/events", "/v1/notifications/alarm-events", "/v1/usage", "/v1/live/ticket"].includes(resource)) return [];
+      ["/v1/student/events", "/v1/analytics/events", "/v1/notifications/alarm-events", "/v1/usage", "/v1/live/ticket", "/v1/live/pulse"].includes(resource)) return [];
   if (/^\/v1\/notifications\/(?:devices|deliveries|attempts)(?:\/|$)/.test(resource)) return [];
   if (/^\/v1\/media\/[^/]+\/access$/.test(resource) || resource === "/v1/agents/location") return [];
   if (resource === "/v1/notifications/read-social") return ["/v1/notifications/inbox"];
+  if (resource === "/v1/stories" || resource.startsWith("/v1/stories/")) return ["/v1/stories"];
   if (resource.startsWith("/v1/account/streak")) return ["/v1/account/streak", "/v1/student/home"];
   if (resource.startsWith("/v1/student/feed") || resource.startsWith("/v1/student/publishing"))
     return ["/v1/student/feed", "/v1/student/publishing", "/v1/student/home", "/v1/people", "/v1/discovery", "/v1/communities", "/v1/notifications"];
@@ -38,7 +40,7 @@ export function invalidationTargets(path: string): string[] | null {
   if (resource.startsWith("/v1/calendar") || resource.startsWith("/v1/exams"))
     return ["/v1/calendar", "/v1/exams", "/v1/student/home", "/v1/learning/alarms"];
   if (resource.startsWith("/v1/communities")) return ["/v1/communities", "/v1/student/feed", "/v1/discovery", "/v1/notifications"];
-  if (resource.startsWith("/v1/people")) return ["/v1/people", "/v1/student/feed", "/v1/discovery", "/v1/messages", "/v1/notifications", "/v1/communities"];
+  if (resource.startsWith("/v1/people")) return ["/v1/student/store", "/v1/people", "/v1/student/feed", "/v1/discovery", "/v1/messages", "/v1/notifications", "/v1/communities"];
   if (resource.startsWith("/v1/account") || resource.startsWith("/v1/student/me")) return null;
   if (resource.startsWith("/v1/agents")) return ["/v1/agents", "/v1/student/store", "/v1/student/tutorials", "/v1/people", "/v1/discovery"];
   return null;
@@ -54,6 +56,9 @@ const freshOnly: ReadCachePolicy = { freshMs: 0, retainMs: 0 };
 export function readCachePolicy(path: string): ReadCachePolicy {
   const resource = (path.split("?")[0] ?? "").replace(/\/$/, "");
   if (resource === "/v1/config/public") return { freshMs: 15_000, retainMs: 30_000 };
+  // Only the unfiltered shop shelf can be reused for a quick return. Cart,
+  // pricing, checkout, stock and filtered reads still need a fresh response.
+  if (path === "/v1/student/store?page=1&view=shops") return { freshMs: 5_000, retainMs: 5_000 };
   if (resource === "/v1/student/catalog") return { freshMs: 60_000, retainMs: 300_000 };
   if (/^\/v1\/maps\/campuses\/[^/]+\/(?:places|features)$/.test(resource) || resource === "/v1/student/campus/places")
     return { freshMs: 15_000, retainMs: 900_000 };

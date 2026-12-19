@@ -2,19 +2,34 @@ import type { Bindings } from "../types";
 import { AppError } from "./errors";
 import { renderTransactionalEmail } from "./email-template";
 
-type MailKind = "verification" | "password-reset" | "agent-login" | "welcome" | "exam-awareness";
+type MailKind = "kira-receipt" | "academic-change" | "identity-change" | "verification" | "password-reset" | "agent-login" | "welcome" | "exam-awareness";
 
 type MailInput = {
   to: string;
   firstName?: string | null;
   code?: string;
   kind: MailKind;
+  receipt?: { plan: string; amount: string; reference: string; paid: string; starts: string; ends: string };
   idempotencyKey: string;
 };
 
 const DEFAULT_FROM_EMAIL = "KampusOne <hello@kampusone.app>";
 
 const copy = {
+  "kira-receipt": {
+    subject: "Your KampusOne subscription receipt", label: "Payment receipt",
+    heading: "Your payment is confirmed", intro: "Thank you for subscribing.",
+  },
+  "academic-change": {
+    subject: "Confirm your academic details", label: "Account security", heading: "Changing your academic details?",
+    intro: "Use this code only if you asked to change your university, programme, study dates, level or matric number.",
+    note: "This code expires in 10 minutes. Never share it with anyone. If you did not make this request, ignore this email.",
+  },
+  "identity-change": {
+    subject: "Confirm your profile changes", label: "Account security", heading: "Changing your name or username?",
+    intro: "Use this code only if you asked to change your name or username on KampusOne.",
+    note: "This code expires in 10 minutes. Never share it with anyone. If you did not make this request, ignore this email.",
+  },
   'exam-awareness': {
     subject: 'Confirm your exam awareness', label: 'Exam alarms', heading: 'Ready for your paper?',
     intro: 'Enter this code in KampusOne to confirm you are awake and aware of your first paper today. This disables the remaining exam alarms for today only.',
@@ -55,7 +70,11 @@ function transactionalEmail(input: MailInput) {
     subject: content.subject,
     label: content.label,
     heading: content.heading,
-    intro: content.intro,
+    intro: input.kind === "kira-receipt" && input.receipt
+      ? "We received " + input.receipt.amount + " for " + input.receipt.plan + " on " + input.receipt.paid +
+        ". Your access runs from " + input.receipt.starts + " to " + input.receipt.ends + ". There is no automatic renewal."
+      : content.intro,
+    ...(input.kind === "kira-receipt" && input.receipt ? { note: "Payment reference " + input.receipt.reference } : {}),
     ...(input.firstName !== undefined ? { firstName: input.firstName } : {}),
     ...(input.code !== undefined ? { code: input.code } : {}),
     recipientEmail: input.to,

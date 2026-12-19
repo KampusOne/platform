@@ -30,7 +30,7 @@ export type Session = {
   user: SessionUser;
 };
 
-export type ApiRequestInit = RequestInit & { timeoutMs?: number };
+export type ApiRequestInit = RequestInit & { timeoutMs?: number; onUploadProgress?:(ratio:number)=>void };
 
 export class ApiError extends Error {
   constructor(
@@ -91,7 +91,7 @@ function isConnectionFailure(caught: unknown) {
       : typeof caught === "string"
         ? caught
         : "";
-  return /(^(?:offline|network unavailable)$|failed to fetch|fetch failed|load failed|java\.net\.|connectexception|failed to connect|network request failed|network[_ ]?error|connection (?:reset|refused|closed)|unable to resolve host|dns|socket|econn(?:reset|refused|aborted)|enotfound|etimedout)/i.test(
+  return /(^(?:offline|network unavailable)$|failed to fetch|fetch failed|load failed|java\.net\.|connectexception|failed to connect|network request failed|network[_ ]?error|connection (?:reset|refused|closed)|unable to resolve host|dns|socket|econn(?:reset|refused|aborted)|enotfound|eai_again|etimedout)/i.test(
     message,
   );
 }
@@ -418,7 +418,7 @@ async function refreshSession() {
         }
         return session;
       })
-      .catch((caught: unknown) => {
+      .catch(async (caught: unknown) => {
         // A failed connection, a 5xx, or malformed JSON does not prove that a
         // refresh cookie or the current access token is invalid. Only the API's
         // explicit auth rejection is allowed to end the local session.
@@ -430,8 +430,7 @@ async function refreshSession() {
         if (credentialVersion === versionAtStart) {
           setAccessToken(null);
           sessionListener?.(null);
-          void removeRefreshToken();
-          void import('./offline-session').then(value => value.removeOfflineSession()).catch(() => undefined);
+          await Promise.allSettled([removeRefreshToken(), import('./offline-session').then(value => value.removeOfflineSession())]);
         }
         return null;
       })
@@ -443,13 +442,49 @@ async function refreshSession() {
   return refreshPromise;
 }
 
+// fetch has no upload progress event. Only raw post images opt into this
+// adapter. The surrounding request still owns the origin, session, refresh,
+// deadline, error parsing and invalidation. Never replay an uncertain write.
+function sendPostImage(url:string, body:ArrayBuffer|Blob, headers:Headers, signal:AbortSignal, report:(ratio:number)=>void) {
+  return new Promise<Response>((resolve,reject)=>{
+    if(signal.aborted){reject(signal.reason ?? Error("Upload cancelled"));return;}
+    const xhr=new XMLHttpRequest();
+    const cancel=()=>{xhr.abort();reject(signal.reason ?? Error("Upload cancelled"));};
+    const finish=()=>signal.removeEventListener("abort",cancel);
+    xhr.open("POST",url,true);
+    xhr.withCredentials=true;
+    headers.forEach((value,name)=>xhr.setRequestHeader(name,value));
+    xhr.upload.onprogress=event=>{
+      const total=event.total>0?event.total:body instanceof ArrayBuffer?body.byteLength:body.size;
+      if(total>0 && !signal.aborted)report(Math.max(0,Math.min(1,event.loaded/total)));
+    };
+    xhr.onerror=()=>{finish();reject(TypeError("Network request failed"));};
+    xhr.onabort=()=>{finish();reject(signal.reason ?? Error("Upload cancelled"));};
+    xhr.onload=()=>{
+      finish();
+      try {
+        if(xhr.status===0)throw TypeError("Network request failed");
+        const responseHeaders=new Headers();
+        for(const name of ["Content-Type","Server","CF-Ray","X-Request-Id"]){
+          const value=xhr.getResponseHeader(name);
+          if(value)responseHeaders.set(name,value);
+        }
+        resolve(new Response(xhr.responseText || null,{status:xhr.status,headers:responseHeaders}));
+      } catch(error){reject(error);}
+    };
+    signal.addEventListener("abort",cancel,{once:true});
+    try {xhr.send(body);}
+    catch(error){finish();reject(error);}
+  });
+}
+
 async function request<T>(
   path: string,
   init: ApiRequestInit = {},
   canRefresh = true,
   deadlineAt?: number,
 ): Promise<T> {
-  const { timeoutMs, signal: parentSignal, ...requestInit } = init;
+  const { timeoutMs, signal: parentSignal, onUploadProgress, ...requestInit } = init;
   const epochAtStart = sessionEpoch;
   const guarded = !path.startsWith("/v1/auth/");
   if (isOffline()) throw new ApiError(0, 'NETWORK_UNAVAILABLE', 'Your network is disconnected. Saved content is available; reconnect to make changes.');
@@ -465,6 +500,7 @@ async function request<T>(
     !headers.has("Content-Type")
   )
     headers.set("Content-Type", "application/json");
+  const sentWithToken = accessToken;
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
   // Expo SDK 57 uses the standard Blob/FormData model for file uploads.
   const send = Platform.OS !== "web" && init.body instanceof FormData
@@ -478,9 +514,13 @@ async function request<T>(
   if (expiresAt <= Date.now()) { const error = new Error("Request deadline reached"); error.name = "TimeoutError"; throw networkUnavailableError(error); }
   const attempt = (baseUrl: string, budgetMs = remainingTimeoutMs()) =>
     withRequestDeadline(async (signal) => {
-      const response = await send(`${baseUrl}${path}`, {
-        ...requestInit, signal, credentials: "include", headers,
-      });
+      const response = onUploadProgress && typeof XMLHttpRequest !== "undefined" &&
+        path.startsWith("/v1/media?kind=post&") && method==="POST" &&
+        (init.body instanceof ArrayBuffer || (typeof Blob!=="undefined" && init.body instanceof Blob))
+        ? await sendPostImage(`${baseUrl}${path}`,init.body,headers,signal,onUploadProgress)
+        : await send(`${baseUrl}${path}`, {
+          ...requestInit, signal, credentials: "include", headers,
+        });
       if (signal.aborted) throw signal.reason ?? new Error("Request cancelled");
       if (guarded) assertReadSession(epochAtStart);
       markApiOriginHealthy(baseUrl);
@@ -491,7 +531,13 @@ async function request<T>(
 
   let result: { response: Response; value?: T };
   const binaryUpload = /^(?:PUT|POST)$/.test(method) && /^\/v1\/media(?:\/|\?|$)/.test(path) && init.body && typeof init.body !== "string";
-  const primaryOrigin = binaryUpload && configuredFallbackUrl
+  // Use the same-origin cookie and proxy for small browser uploads. A 5 MB
+  // multipart chunk must go directly to the Worker, above the proxy body cap.
+  const smallBinary = binaryUpload && (
+    init.body instanceof ArrayBuffer && init.body.byteLength <= 4*1024*1024 ||
+    typeof Blob !== "undefined" && init.body instanceof Blob && init.body.size <= 4*1024*1024
+  );
+  const primaryOrigin = binaryUpload && configuredFallbackUrl && !(Platform.OS==="web" && smallBinary)
     ? configuredFallbackUrl.replace(/\/$/, "") : currentApiUrl();
   // A stalled native read must leave time for its backup within the same total
   // deadline. Writes keep one full attempt: retrying them could duplicate work.
@@ -507,7 +553,10 @@ async function request<T>(
       : null;
     if (
       alternate &&
-      mayRetryOnAnotherOrigin &&
+      // A failed name lookup/connect is known to precede delivery. Never
+      // replay an ambiguous POST, timeout, HTTP rejection or gateway block.
+      (mayRetryOnAnotherOrigin || (smallBinary && caught instanceof Error &&
+        /unable to resolve host|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|failed to connect to/i.test(caught.message))) &&
       !parentSignal?.aborted &&
       remainingTimeoutMs() > 250
     ) {
@@ -524,6 +573,11 @@ async function request<T>(
     }
   }
   if (result.response.status === 401 && canRefresh && path !== "/v1/auth/refresh") {
+    // Late 401s from simultaneous screen loads must reuse the winning refresh.
+    // Never replay a request across account boundaries or after logout.
+    if (guarded) assertReadSession(epochAtStart);
+    if (guarded && accessToken && sentWithToken !== accessToken)
+      return request<T>(path, init, false, expiresAt);
     const renewed = await withRequestDeadline(() => refreshSession(), remainingTimeoutMs(), parentSignal).catch(caught => { if (isConnectionFailure(caught)) throw networkUnavailableError(caught); throw caught; });
     if (guarded) assertReadSession(epochAtStart);
     if (renewed) return request<T>(path, init, false, expiresAt);

@@ -40,7 +40,8 @@ const money = (value: number) =>
   new Intl.NumberFormat("en-NG", {
     style: "currency",
     currency: "NGN",
-    maximumFractionDigits: 0,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(Number(value || 0) / 100);
 
 export default function PaymentReview() {
@@ -200,7 +201,7 @@ export default function PaymentReview() {
                 </Text>
               </View>
 
-              {Number(purchase.buyer_fee_kobo) > 0 ? (
+              {type !== "STORE_ORDER" && Number(purchase.buyer_fee_kobo) > 0 ? (
                 <View style={styles.row}>
                   <Text style={styles.rowLabel}>Service fee</Text>
                   <Text style={styles.rowValue}>
@@ -209,7 +210,7 @@ export default function PaymentReview() {
                 </View>
               ) : null}
 
-              {deliveryDistance != null ? (
+              {Number(deliveryDistance) > 0 ? (
                 <View style={styles.routeLine}>
                   <Ionicons
                     name="navigate-outline"

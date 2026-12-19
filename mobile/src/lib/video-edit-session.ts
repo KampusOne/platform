@@ -3,6 +3,7 @@ export type EditablePostVideo = {
   name: string;
   type: string;
   durationMs: number;
+  maxDurationMs?: number;
   width?: number | undefined;
   height?: number | undefined;
 };

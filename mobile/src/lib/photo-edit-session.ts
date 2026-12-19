@@ -1,6 +1,6 @@
 import type { PhotoDimensions } from "./photo-crop";
 
-export type PhotoEditKind = "avatar" | "cover" | "post" | "product";
+export type PhotoEditKind = "avatar" | "cover" | "post" | "product" | "material";
 export type PhotoEditRequest = {
   id: number;
   kind: PhotoEditKind;

@@ -7,10 +7,12 @@ import { pathToFileURL } from 'node:url';
 // Full exported app with local, synthetic API responses. All remote traffic is
 // intercepted: no production login, purchase, review or profile is modified.
 const root = resolve(import.meta.dirname, '..');
+const webRoot = process.env.MOBILE_WEB_EXPORT || resolve(root, 'mobile/dist');
 const evidence = process.env.UI_EVIDENCE_DIR || resolve(root, 'browser-evidence/resource-order');
 const modulePath = process.env.PLAYWRIGHT_MODULE;
 if (!modulePath) throw Error('Set PLAYWRIGHT_MODULE to the installed Playwright entry point.');
-const { chromium } = await import(pathToFileURL(modulePath).href);
+const playwright = await import(pathToFileURL(modulePath).href);
+const chromium = playwright.chromium ?? playwright.default.chromium;
 mkdirSync(evidence, { recursive: true });
 const user = { id: '00000000-0000-4000-8000-000000000001', universityId: '00000000-0000-4000-8000-000000000002', roles: ['STUDENT'], operatorRoles: [], email: 'ui-fixture@example.invalid' };
 const resourceId = '00000000-0000-4000-8000-000000000003', tutorId = '00000000-0000-4000-8000-000000000004', orderId = '00000000-0000-4000-8000-000000000005';
@@ -44,16 +46,16 @@ const web = createServer((req, res) => {
     const file = resolve(root, path.endsWith('avatar.png') ? 'mobile/assets/illustrations/auth-study-v2.png' : 'mobile/assets/brand-scenes/tutorials.png');
     res.setHeader('Content-Type', 'image/png'); res.end(readFileSync(file)); return;
   }
-  let file = resolve(root, 'mobile/dist', path === '/' ? 'index.html' : '.' + path);
+  let file = resolve(webRoot, path === '/' ? 'index.html' : '.' + path);
   if (!extname(file) && existsSync(file + '.html')) file += '.html';
-  if (!file.startsWith(resolve(root, 'mobile/dist') + '/') || !existsSync(file)) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(webRoot + '/') || !existsSync(file)) { res.writeHead(404); res.end(); return; }
   res.setHeader('Content-Type', mime[extname(file)] || 'application/octet-stream'); res.end(readFileSync(file));
 });
 await new Promise(done => web.listen(8100, '127.0.0.1', done));
 let browser;
 const results = [];
 try {
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH });
   async function scenario({ width = 390, dark = false, resource = {}, order = {}, timeline = defaultTimeline, pickupReady = true, catalogueSize = 1, tutorialCount = 0, density = 1, brandName = brand.display_name } = {}) {
     const context = await browser.newContext({ viewport: { width, height: 844 }, locale: 'en-NG', timezoneId: 'Africa/Lagos', reducedMotion: 'reduce', deviceScaleFactor: density, hasTouch: true });
     await context.addInitScript(mode => { localStorage.setItem('k1.appearance', mode); localStorage.setItem('k1.install-intro.v2', 'done'); Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true }); }, dark ? 'dark' : 'light');
@@ -79,12 +81,18 @@ try {
         else if (path === '/v1/student/me') body = { profile: { id: user.id, display_name: 'UI fixture student', university_id: user.universityId, university_name: 'Synthetic university', onboarding_completed_at: '2026-10-01T00:00:00Z', settings: {} } };
         else if (path === `/v1/student/tutorial-resources/${resourceId}`) body = { resource: currentResource };
         else if (path === `/v1/student/tutorial-resources/${resourceId}/save`) { saveCalls++; currentResource.is_saved = route.request().postDataJSON().saved; body = { saved: currentResource.is_saved }; }
+        else if (path === '/v1/student/orders') body = url.searchParams.has('summary') ? {count:1} : {orders:[{ id:orderId,vendor_name:'Campus Audio',fulfilment_mode:'RIDER',status:'IN_DELIVERY',total_kobo:31300,created_at:orderBase.created_at }],hasMore:false};
+        else if (path === '/v1/notifications/inbox') body = {notifications:[{id:orderId,title:'Support replied',body:'Your order has been checked.',path:'/support?request='+orderId,read_at:null,created_at:new Date().toISOString()}],unreadCount:1,nextCursor:null};
+        else if (path === '/v1/events') {
+          const event = {id:orderId,title:'Faculty concert',venue:'Main auditorium',organiser:'Music society',starts_at:'2027-03-03T11:00:00Z',likes:5,liked:false,sold:0,price:0,cover:null,payable_kobo:null};
+          body={events:[event],popular:[event],nextOffset:null};
+        }
         else if (path === `/v1/student/orders/${orderId}`) body = { order: { ...orderBase, ...order }, items, reviews, timeline };
         else if (path === '/v1/student/product-reviews') { const payload = route.request().postDataJSON(); reviews = [{ product_id: payload.productId, rating: payload.rating, body: payload.body }]; body = { id: 'synthetic-review' }; }
         else if (path === '/v1/student/catalog') body = { universities: [{ id: user.universityId, name: 'Synthetic university' }], faculties: [], departments: [] };
         else if (path === '/v1/featured-brands/public') body = { brands: [{ ...brand, display_name: brandName }, { ...brand, id: tutorId, display_name: 'Legacy brand', verified: false }] };
         else if (path === '/v1/student/store') { const pageNumber=Number(url.searchParams.get('page')??1),query=url.searchParams.get('q')?.toLowerCase()??'',ids=(url.searchParams.get('includeIds')??'').split(','),matching=catalogue.filter(p=>p.name.toLowerCase().includes(query)); body={ products: matching.slice((pageNumber-1)*24,pageNumber*24), includedProducts:catalogue.filter(p=>ids.includes(p.id)),categories:['Electronics'],pagination:{page:pageNumber,pageSize:24,total:matching.length,totalPages:Math.max(1,Math.ceil(matching.length/24))},deliveryZones:[{id:vendorId,name:'Ugbowo campus',base_fee_kobo:0}],checkoutEnabled:true,riderDeliveryEnabled:true,catalogueMode:'LIVE' }; }
-        else if(path === '/v1/student/tutorials') {const pageNumber=Number(url.searchParams.get('page')??1),query=url.searchParams.get('q')?.toLowerCase()??'',all=Array.from({length:tutorialCount},(_,n)=>({...resourceBase,id:`30000000-0000-4000-8000-${String(n).padStart(12,'0')}`,title:`Video lesson ${String(n+1).padStart(2,'0')}`,resource_type:'VIDEO',created_at:'2026-10-17T10:00:00Z'})).filter(r=>r.title.toLowerCase().includes(query));body={listings:[],resources:all.slice((pageNumber-1)*30,pageNumber*30),subjects:['Engineering'],pagination:{page:pageNumber,pageSize:30,total:all.length,totalPages:Math.max(1,Math.ceil(all.length/30))}};}
+        else if(path === '/v1/student/tutorials') {const pageNumber=Number(url.searchParams.get('page')??1),query=url.searchParams.get('q')?.toLowerCase()??'',all=Array.from({length:tutorialCount},(_,n)=>({...resourceBase,id:`30000000-0000-4000-8000-${String(n).padStart(12,'0')}`,title:`Video lesson ${String(n+1).padStart(2,'0')}`,resource_type:'VIDEO',page_count:null,duration_seconds:320,created_at:'2026-10-17T10:00:00Z'})).filter(r=>r.title.toLowerCase().includes(query));body={listings:[],resources:all.slice((pageNumber-1)*30,pageNumber*30),subjects:['Engineering'],pagination:{page:pageNumber,pageSize:30,total:all.length,totalPages:Math.max(1,Math.ceil(all.length/30))}};}
         else if(path === '/v1/student/tutors') body={tutors:[],pagination:{page:1,pageSize:30,total:0,totalPages:1}};
         else if([`/v1/media/${tutorId}/access`, `/v1/media/${orderId}/access`].includes(path)) body={url:`https://platformp.divine-haze-54eb.workers.dev/v1/media/${path.split('/')[3]}?access=synthetic-private-fixture`};
         else if(path === `/v1/tutorial-storage/playback/${tutorId}`) body={kind:'file'};
@@ -107,7 +115,7 @@ try {
       // Keep tab navigation inside the running app, matching a phone session.
       if (path === '/store' || path === '/tutorials') {
         await page.goto('http://localhost:8100/');
-        await page.getByText(path === '/store' ? 'Shop now' : 'Tutorials', { exact: true }).click();
+        await page.getByText(path === '/store' ? 'Marketplace' : 'Materials', { exact: true }).click();
       } else await page.goto('http://localhost:8100' + path);
       try { await page.getByText(ready, { exact: true }).first().waitFor({ timeout: 45000 }); }
       catch (error) { await page.screenshot({ path: resolve(evidence, `failed-${path.split('?')[0].replaceAll('/','_')}-${width}.png`) }); writeFileSync(resolve(evidence,'failed-page.json'),JSON.stringify({ url:page.url(), text:await page.locator('body').innerText(), errors },null,2)); throw error; }
@@ -116,6 +124,30 @@ try {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, 'Viewport overflow');
     }
     return { page, errors, open, context, get saves() { return saveCalls; }, get quote() { return lastQuote; } };
+  }
+  {
+    const s = await scenario({ width:360, order:{fulfilment_mode:'RIDER',status:'IN_DELIVERY',vendor_name:'Campus Audio',delivery_location:'Hall 1',delivery_code:'012345'},timeline:[...defaultTimeline.slice(0,3),{status:'IN_DELIVERY',occurred_at:'2026-10-15T09:15:00Z'}] });
+    await s.open('/store','Top campus brands');
+    await s.page.getByRole('button',{name:'Track 1 ongoing order',exact:true}).click();
+    await s.page.getByText('On the way',{exact:true}).waitFor();
+    await s.page.screenshot({path:resolve(evidence,'ongoing-orders.png')});
+    await s.page.getByRole('button',{name:/Campus Audio, Rider delivery/}).click();
+    await s.page.getByText('The rider has picked up your order.',{exact:true}).waitFor();
+    const code = s.page.getByText('012345',{exact:true});
+    assert.equal(await code.count(),0);
+    await s.page.getByRole('button',{name:'Show confirmation code',exact:true}).click();
+    await code.waitFor();
+    await s.page.getByRole('button',{name:/Hide confirmation code/}).click();
+    await code.waitFor({state:'hidden'});
+    await s.open('/notifications','Support replied');
+    await s.page.getByRole('tab',{name:'Unread',exact:true}).click();
+    await s.page.getByText('Open conversation',{exact:true}).waitFor();
+    await s.page.screenshot({path:resolve(evidence,'notifications.png')});
+    await s.open('/events','Faculty concert');
+    await s.page.screenshot({path:resolve(evidence,'events.png')});
+    assert.deepEqual(s.errors,[]);
+    results.push({buyerHandoff:true,unreadTickets:true,events:true});
+    await s.context.close();
   }
   for (const width of [360, 390]) {
     const s = await scenario({ width });
@@ -131,7 +163,7 @@ try {
     await s.page.getByRole('button', { name: 'Dismiss notification', exact: true }).waitFor({ state: 'hidden' });
     await s.page.getByRole('button', { name: 'Go back', exact: true }).scrollIntoViewIfNeeded();
     await s.page.screenshot({ path: resolve(evidence, `resource-${width}.png`) });
-    await s.page.getByText('Attach the full file in Kira to study the whole resource.', { exact: true }).scrollIntoViewIfNeeded();
+    await s.page.getByText('For page-specific help, attach the file in Kira.', { exact: true }).scrollIntoViewIfNeeded();
     assert.equal(Math.round((await openButton.boundingBox()).y), Math.round(before.y), 'Primary action moved with page content');
     await s.open(`/order-detail?id=${orderId}`, 'Collected');
     assert.equal(await s.page.getByLabel('Order timeline', { exact: true }).count(), 0);
@@ -215,6 +247,8 @@ try {
     await s.page.getByRole('textbox',{name:'Search products or vendors',exact:true}).fill('Campus product 55');await s.page.getByText('1 result for “Campus product 55”',{exact:true}).waitFor();
     assert.equal(await s.page.getByRole('button',{name:'Products page 2',exact:true}).count(),0);
     await s.open('/tutorials','Video lesson 01');
+    const videoCard = await s.page.getByRole('button',{name:/^Video lesson 01,/}).boundingBox();
+    assert.ok(videoCard && videoCard.width >= width - 64, 'Video uses a whole row');
     assert.equal(await s.page.getByRole('button',{name:/^Video lesson 30,/}).count(),1);assert.equal(await s.page.getByRole('button',{name:/^Video lesson 31,/}).count(),0);
     await s.page.getByRole('button',{name:'Tutorials page 2',exact:true}).click();await s.page.getByText('Video lesson 31',{exact:true}).waitFor();
     await s.page.getByRole('button',{name:'Tutorials page 3',exact:true}).click();await s.page.getByText('Video lesson 61',{exact:true}).waitFor();
@@ -288,7 +322,16 @@ try {
   await video.page.waitForFunction(()=>document.querySelector('video')?.currentTime>0.1);
   assert.equal(await video.page.getByText('9b885811bf026a1490c70076c25997c9.mp4',{exact:true}).count(),0);
   await video.page.getByRole('img',{name:'Verified tutor',exact:true}).waitFor();await video.page.screenshot({path:resolve(evidence,'lesson-video-player.png')});
-  assert.deepEqual(video.errors,[]);results.push({inlineVideoPlays:true,friendlyLessonTitle:true,tutorIdentity:true});await video.context.close();
+  await player.evaluate(node=>node.pause());
+  const slider=video.page.getByRole('slider',{name:'Video position',exact:true});
+  await slider.fill('1');
+  await video.page.waitForFunction(()=>Math.abs(document.querySelector('video').currentTime-1)<0.15);
+  await video.page.getByRole('button',{name:'Portrait full screen',exact:true}).click();
+  await video.page.getByRole('button',{name:'Exit full screen',exact:true}).waitFor();
+  await video.page.waitForFunction(()=>document.querySelector('video').getBoundingClientRect().height>window.innerHeight*0.9);
+  await video.page.getByRole('button',{name:'Exit full screen',exact:true}).click();
+  await video.page.getByRole('img',{name:'Verified tutor',exact:true}).waitFor();
+  assert.deepEqual(video.errors,[]);results.push({inlineVideoPlays:true,seekAndPortrait:true,friendlyLessonTitle:true,tutorIdentity:true});await video.context.close();
   const pending = await scenario({ order: { status: 'PENDING_PAYMENT' }, timeline: [{ status: 'PENDING_PAYMENT', occurred_at: '2026-10-15T09:00:00Z' }] });
   await pending.open(`/order-detail?id=${orderId}`, 'Awaiting payment');
   assert.equal(await pending.page.getByRole('button', { name: 'Review Engineering notebook', exact: true }).count(), 0);

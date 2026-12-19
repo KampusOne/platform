@@ -17,7 +17,10 @@ app.onError((e,c)=>e instanceof AppError?c.json({code:e.code},e.status):c.json({
 function read(lastReadMessageId:string,user=reader){return app.request('/messages/threads/'+thread+'/read',{method:'PUT',headers:{'Content-Type':'application/json','X-Test-User':user},body:JSON.stringify({lastReadMessageId})},{} as Bindings);}
 beforeAll(async()=>{
   db=new PGlite();
-  await db.exec(`create table public.profiles(user_id uuid primary key,deleted_at timestamptz);create table public.user_blocks(blocker_id uuid,blocked_id uuid);create table public.direct_threads(id uuid primary key,institution_id uuid,initiator_id uuid,recipient_id uuid,status text);create table public.direct_messages(id uuid primary key,thread_id uuid,sender_id uuid,body text,media_id uuid,unsent_at timestamptz,read_at timestamptz,created_at timestamptz);`);
+  await db.exec(`create schema app_private;
+    create table app_private.direct_thread_hides(user_id uuid,thread_id uuid,cleared_at timestamptz);
+    create table app_private.direct_message_hides(user_id uuid,message_id uuid);
+    create table public.profiles(user_id uuid primary key,deleted_at timestamptz);create table public.user_blocks(blocker_id uuid,blocked_id uuid);create table public.direct_threads(id uuid primary key,institution_id uuid,initiator_id uuid,recipient_id uuid,status text);create table public.direct_messages(id uuid primary key,thread_id uuid,sender_id uuid,body text,media_id uuid,unsent_at timestamptz,read_at timestamptz,created_at timestamptz);`);
   for(const user of [reader,sender,outsider])await db.query('insert into public.profiles(user_id)values($1)',[user]);
   for(const id of [thread,otherThread])await db.query("insert into public.direct_threads values($1,null,$2,$3,'ACCEPTED')",[id,sender,reader]);
   for(const [id,target,time] of [[seen,thread,'2026-10-12T10:00:00Z'],[unseen,thread,'2026-10-12T10:01:00Z'],[elsewhere,otherThread,'2026-10-12T10:00:00Z']])await db.query("insert into public.direct_messages(id,thread_id,sender_id,body,created_at)values($1,$2,$3,'Hello',$4)",[id,target,sender,time]);

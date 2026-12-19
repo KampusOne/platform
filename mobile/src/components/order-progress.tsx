@@ -5,7 +5,7 @@ import { useThemeStyles, type Theme } from '@/src/lib/appearance';
 import { orderDate, orderStatusLabel } from '@/src/lib/order-presentation';
 
 type OrderEvent = { status: string; occurred_at: string };
-export function OrderProgress({ status, pickup, timeline = [] }: { status: string; pickup: boolean; timeline?: OrderEvent[] }) {
+export function OrderProgress({ status, pickup, rider = false, timeline = [] }: { status: string; pickup: boolean; rider?: boolean; timeline?: OrderEvent[] }) {
   const { theme, styles } = useThemeStyles(createStyles);
   const complete = status === 'DELIVERED';
   const exceptional = ['CANCELLED', 'DISPUTED', 'REFUNDED', 'PAYMENT_FAILED'].includes(status);
@@ -13,8 +13,8 @@ export function OrderProgress({ status, pickup, timeline = [] }: { status: strin
   const color = complete ? theme.success : exceptional ? theme.error : theme.accentText;
   const detail = complete ? (pickup ? 'You have collected your items.' : 'Your items have been delivered.')
     : status === 'PENDING_PAYMENT' ? 'Your payment is awaiting confirmation.'
-    : status === 'READY' ? (pickup ? 'Your items are ready to collect.' : 'Your items are ready for delivery.')
-    : status === 'IN_DELIVERY' ? 'Your order is on its way to you.'
+    : status === 'READY' ? (pickup ? 'Your items are ready to collect.' : rider ? 'Waiting for the rider to collect your order.' : 'Your items are ready for delivery.')
+    : status === 'IN_DELIVERY' ? (rider ? 'The rider has picked up your order.' : 'Your order is on its way to you.')
     : status === 'PAID' ? 'The store has received your order.'
     : status === 'ACCEPTED' ? 'The store is getting your items ready.' : '';
   return <View style={styles.content}>

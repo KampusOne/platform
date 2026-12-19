@@ -1,7 +1,8 @@
+import { visibleStories } from "./stories";
 import {containsContactDetails} from '../lib/chat-contacts';
 import { publishUserReads } from "../lib/live-updates";
 import { Hono } from "hono";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { z, directMessageInputSchema, directMessageReactionSchema, directMessageReportReasonSchema } from "@kampusone/contracts";
 import { database, firstRow } from "../lib/database";
 import { input, id } from "../lib/input";
@@ -24,8 +25,11 @@ messageRoutes.use("/*", requireAuth);
 messageRoutes.use('/*',async(c,next)=>{
   await next();
   if(c.req.method==='GET'||!c.res.ok||c.env.LIVE_UPDATES_ENABLED!=='true'||!c.env.LIVE_USERS)return;
-  const match=c.req.path.match(/\/threads\/([0-9a-f-]{36})/i);if(!match)return;
-  const user=currentUser(c),threadId=match[1]!;
+  const match=c.req.path.match(/\/threads\/([0-9a-f-]{36})/i);
+  const padi = !match && c.res.status===201 && c.req.path.endsWith('/threads/padi')
+    ? await c.res.clone().json<{thread:{id:string}}>().catch(()=>null) : null;
+  const threadId=match?.[1]??padi?.thread.id;if(!threadId)return;
+  const user=currentUser(c);
   const notify=async()=>{
     const targets=await database(c.env).execute<{user_id:string;university_id:string|null}>(sql`select p.user_id,p.university_id from public.direct_threads t join public.profiles p on p.user_id in(t.initiator_id,t.recipient_id) where t.id=${threadId}::uuid and ${user.id}::uuid in(t.initiator_id,t.recipient_id) and p.deleted_at is null`);
     await Promise.all(targets.rows.map(target=>publishUserReads(c.env,target.user_id,target.university_id,{id:c.get('requestId')+':'+target.user_id,prefixes:['/v1/messages/inbox','/v1/messages/threads/'+threadId,'/v1/notifications/inbox']})));
@@ -45,12 +49,16 @@ type Thread = {
   initiator_id: string;
   recipient_id: string;
   status: string;
+  padi_waiting: boolean;
+  request_sent: boolean;
+  voice_history: boolean;
   kind: "GENERAL";
   access_ends_at: null;
 };
 
 function messageMediaLabel(contentType: string | null | undefined) {
   const mime = (contentType ?? "").toLowerCase();
+  if (mime === "image/gif") return "GIF";
   if (mime.startsWith("image/")) return "Picture";
   if (mime.startsWith("video/")) return "Video";
   if (mime.startsWith("audio/")) return "Voice note";
@@ -64,15 +72,39 @@ type DirectMessageRow = {
   body: string;
   media_id: string | null;
   unsent_at: string | null;
+  missed_call_id: string | null;
 };
 
-async function messageFor(env: Bindings, threadId: string, messageId: string) {
+// Hiding belongs to a single participant. In particular it must not change
+// read receipts, the other participant's history or moderation evidence.
+function visibleMessage(viewer: string, alias: "m" | "reply" | "latest" = "m"): SQL {
+  const row = sql.identifier(alias);
+  return sql`
+    not exists (select 1 from app_private.direct_message_hides h
+      where h.user_id=${viewer}::uuid and h.message_id=${row}.id)
+    and not exists (select 1 from app_private.direct_thread_hides h
+      where h.user_id=${viewer}::uuid and h.thread_id=${row}.thread_id and ${row}.created_at<=h.cleared_at)
+  `;
+}
+
+// A missed call is server-authored even though its sender_id is the caller.
+// The room lookup also works for the original pilot rows. A normal text message
+// with the same wording remains editable, including before voice is installed.
+function missedCallId(thread: Thread) {
+  return thread.voice_history ? sql`(
+    select r.id from app_private.voice_rooms r
+    where r.id=m.id and r.thread_id=m.thread_id and r.starter=m.sender_id
+      and r.kind='direct' and r.result='missed'
+  )` : sql`null::uuid`;
+}
+
+async function messageFor(env: Bindings, viewer: string, thread: Thread, messageId: string) {
   const message = firstRow(
     await database(env).execute<DirectMessageRow>(sql`
-      select id,sender_id,body,media_id,unsent_at
-      from public.direct_messages
-      where id=${messageId}::uuid
-        and thread_id=${threadId}::uuid
+      select id,sender_id,body,media_id,unsent_at,${missedCallId(thread)} as missed_call_id
+      from public.direct_messages m
+      where id=${messageId}::uuid and ${visibleMessage(viewer)}
+        and thread_id=${thread.id}::uuid
     `),
   );
   if (!message) throw new AppError(404, "NOT_FOUND", "Message not found.");
@@ -88,19 +120,21 @@ async function threadFor(env: Bindings, userId: string, threadId: string) {
         initiator_id,
         recipient_id,
         status,
+        coalesce((to_jsonb(t)->>'padi_intro')::boolean,false) and initiator_id=${userId}::uuid
+          and not exists(select 1 from public.direct_messages m where m.thread_id=t.id
+            and m.sender_id=t.recipient_id) as padi_waiting,
+        status='REQUESTED' and exists(select 1 from public.direct_messages m
+          where m.thread_id=t.id) as request_sent,
+        to_regclass('app_private.voice_rooms') is not null as voice_history,
         'GENERAL'::text as kind,
         null::timestamptz as access_ends_at
-      from public.direct_threads
+      from public.direct_threads t
       where id=${threadId}::uuid
         and ${userId}::uuid in (initiator_id,recipient_id)
+        and ${unblockedAuthor(userId,sql`case when t.initiator_id=${userId}::uuid then t.recipient_id else t.initiator_id end`)}
     `),
   );
   if (!thread) throw new AppError(404, "NOT_FOUND", "Conversation not found.");
-  await requireUnblocked(
-    env,
-    userId,
-    thread.initiator_id === userId ? thread.recipient_id : thread.initiator_id,
-  );
   return thread;
 }
 
@@ -131,13 +165,55 @@ async function unreadMessages(env: Bindings, userId: string) {
       and t.status<>'DECLINED' and p.deleted_at is null
       and ${unblockedAuthor(userId, sql`p.user_id`)}
       and m.sender_id<>${userId}::uuid and m.read_at is null and m.unsent_at is null
+      and ${visibleMessage(userId)}
   `);
   return firstRow(result)?.unread_count ?? 0;
 }
 
+const selectionIds = z.array(z.string().uuid()).min(1).max(500);
+messageRoutes.post("/hide", async (c) => {
+  const user = currentUser(c);
+  const data = await input(c, z.union([
+    z.object({ threadIds: selectionIds }).strict(),
+    z.object({ threadId: z.string().uuid(), messageIds: selectionIds }).strict(),
+  ]));
+  const db = database(c.env);
+  const ids = [...new Set("threadIds" in data ? data.threadIds : data.messageIds)];
+  const selected = sql`select value::uuid as id from jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)`;
+  const member = sql`${user.id}::uuid in (t.initiator_id,t.recipient_id)
+    and t.institution_id is not distinct from ${user.universityId}::uuid`;
+  // Validate the entire batch before changing anything, in a single statement.
+  const changed = "threadIds" in data ? await db.execute(sql`
+    with targets as (
+      select t.id,t.institution_id from public.direct_threads t where t.id in (${selected}) and ${member}
+    )
+    insert into app_private.direct_thread_hides as existing(user_id,thread_id,institution_id,cleared_at)
+    select ${user.id}::uuid,id,institution_id,now() from targets where (select count(*) from targets)=${ids.length}
+    on conflict(user_id,thread_id) do update set
+      cleared_at=greatest(existing.cleared_at,excluded.cleared_at),changed_at=now()
+    returning thread_id
+  `) : await db.execute(sql`
+    with targets as (
+      select m.id,m.thread_id,t.institution_id from public.direct_messages m
+      join public.direct_threads t on t.id=m.thread_id
+      where m.id in (${selected}) and m.thread_id=${data.threadId}::uuid and ${member}
+    ), saved as (
+      insert into app_private.direct_message_hides(user_id,message_id,institution_id)
+      select ${user.id}::uuid,id,institution_id from targets where (select count(*) from targets)=${ids.length}
+      on conflict do nothing
+    )
+    insert into app_private.direct_thread_hides(user_id,thread_id,institution_id)
+    select distinct ${user.id}::uuid,thread_id,institution_id from targets where (select count(*) from targets)=${ids.length}
+    on conflict(user_id,thread_id) do update set changed_at=now()
+    returning thread_id
+  `);
+  if (!changed.rows.length) throw new AppError(404, "NOT_FOUND", "Some selected items are unavailable.");
+  return c.json({ hidden: ids.length, unreadCount: await unreadMessages(c.env,user.id) });
+});
+
 messageRoutes.get('/shared/:id',async c=>{
  const user=currentUser(c),messageId=id(c.req.param('id'));
- const row=firstRow(await database(c.env).execute<{thread_id:string}>(sql`select m.thread_id from public.direct_messages m join public.direct_threads t on t.id=m.thread_id where m.id=${messageId}::uuid and m.unsent_at is null and ${user.id}::uuid in(t.initiator_id,t.recipient_id)`));
+ const row=firstRow(await database(c.env).execute<{thread_id:string}>(sql`select m.thread_id from public.direct_messages m join public.direct_threads t on t.id=m.thread_id where m.id=${messageId}::uuid and m.unsent_at is null and ${visibleMessage(user.id)} and ${user.id}::uuid in(t.initiator_id,t.recipient_id)`));
  if(!row)throw new AppError(404,'NOT_FOUND','This message is unavailable for your account.');
  await threadFor(c.env,user.id,row.thread_id);
  return c.json({threadId:row.thread_id});
@@ -185,18 +261,21 @@ messageRoutes.get("/inbox", async (c) => {
         t.initiator_id,
         t.recipient_id,
         t.updated_at,
-        (select m.id from public.direct_messages m where m.thread_id=t.id and m.unsent_at is null order by m.created_at desc,m.id desc limit 1) as last_message_id,
-        (select m.sender_id from public.direct_messages m where m.thread_id=t.id and m.unsent_at is null order by m.created_at desc,m.id desc limit 1) as last_sender_id,
+        (select m.id from public.direct_messages m where m.thread_id=t.id and m.unsent_at is null and ${visibleMessage(user.id)} order by m.created_at desc,m.id desc limit 1) as last_message_id,
+        (select m.sender_id from public.direct_messages m where m.thread_id=t.id and m.unsent_at is null and ${visibleMessage(user.id)} order by m.created_at desc,m.id desc limit 1) as last_sender_id,
         p.user_id,
         p.display_name,
         p.profile_image_url,
         to_char(t.updated_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at,
         coalesce((select activity.summary from app_private.direct_thread_activity activity
-          where activity.thread_id=t.id and activity.created_at>(select coalesce(latest.unsent_at,latest.created_at) from public.direct_messages latest where latest.thread_id=t.id order by latest.created_at desc,latest.id desc limit 1)
+          where activity.thread_id=t.id and exists (
+            select 1 from public.direct_messages m where m.id=activity.message_id and ${visibleMessage(user.id)}
+          ) and activity.created_at>(select coalesce(latest.unsent_at,latest.created_at) from public.direct_messages latest where latest.thread_id=t.id and ${visibleMessage(user.id, "latest")} order by latest.created_at desc,latest.id desc limit 1)
           order by activity.created_at desc,activity.id desc limit 1),(
           select case
             when m.unsent_at is not null and m.sender_id=${user.id}::uuid then 'You unsent a message'
             when m.unsent_at is not null then 'Message unsent'
+            when to_jsonb(m)->>'story_id' is not null then 'Story · ' || m.body
             when m.media_id is not null and m.body='Attachment' then message_label.label
             else m.body
           end
@@ -204,6 +283,7 @@ messageRoutes.get("/inbox", async (c) => {
           left join public.media_objects media on media.id=m.media_id
           cross join lateral (
             select case
+              when media.content_type='image/gif' then 'GIF'
               when media.content_type like 'image/%' then 'Picture'
               when media.content_type like 'video/%' then 'Video'
               when media.content_type like 'audio/%' then 'Voice note'
@@ -211,11 +291,11 @@ messageRoutes.get("/inbox", async (c) => {
               else 'Document'
             end as label
           ) message_label
-          where m.thread_id=t.id
+          where m.thread_id=t.id and ${visibleMessage(user.id)}
           order by m.created_at desc,m.id desc
           limit 1
         )) as last_message,
-        (select count(*)::int from public.direct_messages m where m.thread_id=t.id and m.sender_id<>${user.id}::uuid and m.read_at is null and m.unsent_at is null) as unread_count,
+        (select count(*)::int from public.direct_messages m where m.thread_id=t.id and ${visibleMessage(user.id)} and m.sender_id<>${user.id}::uuid and m.read_at is null and m.unsent_at is null) as unread_count,
         coalesce((select json_agg(a.agent_type) from public.agent_profiles a where a.user_id=p.user_id and a.status='ACTIVE'),'[]'::json) as roles
       from public.direct_threads t
       join public.profiles p
@@ -224,6 +304,9 @@ messageRoutes.get("/inbox", async (c) => {
           else t.initiator_id
         end
       where ${visibility}
+        and (not exists (select 1 from app_private.direct_thread_hides h
+            where h.user_id=${user.id}::uuid and h.thread_id=t.id and h.cleared_at is not null)
+          or exists (select 1 from public.direct_messages m where m.thread_id=t.id and ${visibleMessage(user.id)}))
         and (
           ${cursor?.at ?? null}::timestamptz is null
           or (t.updated_at,t.id)<(${cursor?.at ?? null}::timestamptz,${cursor?.id ?? null}::uuid)
@@ -234,7 +317,7 @@ messageRoutes.get("/inbox", async (c) => {
             ${filter.data}='Unread'
             and exists(
               select 1 from public.direct_messages m
-              where m.thread_id=t.id
+              where m.thread_id=t.id and ${visibleMessage(user.id)}
                 and m.sender_id<>${user.id}::uuid
                 and m.read_at is null
                 and m.unsent_at is null
@@ -267,7 +350,7 @@ messageRoutes.get("/inbox", async (c) => {
           when t.initiator_id=${user.id}::uuid then t.recipient_id
           else t.initiator_id
         end
-      where ${visibility}
+      where ${visibility} and ${visibleMessage(user.id)}
         and m.sender_id<>${user.id}::uuid
         and m.read_at is null
         and m.unsent_at is null
@@ -342,6 +425,68 @@ messageRoutes.post("/threads", async (c) => {
   return c.json({ thread }, 201);
 });
 
+// Padi never accepts a free-form message or a recipient ID. Resolve the
+// counterpart from an eligible listing, then commit the preview + notices
+// together. Retrying opens the same thread without sending a second request.
+messageRoutes.post("/threads/padi", async (c) => {
+  const user = currentUser(c);
+  const data = await input(c, z.union([
+    z.object({ roomId: z.string().uuid() }).strict(),
+    z.object({ requestId: z.string().uuid() }).strict(),
+  ]));
+  const db = database(c.env);
+  const listing = "roomId" in data;
+  const target = listing
+    ? sql`select r.owner as peer from app_private.padi_rooms r
+        where r.id=${data.roomId}::uuid and r.institution_id=${user.universityId}::uuid
+        and not exists(select 1 from app_private.padi_requests q where q.room_id=r.id
+          and q.user_id=${user.id}::uuid and q.status='declined')`
+    : sql`select q.user_id as peer from app_private.padi_requests q
+        join app_private.padi_rooms r on r.id=q.room_id
+        where q.id=${data.requestId}::uuid and q.status<>'declined'
+          and r.owner=${user.id}::uuid and r.institution_id=${user.universityId}::uuid`;
+  const text = listing
+    ? "Hi, I saw your room on Padi. Is it still available?"
+    : "Hi, I saw your request on Padi. Are you still looking for a room?";
+  const thread = firstRow(await db.execute<{id:string;status:string;sent:boolean}>(sql`
+    with candidate as (${target}),
+    opened as (
+      insert into public.direct_threads as t (institution_id,initiator_id,recipient_id,status,padi_intro)
+      select p.university_id,${user.id}::uuid,c.peer,'REQUESTED',true
+      from candidate c
+      join public.profiles p on p.user_id=c.peer and p.deleted_at is null
+      join public.users account on account.id=c.peer and account.status::text='ACTIVE'
+      where p.university_id=${user.universityId}::uuid and c.peer<>${user.id}::uuid
+        and ${unblockedAuthor(user.id,sql`c.peer`)}
+        and app_private.consume_request_rate_limit('DIRECT_MESSAGE',${await sha256(user.id)},60,60,60)
+      on conflict ((least(initiator_id,recipient_id)),(greatest(initiator_id,recipient_id)))
+      do update set padi_intro = t.padi_intro or
+        (t.status='REQUESTED' and t.initiator_id=excluded.initiator_id
+          and not exists(select 1 from public.direct_messages m where m.thread_id=t.id))
+      where t.status<>'DECLINED'
+      returning id,status,initiator_id,recipient_id,padi_intro,institution_id
+    ), inserted as (
+      insert into public.direct_messages(id,thread_id,sender_id,body,request_preview)
+      select gen_random_uuid(),o.id,o.initiator_id,${text},true from opened o
+      where o.padi_intro and o.initiator_id=${user.id}::uuid and o.status='REQUESTED'
+        and not exists(select 1 from public.direct_messages m where m.thread_id=o.id)
+      on conflict do nothing returning id,thread_id,body
+    ), notices as (
+      insert into public.in_app_notifications(user_id,institution_id,actor_user_id,title,body,path,dedupe_key)
+      select o.recipient_id,o.institution_id,o.initiator_id,'New Padi message request',
+        m.body,'/conversation?id='||o.id::text,'message:'||m.id::text
+      from inserted m join opened o on o.id=m.thread_id
+      on conflict do nothing returning user_id,title,body,dedupe_key
+    ), queued as (
+      insert into app_private.notification_outbox(user_id,channel,subject,body,dedupe_key)
+      select user_id,'PUSH',title,body,dedupe_key from notices on conflict do nothing
+    )
+    select id,status,exists(select 1 from inserted) as sent from opened
+  `));
+  if (!thread) throw new AppError(404, "NOT_FOUND", "This Padi conversation is unavailable.");
+  return c.json({ thread }, thread.sent ? 201 : 200);
+});
+
 messageRoutes.get("/threads/:id", async (c) => {
   const user = currentUser(c);
   const thread = await threadFor(c.env, user.id, id(c.req.param("id")));
@@ -351,13 +496,15 @@ messageRoutes.get("/threads/:id", async (c) => {
       : thread.initiator_id;
   const before = c.req.query("before") ? id(c.req.query("before")!) : null;
 
-  const [messages, profile, pinnedMessage] = await Promise.all([
+  const [messages, profile, pinnedMessage, contactPolicy] = await Promise.all([
     database(c.env).execute(sql`
       select
-        m.id,m.sender_id,m.body,m.created_at,m.read_at,m.media_id,
-        m.reply_to_message_id,m.forwarded_from_message_id,m.unsent_at,m.unsent_by,
+        m.id,m.sender_id,m.body,m.created_at,to_jsonb(m)->>'edited_at' as edited_at,m.read_at,m.media_id,to_jsonb(m)->>'story_id' as story_id,
+        ${missedCallId(thread)} as missed_call_id,
+        reply.id as reply_to_message_id,m.forwarded_from_message_id,m.unsent_at,m.unsent_by,
         case when media.deleted_at is null then media.content_type end as media_type,
         case when media.deleted_at is null then media.original_name end as media_name,
+        case when media.deleted_at is null then media.size_bytes end as size_bytes,
         reply.sender_id as reply_sender_id,
         reply.body as reply_body,
         reply.media_id as reply_media_id,
@@ -391,9 +538,9 @@ messageRoutes.get("/threads/:id", async (c) => {
       left join public.media_objects media on media.id=m.media_id
       left join public.direct_messages reply
         on reply.id=m.reply_to_message_id
-       and reply.thread_id=m.thread_id
+       and reply.thread_id=m.thread_id and ${visibleMessage(user.id, "reply")}
       left join public.media_objects reply_media on reply_media.id=reply.media_id
-      where m.thread_id=${thread.id}::uuid
+      where m.thread_id=${thread.id}::uuid and ${visibleMessage(user.id)}
         and (
           ${before}::uuid is null
           or (m.created_at,m.id)<(
@@ -406,7 +553,9 @@ messageRoutes.get("/threads/:id", async (c) => {
       limit 51
     `),
     database(c.env).execute(sql`
-      select user_id,display_name,profile_image_url
+      select user_id,display_name,profile_image_url,
+        (select changed_at::text from app_private.direct_thread_hides
+          where user_id=${user.id}::uuid and thread_id=${thread.id}::uuid) as history_version
       from public.profiles
       where user_id=${peer}::uuid and deleted_at is null
     `),
@@ -418,16 +567,18 @@ messageRoutes.get("/threads/:id", async (c) => {
       from public.direct_message_pins pin
       join public.direct_messages m on m.id=pin.message_id and m.thread_id=pin.thread_id
       left join public.media_objects media on media.id=m.media_id
-      where pin.thread_id=${thread.id}::uuid
+      where pin.thread_id=${thread.id}::uuid and ${visibleMessage(user.id)}
         and m.unsent_at is null
       order by pin.created_at desc
       limit 1
     `),
+    chatPolicy(c.env,thread),
   ]);
 
   const page = messages.rows.slice(0, 50).reverse();
+  const { voice_history: _voiceHistory, ...details } = thread;
   return c.json({
-    thread: {...thread,contactPolicy:await chatPolicy(c.env,thread)},
+    thread: {...details,contactPolicy},
     messages: page,
     pinnedMessage: firstRow(pinnedMessage) ?? null,
     nextCursor: messages.rows.length > 50 ? (page[0] as { id?: string })?.id ?? null : null,
@@ -461,12 +612,12 @@ messageRoutes.put("/threads/:id/read", async (c) => {
   const parsed = z.object({lastReadMessageId:z.string().uuid().optional()}).strict().safeParse(body ? (()=>{try{return JSON.parse(body);}catch{return null;}})() : {});
   if(!parsed.success)throw new AppError(400,'BAD_REQUEST','Choose a message you have viewed.');
   const lastSeen = parsed.data.lastReadMessageId;
-  if(lastSeen)await messageFor(c.env,thread.id,lastSeen);
+  if(lastSeen)await messageFor(c.env,user.id,thread,lastSeen);
   await database(c.env).execute(sql`
-    update public.direct_messages
+    update public.direct_messages m
     set read_at=coalesce(read_at,now())
     where thread_id=${thread.id}::uuid
-      and sender_id<>${user.id}::uuid
+      and sender_id<>${user.id}::uuid and ${visibleMessage(user.id)}
       and read_at is null
       and unsent_at is null
       and (${lastSeen??null}::uuid is null or (created_at,id)<=(
@@ -480,7 +631,7 @@ messageRoutes.post("/threads/:id/messages", async (c) => {
   const user = currentUser(c);
   const thread = await threadFor(c.env, user.id, id(c.req.param("id")));
   const data = await input(c, directMessageInputSchema);
-  await guardContactMessage(c.env,thread,user.id,data.id,data.body??'');
+  if (thread.padi_waiting) throw new AppError(403, "FORBIDDEN", "Wait for a reply to your Padi introduction before messaging again.");
   const db = database(c.env);
 
   if (
@@ -494,67 +645,50 @@ messageRoutes.post("/threads/:id/messages", async (c) => {
     );
   }
 
-  let media: { id: string; content_type: string; original_name: string | null } | null = null;
-  if (data.mediaId) {
-    if (thread.status !== "ACCEPTED") {
-      throw new AppError(
-        403,
-        "FORBIDDEN",
-        "Pictures, videos, voice notes and documents are available after the request is accepted.",
-      );
-    }
-    media = firstRow(
-      await db.execute<{ id: string; content_type: string; original_name: string | null }>(sql`
-        select id,content_type,original_name
-        from public.media_objects
-        where id=${data.mediaId}::uuid
-          and owner_user_id=${user.id}::uuid
-          and kind='message'
-          and deleted_at is null
-      `),
-    ) ?? null;
-    if (!media) {
-      throw new AppError(
-        404,
-        "NOT_FOUND",
-        "Choose a file uploaded by this account.",
-      );
-    }
+  if (data.mediaId && thread.status !== "ACCEPTED") {
+    throw new AppError(403, "FORBIDDEN", "Pictures, videos, voice notes and documents are available after the request is accepted.");
   }
 
-  if (data.replyToMessageId) {
-    const replyTarget = firstRow(
-      await db.execute(sql`
-        select id
-        from public.direct_messages
-        where id=${data.replyToMessageId}::uuid
-          and thread_id=${thread.id}::uuid
-          and unsent_at is null
-      `),
-    );
-    if (!replyTarget) {
-      throw new AppError(404, "NOT_FOUND", "The message you are replying to is no longer available.");
-    }
-  }
-
-  const body = data.body || messageMediaLabel(media?.content_type);
-  const existing = firstRow(
-    await db.execute<{
+  // These checks are independent once membership and blocking are established.
+  // Never wait for three serial network round trips to send one picture reply.
+  const [mediaRow, replyRow, previous, rateKey] = await Promise.all([
+    data.mediaId ? db.execute<{ id: string; content_type: string }>(sql`
+      select id,content_type from public.media_objects
+      where id=${data.mediaId}::uuid and owner_user_id=${user.id}::uuid
+        and kind='message' and deleted_at is null
+    `) : null,
+    data.replyToMessageId ? db.execute(sql`
+      select id from public.direct_messages m where id=${data.replyToMessageId}::uuid
+        and ${visibleMessage(user.id)} and thread_id=${thread.id}::uuid and unsent_at is null
+    `) : null,
+    db.execute<{
       id: string;
       body: string;
       media_id: string | null;
+      story_id: string | null;
       reply_to_message_id: string | null;
     }>(sql`
-      select id,body,media_id,reply_to_message_id
+      select id,body,media_id,to_jsonb(direct_messages)->>'story_id' as story_id,reply_to_message_id
       from public.direct_messages
       where id=${data.id}::uuid
         and thread_id=${thread.id}::uuid
         and sender_id=${user.id}::uuid
     `),
-  );
+    sha256(user.id),
+    guardContactMessage(c.env,thread,user.id,data.id,data.body??""),
+  ]);
+  const media = mediaRow && firstRow(mediaRow);
+  if (data.mediaId && !media) throw new AppError(404, "NOT_FOUND", "Choose a file uploaded by this account.");
+  if (replyRow && !firstRow(replyRow)) {
+    throw new AppError(404, "NOT_FOUND", "The message you are replying to is no longer available.");
+  }
+
+  const body = data.body || messageMediaLabel(media?.content_type);
+  const existing = firstRow(previous);
   if (existing) {
     if (
       existing.body !== body ||
+      (existing.story_id ?? null) !== (data.storyId ?? null) ||
       (existing.media_id ?? null) !== (data.mediaId ?? null) ||
       (existing.reply_to_message_id ?? null) !== (data.replyToMessageId ?? null)
     ) {
@@ -567,35 +701,7 @@ messageRoutes.post("/threads/:id/messages", async (c) => {
     return c.json({ message: existing });
   }
 
-  const allowed = firstRow(
-    await db.execute<{ allowed: boolean }>(sql`
-      select app_private.consume_request_rate_limit(
-        'DIRECT_MESSAGE',
-        ${await sha256(user.id)},
-        60,
-        60,
-        60
-      ) as allowed
-    `),
-  );
-  if (!allowed?.allowed) {
-    throw new AppError(
-      429,
-      "RATE_LIMITED",
-      "Please slow down before sending another message.",
-    );
-  }
-
-  if (
-    thread.status === "REQUESTED" &&
-    firstRow(
-      await db.execute(sql`
-        select 1 from public.direct_messages
-        where thread_id=${thread.id}::uuid
-        limit 1
-      `),
-    )
-  ) {
+  if (thread.request_sent) {
     throw new AppError(
       403,
       "FORBIDDEN",
@@ -604,28 +710,41 @@ messageRoutes.post("/threads/:id/messages", async (c) => {
   }
 
   const recipient = thread.initiator_id === user.id ? thread.recipient_id : thread.initiator_id;
+  if (data.storyId && (!user.universityId || thread.status !== "ACCEPTED" || thread.institution_id !== user.universityId)) {
+    throw new AppError(403, "FORBIDDEN", "You can only reply to a story in an accepted chat at your university.");
+  }
+  // Recheck the addressed author, block status, and expiry in the actual insert.
+  const storyGuard = data.storyId ? sql`and exists(
+    select 1 ${visibleStories(user.id, user.universityId!)}
+      and s.id=${data.storyId}::uuid and s.author_id=${recipient}::uuid
+      and exists(select 1 from public.direct_threads chat where chat.id=${thread.id}::uuid
+        and chat.status='ACCEPTED' and chat.institution_id=s.institution_id)
+  )` : sql``;
   const notificationBody = data.body ? body.slice(0, 180) : media
     ? `Sent a ${messageMediaLabel(media.content_type).toLowerCase()}.` : 'Sent a message.';
   const result = firstRow(
     await db.execute<{
-      id: string;
+      allowed: boolean;
+      id: string | null;
       sender_id: string;
       body: string;
       created_at: string;
     }>(sql`
-      with inserted as (
+      with budget as (
+        select app_private.consume_request_rate_limit('DIRECT_MESSAGE',${rateKey},60,60,60) as allowed
+      ), inserted as (
         insert into public.direct_messages(
-          id,thread_id,sender_id,body,media_id,request_preview,reply_to_message_id
+          id,thread_id,sender_id,body,media_id,request_preview,reply_to_message_id${data.storyId ? sql`,story_id` : sql``}
         )
-        values(
+        select
           ${data.id}::uuid,
           ${thread.id}::uuid,
           ${user.id}::uuid,
           ${body},
           ${data.mediaId ?? null}::uuid,
           ${thread.status === "REQUESTED"},
-          ${data.replyToMessageId ?? null}::uuid
-        )
+          ${data.replyToMessageId ?? null}::uuid${data.storyId ? sql`,${data.storyId}::uuid` : sql``}
+        from budget where allowed ${storyGuard}
         on conflict do nothing
         returning *
       ),
@@ -650,19 +769,24 @@ messageRoutes.post("/threads/:id/messages", async (c) => {
         insert into app_private.notification_outbox(user_id,channel,subject,body,dedupe_key)
         select user_id,'PUSH',title,body,dedupe_key from notices on conflict do nothing
       )
-      select id,sender_id,body,created_at from inserted
+      select allowed,id,sender_id,body,created_at,to_jsonb(inserted)->>'story_id' as story_id from budget left join inserted on true
     `),
   );
-  if (!result) {
+  if (result?.allowed===false) {
+    throw new AppError(429,"RATE_LIMITED","Please slow down before sending another message.");
+  }
+  if (!result?.id) {
     // A competing retry can commit this exact intent after the first lookup.
     // Confirm it rather than treating a successful send as a permanent conflict.
     const confirmed=firstRow(await db.execute(sql`
-      select id,sender_id,body,created_at from public.direct_messages
+      select id,sender_id,body,created_at,to_jsonb(direct_messages)->>'story_id' as story_id from public.direct_messages
       where id=${data.id}::uuid and thread_id=${thread.id}::uuid and sender_id=${user.id}::uuid
         and body=${body} and media_id is not distinct from ${data.mediaId??null}::uuid
         and reply_to_message_id is not distinct from ${data.replyToMessageId??null}::uuid
+        and to_jsonb(direct_messages)->>'story_id' is not distinct from ${data.storyId??null}::text
     `));
     if(confirmed)return c.json({message:confirmed});
+    if (data.storyId) throw new AppError(409, "CONFLICT", "This story is no longer available for replies.");
     throw new AppError(
       409,
       "CONFLICT",
@@ -670,13 +794,44 @@ messageRoutes.post("/threads/:id/messages", async (c) => {
     );
   }
 
-  return c.json({ message: result }, 201);
+  const {allowed: _allowed, ...message} = result;
+  return c.json({ message }, 201);
+});
+
+// Editing must not bypass a block, a Padi introduction or the contact-sharing policy.
+// created_at is immutable. The server's clock decides the deadline even on retries.
+messageRoutes.patch("/threads/:id/messages/:messageId", async (c) => {
+  const user = currentUser(c);
+  const thread = await threadFor(c.env, user.id, id(c.req.param("id")));
+  const messageId = id(c.req.param("messageId"));
+  const data = await input(c, z.object({ body: z.string().trim().min(1).max(5000) }).strict());
+  if (thread.status !== "ACCEPTED" || thread.padi_waiting || thread.institution_id !== user.universityId)
+    throw new AppError(403, "FORBIDDEN", "You can't edit messages in this chat.");
+  const existing = await messageFor(c.env, user.id, thread, messageId);
+  if (existing.missed_call_id) throw new AppError(403, "FORBIDDEN", "Missed calls cannot be edited.");
+  if (existing.sender_id !== user.id || existing.unsent_at)
+    throw new AppError(403, "FORBIDDEN", "Only your own sent messages can be edited.");
+  await guardContactMessage(c.env, thread, user.id, messageId, data.body);
+  const result = firstRow(await database(c.env).execute(sql`
+    update public.direct_messages m
+    set body=${data.body}, edited_at=case when m.body=${data.body} then m.edited_at else now() end
+    from public.direct_threads t
+    where m.id=${messageId}::uuid and m.thread_id=t.id and t.id=${thread.id}::uuid
+      and m.sender_id=${user.id}::uuid and t.institution_id=${user.universityId}::uuid
+      and t.status='ACCEPTED' and (t.suspended_until is null or t.suspended_until<=now())
+      and ${unblockedAuthor(user.id,sql`case when t.initiator_id=${user.id}::uuid then t.recipient_id else t.initiator_id end`)}
+      and m.unsent_at is null and m.forwarded_from_message_id is null and ${visibleMessage(user.id)}
+      and m.created_at>clock_timestamp() - interval '5 minutes'
+    returning m.id,m.body,m.edited_at
+  `));
+  if (!result) throw new AppError(409, "CONFLICT", "Only messages sent in the last 5 minutes can be edited.");
+  return c.json(result);
 });
 
 messageRoutes.put("/threads/:id/messages/:messageId/reaction", async (c) => {
   const user = currentUser(c);
   const thread = await threadFor(c.env, user.id, id(c.req.param("id")));
-  const message = await messageFor(c.env, thread.id, id(c.req.param("messageId")));
+  const message = await messageFor(c.env, user.id, thread, id(c.req.param("messageId")));
   if (message.unsent_at) throw new AppError(409, "CONFLICT", "This message was unsent.");
   const data = await input(
     c,
@@ -709,7 +864,7 @@ messageRoutes.put("/threads/:id/messages/:messageId/reaction", async (c) => {
 messageRoutes.put("/threads/:id/messages/:messageId/pin", async (c) => {
   const user = currentUser(c);
   const thread = await threadFor(c.env, user.id, id(c.req.param("id")));
-  const message = await messageFor(c.env, thread.id, id(c.req.param("messageId")));
+  const message = await messageFor(c.env, user.id, thread, id(c.req.param("messageId")));
   if (message.unsent_at) throw new AppError(409, "CONFLICT", "This message was unsent.");
   const data = await input(c, z.object({ pinned: z.boolean() }).strict());
   const db = database(c.env);
@@ -738,7 +893,8 @@ messageRoutes.put("/threads/:id/messages/:messageId/pin", async (c) => {
 messageRoutes.delete("/threads/:id/messages/:messageId", async (c) => {
   const user = currentUser(c);
   const thread = await threadFor(c.env, user.id, id(c.req.param("id")));
-  const message = await messageFor(c.env, thread.id, id(c.req.param("messageId")));
+  const message = await messageFor(c.env, user.id, thread, id(c.req.param("messageId")));
+  if (message.missed_call_id) throw new AppError(403, "FORBIDDEN", "Missed calls cannot be unsent.");
   if (message.sender_id !== user.id) {
     throw new AppError(403, "FORBIDDEN", "Only the sender can unsend this message.");
   }
@@ -783,7 +939,7 @@ messageRoutes.delete("/threads/:id/messages/:messageId", async (c) => {
 messageRoutes.post("/threads/:id/messages/:messageId/report", async (c) => {
   const user = currentUser(c);
   const thread = await threadFor(c.env, user.id, id(c.req.param("id")));
-  const message = await messageFor(c.env, thread.id, id(c.req.param("messageId")));
+  const message = await messageFor(c.env, user.id, thread, id(c.req.param("messageId")));
   if (message.sender_id === user.id) {
     throw new AppError(400, "BAD_REQUEST", "Choose a message from the other person to report.");
   }
@@ -813,10 +969,11 @@ messageRoutes.post("/threads/:id/messages/:messageId/report", async (c) => {
 messageRoutes.post("/threads/:id/messages/:messageId/forward", async (c) => {
   const user = currentUser(c);
   const sourceThread = await threadFor(c.env, user.id, id(c.req.param("id")));
-  const source = await messageFor(c.env, sourceThread.id, id(c.req.param("messageId")));
+  const source = await messageFor(c.env, user.id, sourceThread, id(c.req.param("messageId")));
   if (source.unsent_at) throw new AppError(409, "CONFLICT", "This message was unsent.");
   const data = await input(c, z.object({ targetThreadId: z.string().uuid() }).strict());
   const targetThread = await threadFor(c.env, user.id, data.targetThreadId);
+  if (targetThread.padi_waiting) throw new AppError(403, "FORBIDDEN", "Wait for a reply to your Padi introduction before messaging again.");
   await guardContactMessage(c.env,targetThread,user.id,crypto.randomUUID(),source.body);
   if (targetThread.status !== "ACCEPTED") {
     throw new AppError(403, "FORBIDDEN", "Accept that conversation before forwarding a message.");

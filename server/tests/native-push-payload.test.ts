@@ -14,6 +14,8 @@ it('the FCM request preserves the application data that Expo Android decodes fro
   const messageId=crypto.randomUUID(),deliveryId=crypto.randomUUID(),notificationId=crypto.randomUUID();
   expect(await sendDevicePush(env,{expoToken:'fcm:fixture',nativeToken:'fixture-native-token',platform:'android'},{title:'New message',body:'Hello',path:'/conversation?id='+crypto.randomUUID(),id:deliveryId,notificationId,messageId,preferenceCategory:'messages'})).toEqual({status:'ACCEPTED'});
   expect(request.message.android.notification.channel_id).toBe('kampusone-messages-v1');
+  expect(request.message.android).toMatchObject({priority:'HIGH',notification:{notification_priority:'PRIORITY_HIGH',default_vibrate_timings:true,sound:'default',visibility:'PRIVATE'}});
+  expect(request.message.data).toMatchObject({vibrate:'true',channelId:request.message.android.notification.channel_id});
   expect(request.message.data.categoryId).toBe('KAMPUSONE_MESSAGE');
   const decoded=JSON.parse(request.message.data.body);
   expect(decoded).toMatchObject({kind:'kampusone-notification',deliveryId,notificationId,messageId,preferenceCategory:'messages'});

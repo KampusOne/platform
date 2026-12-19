@@ -1,3 +1,6 @@
+import { stageVideoPost } from "@/src/lib/video-handoff";
+import { LinkPreview } from "@/src/components/link-preview";
+import { useReadingPreferences } from "@/src/lib/reading-preferences";
 import { MediaPreview, type MediaPlaybackHandle } from "./media-preview";
 import { PostImage } from "./post-image";
 import { PostMediaSlider } from "./post-media-slider";
@@ -13,7 +16,7 @@ import { feedTime, compactCount } from "@/src/lib/feed-time";
 import { getFeedPostText } from "@/src/lib/feed-post-text";
 import { PostMenu } from "./post-menu";
 import { QuotedPostPreview } from "./quoted-post";
-import { RepostAction } from "./repost-action";
+import { RepostAction, RepostIcon } from "./repost-action";
 import { PostLikeButton } from "./post-like-button";
 import { ProfileAvatar } from "./profile-avatar";
 import { VerifiedBadge } from "./verified-badge";
@@ -208,6 +211,8 @@ export const FeedPost = memo(function FeedPost({ post: unsafePost, onBookmark, o
   videoAutoPlay?: boolean;
   detail?: boolean;
 }) {
+  const {textSize}=useReadingPreferences();
+  const readingStyle={fontSize:textSize+(detail?2:0),lineHeight:Math.round(textSize*1.45)+(detail?3:0)};
   const { theme, styles } = useThemeStyles(createStyles);
   const pathname = usePathname();
   const screen = analyticsScreenName(pathname);
@@ -240,6 +245,7 @@ export const FeedPost = memo(function FeedPost({ post: unsafePost, onBookmark, o
       screen,
       component: "post_media",
     });
+    stageVideoPost(post);
     router.push({
       pathname: "/video",
       params: {
@@ -249,7 +255,7 @@ export const FeedPost = memo(function FeedPost({ post: unsafePost, onBookmark, o
         url: videoUrl,
       },
     });
-  }, [post.id, videoUrl, screen]);
+  }, [post, videoUrl, screen]);
   const openPost = () => {
     if (!detail) {
       trackContentAction("open_post", { screen, component: "post_body" });
@@ -286,10 +292,10 @@ export const FeedPost = memo(function FeedPost({ post: unsafePost, onBookmark, o
     trackContentAction("share_post", { screen, component: "post_action" });
     onShare(target);
   };
-  const copy = text.title || text.paragraphs.length ? <PostText key={post.id} {...text} detail={detail} style={[styles.postText, detail && styles.detailText]} titleStyle={[styles.postTitle, detail && styles.detailText]} onError={onFeedback} /> : null;
+  const copy = text.title || text.paragraphs.length ? <PostText key={post.id} {...text} detail={detail} style={[styles.postText, detail && styles.detailText,readingStyle]} titleStyle={[styles.postTitle, detail && styles.detailText,readingStyle]} onError={onFeedback} /> : null;
   return <View style={styles.post}>
-    {post.repost_by ? <View style={styles.repostedBy}><Ionicons name="repeat-outline" size={13} color={theme.textMuted} /><Text numberOfLines={1} style={styles.repostedText}>{post.repost_by.name || "A KampusOne user"} reposted</Text></View> : null}
-    {/* Content and action buttons are separate hit regions. Empty avatar-gutter space opens the post too. */}
+    {post.repost_by ? <View style={styles.repostedBy}><RepostIcon size={16} color={theme.textMuted} /><Text numberOfLines={1} style={styles.repostedText}>{post.repost_by.name || "A KampusOne user"} reposted</Text></View> : null}
+    {/* Keep avatar, content and action buttons in separate hit regions. */}
     <View style={styles.contentRegion}>
       <View style={styles.postContent}>
         <Pressable accessibilityRole="button" accessibilityLabel={post.source_user_id ? `View ${post.source_name}'s profile` : `Open conversation by ${post.source_name}`} onPress={openAuthor} style={styles.postHeader}>
@@ -298,6 +304,7 @@ export const FeedPost = memo(function FeedPost({ post: unsafePost, onBookmark, o
             <View style={styles.sourceNameRow}>
               <Text accessibilityLabel={`${post.source_name}${post.source_verified ? ", verified" : ""}`} numberOfLines={1} style={styles.sourceName}>{post.source_name}</Text>
               {post.source_verified ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"><VerifiedBadge kind={post.source_badge_kind} size={13} /></View> : null}
+              {!detail && post.source_username && width >= 360 ? <Text numberOfLines={1} style={[styles.postTime, {flexShrink: 2}]}>@{post.source_username}</Text> : null}
               {!detail ? <><Text style={styles.postTime}>·</Text><RelativeTime value={post.published_at} style={styles.postTime} /></> : null}
             </View>
             {detail ? <RelativeTime value={post.published_at} style={styles.postTime} /> : null}
@@ -305,6 +312,7 @@ export const FeedPost = memo(function FeedPost({ post: unsafePost, onBookmark, o
         </Pressable>
         <Pressable accessibilityRole={detail ? undefined : "button"} accessibilityLabel={`Open conversation by ${post.source_name}`} onPress={openPost} style={[styles.postBody, detail && styles.detailBody]}>
           {structured ? <View style={styles.structuredPanel}><Text style={styles.structuredEyebrow}>{category === "EVENT" ? "CAMPUS EVENT" : category === "SPORTS" ? "CAMPUS SPORTS" : "CAMPUS OPPORTUNITY"}</Text>{copy}</View> : copy}
+          <LinkPreview text={[text.title,...text.paragraphs].filter(Boolean).join("\n")} />
           {post.urgent ? <Text style={styles.urgent}>Urgent campus update</Text> : null}
           {post.media && post.media.length > 1 ? <PostMediaSlider items={post.media} /> : post.media?.length === 1 ? (post.media[0]!.type?.startsWith("video/") ? <MediaPreview url={post.media[0]!.url} video label="Post video" initialAspect={post.media[0]!.width&&post.media[0]!.height?post.media[0]!.width!/post.media[0]!.height!:undefined} playbackMode={videoAutoPlay ? "feed-autoplay" : onVideoHandle ? "manual-managed" : "unmanaged"} onPlaybackHandle={onVideoHandle ? setVideoHandle : undefined} suspended={replyOpen} playbackKey={post.id} onOpen={openVideo} {...(post.source_username ? { watermark: post.source_username } : {})} /> : <PostImage initialAspect={post.media[0]!.width&&post.media[0]!.height?post.media[0]!.width!/post.media[0]!.height!:undefined} uri={post.media[0]!.url} />) : post.image_url ? (post.media_type === "video" || post.media_type?.startsWith("video/")) ? <MediaPreview url={post.image_url} video label="Post video" initialAspect={post.media_width&&post.media_height?post.media_width/post.media_height:undefined} playbackMode={videoAutoPlay ? "feed-autoplay" : onVideoHandle ? "manual-managed" : "unmanaged"} onPlaybackHandle={onVideoHandle ? setVideoHandle : undefined} suspended={replyOpen} playbackKey={post.id} onOpen={openVideo} {...(post.source_username ? { watermark: post.source_username } : {})} /> : <PostImage initialAspect={post.media_width&&post.media_height?post.media_width/post.media_height:undefined} uri={post.image_url} /> : null}
           {post.publishing?.format === "POLL" ? <InlinePoll post={post} onChanged={onChanged} onFeedback={onFeedback} /> : null}
@@ -337,7 +345,7 @@ export const FeedPost = memo(function FeedPost({ post: unsafePost, onBookmark, o
 const createStyles = (theme: Theme) => StyleSheet.create({
   post: { borderBottomColor: theme.border, borderBottomWidth: StyleSheet.hairlineWidth, paddingTop: 10, paddingBottom: 3 }, contentRegion: { position: "relative" }, postContent: { width: "100%" },
   postHeader: { flexDirection: "row", alignItems: "flex-start", gap: 9, paddingRight: 36 }, sourceCopy: { flex: 1, minWidth: 0, paddingTop: 1 }, sourceNameRow: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 22 }, sourceName: { flexShrink: 1, color: theme.text, fontFamily: theme.font.semibold, fontSize: 14 }, postTime: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 11.5, flexShrink: 0 }, menu: { position: "absolute", top: -5, right: -5 },
-  postBody: { paddingLeft: 47, marginTop: 0, minHeight: 26 }, detailBody: { paddingLeft: 0, marginTop: 12 }, postCopy: { gap: 4 }, postTitle: { color: theme.text, fontFamily: theme.font.semibold, fontSize: 14, lineHeight: 20 }, postText: { color: theme.text, fontFamily: theme.font.body, fontSize: 14, lineHeight: 20 }, detailText: { fontSize: 16, lineHeight: 23 },
+  postBody: { marginLeft: 47, marginTop: -12, minHeight: 26 }, detailBody: { marginLeft: 0, marginTop: 12 }, postCopy: { gap: 4 }, postTitle: { color: theme.text, fontFamily: theme.font.semibold, fontSize: 14, lineHeight: 20 }, postText: { color: theme.text, fontFamily: theme.font.body, fontSize: 14, lineHeight: 20 }, detailText: { fontSize: 16, lineHeight: 23 },
   structuredPanel: { backgroundColor: theme.surfaceMuted, borderColor: theme.border, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, marginTop: 3, padding: 10 }, structuredEyebrow: { color: theme.brandPressed, fontFamily: theme.font.bold, fontSize: 9, letterSpacing: 0.7, marginBottom: 4 }, urgent: { color: theme.statusAttention, fontFamily: theme.font.semibold, fontSize: 11, marginTop: 7 },
   pollCard: { marginTop: 11, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.border, borderRadius: 16, padding: 12, backgroundColor: theme.surface, gap: 10 },
   pollTopline: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },

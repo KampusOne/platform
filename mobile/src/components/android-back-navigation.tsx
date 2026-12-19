@@ -3,15 +3,6 @@ import { BackHandler, Platform, ToastAndroid } from "react-native";
 import { router, useSegments } from "expo-router";
 import { useAuth } from "@/src/auth/auth-context";
 
-const exploreTools = new Set([
-  "ai",
-  "ai-summary",
-  "timetable-import",
-  "academic-calendar",
-  "course-planner",
-  "alarms",
-]);
-
 /**
  * Expo Router already owns Android navigation history.
  * This handler only adds the double-back-to-exit behavior on Home and a
@@ -55,11 +46,6 @@ export function AndroidBackNavigation() {
       if (router.canGoBack()) return false;
 
       // A route opened from a deep link may legitimately have no stack entry.
-      if (exploreTools.has(current)) {
-        router.replace("/(tabs)/explore");
-        return true;
-      }
-
       router.replace("/(tabs)");
       return true;
     });

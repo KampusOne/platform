@@ -1,151 +1,17 @@
-import { Fragment, type ReactNode } from "react";
-import { Linking, Platform, Text, View } from "react-native";
+import { Fragment, memo, type ReactNode } from "react";
+import { Linking, Platform, ScrollView, Text, View } from "react-native";
 import { useToast } from "@/src/components/toast";
 import { postTokens } from "@/src/lib/post-rich-text";
 import { useAppearance } from "@/src/lib/appearance";
 
-type MathSegment =
-  | { kind: "text"; value: string }
-  | { kind: "fraction"; numerator: string; denominator: string };
-
-const superscripts: Record<string, string> = {
-  "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
-  "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
-  "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾",
-};
-
-const subscripts: Record<string, string> = {
-  "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄",
-  "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
-  "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎",
-  "a": "ₐ", "e": "ₑ", "h": "ₕ", "i": "ᵢ", "j": "ⱼ",
-  "k": "ₖ", "l": "ₗ", "m": "ₘ", "n": "ₙ", "o": "ₒ",
-  "p": "ₚ", "r": "ᵣ", "s": "ₛ", "t": "ₜ", "u": "ᵤ",
-  "v": "ᵥ", "x": "ₓ",
-};
-
-function script(value: string, map: Record<string, string>) {
-  return [...value].map((character) => map[character] ?? character).join("");
-}
-
-function normalizeMathText(input: string) {
-  let value = input.trim();
-  for (let pass = 0; pass < 3; pass += 1) {
-    value = value.replace(/\\(?:text|mathrm|mathbf|operatorname)\{([^{}]*)\}/g, "$1");
-    value = value.replace(/\\sqrt\{([^{}]+)\}/g, "√($1)");
-  }
-
-  value = value
-    .replace(/\\left|\\right/g, "")
-    .replace(/\\(?:quad|qquad|,|;|:)/g, " ")
-    .replace(/\\!/g, "")
-    .replace(/\\cdot/g, "·")
-    .replace(/\\times/g, "×")
-    .replace(/\\div/g, "÷")
-    .replace(/\\pm/g, "±")
-    .replace(/\\leq?/g, "≤")
-    .replace(/\\geq?/g, "≥")
-    .replace(/\\neq/g, "≠")
-    .replace(/\\approx/g, "≈")
-    .replace(/\\rightarrow|\\to/g, "→")
-    .replace(/\\infty/g, "∞")
-    .replace(/\\Delta/g, "Δ")
-    .replace(/\\delta/g, "δ")
-    .replace(/\\theta/g, "θ")
-    .replace(/\\lambda/g, "λ")
-    .replace(/\\mu/g, "μ")
-    .replace(/\\pi/g, "π")
-    .replace(/\\rho/g, "ρ")
-    .replace(/\\sigma/g, "σ")
-    .replace(/\\omega/g, "ω")
-    .replace(/\\alpha/g, "α")
-    .replace(/\\beta/g, "β")
-    .replace(/\\gamma/g, "γ")
-    .replace(/\\sin/g, "sin")
-    .replace(/\\cos/g, "cos")
-    .replace(/\\tan/g, "tan")
-    .replace(/\\log/g, "log")
-    .replace(/\\ln/g, "ln")
-    .replace(/\^\{([^{}]+)\}/g, (_, content: string) => script(content, superscripts))
-    .replace(/\^([0-9+\-=()])/g, (_, content: string) => script(content, superscripts))
-    .replace(/_\{([^{}]+)\}/g, (_, content: string) => script(content, subscripts))
-    .replace(/_([0-9a-z+\-=()])/g, (_, content: string) => script(content, subscripts))
-    .replace(/\\([A-Za-z]+)/g, "$1")
-    .replace(/[{}]/g, "")
-    .replace(/~/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  return value;
-}
-
-function mathToPlain(input: string) {
-  let value = input;
-  let previous = "";
-  for (let pass = 0; pass < 6 && previous !== value; pass += 1) {
-    previous = value;
-    value = value.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, "($1)/($2)");
-  }
-  return normalizeMathText(value);
-}
-
-function readBraced(input: string, start: number) {
-  if (input[start] !== "{") return null;
-  let depth = 0;
-  for (let index = start; index < input.length; index += 1) {
-    if (input[index] === "{") depth += 1;
-    if (input[index] === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        return { value: input.slice(start + 1, index), end: index + 1 };
-      }
-    }
-  }
-  return null;
-}
-
-function splitMath(expression: string): MathSegment[] {
-  const segments: MathSegment[] = [];
-  const marker = "\\frac";
-  let cursor = 0;
-
-  while (cursor < expression.length) {
-    const fractionIndex = expression.indexOf(marker, cursor);
-    if (fractionIndex < 0) {
-      const tail = mathToPlain(expression.slice(cursor));
-      if (tail) segments.push({ kind: "text", value: tail });
-      break;
-    }
-
-    const before = mathToPlain(expression.slice(cursor, fractionIndex));
-    if (before) segments.push({ kind: "text", value: before });
-
-    const numerator = readBraced(expression, fractionIndex + marker.length);
-    if (!numerator) {
-      const remaining = mathToPlain(expression.slice(fractionIndex));
-      if (remaining) segments.push({ kind: "text", value: remaining });
-      break;
-    }
-
-    const denominator = readBraced(expression, numerator.end);
-    if (!denominator) {
-      const remaining = mathToPlain(expression.slice(fractionIndex));
-      if (remaining) segments.push({ kind: "text", value: remaining });
-      break;
-    }
-
-    segments.push({
-      kind: "fraction",
-      numerator: mathToPlain(numerator.value),
-      denominator: mathToPlain(denominator.value),
-    });
-    cursor = denominator.end;
-  }
-
-  return segments.length ? segments : [{ kind: "text", value: mathToPlain(expression) }];
-}
+import {inlineRuns, parseBarChart, tableAt, type BarChart} from "@/src/lib/kira-blocks";
+import { equationRows, splitMath, mathToPlain } from "@/src/lib/kira-math";
 
 function MathBlock({ value }: { value: string }) {
+  return <View>{equationRows(value).map((row, i) => <Equation value={row} key={i} />)}</View>;
+}
+
+function Equation({ value }: { value: string }) {
   const { theme } = useAppearance();
   const segments = splitMath(value);
   const mathText = {
@@ -174,6 +40,7 @@ function MathBlock({ value }: { value: string }) {
           <View
             key={"fraction-" + index}
             style={{
+              maxWidth: "100%",
               minWidth: 34,
               marginHorizontal: 3,
               alignItems: "stretch",
@@ -198,22 +65,42 @@ function MathBlock({ value }: { value: string }) {
   );
 }
 
+function AnswerChart({chart}:{chart:BarChart}) {
+  const {theme}=useAppearance();
+  const max=Math.max(...chart.items.map(item=>item.value)) || 1;
+  return (
+    <View style={{borderWidth:1,borderColor:theme.border,borderRadius:18,padding:16,gap:14,marginVertical:12,backgroundColor:theme.surface}}>
+      <Text accessibilityRole="header" style={{fontFamily:theme.font.bold,color:theme.text,fontSize:16}}>{chart.title}</Text>
+      {chart.items.map(({label,value},index)=>(
+        <View key={index} style={{gap:6}} accessible accessibilityLabel={label+" "+value}>
+          <View style={{flexDirection:"row",gap:8}}>
+            <Text style={{fontFamily:theme.font.body,color:theme.text,flex:1}}>{label}</Text>
+            <Text style={{fontFamily:theme.font.semibold,color:theme.accentText}}>{value.toLocaleString()}</Text>
+          </View>
+          <View style={{height:9,backgroundColor:theme.surfaceMuted,borderRadius:5}}>
+            <View style={{height:9,borderRadius:5,width:(value/max*100+"%") as `${number}%`,backgroundColor:theme.brand}}/>
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 /** Text formatting and validated HTTP(S) links; never render model HTML. */
-export function StudyAnswer({ value }: { value?: string | null }) {
+export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, color }: { value?: string | null; compact?:boolean; color?:string | undefined }) {
   const { theme } = useAppearance();
   const answer = typeof value === "string" ? value : "";
   const toast = useToast();
-  const base = { fontFamily: theme.font.body, color: theme.text, fontSize: 16, lineHeight: 27 };
+  const base = { fontFamily: theme.font.body, color: color ?? theme.text, fontSize: compact?15:16, lineHeight:compact?22:26 };
   const links = (text: string) => postTokens(text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1: $2')).map((token,index) => token.kind === 'link' ? <Text key={index} accessibilityRole="link" style={{color:theme.accentText,textDecorationLine:'underline'}} onPress={()=>void Linking.openURL(token.target!).catch(()=>toast('This link could not open.','error'))}>{token.text}</Text> : token.text);
 
   const inline = (line: string): ReactNode[] =>
-    line.split(/(\*\*[^*]+\*\*|\x60[^\x60]+\x60|\$[^$\n]+\$|\\\([^)]*\\\))/g).map((part, index) => {
-      if (part.startsWith("**") && part.endsWith("**")) {
-        return (
-          <Text key={index} style={{ fontFamily: theme.font.semibold }}>
-            {links(part.slice(2, -2))}
-          </Text>
-        );
+    inlineRuns(line).map((part,index)=>{
+      const emphasis = /^(\*{1,3}|_{1,3})(.+)\1$/.exec(part);
+      if (emphasis) {
+        const n=emphasis[1]!.length;
+        const value=emphasis[2]!.replace(/\$([^$\n]+)\$|\\\((.*?)\\\)/g, (_, first, second) => mathToPlain(first ?? second));
+        return <Text key={index} style={{fontFamily:n>1?theme.font.bold:theme.font.body,fontStyle:n===2?"normal":"italic"}}>{links(value)}</Text>;
       }
 
       if (part.length >= 2 && part.charCodeAt(0) === 96 && part.charCodeAt(part.length - 1) === 96) {
@@ -231,12 +118,13 @@ export function StudyAnswer({ value }: { value?: string | null }) {
         );
       }
 
-      const dollarMath = part.startsWith("$") && part.endsWith("$");
-      const parenMath = part.startsWith("\\(") && part.endsWith("\\)");
+      const dollarMath = part.length>2 && part.startsWith("$") && part.endsWith("$");
+      const size=dollarMath&&!part.startsWith("$$")?1:2;
+      const parenMath = (part.startsWith("\\(") && part.endsWith("\\)")) || (part.startsWith("\\[") && part.endsWith("\\]"));
       if (dollarMath || parenMath) {
         return (
           <Text key={index} style={{ fontFamily: theme.font.semibold }}>
-            {mathToPlain(part.slice(dollarMath ? 1 : 2, dollarMath ? -1 : -2))}
+            {mathToPlain(part.slice(size,-size))}
           </Text>
         );
       }
@@ -256,13 +144,33 @@ export function StudyAnswer({ value }: { value?: string | null }) {
     math = null;
   };
 
-  for (const [index, line] of answer.split("\n").entries()) {
+  const lines=answer.split(/\r?\n/);
+  let codeType="";
+  for (let index=0;index<lines.length;index++) {
+    const line=lines[index]!;
+    if (!code && !math) {
+      const table=tableAt(lines,index);
+      if(table){
+        blocks.push(<ScrollView key={"table-"+index} horizontal nestedScrollEnabled
+          style={{maxWidth:"100%",marginVertical:10}} contentContainerStyle={{paddingBottom:6}}>
+          <View style={{borderColor:theme.border,borderWidth:1,borderRadius:12,overflow:"hidden",backgroundColor:theme.surface}}>
+            {table.rows.map((row,i)=><View key={i} style={{flexDirection:"row",backgroundColor:i===0?theme.surfaceMuted:theme.surface,borderTopWidth:i?1:0,borderColor:theme.border}}>
+              {row.map((cell,j)=><Text key={j} selectable style={{...base,color:theme.text,width:row.length===2?148:126,fontSize:14,lineHeight:21,padding:10,fontFamily:i?theme.font.body:theme.font.bold}}>{inline(cell)}</Text>)}
+            </View>)}
+          </View>
+        </ScrollView>);
+        index=table.end;
+        continue;
+      }
+    }
     const trimmed = line.trim();
 
-    if (line.startsWith(codeFence)) {
+    if (trimmed.startsWith(codeFence)) {
       if (math) flushMath("math-before-code-" + index);
       if (code) {
-        blocks.push(
+        const chart=codeType==="chart" && parseBarChart(code.join("\n"));
+        if (chart) blocks.push(<AnswerChart chart={chart} key={"chart-"+index}/>);
+        else blocks.push(
           <View
             key={"code-" + index}
             style={{ padding: 14, backgroundColor: theme.surfaceMuted, borderRadius: 10, marginVertical: 10 }}
@@ -282,6 +190,7 @@ export function StudyAnswer({ value }: { value?: string | null }) {
         );
         code = null;
       } else {
+        codeType=trimmed.slice(3).trim().toLowerCase();
         code = [];
       }
       continue;
@@ -292,8 +201,13 @@ export function StudyAnswer({ value }: { value?: string | null }) {
       continue;
     }
 
-    const sameLineDollar = trimmed.match(/^\$\$(.+)\$\$$/);
-    const sameLineBracket = trimmed.match(/^\\\[(.+)\\\]$/);
+    if (!math && /^\\\(.*\\\)[.,;:]?$/.test(trimmed) && /\\[dt]?frac/.test(trimmed)) {
+      blocks.push(<MathBlock key={"inline-equation-" + index} value={trimmed.slice(2).replace(/\\\)[.,;:]?$/, "")} />);
+      continue;
+    }
+
+    const sameLineDollar = trimmed.match(/^\$\$(.+)\$\$[.,;:]?$/);
+    const sameLineBracket = trimmed.match(/^\\\[(.+)\\\][.,;:]?$/);
     if (sameLineDollar || sameLineBracket) {
       if (math) flushMath("math-before-inline-" + index);
       blocks.push(
@@ -308,17 +222,34 @@ export function StudyAnswer({ value }: { value?: string | null }) {
       continue;
     }
 
+    if (!math && (trimmed.startsWith("$$") || trimmed.startsWith("\\["))) {
+      math = [trimmed.slice(2)];
+      continue;
+    }
     if (math) {
+      if (/(?:\$\$|\\\])[.,;:]?$/.test(trimmed)) {
+        math.push(trimmed.replace(/(?:\$\$|\\\])[.,;:]?$/, ""));
+        flushMath("math-" + index);
+        continue;
+      }
       math.push(line);
       continue;
     }
 
+    if (/^\\(?:frac|sqrt|int|sum|lim|begin|dfrac|tfrac|boxed|prod|vec|Delta)\b/.test(trimmed)) {
+      blocks.push(<MathBlock key={"expression-"+index} value={trimmed}/>);
+      continue;
+    }
+    if (/^(?:---+|\*\*\*+)$/.test(trimmed)) {
+      blocks.push(<View key={index} style={{marginVertical:10,height:1,backgroundColor:theme.border}}/>);
+      continue;
+    }
     if (!trimmed) {
       blocks.push(<View key={index} style={{ height: 9 }} />);
       continue;
     }
 
-    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    const heading = trimmed.match(/^(#{1,6})\s+(.+)$/);
     const list = line.match(/^\s*(?:[-*•]|(\d+)\.)\s+(.+)$/);
 
     if (heading) {
@@ -369,5 +300,5 @@ export function StudyAnswer({ value }: { value?: string | null }) {
     );
   }
 
-  return <View>{blocks}</View>;
-}
+  return <View style={{maxWidth:"100%"}}>{blocks}</View>;
+});

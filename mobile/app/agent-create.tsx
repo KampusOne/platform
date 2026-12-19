@@ -15,7 +15,7 @@ import { randomUUID } from 'expo-crypto';
 import { Ionicons } from '@expo/vector-icons';
 import { nairaToKobo } from '@/src/lib/money-input';
 import { router, useLocalSearchParams } from "expo-router";
-import { Alert, Pressable, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { ToolPage, ToolButton, ToolField } from "@/src/components/toolkit";
 import { useToast } from "@/src/components/toast";
 import { useAppearance } from "@/src/lib/appearance";
@@ -158,7 +158,7 @@ function CreateListingForm() {
   let formHint = "";
   if(tutor&&code.trim().length<2)formHint="Add a course code.";
   else if (!tutor && !categories.length) formHint = categoriesLoading ? "Loading product categories…" : "Load product categories to finish your listing.";
-  else if (!tutor && !category) formHint = "Choose a product category below.";
+  else if (!tutor && !categories.some(option=>option.id===category)) formHint = "Choose an approved product category.";
   else if (!tutor && !image) formHint = "Add at least one product photo.";
   else if (name.trim().length < (tutor?3:2)) formHint = tutor?"Enter a title with at least 3 characters.":"Enter a name with at least 2 characters.";
   else if (description.trim().length < (tutor?20:10)) formHint = tutor?"Add a description with at least 20 characters.":"Add a description with at least 10 characters.";
@@ -167,7 +167,7 @@ function CreateListingForm() {
     if (!formHint && (!/^\d+$/.test(stock.trim()) || Number(stock) > (tutor ? 500 : 1_000_000) || Number(stock) < (tutor ? 1 : 0))) formHint = tutor ? "Enter 1 to 500 available places." : "Enter a whole stock quantity from 0 to 1,000,000.";
   }
   if(createdId.current)formHint="";
-  const fieldsLocked=pickupBlocked||busy||!draftReady||Boolean(createdId.current)||editing&&(!editReady||editLoading||editConflict);
+  const fieldsLocked=pickupBlocked||busy||uploading||!draftReady||Boolean(createdId.current)||editing&&(!editReady||editLoading||editConflict);
   async function upload() {
     if(uploading||fieldsLocked||images.length>=6)return;
     const operationKey=draftKey;
@@ -271,7 +271,8 @@ function CreateListingForm() {
     }
   }
   const matchingCategories = categories.filter(c=>c.name.toLocaleLowerCase("en-NG").includes(categoryQuery.trim().toLocaleLowerCase("en-NG")));
-  const visibleCategories = categoryQuery.trim() || showAllCategories ? matchingCategories : matchingCategories.slice(0,8);
+  const selectedCategory = categories.find(c=>c.id===category);
+  const expandedCategories = categories.length <= 4 || showAllCategories;
   return (
     <ToolPage title={editing?"Edit product":tutor ? "Create tutorial" : "Create product"}>
       <DraftRecovery error={restored.error} loading={restored.loading} onRetry={restored.retry}/>
@@ -297,20 +298,47 @@ function CreateListingForm() {
       </View> : null}
       {!tutor ? (
         <>
-          <View style={{flexDirection:'row',flexWrap:'wrap',alignItems:'flex-start',gap:12,marginBottom:18}}>
-            {images.map((url,index)=><View key={url} style={{width:'47%',gap:6}}>
-              <Pressable accessibilityRole="button" accessibilityLabel={`Preview product photo ${index+1}`} onPress={()=>setPhotoPreview(url)} style={{aspectRatio:1,borderRadius:16,overflow:'hidden'}}><MediaImage uri={url} accessibilityLabel={`Product photo ${index+1}`} style={{width:'100%',aspectRatio:1}}/></Pressable>
-              <Text style={{fontFamily:theme.font.semibold,color:index===0?theme.deepBrand:theme.textMuted,fontSize:12}}>{index===0?'Cover photo':`Photo ${index+1}`}</Text>
-              <View style={{flexDirection:'row',gap:4}}>{([-1,1] as const).map(direction=><Pressable key={direction} accessibilityRole="button" accessibilityLabel={`Move photo ${index+1} ${direction<0?'earlier':'later'}`} accessibilityState={{disabled:fieldsLocked||index+direction<0||index+direction>=images.length}} disabled={fieldsLocked||index+direction<0||index+direction>=images.length} onPress={()=>setImages(current=>moveListingPhoto(current,index,index+direction))} style={{flex:1,minHeight:44,alignItems:'center',justifyContent:'center',borderRadius:8,backgroundColor:theme.surfaceMuted,opacity:fieldsLocked||index+direction<0||index+direction>=images.length?0.4:1}}><Ionicons name={direction<0?'arrow-back':'arrow-forward'} size={18} color={theme.text}/></Pressable>)}</View>
-              <Pressable accessibilityRole="button" accessibilityLabel={`Remove photo ${index+1}`} disabled={fieldsLocked} onPress={()=>setImages(current=>current.filter((_,i)=>i!==index))} style={{minHeight:44,alignItems:'center',justifyContent:'center',borderRadius:8,borderWidth:1,borderColor:theme.border,flexDirection:'row',gap:6}}><Ionicons name="close" size={16} color={theme.text}/><Text style={{fontFamily:theme.font.body,color:theme.text,fontSize:12}}>Remove</Text></Pressable>
-            </View>)}
-            {images.length<6?<Pressable accessibilityRole="button" accessibilityLabel="Add product photo" disabled={fieldsLocked} onPress={()=>void upload()} style={{width:'47%',aspectRatio:1,borderRadius:18,borderWidth:1,borderStyle:'dashed',borderColor:theme.deepBrand,alignItems:'center',justifyContent:'center',gap:8,backgroundColor:theme.surface}}><Ionicons name="camera-outline" size={28} color={theme.deepBrand}/><Text style={{fontFamily:theme.font.semibold,color:theme.deepBrand}}>{busy?'Uploading…':'Add photo'}</Text></Pressable>:null}
+          <View style={{flexDirection:"row",alignItems:"center",gap:10,marginTop:8,marginBottom:10}}>
+            <Text style={{flex:1,fontFamily:theme.font.displayStrong,color:theme.text,fontSize:18}}>Product photos</Text>
+            <Text style={{fontFamily:theme.font.medium,color:theme.textMuted,fontSize:13}}>{images.length} / 6</Text>
           </View>
-          <Text style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:12,lineHeight:18,marginBottom:16}}>First photo is your cover.</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{flexGrow:1,alignItems:"flex-start",gap:10}}>
+            {images.map((url,index)=><View key={url} style={{width:132,gap:6}}>
+              <Pressable accessibilityRole="button" accessibilityLabel={`Preview product photo ${index+1}`} onPress={()=>setPhotoPreview(url)}
+                style={{height:126,borderRadius:14,overflow:"hidden"}}>
+                <MediaImage uri={url} accessibilityLabel={`Product photo ${index+1}`} style={{width:"100%",height:"100%"}}/>
+                <View style={{position:"absolute",bottom:7,left:7,borderRadius:9,paddingHorizontal:8,paddingVertical:4,backgroundColor:"rgba(20,15,12,.78)"}}>
+                  <Text style={{fontFamily:theme.font.semibold,color:"white",fontSize:11}}>{index===0?"Cover photo":"Photo "+(index+1)}</Text>
+                </View>
+              </Pressable>
+              <View style={{flexDirection:"row",backgroundColor:theme.surface,borderRadius:12}}>
+                {([-1,1] as const).map(direction=>{
+                  const disabled=fieldsLocked||index+direction<0||index+direction>=images.length;
+                  return <Pressable key={direction} accessibilityRole="button" accessibilityLabel={`Move photo ${index+1} ${direction<0?"earlier":"later"}`}
+                    accessibilityState={{disabled}} disabled={disabled} onPress={()=>setImages(current=>moveListingPhoto(current,index,index+direction))}
+                    style={{flex:1,minHeight:44,alignItems:"center",justifyContent:"center",opacity:disabled ? 0.4 : 1}}>
+                    <Ionicons name={direction<0?"arrow-back":"arrow-forward"} size={17} color={theme.text}/>
+                  </Pressable>;
+                })}
+                <Pressable accessibilityRole="button" accessibilityLabel={`Remove photo ${index+1}`} disabled={fieldsLocked}
+                  onPress={()=>setImages(current=>current.filter((_,i)=>i!==index))} style={{flex:1,minHeight:44,alignItems:"center",justifyContent:"center"}}>
+                  <Ionicons name="trash-outline" size={17} color={theme.error}/>
+                </Pressable>
+              </View>
+            </View>)}
+            {images.length<6 && <Pressable accessibilityRole="button" accessibilityLabel="Add product photo" disabled={fieldsLocked} onPress={()=>void upload()}
+              style={{width:images.length?126:"100%",height:126,borderRadius:15,borderWidth:1,borderStyle:"dashed",borderColor:theme.brandPressed,
+                alignItems:"center",justifyContent:"center",gap:8,backgroundColor:theme.surfaceTint,opacity:fieldsLocked ? 0.55 : 1}}>
+              <Ionicons name="camera-outline" size={26} color={theme.brandPressed}/>
+              <Text style={{fontFamily:theme.font.semibold,color:theme.brandPressed}}>{uploading?"Uploading…":"Add photo"}</Text>
+            </Pressable>}
+          </ScrollView>
+          <Text style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:12,lineHeight:18,marginVertical:12}}>Your first photo appears in the shop.</Text>
           <ImageViewer uri={photoPreview} label="Product photo preview" onClose={()=>setPhotoPreview(null)}/>
         </>
       ) : null}
-      <Text style={{ fontFamily:theme.font.semibold, color:theme.deepBrand, fontSize:12, marginBottom:10 }}>01 · DETAILS</Text>
+      <Text style={{fontFamily:theme.font.displayStrong,color:theme.text,fontSize:18,marginBottom:10}}>{tutor?"Details":"Product details"}</Text>
       <ToolField editable={!fieldsLocked}
         label={tutor ? "Tutorial title" : "Product name"}
         value={name}
@@ -324,19 +352,20 @@ function CreateListingForm() {
         multiline
         maxLength={2000}
       />
-      <Text style={{ fontFamily:theme.font.semibold, color:theme.deepBrand, fontSize:12, marginBottom:10 }}>02 · PRICE & AVAILABILITY</Text>
-      <ToolField editable={!fieldsLocked}
+      <View style={{flexDirection:"row",gap:12}}>
+      <View style={{flex:1}}><ToolField editable={!fieldsLocked}
         label="Price (₦)"
         value={price}
         onChangeText={setPrice}
         keyboardType="decimal-pad"
-      />
-      <ToolField editable={!fieldsLocked}
+      /></View>
+      <View style={{flex:1}}><ToolField editable={!fieldsLocked}
         label={tutor ? "Available places" : "Stock quantity"}
         value={stock}
         onChangeText={setStock}
         keyboardType="number-pad"
-      />
+      /></View>
+      </View>
       {tutor ? (
         <>
           <ToolField editable={!fieldsLocked} label="Course code" value={code} onChangeText={setCode} />
@@ -351,6 +380,14 @@ function CreateListingForm() {
         <Text style={{ fontFamily: theme.font.semibold, color: theme.text }}>Product category (required)</Text>
         {categoriesLoading ? <Text style={{ color: theme.textMuted }}>Loading categories…</Text> : null}
         {categoriesError ? <View style={{flexDirection:'row',alignItems:'center',gap:10}}><Text accessibilityRole="alert" style={{ flex:1,color: theme.error, lineHeight: 22 }}>{categoriesError}</Text><RetryIconButton label="Retry product categories" busy={categoriesLoading} onPress={() => void loadCategories()} /></View> : null}
+        {categories.length > 4 && <Pressable accessibilityRole="button" accessibilityLabel="Choose product category"
+          accessibilityState={{expanded:expandedCategories}} disabled={fieldsLocked}
+          onPress={()=>{setShowAllCategories(!showAllCategories);setCategoryQuery("");}}
+          style={{minHeight:50,flexDirection:"row",alignItems:"center",borderWidth:1,borderColor:theme.border,borderRadius:14,paddingHorizontal:13,backgroundColor:theme.surface}}>
+          <Text style={{flex:1,fontFamily:theme.font.medium,color:selectedCategory?theme.text:theme.textMuted}}>{selectedCategory?.name??"Choose a category"}</Text>
+          <Ionicons name={expandedCategories?"chevron-up":"chevron-down"} size={18} color={theme.brandPressed}/>
+        </Pressable>}
+        {expandedCategories && <>
         {categories.length > 8 ? <ToolField label="Find a category" value={categoryQuery} onChangeText={setCategoryQuery} placeholder="Books, materials, clothing…" /> : null}
         <View
           style={{
@@ -360,36 +397,44 @@ function CreateListingForm() {
             marginBottom: 16,
           }}
         >
-          {visibleCategories.map((c) => (
+          {matchingCategories.map((c) => (
             <Pressable
               accessibilityRole="radio"
               accessibilityLabel={c.name}
               accessibilityState={{ selected: category === c.id, disabled: fieldsLocked }}
               disabled={fieldsLocked}
               key={c.id}
-              onPress={() => setCategory(c.id)}
+              onPress={() => {setCategory(c.id);setShowAllCategories(false);setCategoryQuery("");}}
               style={{
-                padding: 13,
-                borderRadius: 10,
-                backgroundColor: category === c.id ? theme.sand : theme.surface,
+                paddingHorizontal: 13, minHeight:44, justifyContent:"center",
+                borderRadius: 12, borderWidth:1, borderColor:category===c.id?theme.brandPressed:theme.border,
+                backgroundColor: category === c.id ? theme.surfaceTint : theme.surface,
               }}
             >
               <Text style={{ color: theme.text }}>{c.name}</Text>
             </Pressable>
           ))}
         </View>
-        {!categoryQuery.trim()&&!showAllCategories&&matchingCategories.length>visibleCategories.length ?
-          <ToolButton secondary label={`Show all ${matchingCategories.length} categories`} onPress={()=>setShowAllCategories(true)}/> : null}
         {categories.length > 0 && !matchingCategories.length ? <Text style={{ color: theme.textMuted }}>No matching category. Try another word.</Text> : null}
+        </>}
         </View>
       )}
       {!tutor&&calculatingRates?<Text accessibilityLiveRegion="polite" style={{color:theme.textMuted,marginBottom:12}}>Calculating rates…</Text>:null}
       {!tutor&&rateError&&!calculatingRates?<View style={{flexDirection:'row',alignItems:'center',gap:10,marginBottom:16}}><Text accessibilityRole="alert" style={{flex:1,fontFamily:theme.font.body,color:theme.textMuted,lineHeight:21}}>{rateError}</Text><RetryIconButton label="Refresh product pricing" disabled={busy} onPress={()=>setRateRetry(n=>n+1)}/></View>:null}
-      {!tutor&&pricePreview?.ready?<View style={{padding:18,borderRadius:18,backgroundColor:theme.surface,borderColor:theme.border,borderWidth:1,gap:8,marginBottom:18}}><Text style={{fontFamily:theme.font.semibold,color:theme.text}}>Price preview</Text>{[['Your price',pricePreview.baseKobo],['KampusOne service fee',pricePreview.platformKobo],['Estimated processing fee',pricePreview.processingEstimateKobo],['Customer estimate',pricePreview.customerEstimateKobo]].map(([label,amount])=><View key={String(label)} style={{flexDirection:'row',justifyContent:'space-between'}}><Text style={{fontFamily:theme.font.body,color:theme.textMuted}}>{label}</Text><Text style={{fontFamily:theme.font.semibold,color:theme.text}}>₦{(Number(amount)/100).toLocaleString('en-NG',{maximumFractionDigits:2})}</Text></View>)}<Text style={{fontFamily:theme.font.body,fontSize:12,lineHeight:18,color:theme.textMuted}}>Your price plus the service fee goes to checkout. The processor adds its charge; checkout confirms the final total.</Text></View>:null}
+      {!tutor && pricePreview?.ready && <View style={{padding:15,borderRadius:16,backgroundColor:theme.surface,gap:9,marginBottom:16}}>
+        <Text style={{fontFamily:theme.font.semibold,color:theme.text}}>Price preview</Text>
+        {([["Your price",pricePreview.baseKobo],["Product markup",pricePreview.platformKobo],
+          ["Estimated processing",pricePreview.processingEstimateKobo],["Customer estimate",pricePreview.customerEstimateKobo]] as const)
+          .map(([label,amount],index)=><View key={label} style={{flexDirection:"row",gap:8,justifyContent:"space-between"}}>
+            <Text style={{flex:1,fontFamily:index===3?theme.font.semibold:theme.font.body,color:index===3?theme.text:theme.textMuted}}>{label}</Text>
+            <Text style={{fontFamily:theme.font.semibold,color:index===3?theme.brandPressed:theme.text}}>₦{(amount/100).toLocaleString("en-NG",{maximumFractionDigits:2})}</Text>
+          </View>)}
+        <Text style={{fontFamily:theme.font.body,fontSize:12,lineHeight:18,color:theme.textMuted}}>The listed price includes the markup and estimated processing. Delivery is separate.</Text>
+      </View>}
       {createdId.current ? <Text accessibilityRole="alert" style={{color:theme.textMuted,lineHeight:22,marginBottom:12}}>{editing?'Product saved. Finish to close this form.':'Your listing was created. Retry to finish submitting it for review.'}</Text> : null}
       <ToolButton
         label={busy ? "Saving…" : editing?createdId.current?'Done':'Save changes':createdId.current?"Retry submission":tutor?"Submit for review":"Upload product"}
-        disabled={pickupBlocked || busy || !draftReady || Boolean(formHint)||editing&&(!editReady||editLoading||editConflict)}
+        disabled={pickupBlocked || busy || uploading || !draftReady || Boolean(formHint)||editing&&(!editReady||editLoading||editConflict)}
         onPress={() => void save()}
       />
       {!busy && formHint ? <Text style={{ color: theme.textMuted, lineHeight: 22, marginTop: 10 }}>{formHint}</Text> : null}

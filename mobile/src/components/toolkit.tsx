@@ -3,7 +3,7 @@ import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-view
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
 import { router, usePathname } from "expo-router";
-import { type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -91,7 +91,7 @@ export function ToolPage({
                 component: "tool_header",
               });
               if (onBack) onBack();
-              else router.canGoBack() ? router.back() : router.replace("/explore");
+              else router.canGoBack() ? router.back() : router.replace("/(tabs)");
             }}
             style={styles.icon}
           >
@@ -115,10 +115,22 @@ export function ToolPage({
   );
 }
 export function ToolField({
-  label,
+  label, choices,
   ...props
-}: TextInputProps & { label: string }) {
+}: TextInputProps & { label: string; choices?:readonly string[] }) {
   const { theme, styles } = useThemeStyles(createStyles);
+  const [open,setOpen]=useState(false);
+  if(choices)return <View style={styles.field}>
+    <Text style={styles.label}>{label}</Text>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{expanded:open}} disabled={props.editable===false} onPress={()=>setOpen(!open)} style={[styles.input,{flexDirection:"row",alignItems:"center",justifyContent:"space-between"}]}>
+      <Text style={{fontFamily:theme.font.semibold,color:theme.text}}>{props.value?props.value+" level":"Select your level"}</Text>
+      <Ionicons name={open?"chevron-up":"chevron-down"} color={theme.brand} size={18}/>
+    </Pressable>
+    {open&&<View style={{flexDirection:"row",flexWrap:"wrap",gap:6,paddingVertical:8}}>{choices.map(value=>
+      <Pressable key={value} accessibilityRole="radio" accessibilityState={{checked:props.value===value}} disabled={props.editable===false} onPress={()=>{props.onChangeText?.(value);setOpen(false)}} style={{borderRadius:14,minHeight:44,justifyContent:"center",paddingHorizontal:15,backgroundColor:props.value===value?theme.brand:theme.surfaceMuted}}>
+        <Text style={{fontFamily:theme.font.semibold,color:props.value===value?"white":theme.text}}>{value}</Text>
+      </Pressable>)}</View>}
+  </View>;
   return (
     <View style={styles.field}>
       <Text style={styles.label}>{label}</Text>

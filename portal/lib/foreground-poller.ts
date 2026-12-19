@@ -39,13 +39,19 @@ export class ForegroundPoller {
     this.plan(0);
   }
   stop() { this.stopped = true; this.available = false; this.epoch++; this.controller?.abort(); this.clearTimer(); }
-  private clearTimer() { if (this.timer !== undefined) this.cancel(this.timer); this.timer = undefined; }
+  // Browser timers reject a ForegroundPoller receiver. Invoke the functions directly.
+  private clearTimer() {
+    const cancel = this.cancel;
+    if (this.timer !== undefined) cancel(this.timer);
+    this.timer = undefined;
+  }
   private plan(delay: number) {
     this.clearTimer();
     if (!this.available || this.stopped || this.terminal) return;
     if (this.running) { this.dirty = true; return; }
     if (this.attempts >= this.options.maxAttempts) { this.terminal = true; this.exhausted(); return; }
-    this.timer = this.schedule(() => { this.timer = undefined; void this.tick(); }, Math.max(0, delay));
+    const schedule = this.schedule;
+    this.timer = schedule(() => { this.timer = undefined; void this.tick(); }, Math.max(0, delay));
   }
   private async tick() {
     if (!this.available || this.stopped || this.terminal || this.running) return;

@@ -1,4 +1,10 @@
-import { orderDate } from "@/src/lib/order-presentation";
+import { AppState, Platform, Share } from "react-native";
+import { setStringAsync } from "expo-clipboard";
+import { useAuth } from "@/src/auth/auth-context";
+import { cacheScopeForUser } from "@/src/lib/request-policy";
+import { useLiveRefresh } from "@/src/lib/live-updates";
+import { ContentReveal } from "@/src/components/content-reveal";
+import { orderDate, canShowHandoff } from "@/src/lib/order-presentation";
 import {OrderProgress} from "@/src/components/order-progress";
 import { useCallback, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
@@ -43,11 +49,14 @@ const money = (value: number) =>
     Number(value) / 100,
   );
 export default function OrderDetail() {
-  const { id, review } = useLocalSearchParams<{
-      id: string;
-      review?: string;
-    }>(),
-    { theme, styles } = useThemeStyles(createStyles),
+  const { user } = useAuth();
+  const { id, review } = useLocalSearchParams<{ id: string; review?: string }>();
+  if (!user) return <ToolPage title="Your order"><ScreenSkeleton /></ToolPage>;
+  return <BuyerOrder key={cacheScopeForUser(user) + ":" + id} id={id} review={review} />;
+}
+
+function BuyerOrder({id, review}: {id: string; review: string | undefined}) {
+  const { theme, styles } = useThemeStyles(createStyles),
     toast = useToast();
   const [data, setData] = useState<Detail>(),
     [loading, setLoading] = useState(true),
@@ -57,13 +66,15 @@ export default function OrderDetail() {
     [rating, setRating] = useState(0),
     [body, setBody] = useState("");
   const generation = useRef(0);
-  const load = useCallback(async () => {
+  const [revealCode,setRevealCode]=useState(false);
+  const load = useCallback(async (quiet=false) => {
     const version = ++generation.current;
-    setLoading(true);
+    if (!quiet) setLoading(true);
     setError("");
     try {
       const result = await api<Detail>(
         `/v1/student/orders/${encodeURIComponent(id ?? "")}`,
+        { cache:"no-store", timeoutMs:9_000 },
       );
       if (version !== generation.current) return;
       setData(result);
@@ -83,15 +94,22 @@ export default function OrderDetail() {
   useFocusEffect(
     useCallback(() => {
       setData(undefined);
+      setRevealCode(false);
       setTarget(null);
       setRating(0);
       setBody("");
       void load();
+      const visibility = AppState.addEventListener("change", state => {
+        if (state !== "active") setRevealCode(false);
+      });
       return () => {
+        visibility.remove();
         generation.current++;
       };
     }, [load]),
   );
+  useLiveRefresh("/v1/student/orders/"+id,()=>load(true),30_000,
+    !busy && !loading && !!data && ["PENDING_PAYMENT","PAID","ACCEPTED","READY","IN_DELIVERY"].includes(data.order.status));
   async function publish() {
     if (!target || !rating || busy) return;
     setBusy(true);
@@ -120,6 +138,24 @@ export default function OrderDetail() {
       setBusy(false);
     }
   }
+  async function shareReceipt() {
+    if (!data) return;
+    const {order, items} = data;
+    const title = "KampusOne receipt";
+    // Explicit allowlist: never share the delivery PIN, location or customer identity.
+    const message = [title, order.vendor_name, "#" + order.id.slice(0,8).toUpperCase(),
+      order.created_at ? orderDate(order.created_at) : "", order.status.replace(/_/g," "),
+      ...items.map(i => i.quantity + " × " + i.name + "   " + money(i.quantity * i.unit_price_kobo)),
+      "Total   " + money(order.total_kobo)].filter(Boolean).join("\n");
+    try {
+      if (Platform.OS !== "web") await Share.share({ title, message });
+      else if (navigator.share) await navigator.share({ title, text: message });
+      else if (await setStringAsync(message)) toast("Receipt copied", "success");
+      else throw new Error();
+    } catch (e) {
+      if (!(e instanceof Error && e.name === "AbortError")) toast("Couldn’t open sharing. Try again.", "error");
+    }
+  }
   const pickup = data?.order.fulfilment_mode === "PICKUP";
   const reviewItem = data?.items.find(item => item.product_id === target);
   const itemCount = data?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0;
@@ -138,7 +174,7 @@ export default function OrderDetail() {
           </View>
         </View>
         <View style={styles.divider} />
-        <OrderProgress status={data.order.status} pickup={pickup} timeline={data.timeline} />
+        <OrderProgress status={data.order.status} pickup={pickup} rider={data.order.fulfilment_mode === "RIDER"} timeline={data.timeline} />
         <View style={styles.divider} />
         <View style={styles.fulfilment}>
           <Ionicons name={pickup ? "storefront-outline" : "location-outline"} size={20} color={theme.textMuted} />
@@ -150,11 +186,19 @@ export default function OrderDetail() {
         </View>
         {data.order.created_at ? <Text style={styles.small}>Placed {orderDate(data.order.created_at)}</Text> : null}
       </View>
-      {data.order.delivery_code && !["DELIVERED", "CANCELLED", "REFUNDED"].includes(data.order.status) ? <View style={styles.confirmation}>
-        <Text style={styles.rowTitle}>{pickup ? "Pickup code" : "Delivery code"}</Text>
-        <Text selectable style={styles.code}>{data.order.delivery_code}</Text>
+      {data.order.delivery_code && canShowHandoff(data.order.status, data.order.fulfilment_mode) ? <ContentReveal style={styles.confirmation}>
+        <View style={{flexDirection:"row",alignItems:"center",gap:8}}>
+          <Ionicons name="shield-checkmark-outline" size={18} color={theme.accentText}/>
+          <Text style={styles.rowTitle}>{pickup ? "Pickup code" : "Delivery code"}</Text>
+        </View>
+        <Pressable accessibilityRole="button" accessibilityLabel={revealCode ? "Hide confirmation code " + data.order.delivery_code.split("").join(" ") : "Show confirmation code"}
+          accessibilityState={{expanded:revealCode}} onPress={()=>setRevealCode(value=>!value)}
+          style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",minHeight:48}}>
+          <Text style={styles.code}>{revealCode?data.order.delivery_code:"••••••"}</Text>
+          <Ionicons name={revealCode?"eye-off-outline":"eye-outline"} size={23} color={theme.text}/>
+        </Pressable>
         <Text style={styles.small}>Share this only after you receive your order.</Text>
-      </View> : null}
+      </ContentReveal> : null}
       <View style={styles.section}>
         <View style={styles.sectionHeading}><Text accessibilityRole="header" style={styles.sectionTitle}>Your items</Text><Text style={styles.small}>{itemCount} {itemCount === 1 ? "item" : "items"}</Text></View>
         <View style={styles.card}>
@@ -207,6 +251,8 @@ export default function OrderDetail() {
         {Number(data.order.delivery_fee_kobo) > 0 ? <View style={styles.amountRow}><Text style={styles.body}>Delivery</Text><Text style={styles.amount}>{money(data.order.delivery_fee_kobo!)}</Text></View> : null}
         {data.order.subtotal_kobo != null && Number.isFinite(Number(data.order.subtotal_kobo)) && data.order.total_kobo - data.order.subtotal_kobo - Number(data.order.delivery_fee_kobo || 0) > 0 ? <View style={styles.amountRow}><Text style={styles.body}>Fees</Text><Text style={styles.amount}>{money(data.order.total_kobo - data.order.subtotal_kobo - Number(data.order.delivery_fee_kobo || 0))}</Text></View> : null}
         <View style={styles.totalRow}><Text style={styles.rowTitle}>Total</Text><Text style={styles.total}>{money(data.order.total_kobo)}</Text></View>
+        {["PAID", "ACCEPTED", "PROCESSING", "PREPARING", "READY", "DISPATCHED", "IN_TRANSIT", "DELIVERED", "COMPLETED"].includes(data.order.status)
+          && <ToolButton secondary label="Share receipt" onPress={() => void shareReceipt()} />}
       </View>
     </View> : null}
   </ToolPage>;
@@ -243,7 +289,7 @@ const createStyles = (theme: Theme) => StyleSheet.create({
   stars: { flexDirection: "row", justifyContent: "space-between", maxWidth: 280 },
   starButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   reviewInput: { fontFamily: theme.font.body, fontSize: 13, lineHeight: 21, color: theme.text, minHeight: 96, borderWidth: 1, borderColor: theme.border, borderRadius: 12, padding: 12, textAlignVertical: "top" },
-  confirmation: { gap: 8, padding: 18, borderRadius: 16, backgroundColor: theme.surfaceMuted },
+  confirmation: { gap: 8, padding: 18, borderRadius: 16, backgroundColor: theme.surfaceTint },
   code: { fontFamily: theme.font.bold, fontSize: 28, letterSpacing: 6, color: theme.text },
   payment: { padding: 18, gap: 14 },
   amountRow: { flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap", gap: 12 },

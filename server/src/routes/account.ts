@@ -1,3 +1,5 @@
+import { supportAliasLookup } from "../lib/support-alias";
+import { requestProfileCode, verifyProfileCode } from "../lib/profile-change-code";
 import { Hono } from "hono";
 import {currentAgentProfiles} from '../lib/agent-access';
 import { sql } from "drizzle-orm";
@@ -80,6 +82,76 @@ accountRoutes.patch("/profile/roles",async c=>{
   await database(c.env).execute(sql`update public.profiles set settings=coalesce(settings,'{}'::jsonb) || jsonb_build_object('publicRoles',${JSON.stringify(publicRoles)}::jsonb),updated_at=now() where user_id=${currentUser(c).id}::uuid`);
   return c.json({publicRoles});
 });
+accountRoutes.post("/profile-code", async (c) => {
+  const { purpose } = await input(c, z.object({purpose: z.enum(["IDENTITY","ACADEMIC"])}).strict());
+  await requestProfileCode(c.env, currentUser(c), purpose);
+  return c.json({ status: "sent" });
+});
+accountRoutes.put("/avatar", async (c) => {
+  const { avatarId } = await input(c, z.object({ avatarId: z.number().int().min(1).max(30) }).strict());
+  const profileImage = "k1:avatar:" + avatarId;
+  await database(c.env).execute(sql`
+    update public.profiles set profile_image_url=${profileImage}, updated_at=now()
+    where user_id=${currentUser(c).id}::uuid and deleted_at is null
+  `);
+  return c.json({ profileImage });
+});
+const academicChanges = z.object({
+  school: z.object({
+    universityId: z.string().uuid(), facultyId: z.string().uuid(),
+    departmentId: z.string().uuid(), courseId: z.string().uuid().nullable(),
+  }).strict().optional(),
+  matriculationNumber: z.string().trim().min(3).max(40).nullable().optional(),
+  study: z.object({
+    admissionYear: z.number().int().min(1950).max(new Date().getFullYear()+1),
+    graduationYear: z.number().int().min(2020).max(2200),
+    currentLevel: z.string().regex(/^[1-9]00$/),
+  }).strict().refine(value=>value.graduationYear>=value.admissionYear,"Check your graduation year.").optional(),
+  verificationCode: z.string().regex(/^\d{6}$/),
+}).strict().refine(value=>value.school || value.study || value.matriculationNumber !== undefined);
+
+accountRoutes.patch("/academic-profile", async (c) => {
+  const user = currentUser(c);
+  const { school, study, matriculationNumber, verificationCode } = await input(c, academicChanges);
+  await verifyProfileCode(c.env, user, "ACADEMIC", verificationCode);
+  const db = database(c.env);
+  if (school) {
+    const matching = firstRow(await db.execute(sql`
+      select u.id from public.universities u
+      join public.faculties f on f.university_id=u.id and f.deleted_at is null
+      join public.departments d on d.faculty_id=f.id and d.deleted_at is null
+      where u.id=${school.universityId}::uuid and u.deleted_at is null
+        and f.id=${school.facultyId}::uuid and d.id=${school.departmentId}::uuid
+        and (${school.courseId}::uuid is null or exists (
+          select 1 from public.courses where id=${school.courseId}::uuid and department_id=d.id and deleted_at is null
+        ))
+    `));
+    if (!matching) throw new AppError(400, "BAD_REQUEST", "Choose a department and programme at your selected school.");
+  }
+  if (matriculationNumber && firstRow(await db.execute(sql`
+    select 1 from public.profiles where university_id=${school?.universityId ?? user.universityId}::uuid
+      and matriculation_number=${matriculationNumber} and user_id<>${user.id}::uuid and deleted_at is null
+  `))) throw new AppError(409, "CONFLICT", "That matric number is already in use at this university.");
+
+  // A change to the student directory must never move business roles, grades or operator access.
+  const changedUniversity = school && school.universityId !== user.universityId;
+  const saved = firstRow(await db.execute(sql`
+    update public.profiles set
+      ${school ? sql`university_id=${school.universityId}::uuid, faculty_id=${school.facultyId}::uuid,
+        department_id=${school.departmentId}::uuid, course_id=${school.courseId}::uuid,
+        provisional_academic_submission_id=null,` : sql``}
+      ${study ? sql`current_level=${study.currentLevel}, admission_year=${study.admissionYear},
+        graduation_year=${study.graduationYear},` : sql``}
+      ${matriculationNumber !== undefined || changedUniversity ? sql`matriculation_number=${matriculationNumber ?? null},` : sql``}
+      updated_at=now()
+    where user_id=${user.id}::uuid and university_id is not distinct from ${user.universityId}::uuid
+      and onboarding_completed_at is not null and deleted_at is null returning user_id
+  `));
+  if (!saved) throw new AppError(409, "CONFLICT", "Your profile has changed. Reopen Account information and try again.");
+  await recordAudit(c.env, { actorUserId:user.id, action:"profile.academics_updated",
+    targetType:"user", targetId:user.id, requestId:c.get("requestId") });
+  return c.json({status:"saved"});
+});
 accountRoutes.patch("/profile", async (c) => {
   const user = currentUser(c);
   const data = await input(
@@ -94,6 +166,7 @@ accountRoutes.patch("/profile", async (c) => {
           .toLowerCase()
           .regex(/^[a-z0-9_]{3,30}$/),
         biography: z.string().trim().max(300),
+        verificationCode: z.string().regex(/^\d{6}$/).optional(),
         publicRoles: z.object({ vendor:z.boolean(), tutor:z.boolean(), rider:z.boolean() }).strict().optional(),
       })
       .strict(),
@@ -103,9 +176,19 @@ accountRoutes.patch("/profile", async (c) => {
   );
   if (firstRow(conflict))
     throw new AppError(409, "CONFLICT", "That username is already in use.");
-  await database(c.env).execute(
-    sql`update public.profiles set first_name=${data.firstName},last_name=${data.lastName},display_name=${data.firstName + " " + data.lastName},username=${data.username},biography=${data.biography},settings=case when ${data.publicRoles !== undefined} then coalesce(settings,'{}'::jsonb) || jsonb_build_object('publicRoles',${JSON.stringify(data.publicRoles ?? {})}::jsonb) else settings end,updated_at=now() where user_id=${user.id}::uuid`,
+  const current = firstRow(await database(c.env).execute<{ first_name:string | null; last_name:string | null; username:string | null }>(sql`
+    select first_name,last_name,username from public.profiles where user_id=${user.id}::uuid and deleted_at is null
+  `));
+  if (!current) throw new AppError(404, "NOT_FOUND", "Profile unavailable.");
+  const identityChanged = current.first_name !== data.firstName || current.last_name !== data.lastName || current.username !== data.username;
+  if (identityChanged) await verifyProfileCode(c.env, user, "IDENTITY", data.verificationCode);
+  const saved = await database(c.env).execute(
+    sql`update public.profiles set first_name=${data.firstName},last_name=${data.lastName},display_name=${data.firstName + " " + data.lastName},username=${data.username},biography=${data.biography},settings=case when ${data.publicRoles !== undefined} then coalesce(settings,'{}'::jsonb) || jsonb_build_object('publicRoles',${JSON.stringify(data.publicRoles ?? {})}::jsonb) else settings end,updated_at=now() where user_id=${user.id}::uuid and deleted_at is null
+      and first_name is not distinct from ${current.first_name}
+      and last_name is not distinct from ${current.last_name}
+      and username is not distinct from ${current.username} returning user_id`,
   );
+  if (!firstRow(saved)) throw new AppError(409, "CONFLICT", "Your profile changed. Reopen it and try again.");
   await recordAudit(c.env, {
     actorUserId: user.id,
     action: "profile.updated",
@@ -127,11 +210,49 @@ accountRoutes.delete("/sessions/:id", async (c) => {
   );
   return c.json({ status: "revoked" });
 });
+async function supportThreadsReady(env: Bindings) {
+  return firstRow(await database(env).execute<{ ready: boolean }>(sql`select to_regclass('public.support_request_messages') is not null as ready`))?.ready ?? false;
+}
+type StudentThreadMessage = { id: string; request_id: string; author_user_id: string | null; author_role: string; body: string; created_at: string };
+/** Student view of their own tickets. Show only the team label or an approved public alias. */
+async function studentSupport(env: Bindings, userId: string, requestId?: string) {
+  const requests = await database(env).execute<{ id: string; category: string; subject: string; body: string; status: string; reply: string | null; created_at: string; last_message_at: string | null; awaiting: string }>(sql`
+    select id, category, subject, body, status, reply, created_at, last_message_at, awaiting from public.support_requests
+    where user_id = ${userId}::uuid and (${requestId ?? null}::uuid is null or id = ${requestId ?? null}::uuid)
+    order by coalesce(last_message_at, created_at) desc limit 50`);
+  const ids = requests.rows.map((r) => r.id);
+  const messages = ids.length ? await database(env).execute<StudentThreadMessage>(sql`
+    select m.id, m.request_id, m.author_user_id, m.author_role, m.body, m.created_at from public.support_request_messages m
+    where m.request_id = any(${sql.param(ids)}::uuid[]) order by m.position`) : { rows: [] as StudentThreadMessage[] };
+  const lookup = supportAliasLookup(env.SUPPORT_PUBLIC_NAMES);
+  return requests.rows.map((r) => ({
+    ...r,
+    messages: messages.rows.filter((m) => m.request_id === r.id).map((m) => {
+      const author = m.author_role === "STUDENT" ? "you" : m.author_role === "SYSTEM" ? "system" : m.author_role === "AUTOMATED" ? "guide" : "support";
+      const alias = m.author_role === "STAFF" || m.author_role === "SYSTEM" ? lookup(m.author_user_id) : null;
+      return {
+        id: m.id, author, createdAt: m.created_at,
+        authorName: author === "you" ? "You" : author === "guide" ? "KampusOne guide" : alias ?? "KampusOne Support",
+        body: author === "system" && alias && m.body === "A KampusOne support team member has joined this conversation."
+          ? alias + " joined the conversation" : m.body,
+      };
+    }),
+  }));
+}
 accountRoutes.get("/support", async (c) => {
-  const result = await database(c.env).execute(
-    sql`select id,category,subject,body,status,reply,created_at from public.support_requests where user_id=${currentUser(c).id}::uuid order by created_at desc limit 50`,
-  );
-  return c.json({ requests: result.rows });
+  if (!(await supportThreadsReady(c.env))) {
+    const result = await database(c.env).execute(
+      sql`select id,category,subject,body,status,reply,created_at from public.support_requests where user_id=${currentUser(c).id}::uuid order by created_at desc limit 50`,
+    );
+    return c.json({ requests: result.rows });
+  }
+  return c.json({ threaded: true, requests: await studentSupport(c.env, currentUser(c).id) });
+});
+accountRoutes.get("/support/:id", async (c) => {
+  if (!(await supportThreadsReady(c.env))) throw new AppError(503, "PROVIDER_UNAVAILABLE", "Support conversations are being updated. Try again shortly.");
+  const [request] = await studentSupport(c.env, currentUser(c).id, id(c.req.param("id")));
+  if (!request) throw new AppError(404, "NOT_FOUND", "This support request is not available.");
+  return c.json({ request });
 });
 accountRoutes.post("/support", async (c) => {
   const user = currentUser(c);
@@ -152,9 +273,16 @@ accountRoutes.post("/support", async (c) => {
         ]),
         subject: z.string().trim().min(3).max(160),
         body: z.string().trim().min(5).max(4000),
+        // Optional so the current APK keeps working; newer clients send one so a retry never opens a second ticket.
+        clientRequestId: z.string().uuid().optional(),
       })
       .strict(),
   );
+  const threaded = await supportThreadsReady(c.env);
+  if (threaded && data.clientRequestId) {
+    const existing = firstRow(await database(c.env).execute<{ id: string; status: string }>(sql`select id, status from public.support_requests where user_id=${user.id}::uuid and client_request_id=${data.clientRequestId}::uuid`));
+    if (existing) return c.json(existing, 200);
+  }
   const count = await database(c.env).execute<{ total: number }>(
     sql`select count(*)::int total from public.support_requests where user_id=${user.id}::uuid and created_at>now()-interval '1 hour'`,
   );
@@ -164,10 +292,30 @@ accountRoutes.post("/support", async (c) => {
       "RATE_LIMITED",
       "Please wait before opening another request.",
     );
+  if (threaded) {
+    const opened = firstRow(await database(c.env).execute<{ id: string; status: string; created: boolean }>(sql`
+      select id, status, created from app_private.support_open_request(${user.id}::uuid, ${user.universityId ?? null}::uuid, ${data.category}, ${data.subject}, ${data.body}, ${data.clientRequestId ?? crypto.randomUUID()}::uuid)`));
+    return c.json({ id: opened?.id, status: opened?.status }, opened?.created ? 201 : 200);
+  }
   const result = await database(c.env).execute(
     sql`insert into public.support_requests(user_id,institution_id,category,subject,body) values(${user.id}::uuid,${user.universityId}::uuid,${data.category},${data.subject},${data.body}) returning id,status`,
   );
   return c.json(firstRow(result), 201);
+});
+accountRoutes.post("/support/:id/messages", async (c) => {
+  const user = currentUser(c), requestId = id(c.req.param("id"));
+  if (!(await supportThreadsReady(c.env))) throw new AppError(503, "PROVIDER_UNAVAILABLE", "Support conversations are being updated. Try again shortly.");
+  const data = await input(c, z.object({ body: z.string().trim().min(1).max(4000), clientRequestId: z.string().uuid() }).strict());
+  const recent = firstRow(await database(c.env).execute<{ total: number }>(sql`select count(*)::int total from public.support_request_messages where author_user_id=${user.id}::uuid and author_role='STUDENT' and created_at>now()-interval '1 hour'`));
+  if (Number(recent?.total) >= 30) throw new AppError(429, "RATE_LIMITED", "Please wait a little before sending another message.");
+  try {
+    const result = firstRow(await database(c.env).execute<{ message_id: string; created: boolean; status: string }>(sql`
+      select message_id, created, status from app_private.support_post_message(${requestId}::uuid, ${user.id}::uuid, 'STUDENT', ${data.body}, ${data.clientRequestId}::uuid, null)`));
+    return c.json({ messageId: result?.message_id, status: result?.status }, result?.created ? 201 : 200);
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("SUPPORT_REQUEST_NOT_FOUND")) throw new AppError(404, "NOT_FOUND", "This support request is not available.");
+    throw error;
+  }
 });
 accountRoutes.get("/notifications", async (c) => {
   const result = await database(c.env).execute(

@@ -1,3 +1,4 @@
+import { classSoundAt } from "./alarm-followup";
 import type {Alarm} from "./alarms";
 let timer:ReturnType<typeof setInterval>|undefined;
 let active:Alarm[]=[];
@@ -12,13 +13,14 @@ function playTone(){if(sound?.state!=="running")return;const tone=sound.createOs
 export function stopWebAlarms(){if(timer)clearInterval(timer);timer=undefined;active=[];fired.clear();stopWebRinging();customSoundUrl=undefined;}
 function tick(){
   const now=new Date(),lagos=new Date(now.getTime()+3600000),day=lagos.getUTCDay(),clock=lagos.toISOString().slice(11,16),date=lagos.toISOString().slice(0,10);
-  for(const alarm of active){
+  for(const raw of active){
+    const alarm={...raw,sound:classSoundAt(raw,day,date)};
     const time=alarm.fires_at?Date.parse(alarm.fires_at):NaN;
     const due=alarm.days.length?alarm.days.includes(day)&&alarm.time===clock:Number.isFinite(time)&&now.getTime()>=time&&now.getTime()-time<60000;
     const key=`${alarm.id}:${date}:${clock}`;
     if(!alarm.enabled||!due||fired.has(key)||alarm.muted_on===date||(alarm.pause_from&&alarm.pause_until&&date>=alarm.pause_from&&date<=alarm.pause_until))continue;
     fired.add(key);if(fired.size>500)fired.delete(fired.values().next().value!);
-    stopWebRinging();ringing=alarm;window.dispatchEvent(new CustomEvent("k1-alarm",{detail:{label:alarm.label,alarmId:alarm.id}}));
+    stopWebRinging();ringing=alarm;window.dispatchEvent(new CustomEvent("k1-alarm",{detail:{label:alarm.label,alarmId:alarm.id,timetableEntryId:alarm.timetable_entry_id??'',examId:alarm.exam_id??'',courseCode:alarm.course_code??'',classTitle:alarm.course_title??'',classStartsAt:alarm.class_starts_at??''}}));
     if("Notification" in window&&Notification.permission==="granted")try{new Notification(alarm.label,{body:"KampusOne reminder",tag:key,silent:alarm.sound==="silent"});}catch{/* In-app banner remains available. */}
     if(alarm.sound==="default"){
       if(customSoundUrl){clip?.pause();const playing=new Audio(customSoundUrl);clip=playing;playing.loop=true;void playing.play().catch(playTone);}else {playTone();ringTimer=setInterval(playTone,2500);}

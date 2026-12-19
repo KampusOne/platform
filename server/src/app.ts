@@ -1,4 +1,10 @@
+import {sharedEntry} from "./routes/shared-entry";
+import { writingReviewRoutes } from "./routes/writing-review";
+import { eventRoutes } from "./routes/events";
+import { storyRoutes } from "./routes/stories";
+import {campusRoutes} from "./routes/campus";
 import { liveRoutes } from "./routes/live";
+import { previewRoutes } from "./routes/link-preview";
 import {imageProcessingPublicKey} from './lib/image-processing-auth';
 import {validateStorageEnv} from './lib/storage-env';
 import {tutorialStorageRoutes} from './routes/tutorial-storage';
@@ -10,6 +16,7 @@ import {mapRoutes} from './routes/maps';
 import {discountRoutes} from './routes/discounts';
 import {campusAdminRoutes} from "./routes/campus-admin";
 import { peopleRoutes } from "./routes/people";
+import { voiceRoutes } from "./routes/voice";
 import { messageRoutes } from "./routes/messages";
 import { publicBadgeAdminRoutes, publicBadgeProfileRoutes } from "./routes/public-badges";
 import { sql } from "drizzle-orm";
@@ -68,7 +75,11 @@ app.use("/v1/*", async (c, next) => {
   const isVoiceTranscription =
     c.req.path === "/v1/ai/transcribe" || c.req.path === "/v1/ai/transcribe/";
   const isMessagePart=c.req.method==='PUT' && /^\/v1\/media\/message-uploads\/[0-9a-f-]{36}\/parts\/\d+$/.test(c.req.path);
-  const maxSize = isMessagePart ? 5 * 1024 * 1024 : rawPostVideoUpload
+  // Up to 160k UTF-16 units, including non-ASCII and escaped JSON.
+  const isWritingDraft = c.req.method === "POST" && c.req.path === "/v1/writing-review";
+  // A single scanned page is capped at 2,500,000 base64 characters by the receiver.
+  const isScanPage = c.req.method === "POST" && /^\/v1\/ai\/document-pages\/?$/.test(c.req.path);
+  const maxSize = isScanPage ? 2_500_000 + 4096 : isWritingDraft ? 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/learning/grade-plans/scan" ? 3 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/writing-review/extract" ? 5 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/campus/rooms" ? 800 * 1024 : isMessagePart ? 5 * 1024 * 1024 : rawPostVideoUpload
     ? 50 * 1024 * 1024 + 4096
     : isMediaUpload
       ? 10 * 1024 * 1024 + 4096
@@ -99,6 +110,7 @@ app.use("/v1/*", async (context, next) => {
     exposeHeaders: ["X-Request-Id", "Accept-Ranges", "Content-Range", "Content-Length", "Content-Encoding"], credentials: true, maxAge: 86400,
   })(context, next);
 });
+app.route("/s",sharedEntry);
 app.get("/", (context) => context.json({ service: "kampusone-api", message: "KampusOne privileged API boundary", documentation: "/v1/config/public", requestId: context.get("requestId") }));
 app.get("/health/live", (context) => context.json({ status: "ok" as const, service: "kampusone-api" as const, environment: context.env.ENVIRONMENT, requestId: context.get("requestId") }));
 app.get('/health/image-processing-key',async context=>{
@@ -138,6 +150,10 @@ app.use("/v1/*", async (c, next) => {
     throw new AppError(503, "PROVIDER_UNAVAILABLE", "This service is being connected. Please try again shortly.");
   await next();
 });
+app.route("/v1/campus",campusRoutes);
+app.route("/v1/events", eventRoutes);
+app.route("/v1/writing-review", writingReviewRoutes);
+app.route("/v1/stories", storyRoutes);
 app.route("/v1/analytics", analyticsRoutes);
 app.route('/v1/maps',mapRoutes);
 app.route('/v1/map-capture',mapCaptureRoutes);
@@ -160,8 +176,10 @@ app.route("/v1/admin", adminRoutes);
 app.route("/v1/payments", paymentRoutes);
 app.route("/v1/account", accountRoutes);
 app.route("/v1/people", peopleRoutes);
+app.route("/v1/voice", voiceRoutes);
 app.route("/v1/messages", messageRoutes);
 app.route("/v1/live", liveRoutes);
+app.route("/v1/link-preview", previewRoutes);
 app.route("/v1/discovery", discoveryRoutes);
 app.route("/v1/media", mediaRoutes);
 app.route("/v1/learning", learningRoutes);

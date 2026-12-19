@@ -53,7 +53,27 @@ describe('on-demand voice playback lifecycle', () => {
   it('handles synchronous status events without recursive playback', async () => {
     const h = harness(); h.session.setSpeed(1.5); await h.session.toggle(() => 'file:///voice.m4a');
     expect(h.native.play).toHaveBeenCalledOnce(); expect(h.native.setPlaybackRate).toHaveBeenCalledWith(1.5);
-    h.notify({ didJustFinish: true, playing: false }); expect(h.native.release).toHaveBeenCalledOnce(); h.session.dispose();
+    h.notify({ didJustFinish: true, playing: false });
+    expect(h.native.release).not.toHaveBeenCalled();
+    await h.session.toggle(() => { throw Error("should reuse loaded voice bytes"); });
+    expect(h.native.seekTo).toHaveBeenCalledWith(0);
+    expect(h.native.play).toHaveBeenCalledTimes(2);
+    expect(h.callbacks.createPlayer).toHaveBeenCalledOnce();
+    h.session.dispose();
+    expect(h.native.release).toHaveBeenCalledOnce();
+  });
+  it('releases an idle native decoder after the replay window', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    try {
+      await h.session.toggle(() => 'file:///voice.m4a');
+      h.notify({ didJustFinish: true, playing: false });
+      vi.advanceTimersByTime(59_999);
+      expect(h.native.release).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(h.native.release).toHaveBeenCalledOnce();
+    } finally { h.session.dispose(); vi.useRealTimers(); }
+    expect(h.native.release).toHaveBeenCalledOnce();
   });
   it('pauses and resumes the existing player without reloading the voice note', async () => {
     const h = harness(); const source = vi.fn(() => 'file:///voice.m4a');

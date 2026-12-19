@@ -1,22 +1,27 @@
+import {useAuth} from "@/src/auth/auth-context";
+import {cacheScopeForUser} from "@/src/lib/request-policy";
+import {AlarmStack,AlarmTools} from "@/src/components/alarm-stack";
+import {retainedAlarms,type ScheduleRow} from "@/src/lib/alarm-import-plan";
+import {readSchedule,replaceClasses,scheduleChange,rememberSchedule} from "@/src/lib/alarm-refresh";
 import { useActiveScreen } from "@/src/lib/use-active-screen";
 import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
 import { KeyboardModal as Modal } from '@/src/components/keyboard-viewport';
-import { alarmCategories, alarmCategory, type AlarmCategory } from "@/src/lib/alarm-groups";
+import { alarmCategories, alarmCategory, linkedAlarmIds, type AlarmCategory } from "@/src/lib/alarm-groups";
 import { AlarmSourceDialog, ClearAlarmsDialog } from "@/src/components/alarm-source-dialogs";
 import { AcademicAlarmFields } from "@/src/components/academic-alarm-fields";
 import * as Crypto from "expo-crypto";
-import { BulkMenu, BulkToolbar, SelectionCheckbox, useBulkSelection } from "@/src/components/bulk-selection";
+import { BulkHeader, BulkMenu, SelectionMark, useBulkSelection } from "@/src/components/bulk-selection";
 import { BrandSwitch } from "@/src/components/brand-switch";
 import { ScreenSkeleton } from "@/src/components/skeleton";
 import { useToast } from "@/src/components/toast";
 import { api } from "@/src/lib/api";
 import { normalizeAlarms, syncAlarms, type Alarm } from "@/src/lib/alarms";
-import {campusDateKey} from "@/src/lib/alarm-followup";
+import {campusDateKey, getAlarmDate, earliestAlarm} from "@/src/lib/alarm-followup";
 import { useAppearance, type Theme } from "@/src/lib/appearance";
 import { selectionAsync } from "@/src/lib/haptics";
 import { pickAndUpload } from "@/src/lib/uploads";
 import { Ionicons } from "@expo/vector-icons";
-import { router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Platform,
@@ -87,36 +92,6 @@ function nextCampusOccurrenceOnDay(
     );
   }
   return new Date(timestamp).toISOString();
-}
-
-function getAlarmDate(alarm: Alarm, now = new Date()) {
-  if (!alarm.enabled) return null;
-  if (alarm.days.length) {
-    const [hour, minute] = alarm.time.split(":").map(Number);
-    const campusNow = new Date(now.getTime() + 3_600_000);
-    for (let offset = 0; offset <= 7; offset += 1) {
-      const timestamp=Date.UTC(campusNow.getUTCFullYear(),campusNow.getUTCMonth(),
-        campusNow.getUTCDate()+offset,hour!-1,minute!,0,0);
-      const dateKey=campusDateKey(timestamp);
-      const candidate = new Date(timestamp);
-      const weekday=new Date(timestamp+3_600_000).getUTCDay();
-      if (!alarm.days.includes(weekday) || timestamp<=now.getTime()
-          || alarm.muted_on===dateKey
-          || (alarm.pause_from&&alarm.pause_until&&dateKey>=alarm.pause_from&&dateKey<=alarm.pause_until)) continue;
-      return candidate;
-    }
-  }
-  if (alarm.fires_at) {
-    const date = new Date(alarm.fires_at);
-    if (!Number.isNaN(date.getTime()) && date.getTime() > now.getTime()
-        && !(alarm.timetable_entry_id && alarm.muted_on===campusDateKey(date.getTime()))) {
-      return date;
-    }
-    // An expired or muted one-off alarm must not look like it repeats tomorrow.
-    return null;
-  }
-  const fallback = nextOccurrence(alarm.time);
-  return fallback ? new Date(fallback) : null;
 }
 
 function durationLabel(date: Date | null, now: Date) {
@@ -551,10 +526,33 @@ const createPickerStyles = (theme: Theme, isDark: boolean) =>
 
 export default function Alarms() {
   const activeScreen=useActiveScreen();
+  const {user}=useAuth();
+  const owner=user?cacheScopeForUser(user):"";
+  const [change,setChange]=useState<{count:number;stamp:string}|null>(null);
+  const [updateError,reportUpdate]=useState("");
+  const updating=useRef(false);
+  async function refreshClasses(){
+    if(!change||!owner||busy||updating.current)return;
+    if(change.count>100){
+      setChange(null);
+      router.push({pathname:"/alarm-import",params:{source:"timetable"}});
+      return;
+    }
+    updating.current=true;
+    setBusy(true);reportUpdate("");
+    try{
+      const result=await replaceClasses(owner);
+      setItems(result.alarms);
+      setChange(null);
+      toast(result.enabled?"Class alarms updated":"Saved. Allow alarm permissions to hear reminders.");
+    }catch(error){reportUpdate(error instanceof Error?error.message:"Unable to update class alarms. Please try again.");}
+    finally{updating.current=false;setBusy(false);}
+  }
   const { theme, isDark } = useAppearance();
   const styles = useMemo(() => createStyles(theme, isDark), [theme, isDark]);
   const toast = useToast();
-  const [expanded, setExpanded] = useState<AlarmCategory[]>([]);
+  const { group } = useLocalSearchParams<{ group?: string }>();
+  const [expanded, setExpanded] = useState<AlarmCategory[]>(group === "REGULAR" ? ["REGULAR"] : []);
   const [clearGroup,setClearGroup] = useState<AlarmCategory|"ALL"|null>(null);
   const [clearError,setClearError] = useState("");
   const [importOpen,setImportOpen] = useState(false);
@@ -589,10 +587,15 @@ export default function Alarms() {
     return () => clearInterval(timer);
   }, [activeScreen]);
 
+  const latestSchedule=useRef<ScheduleRow[]|undefined>(undefined);
   const load = useCallback(async () => {
     setLoadError("");
-    const response = await api<{ alarms: Alarm[] }>("/v1/learning/alarms");
-    const safeAlarms = normalizeAlarms(response?.alarms);
+    const response = await api<{ alarms: Alarm[] }>("/v1/learning/alarms",{cache:"no-store"});
+    if(!Array.isArray(response?.alarms))throw Error("Alarm data unavailable. Please try again.");
+    const all = normalizeAlarms(response.alarms);
+    const rows=all.some(a=>a.timetable_entry_id&&!a.enabled)?await readSchedule().catch(()=>undefined):undefined;
+    latestSchedule.current=rows;
+    const safeAlarms=rows?retainedAlarms(all,rows.filter(r=>r.reminder_enabled!==false).map(r=>r.id)):all;
     setItems(safeAlarms);
     try {
       const soundResponse = await api<{ sounds: AlarmSoundOption[] }>("/v1/learning/alarm-sounds");
@@ -606,28 +609,45 @@ export default function Alarms() {
 
   useFocusEffect(
     useCallback(() => {
-      void load().catch((error) => {
+      let current=true;
+      setChange(null);reportUpdate("");
+      void load().then(async alarms=>{
+        if(!current||!owner)return;
+        const result=await scheduleChange(owner,alarms.some(a=>!!a.timetable_entry_id),latestSchedule.current).catch(()=>null);
+        if(current)setChange(result);
+      }).catch((error) => {
         setLoadError(
           error instanceof Error ? error.message : "Alarms could not load.",
         );
         setReady(true);
       });
-    }, [load]),
+      return ()=>{current=false};
+    }, [load,owner]),
   );
 
-  const selection = useBulkSelection(items.map(alarm=>alarm.id), async ids=> {
-    await api("/v1/learning/alarms/bulk-delete",{method:"POST",body:JSON.stringify({ids})});
-    const next=await load();
-    await syncAlarms(next);
-  }, "alarms");
-  const nextAlarm = useMemo(() => {
-    return items
-      .map((alarm) => ({ alarm, date: getAlarmDate(alarm, now) }))
-      .filter(
-        (entry): entry is { alarm: Alarm; date: Date } => Boolean(entry.date),
-      )
-      .sort((a, b) => a.date.getTime() - b.date.getTime())[0];
-  }, [items, now]);
+  async function deleteAlarms(ids: string[]) {
+    await api("/v1/learning/alarms/bulk-delete", { method: "POST", body: JSON.stringify({ ids }) });
+    // Once the delete succeeds, a failed refresh must not leave those alerts scheduled.
+    const next = await load().catch(() => {
+      const removed = new Set(ids);
+      const remaining = items.filter((alarm) => !removed.has(alarm.id));
+      setItems(remaining);
+      setLoadError("Alarms deleted. Reconnect to check the latest schedule.");
+      return remaining;
+    });
+    const updated = await syncAlarms(next).catch(() => false);
+    if (updated) toast(ids.length === 1 ? "Alarm deleted" : "Alarms deleted", "success");
+    else toast("Alarms deleted. Check your notification and alarm permissions on this device.", "error");
+  }
+
+  const selection = useBulkSelection(
+    items.map((alarm) => alarm.id),
+    deleteAlarms,
+    "alarms",
+    (id) => linkedAlarmIds(items, id),
+  );
+  const deletingExam = items.some((alarm) => alarm.exam_id && selection.checked.has(alarm.id));
+  const nextAlarm = useMemo(() => earliestAlarm(items, now), [items, now]);
 
   const timeParts = displayTime(time);
   const hour24 = Number(time.split(":")[0] || 0);
@@ -762,21 +782,31 @@ export default function Alarms() {
   }
 
   return (
-    <SafeAreaView edges={["top"]} style={styles.safe}>
+    <SafeAreaView edges={["top","bottom"]} style={styles.safe}>
       <View style={styles.shell}>
         <View style={styles.header}>
-          <Pressable
-            accessibilityLabel="Go back"
-            accessibilityRole="button"
-            onPress={() =>
-              router.canGoBack() ? router.back() : router.replace("/explore")
-            }
-            style={styles.headerIcon}
-          >
-            <Ionicons name="arrow-back" size={23} color={theme.text} />
-          </Pressable>
-          <Text style={styles.headerTitle}>Alarm</Text>
-          <BulkMenu selection={selection} />
+          {selection.active ? (
+            <BulkHeader
+              selection={selection}
+              count={items.length}
+              description={deletingExam
+                ? "All reminders for each selected paper are included. Your classes, exam papers and calendar dates stay saved."
+                : "Only the selected reminders will be removed. Your classes and calendar dates stay saved."}
+            />
+          ) : (
+            <>
+              <Pressable
+                accessibilityLabel="Go back"
+                accessibilityRole="button"
+                onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)")}
+                style={styles.headerIcon}
+              >
+                <Ionicons name="arrow-back" size={23} color={theme.text} />
+              </Pressable>
+              <Text style={styles.headerTitle}>Alarm</Text>
+              <BulkMenu selection={selection} disabled={busy || !ready || !items.length} />
+            </>
+          )}
         </View>
 
         <ScrollView
@@ -784,7 +814,6 @@ export default function Alarms() {
           contentContainerStyle={styles.content}
           showsVerticalScrollIndicator={false}
         >
-          <BulkToolbar selection={selection} count={items.length} />
           <View style={styles.nextAlarmBlock}>
             <Text style={styles.nextAlarmText}>
               {durationLabel(nextAlarm?.date ?? null, now)}
@@ -807,8 +836,6 @@ export default function Alarms() {
             </Text>
           ) : null}
 
-          <Pressable accessibilityRole="button" accessibilityLabel="Import alarms" disabled={busy} onPress={()=>setImportOpen(true)} style={styles.importButton}><Ionicons name="calendar-outline" size={20} color={theme.deepBrand}/><Text style={styles.importText}>Import alarms</Text></Pressable>
-          {Platform.OS==='android'?<Pressable accessibilityRole="button" onPress={()=>{void syncAlarms(items,true).then(enabled=>toast(enabled?'Alarms are enabled':'Allow alarms and notifications in device settings')).catch(error=>toast(error.message,'error'));}} style={styles.importButton}><Ionicons name="notifications-outline" size={20} color={theme.deepBrand}/><Text style={styles.importText}>Check alarm permissions</Text></Pressable>:null}
           {!ready ? <ScreenSkeleton variant="list" compact /> : null}
 
           {loadError ? (
@@ -844,25 +871,39 @@ export default function Alarms() {
             </View>
           ) : null}
 
-          {items.length?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>{setClearError("");setClearGroup("ALL");}} style={{alignSelf:"flex-end",minHeight:44,justifyContent:"center",marginBottom:12}}><Text style={{fontFamily:theme.font.semibold,color:theme.deepBrand,fontSize:13}}>Clear all alarms</Text></Pressable>:null}
-          {alarmCategories.map(category=>{const group=items.filter(a=>alarmCategory(a)===category.id);if(!group.length)return null;const open=expanded.includes(category.id);const todayClass=group.filter(a=>a.enabled&&(a.days.includes(currentCampusDay(now))||Boolean(a.fires_at&&campusDateKey(Date.parse(a.fires_at))===campusDateKey(now.getTime()))));const classMuted=todayClass.length>0&&todayClass.every(a=>a.muted_on===campusDateKey(now.getTime()));return <View key={category.id} style={{marginBottom:18,borderWidth:1,borderColor:theme.border,borderRadius:20,backgroundColor:theme.surface,overflow:"hidden"}}>
-            <View style={{flexDirection:"row",alignItems:"center",paddingHorizontal:14,gap:8}}><Pressable accessibilityRole="button" accessibilityState={{expanded:open}} accessibilityLabel={category.title+", "+group.length+" alarms"} onPress={()=>setExpanded(v=>v.includes(category.id)?v.filter(c=>c!==category.id):[...v,category.id])} style={{flex:1,minHeight:82,flexDirection:"row",gap:12,alignItems:"center"}}><View style={{padding:10,borderRadius:12,backgroundColor:theme.surfaceMuted}}><Ionicons name={category.icon} size={22} color={theme.deepBrand}/></View><View style={{flex:1,minWidth:0,gap:4}}><Text style={{fontFamily:theme.font.semibold,color:theme.text,fontSize:15}}>{category.title} <Text style={{color:theme.textMuted,fontSize:12}}>({group.length})</Text></Text><Text numberOfLines={1} style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:11}}>{category.description}</Text></View><Ionicons name={open?"chevron-up":"chevron-down"} size={16} color={theme.textMuted}/></Pressable>{category.id==="TIMETABLE"&&todayClass.length?<Pressable accessibilityRole="button" accessibilityLabel={classMuted?"Resume today's class alarms":"Mute today's class alarms"} disabled={busy} onPress={()=>void muteClassToday(!classMuted)} style={{minHeight:44,paddingHorizontal:9,justifyContent:"center"}}><Text style={{fontFamily:theme.font.bold,color:theme.deepBrand,fontSize:12}}>{classMuted?"Resume today":"Mute today"}</Text></Pressable>:null}<Pressable accessibilityRole="button" accessibilityLabel={"Clear "+category.title} disabled={busy} onPress={()=>{setClearError("");setClearGroup(category.id);}} style={{minHeight:44,paddingHorizontal:8,justifyContent:"center"}}><Text style={{fontFamily:theme.font.semibold,color:theme.deepBrand,fontSize:12}}>Clear</Text></Pressable></View>
-          {open?<View style={[styles.list,{padding:10,paddingTop:0}]}>
+          {alarmCategories.map(category=>{const group=items.filter(a=>alarmCategory(a)===category.id);if(!group.length)return null;const open=expanded.includes(category.id);const todayClass=group.filter(a=>a.enabled&&(a.days.includes(currentCampusDay(now))||Boolean(a.fires_at&&campusDateKey(Date.parse(a.fires_at))===campusDateKey(now.getTime()))));const classMuted=todayClass.length>0&&todayClass.every(a=>a.muted_on===campusDateKey(now.getTime()));const next=earliestAlarm(group,now);
+            const detail = selection.active
+              ? group.filter((a) => selection.checked.has(a.id)).length + " of " + group.length + " selected"
+              : next ? displayTime(next.alarm.time).clock + " " + displayTime(next.alarm.time).period + " · " + next.alarm.label : "No upcoming reminders";
+            return <AlarmStack key={category.id} category={category} selecting={selection.active} count={group.length} open={open} disabled={busy}
+              detail={detail} muted={classMuted} mute={category.id==="TIMETABLE"&&todayClass.length?()=>void muteClassToday(!classMuted):undefined}
+              toggle={()=>setExpanded(v=>v.includes(category.id)?v.filter(c=>c!==category.id):[...v,category.id])}
+              clear={()=>{setClearError("");setClearGroup(category.id);}}>
+            <View style={[styles.list,{padding:10,paddingTop:0}]}>
             {group.map((alarm) => {
               const shown = displayTime(alarm.time);
               return (
                 <Pressable
                   key={alarm.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${alarm.exam_id?"View exam reminder":"Edit"} ${alarm.label}`}
-                  onPress={() => selection.active ? selection.toggle(alarm.id) : alarm.exam_id ? router.push({pathname:"/exam-awareness",params:{alarmId:alarm.id}}) : edit(alarm)}
+                  accessibilityRole={selection.active ? "checkbox" : "button"}
+                  accessibilityState={selection.active ? { checked: selection.checked.has(alarm.id) } : {}}
+                  accessibilityLabel={(selection.active ? "Select " : alarm.exam_id ? "View exam reminder " : "Edit ") + alarm.label + ", " + shown.clock + " " + shown.period}
+                  accessibilityHint={selection.active ? "Tap to toggle selection" : "Hold to select alarms"}
+                  disabled={busy || selection.busy}
+                  onLongPress={() => selection.start(alarm.id)}
+                  onPress={() => {
+                    if (selection.active) selection.toggle(alarm.id);
+                    else if (alarm.exam_id) router.push({ pathname: "/exam-awareness", params: { alarmId: alarm.id } });
+                    else edit(alarm);
+                  }}
                   style={({ pressed }) => [
                     styles.alarmCard,
-                    !alarm.enabled && styles.alarmCardDisabled,
+                    !selection.active && !alarm.enabled && styles.alarmCardDisabled,
+                    selection.checked.has(alarm.id) && styles.alarmCardSelected,
                     pressed && styles.alarmCardPressed,
                   ]}
                 >
-                  <SelectionCheckbox selection={selection} id={alarm.id} />
+                  {selection.active && <SelectionMark selection={selection} id={alarm.id} />}
                   <View style={styles.alarmCopy}>
                     <View style={styles.alarmTimeRow}>
                       <Text style={styles.alarmTime}>{shown.clock}</Text>
@@ -873,7 +914,7 @@ export default function Alarms() {
                       {alarm.label ? `  |  ${alarm.label}` : ""}
                     </Text>
                   </View>
-                  <BrandSwitch
+                  {!selection.active && <BrandSwitch
                     label={`Enable ${alarm.label}`}
                     disabled={busy||Boolean(alarm.exam_id)}
                     value={alarm.enabled}
@@ -896,25 +937,33 @@ export default function Alarms() {
                         false,
                       )
                     }
-                  />
+                  />}
                 </Pressable>
               );
             })}
-          </View>:null}</View>;})}
+          </View></AlarmStack>;})}
+          {!selection.active && items.length?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>{setClearError("");setClearGroup("ALL");}} style={{alignSelf:"center",minHeight:44,justifyContent:"center",marginBottom:12}}><Text style={{fontFamily:theme.font.semibold,color:theme.deepBrand,fontSize:13}}>Clear all alarms</Text></Pressable>:null}
         </ScrollView>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Add alarm"
-          onPress={() => edit(null)}
-          style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
-        >
-          <Ionicons name="alarm-outline" size={30} color="#fff" />
-        </Pressable>
+        {!selection.active && <AlarmTools add={()=>edit(null)} choose={()=>setImportOpen(true)} disabled={busy||!ready}
+          permission={Platform.OS==="android"?()=>{void syncAlarms(items,true).then(enabled=>toast(enabled?'Alarms are enabled':'Allow alarms and notifications in device settings')).catch(error=>toast(error.message,'error'));}:undefined}/>}
       </View>
+      <Modal transparent visible={!!change&&!form&&!importOpen&&!clearGroup&&!selection.active} animationType="fade" onRequestClose={()=>{if(!busy)setChange(null)}}>
+       <View style={{flex:1,backgroundColor:"rgba(30,18,12,.45)",justifyContent:"center",padding:20}}>
+        <View style={{width:"100%",maxWidth:410,alignSelf:"center",backgroundColor:theme.surface,padding:22,borderRadius:26,gap:12}}>
+          <Ionicons name="calendar-outline" size={28} color={theme.deepBrand}/>
+          <Text style={{color:theme.text,fontFamily:theme.font.displayStrong,fontSize:22}}>Your timetable changed</Text>
+          <Text style={{color:theme.textMuted,fontFamily:theme.font.body,lineHeight:21}}>{(change?.count??0)>100?"Choose up to 100 classes to refresh.":"Replace your class alarms with reminders 15 minutes before "+(change?.count===1?"your class":"all "+change?.count+" classes")+"?"} Personal and exam alarms stay as they are.</Text>
+          {updateError?<Text accessibilityRole="alert" style={{color:theme.deepBrand}}>{updateError}</Text>:null}
+          <View style={{flexDirection:"row",gap:12,justifyContent:"flex-end",flexWrap:"wrap"}}>
+           <Pressable accessibilityRole="button" disabled={busy} onPress={()=>{if(change)void rememberSchedule(owner,change.stamp).catch(()=>undefined);setChange(null)}} style={{minHeight:46,justifyContent:"center",paddingHorizontal:8}}><Text style={{fontFamily:theme.font.semibold,color:theme.textMuted}}>Skip this change</Text></Pressable>
+           <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void refreshClasses()} style={{minHeight:46,justifyContent:"center",paddingHorizontal:16,borderRadius:24,backgroundColor:theme.brand}}><Text style={{fontFamily:theme.font.bold,color:"#fff"}}>{busy?"Updating…":(change?.count??0)>100?"Review classes":"Update alarms"}</Text></Pressable>
+          </View>
+        </View>
+       </View>
+      </Modal>
 
       <AlarmSourceDialog visible={importOpen} onClose={()=>setImportOpen(false)} onChoose={source=>{setImportOpen(false);router.push({pathname:"/alarm-import",params:{source}});}}/>
-      <ClearAlarmsDialog category={clearGroup} busy={busy} error={clearError} onClose={()=>setClearGroup(null)} onAwareness={items.find(a=>a.exam_id&&a.enabled)?()=>{const alarm=items.find(a=>a.exam_id&&a.enabled)!;setClearGroup(null);router.push({pathname:"/exam-awareness",params:{alarmId:alarm.id}});}:undefined} onConfirm={()=>{const ids=items.filter(a=>clearGroup==="ALL"||alarmCategory(a)===clearGroup).map(a=>a.id);if(!ids.length){setClearGroup(null);return;}setBusy(true);setClearError("");void api("/v1/learning/alarms/bulk-delete",{method:"POST",body:JSON.stringify({ids})}).then(async()=>{await syncAlarms(await load());setClearGroup(null);toast("Alarms cleared","success");}).catch(e=>setClearError(e.message)).finally(()=>setBusy(false));}}/>
+      <ClearAlarmsDialog category={clearGroup} busy={busy} error={clearError} onClose={()=>setClearGroup(null)} onAwareness={items.find(a=>a.exam_id&&a.enabled)?()=>{const alarm=items.find(a=>a.exam_id&&a.enabled)!;setClearGroup(null);router.push({pathname:"/exam-awareness",params:{alarmId:alarm.id}});}:undefined} onConfirm={()=>{const ids=items.filter(a=>clearGroup==="ALL"||alarmCategory(a)===clearGroup).map(a=>a.id);if(!ids.length){setClearGroup(null);return;}setBusy(true);setClearError("");void deleteAlarms(ids).then(()=>setClearGroup(null)).catch(e=>setClearError(e.message)).finally(()=>setBusy(false));}}/>
       <Modal
         visible={form}
         transparent
@@ -1221,9 +1270,9 @@ const createStyles = (theme: Theme, isDark: boolean) =>
       marginLeft: 2,
     },
     scroll: { flex: 1 },
-    content: { paddingHorizontal: 20, paddingBottom: 132 },
+    content: { paddingHorizontal: 20, paddingBottom: 26 },
     nextAlarmBlock: {
-      minHeight: 250,
+      minHeight: 148,
       alignItems: "center",
       justifyContent: "center",
       paddingHorizontal: 14,
@@ -1269,6 +1318,7 @@ const createStyles = (theme: Theme, isDark: boolean) =>
       ...theme.shadow,
     },
     alarmCardDisabled: { opacity: 0.52 },
+    alarmCardSelected: { backgroundColor: theme.surfaceTint, borderColor: theme.accentText },
     alarmCardPressed: { transform: [{ scale: 0.992 }], opacity: 0.86 },
     alarmCopy: { flex: 1, minWidth: 0 },
     alarmTimeRow: { flexDirection: "row", alignItems: "flex-end", gap: 5 },

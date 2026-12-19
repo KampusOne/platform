@@ -18,7 +18,7 @@ function formHarness(api,{rates=async amount=>({ready:true,ruleId:'33333333-3333
   const callApi=(path,options)=>path==='/v1/agents/storefront'?Promise.resolve({storefront}):path.startsWith('/v1/agents/products/price-preview')?rates(Number(path.split('priceKobo=')[1]),options):api(path,options);
   const alerts=[];
   const theme={font:{body:'Inter',displayStrong:'Lato',semibold:'Inter'},surfaceTint:'#F1DFC8',surface:'#fff',text:'#29231F',textMuted:'#9A8D84',deepBrand:'#A8462E',error:'#A8462E'};
-  const modules={'@/src/auth/auth-context':{useAuth:()=>({user:{id:'test-owner'}})},'@/src/lib/device-cache':{readCache:async()=>null,writeCache:async()=>{}},'react':react,'react/jsx-runtime':{jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props}),Fragment:'Fragment'},'expo-crypto':{randomUUID},'@expo/vector-icons':{Ionicons:'Ionicons'},'expo-router':{router:{back(){}},useLocalSearchParams:()=>({role})},'react-native':{Image:'Image',Pressable:'Pressable',Text:'Text',View:'View'},'@/src/lib/money-input':{nairaToKobo},'@/src/components/toolkit':{ToolPage:'ToolPage',ToolButton:'ToolButton',ToolField:'ToolField'},'@/src/components/toast':{useToast:()=>()=>{}},'@/src/lib/appearance':{useAppearance:()=>({theme})},'@/src/lib/api':{api:callApi},'@/src/lib/uploads':{pickAndUpload:async()=>({url:'https://fixture.invalid/photo.jpg'})}};
+  const modules={'@/src/auth/auth-context':{useAuth:()=>({user:{id:'test-owner'}})},'@/src/lib/device-cache':{readCache:async()=>null,writeCache:async()=>{}},'react':react,'react/jsx-runtime':{jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props}),Fragment:'Fragment'},'expo-crypto':{randomUUID},'@expo/vector-icons':{Ionicons:'Ionicons'},'expo-router':{router:{back(){}},useLocalSearchParams:()=>({role})},'react-native':{Image:'Image',ScrollView:'ScrollView',Pressable:'Pressable',Text:'Text',View:'View'},'@/src/lib/money-input':{nairaToKobo},'@/src/components/toolkit':{ToolPage:'ToolPage',ToolButton:'ToolButton',ToolField:'ToolField'},'@/src/components/toast':{useToast:()=>()=>{}},'@/src/lib/appearance':{useAppearance:()=>({theme})},'@/src/lib/api':{api:callApi},'@/src/lib/uploads':{pickAndUpload:async()=>({url:'https://fixture.invalid/photo.jpg'})}};
   modules['@/src/lib/use-owned-draft-save']={useOwnedDraftSave:()=>({warning:'',persist,discard(){}})};
   modules['expo-router'].useLocalSearchParams=()=>({role,id});
   modules['react-native'].Alert={alert:(...args)=>alerts.push(args)};
@@ -183,4 +183,18 @@ test('vendors cannot upload a photo or product without saved pickup details, whi
  }
  const tutor=formHarness(async()=>({}),{role:'TUTOR',storefront:null});await tutor.flush();
  assert.equal(tutor.by('ToolButton','Save pickup address and location'),undefined);
+});
+
+test('long approved category lists stay compact and search selects an existing category', async()=>{
+  const categories=Array.from({length:12},(_,i)=>({id:randomUUID(),name:'Department '+(i+1)}));
+  const h=formHarness(async()=>({categories}));await h.flush();
+  assert.equal(h.by('Pressable','Department 12'),undefined);
+  h.by('Pressable','Choose product category').props.onPress();h.render();
+  h.by('ToolField','Find a category').props.onChangeText('12');h.render();
+  assert.equal(h.by('Pressable','Department 1'),undefined);
+  h.by('Pressable','Department 12').props.onPress();h.render();
+  assert.equal(h.by('Pressable','Choose product category').props.accessibilityState.expanded,false);
+  h.by('Pressable','Choose product category').props.onPress();h.render();
+  assert.equal(h.by('Pressable','Department 12').props.accessibilityState.selected,true);
+  assert.equal(h.by('ToolField','Find a category').props.value,'');
 });

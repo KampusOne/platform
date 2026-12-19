@@ -158,8 +158,8 @@ const publicBusinessSchema = z.object({
 
 async function ownBusiness(context: Context<{ Bindings: Bindings; Variables: Variables }>) {
   const user = currentUser(context);
-  const row = firstRow(await database(context.env).execute<{ id: string; university_id: string; public_details: Record<string, unknown>; revision:string }>(sql`
-    select a.id,a.university_id,a.updated_at::text as revision,coalesce(to_jsonb(a)->'public_details','{}'::jsonb) as public_details
+  const row = firstRow(await database(context.env).execute<{ id: string; university_id: string; agent_type:string; public_details: Record<string, unknown>; revision:string }>(sql`
+    select a.id,a.university_id,a.agent_type,a.updated_at::text as revision,coalesce(to_jsonb(a)->'public_details','{}'::jsonb) as public_details
     from public.agent_profiles a where a.id=${id(context.req.param("id") ?? "")}::uuid
       and a.user_id=${user.id}::uuid and a.university_id=${user.universityId}::uuid and a.status='ACTIVE'
   `));
@@ -174,13 +174,26 @@ async function businessProfilesWritable(env: Bindings) {
   `))?.ready;
 }
 
+async function approvedShopCategories(env: Bindings, universityId: string) {
+  return (await database(env).execute<{name:string}>(sql`
+    select name from public.product_categories
+    where university_id=${universityId}::uuid and status='APPROVED'
+      and length(name) between 2 and 50 and position(',' in name)=0
+    order by name
+  `)).rows.map(row=>row.name);
+}
+
 agentRoutes.get("/public-profile/:id", async context => {
   const owned = await ownBusiness(context);
-  const result = await readPublicBusiness(context.env,currentUser(context),owned.id);
+  const [result, approvedCategories, editable] = await Promise.all([
+    readPublicBusiness(context.env,currentUser(context),owned.id),
+    owned.agent_type === 'VENDOR' ? approvedShopCategories(context.env, owned.university_id) : undefined,
+    businessProfilesWritable(context.env),
+  ]);
   const s = result.service;
   return context.json({
     profile: {
-      agentType:s.agent_type,
+      agentType:s.agent_type, approvedCategories,
       displayName:s.display_name,biography:s.biography ?? "",categories:s.categories,
       phone:s.contact_phone_e164,whatsapp:s.whatsapp_e164,pickupLocation:s.pickup_location,
       profileImageUrl:s.profile_image_url,coverImageUrl:s.cover_image_url,
@@ -188,7 +201,7 @@ agentRoutes.get("/public-profile/:id", async context => {
       coverMediaId:owned.public_details.coverMediaId ?? null,
       revision:owned.revision,
     },
-    editable:await businessProfilesWritable(context.env),
+    editable,
   });
 });
 
@@ -197,6 +210,11 @@ agentRoutes.put("/public-profile/:id", async context => {
   if (!await businessProfilesWritable(context.env))
     throw new AppError(503,"PROVIDER_UNAVAILABLE","Business profile editing is awaiting the scheduled database update.");
   const {expectedRevision,...data} = await input(context,publicBusinessSchema.extend({expectedRevision:z.string().min(1).max(64).optional()}));
+  if (owned.agent_type === 'VENDOR' && data.categories.length) {
+    const categories = new Set(await approvedShopCategories(context.env, owned.university_id));
+    if (data.categories.some(name => !categories.has(name)))
+      throw new AppError(400, 'BAD_REQUEST', 'Choose approved product categories for this campus.');
+  }
   const details: Record<string,unknown> = { ...owned.public_details,...data,categories:[...new Set(data.categories)] };
   for (const [field,urlField] of [["avatarMediaId","profileImageUrl"],["coverMediaId","coverImageUrl"]] as const) {
     const mediaId = data[field];
@@ -409,6 +427,28 @@ agentRoutes.get("/tutorials", async (context) => {
     "Tutorial operations are not enabled in this environment.",
   );
   const user = currentUser(context);
+  if (context.req.query("view") === "dashboard") {
+    // Session details, file links and private learner records belong on the
+    // management screens, not in the dashboard's initial response.
+    const [listings, resources] = await Promise.all([
+      database(context.env).execute(sql`
+        select t.id,t.title,t.course_code,t.price_kobo,t.status,t.updated_at
+        from public.tutorial_listings t join public.agent_profiles a
+          on a.id=t.tutor_profile_id and a.university_id=t.university_id
+        where a.user_id=${user.id}::uuid and a.university_id=${user.universityId}::uuid
+          and a.agent_type='TUTOR' and t.deleted_at is null and t.status<>'ARCHIVED'
+        order by t.updated_at desc,t.id`),
+      database(context.env).execute(sql`
+        select r.id,r.title,r.course_code,r.price_kobo,r.status,r.updated_at,r.resource_type,
+          r.access_model,r.cover_url,r.subject
+        from public.tutorial_resources r join public.agent_profiles a
+          on a.id=r.tutor_profile_id and a.university_id=r.university_id
+        where a.user_id=${user.id}::uuid and a.university_id=${user.universityId}::uuid
+          and a.agent_type='TUTOR' and r.deleted_at is null and r.status<>'ARCHIVED'
+        order by r.updated_at desc,r.id`),
+    ]);
+    return context.json({listings:listings.rows, resources:resources.rows});
+  }
   const [listings, bookings, resources] = await Promise.all([
     database(context.env).execute(sql`
       select listings.id, listings.course_code, listings.title, listings.description,
@@ -1056,13 +1096,7 @@ agentRoutes.patch("/storefront/status", async (context) => {
 
 agentRoutes.get("/product-categories", async (context) => {
   const user = currentUser(context);
-  const universityIds = await database(context.env).execute<{
-    university_id: string;
-  }>(sql`
-    select distinct university_id from public.agent_profiles where user_id = ${user.id}::uuid
-    union select university_id from public.agent_applications where user_id = ${user.id}::uuid
-  `);
-  const ids = universityIds.rows.map((item) => item.university_id).sort();
+  const ids = user.universityId ? [user.universityId] : [];
   const categories = ids.length
     ? await cachedVersionedRead(context, "product-categories", "commerce.categories", JSON.stringify(ids), 300, async () =>
       (await database(context.env).execute(sql`

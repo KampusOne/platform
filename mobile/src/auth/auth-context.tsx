@@ -37,6 +37,7 @@ import { unregisterPushDevice } from "@/src/lib/push-registration";
 import { removeRefreshToken } from "@/src/lib/session-storage";
 
 type Profile = {
+  username?: string | null;
   id: string;
   email: string;
   first_name: string | null;
@@ -47,6 +48,13 @@ type Profile = {
   profile_image_url?: string | null;
   university_id: string | null;
   university_name: string | null;
+  faculty_id?: string | null;
+  department_id?: string | null;
+  course_id?: string | null;
+  course_name?: string | null;
+  admission_year?: number | null;
+  graduation_year?: number | null;
+  matriculation_number?: string | null;
   faculty_name?: string | null;
   department_name?: string | null;
   level_code?: string | null;
@@ -81,6 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [profileState, setProfileState] = useState<ProfileState>("idle");
   const [profileError, setProfileError] = useState("");
+  const renewAfter = useRef(0);
   const sessionVersion = useRef(0),
     sessionUserId = useRef<string | null>(null),
     freshProfileGeneration = useRef(-1);
@@ -116,6 +125,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const applySession = useCallback(
     (session: Session) => {
+      renewAfter.current = Date.now() + Math.max(0,session.expiresIn - 120) * 1000;
       setAccessToken(session.accessToken, session.user.id, cacheScopeForUser(session.user));
       if (sessionUserId.current !== session.user.id) {
         sessionVersion.current++;
@@ -144,7 +154,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           })
           .catch(() => undefined);
       }
-      setAccessToken(session.accessToken, session.user.id, cacheScopeForUser(session.user));
       setSessionRestoreError("");
       setUser(session.user);
       setState("authenticated");
@@ -188,6 +197,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const retrySessionRestore = useCallback(async () => {
+    // The network listener also fires on ordinary radio changes and foreground.
+    // Only rotate near expiry. A real server rejection still goes via transport.
+    if (sessionUserId.current && Date.now() < renewAfter.current) return;
     setSessionRestoreError("");
     try {
       const session = await authApi.refresh();

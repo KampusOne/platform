@@ -6,7 +6,7 @@ import { createTestDatabase,testDatabaseAdapter,testSqlClient } from "./helpers/
 import { peopleRoutes } from "../src/routes/people";
 import { agentRoutes } from "../src/routes/agents";
 import { aiRoutes } from "../src/routes/ai";
-import { runStudentTool,classDraftSchema } from "../src/lib/student-ai-tools";
+import { runStudentTool,classDraftSchema,campusResults,runStudentAssistant } from "../src/lib/student-ai-tools";
 import { AppError } from "../src/lib/errors";
 import type { AuthenticatedUser,Bindings } from "../src/types";
 let pg:PGlite;
@@ -59,8 +59,11 @@ describe("public profiles and scoped campus tools",()=>{
  });
  it("only lets the same-campus approved owner edit public fields and validates photo ownership",async()=>{
   await pg.exec(readFileSync(new URL('../../database/neon/migrations/20260930210000_public_business_profiles.sql',import.meta.url),'utf8'));
+  for(const name of ['Restaurant','Food']) await pg.query("insert into product_categories(id,university_id,name,status)values($1,$2,$3,'APPROVED')",[crypto.randomUUID(),campus,name]);
   const body={displayName:'Campus kitchen',biography:'Fresh food daily',categories:['Restaurant','Food','Food'],phone:'+2348012345678',whatsapp:'+2348012345678',pickupLocation:'North gate'};
   await result('/agents/public-profile/'+vendor,'PUT',body,student,404);
+  await result('/agents/public-profile/'+vendor,'PUT',{...body,categories:['Made up']},owner,400);
+  expect((await result('/agents/public-profile/'+vendor,'GET',undefined,owner)).profile.approvedCategories).toContain('Food');
   await result('/agents/public-profile/'+foreignTutor,'PUT',body,owner,404);
   await result('/agents/public-profile/'+vendor,'PUT',{...body,verified:true},owner,400);
   const ownPhoto=crypto.randomUUID(),otherPhoto=crypto.randomUUID(),kycPhoto=crypto.randomUUID();
@@ -114,6 +117,26 @@ describe("public profiles and scoped campus tools",()=>{
   expect(resultProfile.reviews.every((review:{verified_purchase:boolean})=>review.verified_purchase)).toBe(true);
  });
  it("queries actual published same-campus products, vendors and tutors",async()=>{const products=await runStudentTool(env,identity,'search_products',{query:'Physics'});expect(products.cards?.map(c=>c.id)).toEqual([product]);const vendors=await runStudentTool(env,identity,'search_vendors',{query:'Test'});expect(vendors.cards?.map(c=>c.id)).toEqual([vendor]);expect(vendors.cards?.[0]?.kind).toBe('vendor');const tutors=await runStudentTool(env,identity,'search_tutors',{query:'MTH101'});expect(tutors.cards).toHaveLength(1);expect(tutors.cards?.[0]?.path).toContain(tutor);await pg.query("update profiles set deleted_at=now() where user_id=$1",[owner]);expect((await runStudentTool(env,identity,'search_tutors',{query:'MTH101'})).cards).toEqual([]);await result('/people/services/'+vendor,'GET',undefined,student,404);await pg.query("update profiles set deleted_at=null where user_id=$1",[owner]);});
+ it("shows only eligible study material cards on the signed-in campus and respects blocks",async()=>{
+  const id=crypto.randomUUID();
+  for (const [key,uni,agent] of [[id,campus,tutor],[crypto.randomUUID(),otherCampus,foreignTutor]]) {
+    await pg.query("insert into tutorial_resources(id,university_id,tutor_profile_id,course_code,title,description,resource_type,access_model,publisher_name,status,cover_url,subject) values($1,$2,$3,'GET 205','Signals','Digital circuits and signals.','PDF','FREE','Tutor','PUBLISHED','https://example.invalid/cover.jpg','Engineering')",[key,uni,agent]);
+  }
+  const lessons=()=>campusResults(env,identity,{kind:"lessons",query:"GET205"});
+  expect(await lessons()).toEqual([expect.objectContaining({id,kind:"material",path:"/learning-preview?id="+id,thumbnail:"https://example.invalid/cover.jpg"})]);
+  await pg.query("insert into user_blocks(blocker_id,blocked_id)values($1,$2)",[student,owner]);
+  try {
+    expect(await lessons()).toEqual([]);
+    expect(await campusResults(env,identity,{kind:"products",query:"Physics"})).toEqual([]);
+  } finally {
+    await pg.query("delete from user_blocks where blocker_id=$1 and blocked_id=$2",[student,owner]);
+  }
+ });
+ it("offers a purpose-labelled alarm before saving without an AI round trip",async()=>{
+  const response=await runStudentAssistant(env,identity,{mode:"study",prompt:"set an alarm tomorrow by 12 for church"});
+  expect(response.actions).toEqual([expect.objectContaining({type:"alarm",alarm:expect.objectContaining({label:"Church",time:"12:00"})})]);
+  expect((await pg.query("select id from student_alarms where id=$1",[response.actions[0]!.id])).rows).toHaveLength(0);
+ });
  it("rejects unknown admin tools and account-ID injection",async()=>{for(const name of['get_admin_url','execute_sql','delete_user'])expect((await runStudentTool(env,identity,name,{})).data).toHaveProperty('error');expect((await runStudentTool(env,identity,'get_my_timetable',{userId:owner})).data).toHaveProperty('error');expect((await runStudentTool(env,identity,'search_products',{query:'Physics',universityId:otherCampus})).data).toHaveProperty('error');});
  it("requires review before a standalone Kira alarm is saved and can undo it",async()=>{
   const firesAt=new Date(Date.now()+60*60*1000).toISOString();

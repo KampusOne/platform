@@ -1,3 +1,4 @@
+import { withRequestDeadline } from "./request-deadline";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
@@ -6,7 +7,7 @@ import { api, ApiError, invalidateApiReads, currentApiUrl } from "./api";
 import type { ImportStage } from "./import-progress";
 import { requestPhotoEdit } from "./photo-edit-session";
 import { requestVideoEdit } from "./video-edit-session";
-import { getPostVideoDurationMs } from "./post-video-processing";
+import { compactPostVideo, getPostVideoDurationMs } from "./post-video-processing";
 import type { PhotoDimensions } from "./photo-crop";
 import { videoDimensions } from "./media-downloads";
 import { uploadMessageFile } from './message-upload';
@@ -21,8 +22,38 @@ function requireUploadSession(revision: number) {
   if (revision !== getDeviceCacheRevision()) throw new Error('Your sign-in changed. Choose this file again before uploading.');
 }
 
+/** Local image decoding and file reads sometimes stall (for example, cloud-only gallery items).
+ * Time out those operations without imposing a deadline on the student's picker or crop decisions.
+ */
+export async function prepareJpeg(asset:ImagePicker.ImagePickerAsset,maxEdge:number,compress:number):Promise<PhotoDimensions>{
+  if (!asset?.uri) throw new Error("This photo could not be read. Choose another image.");
+  if ((asset.fileSize??0)>15*1024*1024) throw new Error("Choose a photo smaller than 15 MB.");
+  try {
+    return await withRequestDeadline(async signal=>{
+      let {width,height}=asset;
+      // Android pickers may return valid content URIs with zero dimensions.
+      if(!(width>0&&height>0))({width,height}=await Image.getSize(asset.uri));
+      if(!(width>0&&height>0)||signal.aborted)throw Error("This photo could not be read. Choose another image.");
+      const context=ImageManipulator.manipulate(asset.uri);
+      try{
+        if(Math.max(width,height)>maxEdge)context.resize(width>=height?{width:maxEdge}:{height:maxEdge});
+        const rendered=await context.renderAsync();
+        try{
+          if(signal.aborted)throw Error("Photo preparation stopped.");
+          const photo=await rendered.saveAsync({format:SaveFormat.JPEG,compress});
+          if(!photo.uri||!photo.width||!photo.height)throw Error("Could not prepare the selected photo. Try another picture.");
+          return photo;
+        }finally{rendered.release();}
+      }finally{context.release();}
+    },30000);
+  }catch(error){
+    if(error instanceof Error&&error.name==="TimeoutError")throw Error("Preparing this picture took too long. Download it to your device or choose another photo.");
+    throw error;
+  }
+}
+
 /** Pick and prepare locally. Cancelling a profile crop never sends an upload. */
-export async function pickPhoto(kind: PhotoKind, source: PhotoSource = "library"): Promise<PreparedPhoto | null> {
+export async function pickPhoto(kind: PhotoKind, source: PhotoSource = "library", crop?: "material"): Promise<PreparedPhoto | null> {
   const revision=getDeviceCacheRevision();
   if (source === "camera" && Platform.OS !== "web") {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
@@ -34,21 +65,13 @@ export async function pickPhoto(kind: PhotoKind, source: PhotoSource = "library"
   const result = source === "camera" ? await ImagePicker.launchCameraAsync(options) : await ImagePicker.launchImageLibraryAsync(options);
   requireUploadSession(revision);
   if (result.canceled) return null;
-  const image = result.assets[0];
-  if (!image || !image.width || !image.height) throw new Error("This photo could not be read. Choose another image.");
-  if ((image.fileSize ?? 0) > 15 * 1024 * 1024) throw new Error("Choose a photo smaller than 15 MB.");
-  const context = ImageManipulator.manipulate(image.uri);
-  let prepared: PhotoDimensions;
-  try {
-    const maxEdge = kind === "avatar" || kind === "cover" ? 1600 : 1280;
-    if (Math.max(image.width, image.height) > maxEdge) context.resize(image.width >= image.height ? { width: maxEdge } : { height: maxEdge });
-    const rendered = await context.renderAsync();
-    try { prepared = await rendered.saveAsync({ format: SaveFormat.JPEG, compress: kind === "avatar" || kind === "cover" ? 0.95 : 0.82 }); }
-    finally { rendered.release(); }
-  } finally { context.release(); }
+  const profile=kind==="avatar"||kind==="cover";
+  const image=result.assets[0];
+  if(!image)throw new Error("Choose another photo.");
+  let prepared=await prepareJpeg(image,profile?1600:1280,profile ? 0.95 : 0.82);
   requireUploadSession(revision);
   if (kind === "avatar" || kind === "cover" || kind === "post" || kind === "product") {
-    const edited = await requestPhotoEdit(kind, prepared);
+    const edited = await requestPhotoEdit(crop ?? kind, prepared);
     if (!edited) return null;
     prepared = edited;
   }
@@ -56,39 +79,32 @@ export async function pickPhoto(kind: PhotoKind, source: PhotoSource = "library"
   return { ...prepared, name: `${kind}.jpg`, type: "image/jpeg", ownerRevision:revision };
 }
 
-/** Check the actual served image, not just the upload's JSON success response. */
-export function verifyPhoto(url: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const failure = () => reject(new Error("The photo was saved, but its preview could not load. Check your connection and reopen the profile or retry the preview."));
-    const timer = setTimeout(failure, 20_000);
-    Image.getSize(url, (width, height) => { clearTimeout(timer); if (width > 0 && height > 0) resolve(); else failure(); }, () => { clearTimeout(timer); failure(); });
-  });
-}
-async function upload(kind: UploadKind, file: { uri: string; name: string; type: string }, revision=getDeviceCacheRevision()): Promise<UploadedFile> {
+async function upload(kind: UploadKind | "message", file: { uri: string; name: string; type: string }, revision=getDeviceCacheRevision(), onProgress:(ratio:number)=>void=()=>{}): Promise<UploadedFile> {
   requireUploadSession(revision);
   if(kind==='post'&&file.type.startsWith('video/')){
     const current=await api<{profile:{id:string}}>('/v1/student/me');
     requireUploadSession(revision);
-    const id=await uploadMessageFile(current.profile.id,{uri:file.uri,name:file.name,mimeType:file.type},()=>undefined,'post');
+    const id=await uploadMessageFile(current.profile.id,{uri:file.uri,name:file.name,mimeType:file.type},onProgress,'post');
     requireUploadSession(revision);
     invalidateApiReads(["/v1/student/feed", "/v1/student/home"]);return {id,url:`${currentApiUrl()}/v1/media/${id}`,kind:'post',private:false};
   }
-  const limit = kind === "notification-sound" ? 2 * 1024 * 1024 : kind === "post" && file.type.startsWith("video/") ? 50 * 1024 * 1024 : 10 * 1024 * 1024;
-  let body: Blob | ArrayBuffer;
-  if (Platform.OS === "web") {
-    const response = await fetch(file.uri);
-    if (!response.ok) throw new Error("The selected file could not be read. Choose it again.");
-    body = await response.blob();
-  } else {
+  const limit = (kind==="notification-sound"?2:kind==="message"||kind==="resource"&&file.type.startsWith("image/")?8:10)*1024*1024;
+  const body = await withRequestDeadline(async (signal):Promise<Blob|ArrayBuffer>=>{
+    if (Platform.OS === "web") {
+      const response = await fetch(file.uri,{signal});
+      if(!response.ok)throw new Error("The selected file could not be read. Choose it again.");
+      return response.blob();
+    }
     const { File } = await import("expo-file-system");
-    const nativeFile = new File(file.uri);
-    if (!nativeFile.exists) throw new Error("The selected file could not be read. Choose it again.");
-    if(nativeFile.size>limit)throw new Error(`Choose a file smaller than ${limit / 1024 / 1024} MB.`);
-    body = await nativeFile.arrayBuffer();
-  }
+    const nativeFile=new File(file.uri);
+    if(!nativeFile.exists)throw new Error("The selected file could not be read. Choose it again.");
+    if(nativeFile.size>limit)throw new Error(`Choose a file up to ${limit/1024/1024} MB.`);
+    return nativeFile.arrayBuffer();
+  },20000);
   const byteCount=body instanceof ArrayBuffer?body.byteLength:body.size;
   requireUploadSession(revision);
-  if (!byteCount || byteCount > limit) throw new Error(`Choose a file smaller than ${limit / 1024 / 1024} MB.`);
+  if (!byteCount) throw new Error("The file appears to be empty. Choose it again.");
+  if (byteCount > limit) throw new Error(`Choose a file smaller than ${limit / 1024 / 1024} MB.`);
   // Raw bytes avoid incompatible native/browser FormData implementations and
   // the extra multipart copy for videos. The server verifies the actual bytes.
   const timeoutMs = file.type.startsWith("video/") ? 180_000 : 60_000;
@@ -96,6 +112,7 @@ async function upload(kind: UploadKind, file: { uri: string; name: string; type:
   try {
     result = await api<UploadedFile>(`/v1/media?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(file.name)}`, {
       method: "POST", body, headers: { "Content-Type": file.type }, timeoutMs,
+      ...(kind==="post" && file.type.startsWith("image/") ? {onUploadProgress:onProgress} : {}),
     });
   } catch (caught) {
     // Production can temporarily lag the mobile client while guarded Worker
@@ -116,9 +133,21 @@ async function upload(kind: UploadKind, file: { uri: string; name: string; type:
   invalidateApiReads(kind === "avatar" || kind === "cover" ? ["/v1/student/me", "/v1/people"] : kind === "product" ? ["/v1/agents", "/v1/student/store"] : kind === "post" ? ["/v1/student/feed", "/v1/student/home"] : []);
   return result;
 }
+/** A prepared story is one small JPEG. Use the private, single-request
+ * uploader instead of starting a resumable large-message session. */
+export async function uploadStoryPhoto(uri: string, revision: number): Promise<string> {
+  const result = await upload("message", { uri, name: "story.jpg", type: "image/jpeg" }, revision);
+  if (!result.private) throw new Error("Couldn’t verify the photo’s privacy. Choose it again.");
+  return result.id;
+}
 export async function uploadPreparedPhoto(kind: PhotoKind, photo: PreparedPhoto): Promise<UploadedFile> {
   requireUploadSession(photo.ownerRevision??getDeviceCacheRevision());
   return upload(kind, photo, photo.ownerRevision);
+}
+/** Learning covers use the same public media category as product photos, with a portrait crop. */
+export async function pickLearningCover() {
+  const photo = await pickPhoto("product", "library", "material");
+  return photo ? uploadPreparedPhoto("product", photo) : null;
 }
 export async function pickAndUpload(kind: UploadKind, source: PhotoSource = "library"): Promise<UploadedFile | null> {
   const revision=getDeviceCacheRevision();
@@ -145,9 +174,9 @@ export async function pickAndUpload(kind: UploadKind, source: PhotoSource = "lib
   const photo = await pickPhoto(kind, source);
   if (!photo) return null;
   requireUploadSession(revision);
-  const saved = await uploadPreparedPhoto(kind, photo);
-  await verifyPhoto(saved.url);
-  return saved;
+  // A successful upload already has a verified type and media ID. A later
+  // preview download can fail independently and must not duplicate the write.
+  return uploadPreparedPhoto(kind, photo);
 }
 
 export type StagedAttachment = { uri?: string | undefined; name: string; type: string; size?: number | undefined; mediaId?: string | undefined; sourceText?: string | undefined; ownerRevision?: number };
@@ -165,7 +194,7 @@ export async function pickAttachment(): Promise<StagedAttachment | null> {
   if (type.startsWith("image/") && (file.size ?? 0) > 8 * 1024 * 1024) throw new Error("Choose an image smaller than 8 MB.");
   return {uri:file.uri,name:file.name,type,size:file.size,ownerRevision:revision};
 }
-export async function uploadAttachment(file: StagedAttachment, userId: string, query = '', tier = 'standard', onProgress: (fraction: number) => void = () => undefined, options: { onStage?: (stage: ImportStage) => void; onUploaded?: (file: StagedAttachment) => void; signal?: AbortSignal } = {}): Promise<StagedAttachment> {
+export async function uploadAttachment(file: StagedAttachment, userId: string, query = '', tier = 'standard', onProgress: (fraction: number) => void = () => undefined, options: { privateScan?: boolean; onReadProgress?: (label:string)=>void; onStage?: (stage: ImportStage) => void; onUploaded?: (file: StagedAttachment) => void; signal?: AbortSignal } = {}): Promise<StagedAttachment> {
   const revision=getDeviceCacheRevision();requireUploadSession(file.ownerRevision??revision);
   if(options.signal?.aborted)throw options.signal.reason??new Error('Upload cancelled');
   let mediaId=file.mediaId;
@@ -184,7 +213,7 @@ export async function uploadAttachment(file: StagedAttachment, userId: string, q
     // A web reader outage should not prevent an already uploaded file being sent.
     if (file.type === 'text/plain' && (file.size ?? Number.MAX_SAFE_INTEGER) <= 16 * 1024 * 1024) return { ...file, mediaId };
     options.onStage?.("reading");
-    const sourceText=file.sourceText??await readUploadedDocument(mediaId,file.name,file.type,query,tier,options.signal);
+    const sourceText=file.sourceText??await readUploadedDocument(mediaId,file.name,file.type,query,tier,options.signal,options.onReadProgress, options.privateScan);
     requireUploadSession(revision);
     return {...file,mediaId,sourceText};
   }
@@ -192,6 +221,7 @@ export async function uploadAttachment(file: StagedAttachment, userId: string, q
 }
 
 export type PostMedia = {
+  ownerRevision?: number | undefined;
   uri: string;
   name: string;
   type: string;
@@ -205,31 +235,7 @@ async function preparePostImageAsset(
   asset: ImagePicker.ImagePickerAsset,
   editImmediately: boolean,
 ): Promise<PostMedia | null> {
-  if (!asset.width || !asset.height)
-    throw new Error("This photo could not be read. Choose another image.");
-  if ((asset.fileSize ?? 0) > 15 * 1024 * 1024)
-    throw new Error("Choose a photo smaller than 15 MB.");
-
-  const context = ImageManipulator.manipulate(asset.uri);
-  let prepared: PhotoDimensions;
-  try {
-    if (Math.max(asset.width, asset.height) > 1280)
-      context.resize(
-        asset.width >= asset.height ? { width: 1280 } : { height: 1280 },
-      );
-    const image = await context.renderAsync();
-    try {
-      prepared = await image.saveAsync({
-        format: SaveFormat.JPEG,
-        compress: 0.9,
-      });
-    } finally {
-      image.release();
-    }
-  } finally {
-    context.release();
-  }
-
+  const prepared = await prepareJpeg(asset,1280,0.82);
   const output = editImmediately
     ? await requestPhotoEdit("post", prepared)
     : prepared;
@@ -275,10 +281,12 @@ async function preparePostVideoAsset(
 export async function pickPostMedia(
   source: PhotoSource = "library",
 ): Promise<PostMedia | null> {
+  const revision=getDeviceCacheRevision();
   if (source === "camera") {
     const photo = await pickPhoto("post", "camera");
     return photo
       ? {
+          ownerRevision:revision,
           uri: photo.uri,
           name: photo.name,
           type: photo.type,
@@ -295,9 +303,10 @@ export async function pickPostMedia(
   });
   if (result.canceled || !result.assets[0]) return null;
   const asset = result.assets[0];
-  return asset.type === "video"
-    ? preparePostVideoAsset(asset)
-    : preparePostImageAsset(asset, true);
+  requireUploadSession(revision);
+  const media=asset.type==="video"?await preparePostVideoAsset(asset):await preparePostImageAsset(asset,true);
+  requireUploadSession(revision);
+  return media?{...media,ownerRevision:revision}:null;
 }
 
 /**
@@ -306,6 +315,7 @@ export async function pickPostMedia(
  * deterministic on mid-range Android devices.
  */
 export async function pickPostMediaBatch(limit = 5): Promise<PostMedia[]> {
+  const revision=getDeviceCacheRevision();
   const selectionLimit = Math.max(1, Math.min(5, Math.trunc(limit)));
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ["images", "videos"],
@@ -316,6 +326,7 @@ export async function pickPostMediaBatch(limit = 5): Promise<PostMedia[]> {
   });
   if (result.canceled) return [];
 
+  requireUploadSession(revision);
   const assets = result.assets.slice(0, selectionLimit);
   if (!assets.length) return [];
   const videos = assets.filter((asset) => asset.type === "video");
@@ -325,13 +336,15 @@ export async function pickPostMediaBatch(limit = 5): Promise<PostMedia[]> {
         "Choose one video by itself. Multiple attachments can contain up to 5 images.",
       );
     const video = await preparePostVideoAsset(videos[0]!);
-    return video ? [video] : [];
+    requireUploadSession(revision);
+    return video ? [{...video,ownerRevision:revision}] : [];
   }
 
   const prepared: PostMedia[] = [];
   for (const asset of assets) {
     const image = await preparePostImageAsset(asset, false);
-    if (image) prepared.push(image);
+    requireUploadSession(revision);
+    if (image) prepared.push({...image,ownerRevision:revision});
   }
   return prepared;
 }
@@ -339,25 +352,31 @@ export async function pickPostMediaBatch(limit = 5): Promise<PostMedia[]> {
 export async function editPostMedia(
   file: PostMedia,
 ): Promise<PostMedia | null> {
+  const revision=file.ownerRevision??getDeviceCacheRevision();
+  requireUploadSession(revision);
   if (file.type.startsWith("video/")) {
     const durationMs =
       file.durationMs ?? (await getPostVideoDurationMs(file.uri));
-    return requestVideoEdit({
+    const video=await requestVideoEdit({
       uri: file.uri,
       name: file.name,
       type: file.type,
       durationMs,
       ...await videoDimensions(file.uri, file),
     });
+    requireUploadSession(revision);
+    return video?{...video,ownerRevision:revision}:null;
   }
 
   if (!file.width || !file.height)
     throw new Error("This photo can no longer be edited. Replace it and try again.");
   const original = file.original ?? { uri: file.uri, width: file.width, height: file.height };
   const edited = await requestPhotoEdit("post", original);
+  requireUploadSession(revision);
   if (!edited) return null;
   return {
     ...file,
+    ownerRevision:revision,
     original,
     uri: edited.uri,
     name: "post.jpg",
@@ -369,8 +388,14 @@ export async function editPostMedia(
 
 export async function uploadPostMedia(
   file: PostMedia,
+  onProgress?:(ratio:number)=>void,
 ): Promise<UploadedFile> {
-  return upload("post", file);
+  const revision=file.ownerRevision??getDeviceCacheRevision();
+  requireUploadSession(revision);
+  const prepared=file.type==="video/mp4"?{...file,uri:await compactPostVideo(file,90_000)}:file;
+  const result=await upload("post", prepared, revision,onProgress);
+  onProgress?.(1);
+  return result;
 }
 
 export async function uploadCapturedMapPhoto(file:{uri:string;name:string;type:string}){return upload("map-capture",file);}

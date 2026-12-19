@@ -21,6 +21,6 @@
 function readerBootFailure(){if(window.openLearningDocument)return;document.querySelector('#status').hidden=true;document.querySelector('#error-message').textContent='The document reader could not connect. Check your connection and retry.';document.querySelector('#error').classList.add('visible');document.querySelector('#retry').onclick=function(){location.reload()}}
 window.learningViewerBootTimer=setTimeout(readerBootFailure,12000);
 </script>
-<script src="/documents/viewer.js?v=3" onerror="readerBootFailure()"></script>
+<script src="/documents/viewer.js?v=4" onerror="readerBootFailure()"></script>
 </body>
 </html>

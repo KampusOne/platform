@@ -4,7 +4,7 @@ import {getDeviceCacheRevision} from '@/src/lib/device-cache';
 import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
-  AppState,
+  Animated,
   FlatList,
   Pressable,
   StyleSheet,
@@ -12,6 +12,12 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
+import { CircleAvatar } from "@/src/components/circle-content";
+import { useInboxGreeting, useInboxGroups } from "@/src/components/inbox-header";
+import { groupThreads, type JoinedGroup } from "@/src/lib/inbox-groups";
+import { DirectStories } from "@/src/components/direct-stories";
+import { DirectSelectionBar, selectDirectItem } from "@/src/components/direct-selection";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -23,6 +29,7 @@ import { useAuth } from "@/src/auth/auth-context";
 import { onMessageDraftChange, readDraftSummaries, type DraftSummary } from "@/src/lib/message-drafts";
 
 type Thread = {
+  group?: JoinedGroup;
   id: string;
   display_name: string;
   profile_image_url?: string | null;
@@ -54,7 +61,7 @@ function normalizeThreads(value: unknown): Thread[] {
     } satisfies Thread];
   });
 }
-const filters = ["All", "Unread", "Requests", "Tutor", "Vendor", "Rider"] as const;
+const filters = ["All", "Unread", "Community", "Requests", "Tutor", "Vendor", "Rider"] as const;
 type Filter = (typeof filters)[number];
 
 function formatThreadTime(value: string) {
@@ -94,11 +101,17 @@ function MessagesSkeleton() {
 export default function MessagesScreen() {
   const { theme, styles } = useThemeStyles(createStyles);
   const { user } = useAuth();
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const selecting = selected.size > 0;
+  const account = user?.id ? user.id + "." + user.universityId : "";
+  const greeting = useInboxGreeting(account);
+  const community = useInboxGroups(account);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [drafts, setDrafts] = useState<Record<string, DraftSummary>>({});
   useFocusEffect(useCallback(() => {
     let active = true;
     setDrafts({});
+    setSelected(new Set());
     const refresh = () => { if (user?.id) void readDraftSummaries(user.id).then(value => { if (active) setDrafts(value); }).catch(() => undefined); };
     refresh();
     const unsubscribe = onMessageDraftChange(account => { if (account === user?.id) refresh(); });
@@ -116,7 +129,7 @@ export default function MessagesScreen() {
   const loadedScope = useRef("");
 
   const load = useCallback(async (before?: string) => {
-    if (loadingRef.current) return;
+    if (filter === "Community" || loadingRef.current) return;
     const version = epoch.current;
     const revision=getDeviceCacheRevision();
     const badgeRead=unreadRead('messages');
@@ -154,10 +167,10 @@ export default function MessagesScreen() {
     paged.current = false;
     const scope = `${user?.id ?? ""}:${filter}`;
     if (loadedScope.current !== scope) {
-      const saved = peekApiCache<Inbox>(`/v1/messages/inbox?filter=${filter}`, { allowStale: true });
+      const saved = filter === "Community" ? null : peekApiCache<Inbox>(`/v1/messages/inbox?filter=${filter}`, { allowStale: true });
       setThreads(normalizeThreads(saved?.threads));
       setCursor(typeof saved?.nextCursor === "string" ? saved.nextCursor : null);
-      setLoading(!saved);
+      setLoading(!saved && filter !== "Community");
       loadedScope.current = scope;
     }
     setError("");
@@ -170,49 +183,63 @@ export default function MessagesScreen() {
     };
   }, [load]));
 
-  useLiveRefresh("/v1/messages/inbox", () => !paged.current ? load() : undefined, 90_000);
+  useLiveRefresh("/v1/messages/inbox", () => !paged.current ? load() : undefined, 90_000, !selecting);
 
   const visibleThreads = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase("en-NG");
-    return threads.filter(thread => !needle || `${thread.display_name} ${thread.last_message ?? ""} ${drafts[thread.id]?.preview ?? ""}`.toLocaleLowerCase("en-NG").includes(needle))
-      .sort((a,b) => Math.max(Date.parse(b.updated_at), Date.parse(drafts[b.id]?.updatedAt ?? "") || 0) - Math.max(Date.parse(a.updated_at), Date.parse(drafts[a.id]?.updatedAt ?? "") || 0));
-  }, [query, threads, drafts]);
+    const groups = groupThreads(community.groups, user?.id ?? "");
+    const items: Thread[] = filter === "All" ? [...threads, ...groups] :
+      filter === "Community" ? groups.filter(g => g.group.kind !== "chat") :
+      filter === "Unread" ? [...threads, ...groups.filter(g => g.unread_count > 0)] : threads;
+    return items.filter(thread => !needle || `${thread.display_name} ${thread.last_message ?? ""} ${drafts[thread.id]?.preview ?? ""}`.toLocaleLowerCase("en-NG").includes(needle))
+      .sort((a,b) => Math.max(Date.parse(b.updated_at) || 0, Date.parse(drafts[b.id]?.updatedAt ?? "") || 0) - Math.max(Date.parse(a.updated_at) || 0, Date.parse(drafts[a.id]?.updatedAt ?? "") || 0));
+  }, [query, threads, drafts, filter, community.groups, user?.id]);
 
   return (
-    <SafeAreaView edges={["top"]} style={styles.screen}>
-      <View style={styles.shell}>
-        <View style={styles.header}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Go back"
-            onPress={() => (router.canGoBack() ? router.back() : router.replace("/explore"))}
-            style={styles.headerButton}
-          >
-            <Ionicons name="chevron-back" size={26} color={theme.text} />
-          </Pressable>
-          <Text accessibilityRole="header" style={styles.heading}>Messages</Text>
-          <View style={styles.headerButton} />
-        </View>
-
-        <View style={styles.searchBar}>
-          <Ionicons name="search-outline" size={20} color={theme.textMuted} />
-          <TextInput
-            accessibilityLabel="Search messages"
-            placeholder="Search conversations"
-            placeholderTextColor={theme.textMuted}
-            value={query}
-            onChangeText={setQuery}
-            selectionColor={theme.brand}
-            style={styles.searchInput}
-            returnKeyType="search"
-          />
-          {query ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setQuery("")} style={styles.clearSearch}>
-              <Ionicons name="close-circle" size={19} color={theme.textMuted} />
-            </Pressable>
-          ) : null}
-        </View>
-
+    <SafeAreaView edges={["bottom"]} style={styles.screen}>
+      <View style={styles.shell} {...greeting.handlers}>
+        <LinearGradient colors={["#AD512C", "#A73B20", "#732E27"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0.96 }} style={styles.gradient}>
+          <SafeAreaView edges={["top"]}>
+            {selecting ? <DirectSelectionBar selected={selected} setSelected={setSelected} inverse items={visibleThreads.filter(thread => !thread.group)}
+              onDeleted={ids => {
+                epoch.current++;
+                loadingRef.current = false;
+                setMoreBusy(false);
+                setThreads(items => items.filter(item => !ids.has(item.id)));
+              }} /> : <View style={styles.header}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Go back"
+                onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)"))} style={styles.headerButton}>
+                <Ionicons name="chevron-back" size={25} color="#fff" />
+              </Pressable>
+              <View style={styles.searchBar}>
+                <Ionicons name="search-outline" size={18} color="#fff" />
+                <TextInput accessibilityLabel="Search messages" placeholder="Search chats" placeholderTextColor="#FFEBDD"
+                  value={query} onChangeText={setQuery} selectionColor="#FFD6B8"
+                  style={styles.searchInput} returnKeyType="search" />
+                {query ? <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setQuery("")} style={styles.clearSearch}>
+                  <Ionicons name="close-circle" size={18} color="#fff" />
+                </Pressable> : null}
+              </View>
+              <Pressable accessibilityRole="button" accessibilityLabel="Group chats" style={styles.headerButton}
+                onPress={() => router.push({ pathname: "/communities", params: { chat: "1" } })}>
+                <Ionicons name="people-outline" color="#fff" size={23} />
+              </Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel="Create group chat" style={styles.headerButton}
+                onPress={() => router.push({ pathname: "/communities", params: { chat: "1", create: "1" } })}>
+                <Ionicons name="person-add-outline" color="#fff" size={21} />
+              </Pressable>
+            </View>}
+            <Animated.View style={{
+              overflow: "hidden",
+              height: greeting.reveal.interpolate({ inputRange: [0, 1], outputRange: [0, 116], extrapolate: "clamp" }),
+              opacity: greeting.reveal.interpolate({ inputRange: [0.55, 1], outputRange: [0, 1], extrapolate: "clamp" }),
+            }}>
+              <Text accessibilityRole="header" accessibilityLabel="Messages. Let’s connect" maxFontSizeMultiplier={1.08}
+                style={styles.heading}>Let’s{"\n"}connect</Text>
+            </Animated.View>
+            {user?.id ? <DirectStories key={user.id + ":" + user.universityId} userId={user.id} disabled={selecting} /> : null}
+          </SafeAreaView>
+        </LinearGradient>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -226,7 +253,8 @@ export default function MessagesScreen() {
                 key={item}
                 accessibilityRole="button"
                 accessibilityState={{ selected }}
-                onPress={() => setFilter(item)}
+                disabled={selecting}
+                onPress={() => { setFilter(item); }}
                 style={[styles.filter, selected && styles.filterSelected]}
               >
                 <Text style={[styles.filterText, selected && styles.filterTextSelected]}>{item}</Text>
@@ -244,20 +272,55 @@ export default function MessagesScreen() {
           </View>
         ) : null}
 
-        {loading ? <MessagesSkeleton /> : (
+        {community.error && filter === "Community" ? (
+          <Pressable accessibilityRole="button" onPress={() => void community.refresh()} style={styles.errorCard}>
+            <Text style={styles.errorText}>Some groups couldn’t load. Tap to retry.</Text>
+          </Pressable>
+        ) : null}
+        {loading || (filter === "Community" && community.loading) ? <View style={{ paddingHorizontal: 18 }}><MessagesSkeleton /></View> : (
           <FlatList
+            key={filter}
             data={visibleThreads}
+            scrollEventThrottle={16}
+            onScroll={({ nativeEvent }) => { if (nativeEvent.contentOffset.y > 9) greeting.collapse(); }}
             keyExtractor={(item) => item.id}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={[styles.listContent, !visibleThreads.length && styles.emptyList]}
-            renderItem={({ item }) => (
+            renderItem={({ item }) => item.group ? (
+              <Pressable accessibilityRole="button" disabled={selecting}
+                accessibilityLabel={"Open " + item.display_name}
+                style={({ pressed }) => [styles.thread, pressed && styles.threadPressed, selecting && styles.disabled]}
+                onPress={() => {
+                  const group = item.group!;
+                  if (group.kind === "study" || group.kind === "info" || group.kind === "chat")
+                    router.push({ pathname: "/circle", params: { id: group.id } });
+                  else router.push({ pathname: "/community", params: { id: group.id, kind: group.kind } });
+                }}>
+                <CircleAvatar group={item.group} size={52} />
+                <View style={styles.threadCopy}>
+                  <View style={styles.threadTopLine}>
+                    <Text numberOfLines={1} style={[styles.threadName, item.unread_count > 0 && styles.threadNameUnread]}>{item.display_name}</Text>
+                    <Text style={styles.threadTime}>{formatThreadTime(item.updated_at)}</Text>
+                  </View>
+                  <View style={styles.threadBottomLine}>
+                    <Text numberOfLines={1} style={[styles.preview, item.unread_count > 0 && styles.previewUnread]}>{item.last_message}</Text>
+                    {item.unread_count > 0 ? <View accessibilityLabel="Unread" style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: theme.brand }} /> : null}
+                  </View>
+                </View>
+              </Pressable>
+            ) : (
               <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Open conversation with ${item.display_name}`}
-                onPress={() => router.push({ pathname: "/conversation", params: { id: item.id } })}
-                style={({ pressed }) => [styles.thread, pressed && styles.threadPressed]}
+                accessibilityRole={selecting ? "checkbox" : "button"}
+                accessibilityState={selecting ? { checked: selected.has(item.id) } : {}}
+                accessibilityLabel={selecting ? item.display_name : `Open conversation with ${item.display_name}`}
+                accessibilityHint={selecting ? "Tap to change selection" : "Press and hold to select"}
+                delayLongPress={310}
+                onLongPress={() => selectDirectItem(setSelected, item.id, true)}
+                onPress={() => selecting ? selectDirectItem(setSelected, item.id) : router.push({ pathname: "/conversation", params: { id: item.id } })}
+                style={({ pressed }) => [styles.thread, selected.has(item.id) && styles.checked, pressed && styles.threadPressed]}
               >
+                {selecting ? <Ionicons name={selected.has(item.id) ? "checkmark-circle" : "ellipse-outline"} color={theme.brand} size={22} /> : null}
                 <ProfileAvatar name={item.display_name} imageUrl={item.profile_image_url} size={52} />
                 <View style={styles.threadCopy}>
                   <View style={styles.threadTopLine}>
@@ -280,8 +343,8 @@ export default function MessagesScreen() {
             ListEmptyComponent={(
               <View style={styles.emptyState}>
                 <View style={styles.emptyIcon}><Ionicons name="chatbubble-ellipses-outline" size={28} color={theme.deepBrand} /></View>
-                <Text style={styles.emptyTitle}>{query ? "No matching conversations" : filter === "Requests" ? "No message requests" : "No conversations yet"}</Text>
-                <Text style={styles.emptyBody}>{query ? "Try another name or message." : "When you start messaging people on KampusOne, your conversations will appear here."}</Text>
+                <Text style={styles.emptyTitle}>{query ? "No matching conversations" : filter === "Community" ? "No communities yet" : filter === "Requests" ? "No message requests" : "No conversations yet"}</Text>
+                <Text style={styles.emptyBody}>{query ? "Try another name or message." : filter === "Community" ? "Your study groups, info and class communities appear here." : "When you start messaging people on KampusOne, your conversations will appear here."}</Text>
               </View>
             )}
             ListFooterComponent={cursor ? (
@@ -298,31 +361,33 @@ export default function MessagesScreen() {
 
 const createStyles = (theme: Theme) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: theme.canvas },
-  shell: { flex: 1, width: "100%", maxWidth: 540, alignSelf: "center", paddingHorizontal: 16 },
-  header: { minHeight: 58, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  shell: { flex: 1, width: "100%", maxWidth: 540, alignSelf: "center" },
+  gradient: { borderBottomLeftRadius: 28, borderBottomRightRadius: 28, overflow: "hidden" },
+  header: { minHeight: 56, paddingHorizontal: 6, flexDirection: "row", alignItems: "center" },
   headerButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  heading: { color: theme.text, fontFamily: theme.font.displayStrong, fontSize: 24 },
-  searchBar: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, borderRadius: 15, backgroundColor: theme.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.border, marginTop: 8 },
-  searchInput: { flex: 1, minHeight: 46, color: theme.text, fontFamily: theme.font.body, fontSize: 14, paddingVertical: 0 },
-  clearSearch: { width: 34, height: 34, alignItems: "center", justifyContent: "center" },
-  filterScroll: { flexGrow: 0, marginTop: 14, marginHorizontal: -16 },
-  filters: { paddingHorizontal: 16, gap: 6, paddingBottom: 10 },
-  filter: { minHeight: 38, paddingHorizontal: 15, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: theme.surfaceMuted },
-  filterSelected: { backgroundColor: theme.deepBrand },
+  heading: { color: "#FFF8F2", fontFamily: theme.font.displayStrong, marginTop: 12, marginLeft: 24, fontSize: 42, lineHeight: 46, letterSpacing: -1.35 },
+  searchBar: { flex: 1, minWidth: 0, marginRight: 8, minHeight: 40, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, borderRadius: 20, backgroundColor: "rgba(50,15,10,0.28)" },
+  searchInput: { flex: 1, minHeight: 40, color: "#fff", fontFamily: theme.font.body, fontSize: 14, paddingVertical: 0 },
+  clearSearch: { width: 32, height: 38, alignItems: "center", justifyContent: "center" },
+  filterScroll: { flexGrow: 0, flexShrink: 0, minHeight: 44, marginTop: 6 },
+  filters: { paddingHorizontal: 18, gap: 19 },
+  filter: { minHeight: 44, alignItems: "center", justifyContent: "center", borderBottomWidth: 2, borderColor: "transparent" },
+  filterSelected: { borderBottomColor: theme.brand },
   filterText: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 13 },
-  filterTextSelected: { color: "#FFFFFF", fontFamily: theme.font.semibold },
-  errorCard: { marginTop: 8, backgroundColor: theme.surfaceMuted, borderRadius: 14, padding: 12, flexDirection: "row", alignItems: "center", gap: 12 },
+  filterTextSelected: { color: theme.accentText, fontFamily: theme.font.bold },
+  checked: { backgroundColor: theme.surfaceTint, borderRadius: 16 },
+  errorCard: { marginHorizontal: 16, marginTop: 8, backgroundColor: theme.surfaceMuted, borderRadius: 14, padding: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   errorText: { flex: 1, color: theme.error, fontFamily: theme.font.body, fontSize: 13, lineHeight: 19 },
   retryButton: { minHeight: 36, paddingHorizontal: 12, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: theme.surface },
   retryText: { color: theme.deepBrand, fontFamily: theme.font.semibold, fontSize: 12 },
-  listContent: { paddingBottom: 28 },
+  listContent: { paddingHorizontal: 16, paddingBottom: 28 },
   emptyList: { flexGrow: 1 },
-  thread: { minHeight: 78, flexDirection: "row", alignItems: "center", gap: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.border, paddingVertical: 12 },
+  thread: { minHeight: 78, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 4, paddingVertical: 12 },
   threadPressed: { opacity: 0.72 },
   threadCopy: { flex: 1, minWidth: 0, gap: 5 },
   threadTopLine: { flexDirection: "row", alignItems: "center", gap: 10 },
   threadBottomLine: { flexDirection: "row", alignItems: "center", gap: 10 },
-  threadName: { flex: 1, color: theme.text, fontFamily: theme.font.medium, fontSize: 15 },
+  threadName: { flex: 1, color: theme.text, fontFamily: theme.font.semibold, fontSize: 16 },
   threadNameUnread: { fontFamily: theme.font.bold },
   threadTime: { color: theme.textFaint, fontFamily: theme.font.body, fontSize: 11 },
   threadTimeUnread: { color: theme.deepBrand, fontFamily: theme.font.semibold },

@@ -162,3 +162,14 @@ it('allows PDF byte-range requests and exposes the metadata needed for progressi
   const headers=actual.headers.get('Access-Control-Expose-Headers')?.toLowerCase();
   for(const name of ['accept-ranges','content-range','content-length','content-encoding'])expect(headers).toContain(name);
 });
+
+describe("document page upload budget", () => {
+  const post=(path:string,length:number)=>app.request("http://local.test/v1/ai"+path,{
+    method:"POST",headers:{"Content-Type":"application/json","Content-Length":String(length)},body:"A".repeat(length)
+  },env);
+  it("permits a compressed page to reach authentication, retaining the smaller prose limit",async()=>{
+    expect((await post("/document-pages",600000)).status).toBe(401);
+    expect((await post("/document-pages",2600000)).status).toBe(413);
+    expect((await post("",600000)).status).toBe(413);
+  });
+});

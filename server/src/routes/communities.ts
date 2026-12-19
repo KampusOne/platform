@@ -44,7 +44,9 @@ communityRoutes.get("/", async (c) => {
   const r = await database(c.env).execute(
     sql`select cc.id,cc.name,cc.level_code,cc.admission_year,cc.archived_at,cc.rep_user_id,m.joined_at,m.verified_at,(select count(*)::int from public.community_members where community_id=cc.id) members from public.cohort_communities cc left join public.community_members m on m.community_id=cc.id and m.user_id=${u.id}::uuid where cc.institution_id=${u.universityId}::uuid and (${search}='' or cc.name ilike ${"%" + search + "%"}) order by (m.user_id is not null) desc,cc.admission_year desc,cc.name limit 100`,
   );
-  const groups=await database(c.env).execute(sql`select g.id,g.name,g.kind,g.description,g.keywords,g.avatar_media_id,g.members_can_post,null::text level_code,null::timestamptz archived_at,m.joined_at,(select count(*)::int from public.student_group_members where group_id=g.id) members from public.student_groups g left join public.student_group_members m on m.group_id=g.id and m.user_id=${u.id}::uuid where g.institution_id=${u.universityId}::uuid and (${search}='' or g.name ilike ${"%"+search+"%"} or g.description ilike ${"%"+search+"%"} or array_to_string(g.keywords,' ') ilike ${"%"+search+"%"}) order by (m.user_id is not null) desc,(lower(g.name)=lower(${search})) desc,g.created_at desc limit 100`);
+  const groups=await database(c.env).execute(sql`select g.id,g.name,g.kind,g.description,g.keywords,g.avatar_media_id,(g.kind='STUDY_GROUP') members_can_post,
+   case when m.joined_at is null and exists(select 1 from app_private.community_join_requests req where req.group_id=g.id and req.user_id=${u.id}::uuid and req.status='PENDING') then 'pending' end state,
+   null::text level_code,null::timestamptz archived_at,m.joined_at,(select count(*)::int from public.student_group_members where group_id=g.id) members from public.student_groups g left join public.student_group_members m on m.group_id=g.id and m.user_id=${u.id}::uuid where g.institution_id=${u.universityId}::uuid and (${search}='' or g.name ilike ${"%"+search+"%"} or g.description ilike ${"%"+search+"%"} or array_to_string(g.keywords,' ') ilike ${"%"+search+"%"}) order by (m.user_id is not null) desc,(lower(g.name)=lower(${search})) desc,g.created_at desc limit 100`);
   const origin=(c.env?.PUBLIC_API_ORIGIN??new URL(c.req.url).origin).replace(/\/$/,"");
   return c.json({ rows: [...groups.rows.map(row=>({...row,avatar_url:row.avatar_media_id?`${origin}/v1/media/${row.avatar_media_id}`:null})),...r.rows.map(row=>({...row,kind:"CLASS",avatar_url:null}))] });
 });
@@ -76,7 +78,14 @@ communityRoutes.get("/:id", async (c) => {
       : Promise.resolve({ rows: [] }),
     community.joined_at
       ? db.execute(
-          sql`select id,title,body,created_at from public.community_announcements where community_id=${target}::uuid order by created_at desc limit 50`,
+          sql`select a.id,a.title,a.body,a.created_at,a.edited_at,(a.author_id=${u.id}::uuid) mine,
+            (select jsonb_object_agg(emoji,n) from (select r.emoji,count(*)::int n
+              from app_private.announcement_reactions r join public.community_members m on m.user_id=r.user_id and m.community_id=a.community_id
+              where r.announcement_id=a.id and r.institution_id=${u.universityId}::uuid and not exists(select 1 from public.user_blocks b
+                where (b.blocker_id=${u.id}::uuid and b.blocked_id=r.user_id) or (b.blocked_id=${u.id}::uuid and b.blocker_id=r.user_id))
+              group by r.emoji) reactions) reactions,
+            (select r.emoji from app_private.announcement_reactions r where r.announcement_id=a.id and r.institution_id=${u.universityId}::uuid and r.user_id=${u.id}::uuid) my_reaction
+            from public.community_announcements a where a.community_id=${target}::uuid order by a.created_at desc limit 50`,
         )
       : Promise.resolve({ rows: [] }),
     db.execute(
@@ -152,6 +161,39 @@ communityRoutes.post("/:id/announcements", async (c) => {
   } catch (e) {
     explain(e);
   }
+});
+communityRoutes.patch("/:id/announcements/:post", async c => {
+  const u = currentUser(c);
+  const {body} = await input(c,z.object({body:z.string().trim().min(3).max(4000)}).strict());
+  const saved = firstRow(await database(c.env).execute(sql`
+    update public.community_announcements a set body=${body},edited_at=case when body=${body} then edited_at else now() end
+    from public.cohort_communities g join public.community_members m on m.community_id=g.id and m.user_id=${u.id}::uuid
+    where g.id=${id(c.req.param("id"))}::uuid and a.community_id=g.id and g.institution_id=${u.universityId}::uuid
+      and g.archived_at is null and g.rep_user_id=m.user_id and a.author_id=m.user_id
+      and a.id=${id(c.req.param("post"))}::uuid and a.created_at>clock_timestamp()-interval '5 minutes'
+    returning a.id,a.body,a.edited_at`));
+  if(!saved) throw new AppError(409,"CONFLICT","Only the current course rep can edit their own announcement for five minutes.");
+  return c.json(saved);
+});
+communityRoutes.put("/:id/announcements/:post/reaction", async c => {
+  const u = currentUser(c);
+  const {emoji} = await input(c,z.object({emoji:z.enum(["👍","❤️","😂","😮","😢","🙏","🔥"]).nullable()}).strict());
+  const permitted = sql`select a.id from public.community_announcements a join public.cohort_communities g on g.id=a.community_id
+    join public.community_members m on m.community_id=g.id and m.user_id=${u.id}::uuid
+    where g.id=${id(c.req.param("id"))}::uuid and g.institution_id=${u.universityId}::uuid and g.archived_at is null
+      and a.id=${id(c.req.param("post"))}::uuid and not exists(select 1 from public.user_blocks b
+        where (b.blocker_id=${u.id}::uuid and b.blocked_id=a.author_id) or (b.blocked_id=${u.id}::uuid and b.blocker_id=a.author_id))`;
+  if (!emoji) {
+    await database(c.env).execute(sql`delete from app_private.announcement_reactions where institution_id=${u.universityId}::uuid and user_id=${u.id}::uuid
+      and announcement_id in (${permitted})`);
+  } else {
+    const row = firstRow(await database(c.env).execute(sql`
+      insert into app_private.announcement_reactions(institution_id,announcement_id,user_id,emoji)
+      select ${u.universityId}::uuid,q.id,${u.id}::uuid,${emoji} from (${permitted}) q
+      on conflict(announcement_id,user_id) do update set emoji=excluded.emoji returning emoji`));
+    if(!row) throw new AppError(404,"NOT_FOUND","This announcement is unavailable.");
+  }
+  return c.json({emoji});
 });
 communityRoutes.post("/:id/transfers", async (c) => {
   const u = currentUser(c);

@@ -13,7 +13,9 @@ export class ReadCoordinator {
   constructor(private invalidate: (prefixes: readonly string[]) => void, private now = Date.now,
     private schedule = (callback:()=>void,delay:number)=>setTimeout(callback,delay), private cancel = (timer:ReturnType<typeof setTimeout>)=>clearTimeout(timer), private random = Math.random) {}
   subscribe(path: string, refresh: Listener['refresh'], interval = 60_000) {
-    const bounded=Math.max(30_000,interval);
+    // Only an open direct conversation opts into faster fallback checks.
+    const activeDM = /^\/v1\/messages\/threads\/[a-f0-9-]{36}$/i.test(path);
+    const bounded=Math.max(activeDM?20_000:30_000,interval);
     const row: Listener = { path, refresh, interval:bounded, due:this.now()+Math.min(300_000,bounded*(this.realtime?5:1)),failures:0,running:false,dirty:false };
     this.rows.add(row); this.plan();
     return () => { this.rows.delete(row); this.plan(); };

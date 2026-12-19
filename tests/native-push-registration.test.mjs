@@ -22,6 +22,15 @@ test('paid purchases and order updates register an audible high-importance Andro
   const channel=r.channels.find(row=>row.id==='kampusone-orders-v1');
   assert.equal(channel.sound,'default');assert.equal(channel.importance,4);assert.equal(channel.enableVibrate,true);
 });
+test('all five Android alert channels advertise sound, high importance, vibration and badging',async()=>{
+  const r=registration();await r.configureNativeNotifications();
+  assert.equal(r.channels.length,5);
+  for(const channel of r.channels){
+    assert.equal(channel.sound,'default');assert.equal(channel.importance,4);
+    assert.equal(channel.enableVibrate,true);assert.equal(channel.showBadge,true);
+    assert.ok(channel.vibrationPattern.some(ms=>ms>0));
+  }
+});
 test('a slow native registration cannot attach an old account’s token to the new session',async()=>{
   let finish;const r=registration({native:()=>new Promise(resolve=>finish=resolve)});const pending=r.registerPushDevice('fixture-owner');
   for(let i=0;i<20;i++)await Promise.resolve();r.switchAccount();finish({data:'native_fcm_token_for_fixture_device'});

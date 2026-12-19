@@ -1,3 +1,4 @@
+import { VoiceCalls } from "@/src/components/voice-calls";
 import { PaymentRecovery } from "@/src/components/payment-recovery";
 import { LiveUpdates } from "@/src/components/live-updates";
 import { AlarmSync } from "@/src/components/alarm-sync";
@@ -24,6 +25,7 @@ import {ForegroundUsageTracker} from '@/src/components/foreground-usage-tracker'
 import { AuthProvider } from "@/src/auth/auth-context";
 import { ToastProvider } from "@/src/components/toast";
 import { useEffect, useState } from "react";
+import { loadReadingPreferences } from "@/src/lib/reading-preferences";
 import { initializeAppearance } from "@/src/lib/appearance";
 import { listenForSnooze } from "@/src/lib/alarms";
 import { onAccountRestriction } from "@/src/lib/api";
@@ -58,7 +60,7 @@ export default function RootLayout() {
   useEffect(() => setScreensReady(true), []);
   useEffect(() => { void SystemUI.setBackgroundColorAsync(theme.canvas).catch(() => undefined); }, [theme.canvas]);
   useEffect(() => {
-    void Promise.all([initializeAppearance(), initializeEntryPreferences()]).catch(() => undefined).finally(() => setAppearanceReady(true));
+    void Promise.all([loadReadingPreferences(),initializeAppearance(), initializeEntryPreferences()]).catch(() => undefined).finally(() => setAppearanceReady(true));
     void checkBuildVersion();
   }, []);
 
@@ -93,7 +95,7 @@ export default function RootLayout() {
 
   return (
     <AuthProvider>
-      <StartupProvider><ToastProvider><LiveUpdates/><PaymentRecovery/><AlarmSync/><NotificationBootstrap /><AutoStreak />
+      <StartupProvider><ToastProvider><VoiceCalls><LiveUpdates/><PaymentRecovery/><AlarmSync/><NotificationBootstrap /><AutoStreak />
         <StatusBar style={isDark ? "light" : "dark"} />
         <ScreenVisitTracker />
         <ForegroundUsageTracker/>
@@ -102,6 +104,7 @@ export default function RootLayout() {
           {screensReady ? <Stack
             screenOptions={{
               headerShown: false,
+              orientation: "portrait",
               contentStyle: { backgroundColor: theme.canvas },
             }}
           /> : <View accessibilityRole="progressbar" accessibilityLabel="Opening KampusOne" style={{flex:1,backgroundColor:theme.canvas}} />}
@@ -116,7 +119,7 @@ export default function RootLayout() {
         <AppFeatureBoundary feature="share_sheet"><ShareSheetHost /></AppFeatureBoundary>
         <AppFeatureBoundary feature="offline_recovery"><OfflineRecovery /></AppFeatureBoundary>
         <BrandIntro fontsReady={fontsLoaded || Boolean(fontError)} appearanceReady={appearanceReady} />
-      </ToastProvider></StartupProvider>
+      </VoiceCalls></ToastProvider></StartupProvider>
     </AuthProvider>
   );
 }

@@ -20,6 +20,40 @@ public class KampusMediaModule extends ReactContextBaseJavaModule {
   @Override public String getName() { return "KampusMedia"; }
   @ReactMethod public void addListener(String event) {}
   @ReactMethod public void removeListeners(double count) {}
+  // A local report is published only after its entire PDF has reached Downloads.
+  @ReactMethod public void saveReport(String base64, Promise promise) {
+    if (Build.VERSION.SDK_INT < 29) {
+      promise.reject("REPORT_UNAVAILABLE", "Saving to Downloads requires Android 10 or newer.");
+      return;
+    }
+    ContentResolver resolver = getReactApplicationContext().getContentResolver();
+    Uri pending = null;
+    try {
+      byte[] bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
+      if (!"%PDF-".equals(new String(bytes, 0, 5, java.nio.charset.StandardCharsets.US_ASCII)))
+        throw new IOException("Invalid PDF");
+      String name = "KampusOne-report-" + System.currentTimeMillis() + ".pdf";
+      ContentValues values = new ContentValues();
+      values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+      values.put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf");
+      values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+      values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+      pending = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+      if (pending == null) throw new IOException("Downloads unavailable");
+      try (OutputStream stream = resolver.openOutputStream(pending)) {
+        if (stream == null) throw new IOException("Downloads unavailable");
+        stream.write(bytes);
+      }
+      values.clear();
+      values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+      if (resolver.update(pending, values, null, null) != 1) throw new IOException("Report unavailable");
+      pending = null;
+      promise.resolve(name);
+    } catch (Exception e) {
+      if (pending != null) try { resolver.delete(pending, null, null); } catch (Exception ignored) {}
+      promise.reject("REPORT_WRITE", "Could not save the PDF to Downloads.", e);
+    }
+  }
   void progress(String id, String stage, double value) {
     if (!getReactApplicationContext().hasActiveReactInstance()) return;
     WritableMap event=Arguments.createMap(); event.putString("id",id); event.putString("stage",stage);event.putDouble("progress",Math.max(0,Math.min(1,value)));

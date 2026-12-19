@@ -7,8 +7,8 @@ const previous = document.querySelector('#previous'), next = document.querySelec
 const dialog = document.querySelector('#jump-dialog'), input = document.querySelector('#page-input');
 clearTimeout(window.learningViewerBootTimer);
 let pdf = null, task = null, inputDocument = null, generation = 0, zoom = 1, currentPage = 1, records = [], renderQueue = [], activeRenders = 0, resizeTimer, zoomTimer, scrollFrame, pinching = false;
-const minimumZoom = 0.5, maximumZoom = 4;
-const width = () => Math.max(1, viewport.clientWidth - 12);
+const minimumZoom = 0.5, maximumZoom = 6;
+const width = () => Math.max(1, viewport.clientWidth - 4);
 function updateControls() {
   label.textContent = pdf ? `${currentPage} / ${pdf.numPages}` : 'Loading…';
   counter.textContent = label.textContent; counter.hidden = !pdf;
@@ -18,7 +18,7 @@ function updateControls() {
 }
 function layout() {
   const pageWidth = width() * zoom;
-  pages.style.width = `${Math.max(viewport.clientWidth, pageWidth + 12)}px`;
+  pages.style.width = `${Math.max(viewport.clientWidth, pageWidth + 4)}px`;
   for (const record of records) { record.node.style.width = `${pageWidth}px`; record.node.style.height = `${pageWidth * record.ratio}px`; }
 }
 function nearby(record) {
@@ -47,10 +47,10 @@ async function pump() {
     const ratio = base.height / base.width;
     if (Math.abs(record.ratio - ratio) > 0.001) { record.ratio = ratio; record.node.style.height = `${width() * zoom * ratio}px`; }
     const cssWidth = width() * atZoom;
-    // Honour device density and rerender after zoom. Bound each canvas to 6 MP
+    // Honour device density and rerender after zoom. Bound each canvas to 4 MP
     // and 4096 px so a scanned 94-page book cannot exhaust a mid-range phone.
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, 3);
-    const pixelWidth = Math.min(cssWidth * pixelRatio, 4096, Math.sqrt(6_000_000 / ratio));
+    const pixelRatio = Math.max(2, Math.min(window.devicePixelRatio || 1, 3));
+    const pixelWidth = Math.min(cssWidth * pixelRatio, 4096, 4096 / ratio, Math.sqrt(4_000_000 / ratio));
     const view = page.getViewport({ scale: pixelWidth / base.width });
     canvas = document.createElement('canvas'); canvas.width = Math.ceil(view.width); canvas.height = Math.ceil(view.height);
     canvas.setAttribute('aria-label', `PDF page ${record.number}`); canvas.setAttribute('role', 'img');
@@ -70,11 +70,61 @@ async function pump() {
     if (canvas) canvas.width = canvas.height = 0;
     page?.cleanup(); record.renderTask = null; record.rendering = false; activeRenders--;
     if (turn === generation && !pinching && !record.failed && nearby(record) && (record.renderedZoom !== zoom || Math.abs((record.renderedWidth || 0)-width()*zoom)>0.5)) enqueue(record);
+    if (turn===generation && !pinching && record.number===currentPage) scheduleDetail();
     void pump();
   }
 }
+// A full 600% page at phone density can exceed 100 MB. Keep the page
+// preview for smooth panning, then sharpen only the text under the viewport.
+let detailTimer, detailTask, detailCanvas, detailVersion = 0;
+function releaseDetail() {
+  clearTimeout(detailTimer);
+  detailVersion++;
+  detailTask?.cancel();
+  if (detailCanvas) {
+    detailCanvas.remove();
+    detailCanvas.width = detailCanvas.height = 0;
+    detailCanvas = null;
+  }
+}
+async function renderDetail(record, version) {
+  if (!pdf || !record?.canvas || record.rendering || record.renderedZoom !== zoom || pinching) return;
+  const node = record.node, density = Math.min(3, Math.max(2, devicePixelRatio || 1));
+  if (record.canvas.width >= node.offsetWidth * density * 0.93) return;
+  const left = Math.max(0, viewport.scrollLeft - node.offsetLeft - 32);
+  const top = Math.max(0, viewport.scrollTop - node.offsetTop + pages.offsetTop - 32);
+  const w = Math.min(node.offsetWidth-left, viewport.clientWidth+64);
+  const h = Math.min(node.offsetHeight-top, viewport.clientHeight+64);
+  if (w <= 0 || h <= 0) return;
+  const ratio = Math.min(density, Math.sqrt(2800000/(w*h)),4096/w,4096/h);
+  if (ratio <= record.canvas.width / node.offsetWidth * 1.05) return;
+  let canvas, page;
+  try {
+    page = await pdf.getPage(record.number);
+    if (detailVersion !== version) return;
+    const scale = node.offsetWidth * ratio / page.getViewport({scale:1}).width;
+    canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(w*ratio); canvas.height = Math.ceil(h*ratio);
+    canvas.setAttribute('aria-hidden','true');
+    Object.assign(canvas.style,{inset:'auto',left:left+'px',top:top+'px',width:w+'px',height:h+'px',pointerEvents:'none'});
+    detailTask = page.render({canvas,canvasContext:canvas.getContext('2d',{alpha:false}),viewport:page.getViewport({scale}),transform:[1,0,0,1,-left*ratio,-top*ratio]});
+    await detailTask.promise;
+    if (version !== detailVersion || !node.isConnected) return;
+    node.append(canvas); detailCanvas=canvas; canvas=null;
+  } catch { /* Keep the full-page preview on cancellation or a memory-constrained phone. */ }
+  finally {
+    if(canvas)canvas.width=canvas.height=0;
+    if (version === detailVersion) detailTask=null;
+    page?.cleanup();
+  }
+}
+function scheduleDetail() {
+  releaseDetail();
+  const version=detailVersion;
+  detailTimer=setTimeout(()=>void renderDetail(records[currentPage-1],version),140);
+}
 function refreshVisible() {
-  if (!pdf || pinching) return;
+  if (!pdf || pinching || !records.length) return;
   const top = viewport.scrollTop, bottom = top + viewport.clientHeight, preload = viewport.clientHeight;
   let nearest = records[0], distance = Infinity;
   for (const record of records) {
@@ -86,21 +136,32 @@ function refreshVisible() {
   }
   renderQueue = renderQueue.filter(record => { if(nearby(record))return true; record.queued=false; return false; });
   if (nearest) currentPage = nearest.number;
+  scheduleDetail();
   updateControls();
 }
 function goToPage(number) {
-  if (!pdf) return;
+  if (!pdf || !records.length) return;
   const target = records[Math.min(pdf.numPages, Math.max(1, number)) - 1];
   viewport.scrollTop = target.node.offsetTop - pages.offsetTop; currentPage = target.number; updateControls(); refreshVisible();
 }
 function changeZoom(value, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2, render = true) {
   if (!pdf) return;
   const nextZoom = Math.min(maximumZoom, Math.max(minimumZoom, value));
-  const scale = nextZoom / zoom, anchorX = viewport.scrollLeft + x, anchorY = viewport.scrollTop + y;
-  zoom = nextZoom; layout(); viewport.scrollLeft = anchorX * scale - x; viewport.scrollTop = anchorY * scale - y; updateControls();
+  if (!records.length) return;
+  releaseDetail();
+  const point = viewport.scrollTop + y;
+  const anchor = records.find(r => r.node.offsetTop - pages.offsetTop + r.node.offsetHeight >= point) || records.at(-1);
+  const node = anchor.node;
+  const localX = (viewport.scrollLeft + x - node.offsetLeft)/node.offsetWidth;
+  const localY = (point - node.offsetTop + pages.offsetTop)/node.offsetHeight;
+  zoom = nextZoom; layout();
+  viewport.scrollLeft = node.offsetLeft + localX*node.offsetWidth - x;
+  viewport.scrollTop = node.offsetTop - pages.offsetTop + localY*node.offsetHeight - y;
+  updateControls();
   clearTimeout(zoomTimer); zoomTimer = setTimeout(refreshVisible, render ? 0 : 160);
 }
 async function openDocument(data) {
+  releaseDetail();
   inputDocument = data;
   const turn = ++generation;
   let loadingTimer;
@@ -188,7 +249,8 @@ function endPinch() {
   refreshVisible(); void pump();
 }
 viewport.addEventListener('touchstart', event => {
-  if (event.touches.length === 2 && pdf) {
+  if (event.touches.length === 2 && pdf && records.length) {
+    releaseDetail();
     event.preventDefault(); clearTimeout(zoomTimer);
     const rect = viewport.getBoundingClientRect();
     const x = (event.touches[0].clientX + event.touches[1].clientX)/2 - rect.left, y = (event.touches[0].clientY + event.touches[1].clientY)/2 - rect.top;

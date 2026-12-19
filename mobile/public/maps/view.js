@@ -7,14 +7,91 @@ const collection=features=>({type:'FeatureCollection',features});
 const point=(coordinate,properties)=>({type:'Feature',geometry:{type:'Point',coordinates:coordinate},properties});
 const validPoint=coordinate=>Array.isArray(coordinate)&&coordinate.length===2&&coordinate.every(Number.isFinite)&&Math.abs(coordinate[0])<=180&&Math.abs(coordinate[1])<=90;
 const pointDistanceMetres=(a,b)=>{const rad=Math.PI/180,dy=(a[1]-b[1])*rad,dx=(a[0]-b[0])*rad*Math.cos((a[1]+b[1])*rad/2);return 6371000*Math.hypot(dx,dy);};
+let lastOverview=0,unavailableTiles='',lastCampusMarker='';
+function imageryStyle(aerial){
+  // Keep route lines and labels above imagery without covering the real roofs and trees.
+  for(const id of ['campus-land','land-texture','parkland','building-shadows','buildings']){
+    map.setLayoutProperty(id,'visibility',aerial?'none':'visible');
+  }
+  map.setPaintProperty('mapped-paths','line-opacity',aerial?.55:1);
+  map.setPaintProperty('mapped-path-casing','line-opacity',aerial?.22:1);
+  map.setPaintProperty('campus-walkways','line-opacity',aerial?.72:1);
+  map.setPaintProperty('base','raster-saturation',aerial?.08:.21);
+}
+
 let catalog=createDefaultMapSources(),campusId='',focusNonce=0,lastLayer='osm',failures=0,loaded=false,lastRoute='',latest=null,lastTiles=JSON.stringify(catalog.sources[0].tiles),renderedFeatures=null,lastPlaces=null,lastSelection='',lastPadding='',lastThreeD=false;
-const map=new maplibregl.Map({container:'map',style:{version:8,glyphs:'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',sources:{base:{type:'raster',tiles:catalog.sources[0].tiles,tileSize:256,attribution:catalog.sources[0].attribution}},layers:[{id:'base',type:'raster',source:'base',paint:{'raster-saturation':-.35,'raster-contrast':-.1}}]},center:[5.618838,6.398255],zoom:15,minZoom:2,maxZoom:20,dragRotate:true,touchZoomRotate:true,attributionControl:false});
+const map=new maplibregl.Map({container:'map',style:{version:8,sources:{base:{type:'raster',tiles:catalog.sources[0].tiles,tileSize:256,attribution:catalog.sources[0].attribution}},layers:[{id:'base',type:'raster',source:'base',paint:{'raster-saturation':.18,'raster-contrast':.04,'raster-fade-duration':220}}]},center:[5.618838,6.398255],zoom:15,minZoom:2,maxZoom:20,dragRotate:true,touchZoomRotate:true,attributionControl:false});
 map.addControl(new maplibregl.AttributionControl({compact:true}),'top-left');
 map.addControl(new maplibregl.NavigationControl({showCompass:true}),'top-right');
 const colours=['match',['get','category'],'ACADEMIC','#4b6599','HOSTEL','#8d6042','FOOD','#cc8449','HEALTH','#428872','TRANSPORT','#605694','SPORT','#4a827a','#6f6253'];
 const buildingFilter=['all',['==',['geometry-type'],'Polygon'],['any',['has','building'],['==',['get','kind'],'BUILDING']]];
 const walkFilter=['all',['==',['geometry-type'],'LineString'],['match',['get','highway'],['footway','path','steps'],true,false]];
 const roadFilter=['all',['==',['geometry-type'],'LineString'],['!',walkFilter]];
+// More important layers are added last so they win label collisions. At a
+// distance the campus is a single point. Close up, details use their actual
+// directory coordinates and remain individually searchable at every zoom.
+const levels = [
+  {id:'local', minzoom:18, size:12},
+  {id:'venue', minzoom:17.3, size:12},
+  {id:'department', minzoom:16.6, size:12.5},
+  {id:'landmark', minzoom:15.9, size:12.5},
+  {id:'faculty', minzoom:15, size:13},
+];
+function placeDisplay(place) {
+  const name=String(place.name??'').trim().replace(/\s+/g,' ');
+  const academic=place.category==='ACADEMIC'||!place.category;
+  const faculty=name.match(/^(?:(Old|New) )?(?:Faculty|School|College) of (.+)$/i);
+  if (academic && faculty && !place.parent_place_id &&
+      !/\b(?:office|annex|car park|shop|mall|theatre|library|department|laboratory|site|hostel)\b/i.test(name)) {
+    return {level:'faculty',label:faculty[1]?faculty[2]+' ('+faculty[1]+')':faculty[2]};
+  }
+  if (/\b(?:main gate|central administration|main auditorium|sports complex|hospital|health cent(?:re|er)|library)$/i.test(name)) {
+    return {level:'landmark',label:name};
+  }
+  if (academic && /\b(?:department|engineering|lab|laborator(?:y|ies))\b/i.test(name)) {
+    return {level:'department',label:name.replace(/^department of | department$/ig,'').replace(/\blaboratory\b/ig,'Lab')};
+  }
+  const venue=!place.room_label && ['ACADEMIC','HOSTEL','HEALTH','TRANSPORT','SPORT'].includes(place.category);
+  return {level:venue?'venue':'local',label:name};
+}
+
+// Signed-distance dot. Its icon and text share a single collision box decision,
+// so dense areas never fill with unnamed dots. MapLibre draws glyphs locally.
+function placeDot() {
+  const size=16,data=new Uint8Array(size*size*4);
+  for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+    const distance=Math.hypot(x+.5-size/2,y+.5-size/2);
+    data[(y*size+x)*4+3]=Math.max(0,Math.min(255,Math.round(255*(.75+(4.5-distance)/8))));
+  }
+  return {width:size,height:size,data};
+}
+function addPlaceLabels() {
+  map.addImage('place-dot',placeDot(),{sdf:true});
+  const style={
+    'icon-image':'place-dot','icon-optional':false,'icon-allow-overlap':false,
+    'text-font':['Inter Medium','Inter','Roboto','Arial','sans-serif'],
+    'text-field':['get','label'],'text-variable-anchor':['top','bottom','right','left'],
+    'text-radial-offset':.85,'text-max-width':9,'text-padding':5,
+    'text-allow-overlap':false,'text-optional':false,
+  };
+  const ink={
+    'icon-halo-color':'#fff','icon-halo-width':1.8,
+    'text-color':'#34271e','text-halo-color':'#fffaf4','text-halo-width':2,
+  };
+  for(const {id,minzoom,size} of levels){
+    map.addLayer({
+      id:'place-'+id, type:'symbol', source:'places', minzoom,
+      filter:['==',['get','level'],id],
+      layout:{...style,'text-size':size,'icon-size':id==='faculty'?1.2:1},
+      paint:{...ink,'icon-color':colours},
+    });
+  }
+  map.addLayer({
+    id:'campus-label', type:'symbol', source:'campus-marker', maxzoom:15,
+    layout:{...style,'text-size':15,'icon-size':1.5,'text-max-width':12},
+    paint:{...ink,'icon-color':'#ad482b','text-color':'#692f1c'},
+  });
+}
 function routeArrow(){
   const size=24,data=new Uint8Array(size*size*4);
   for(let y=0;y<size;y++)for(let x=0;x<size;x++){
@@ -32,24 +109,31 @@ function safePadding(padding={top:110,bottom:260,left:24,right:50}){
 map.on('load',()=>{
   loaded=true;
   map.addImage('walking-direction',routeArrow(),{sdf:true});
-  map.addSource('places',{type:'geojson',data:empty,cluster:true,clusterRadius:34,clusterMaxZoom:15});
-  for(const name of ['chosen','features','route','approach','position','endpoints','pins'])map.addSource(name,{type:'geojson',data:empty});
-  map.addLayer({id:'campus-land',type:'fill',source:'features',filter:['all',['==',['geometry-type'],'Polygon'],['==',['get','kind'],'BOUNDARY']],paint:{'fill-color':'#e3dccd','fill-opacity':.1}});
-  map.addLayer({id:'building-shadows',type:'fill',source:'features',filter:buildingFilter,minzoom:15,paint:{'fill-color':'#796959','fill-opacity':.16,'fill-translate':[2,3]}});
-  map.addLayer({id:'buildings',type:'fill',source:'features',filter:buildingFilter,paint:{'fill-color':['match',['get','amenity'],'hospital','#c9d9d0','clinic','#c9d9d0','university','#d8cabb','school','#d8cabb','#d2c0ad'],'fill-opacity':.68,'fill-outline-color':'#a28d76'}});
+  for(const name of ['campus-marker','places','chosen','features','route','approach','position','endpoints','pins'])map.addSource(name,{type:'geojson',data:empty});
+  const campus=['all',['==',['geometry-type'],'Polygon'],['==',['get','kind'],'BOUNDARY']];
+  map.addLayer({id:'campus-land',type:'fill',source:'features',filter:campus,paint:{'fill-color':'#8ec58c','fill-opacity':.19}});
+  // Seamless, low contrast grain, clipped to the actual campus boundary.
+  const size=64,data=new Uint8Array(size*size*4);
+  let seed=451;
+  for(let i=0;i<data.length;i+=4){
+    seed=seed*16807%2147483647;
+    data.set(seed%2?[54,116,66,seed%65]:[190,213,136,seed%58],i);
+  }
+  map.addImage('meadow-grain',{width:size,height:size,data});
+  map.addLayer({id:'land-texture',type:'fill',source:'features',filter:campus,paint:{'fill-pattern':'meadow-grain','fill-opacity':.32}});
+  map.addLayer({id:'parkland',type:'fill',source:'features',filter:['all',['==',['geometry-type'],'Polygon'],['any',['in',['get','leisure'],['literal',['park','garden','pitch']]],['in',['get','landuse'],['literal',['grass','forest','meadow']]],['==',['get','natural'],'wood']]],paint:{'fill-color':'#70a774','fill-opacity':.48}});
+  map.addLayer({id:'building-shadows',type:'fill',source:'features',filter:buildingFilter,minzoom:15,paint:{'fill-color':'#304b37','fill-opacity':.29,'fill-translate':['interpolate',['linear'],['zoom'],15,['literal',[1,1]],19,['literal',[5,7]]]}});
+  map.addLayer({id:'buildings',type:'fill',source:'features',filter:buildingFilter,paint:{'fill-color':['match',['get','amenity'],'hospital','#c8e4db','clinic','#c8e4db','university','#e7c6aa','school','#e7c6aa','#ede0cd'],'fill-opacity':.94,'fill-outline-color':'#ae9881'}});
   map.addLayer({id:'mapped-path-casing',type:'line',source:'features',filter:roadFilter,paint:{'line-color':'#fffaf4','line-width':['interpolate',['linear'],['zoom'],13,2.5,16,6,19,15]},layout:{'line-cap':'round','line-join':'round'}});
-  map.addLayer({id:'mapped-paths',type:'line',source:'features',filter:roadFilter,paint:{'line-color':'#c5bdad','line-width':['interpolate',['linear'],['zoom'],13,1,16,3.5,19,9]},layout:{'line-cap':'round','line-join':'round'}});
+  map.addLayer({id:'mapped-paths',type:'line',source:'features',filter:roadFilter,paint:{'line-color':'#cdc7b5','line-width':['interpolate',['linear'],['zoom'],13,1,16,3.5,19,9]},layout:{'line-cap':'round','line-join':'round'}});
   map.addLayer({id:'campus-walkways',type:'line',source:'features',filter:walkFilter,minzoom:15,paint:{'line-color':['case',['==',['get','highway'],'steps'],'#9c846b','#ac9a7e'],'line-width':['interpolate',['linear'],['zoom'],15,1.2,18,2.5],'line-dasharray':[2,1.5]},layout:{'line-cap':'round','line-join':'round'}});
-  map.addLayer({id:'building-height',type:'fill-extrusion',source:'features',filter:buildingFilter,minzoom:15,layout:{visibility:'none'},paint:{'fill-extrusion-color':'#b9a390','fill-extrusion-height':['to-number',['get','heightMetres'],0],'fill-extrusion-base':0,'fill-extrusion-opacity':.8}});
+  map.addLayer({id:'building-height',type:'fill-extrusion',source:'features',filter:buildingFilter,minzoom:15,layout:{visibility:'none'},paint:{'fill-extrusion-color':'#decbb3','fill-extrusion-height':['to-number',['get','heightMetres'],0],'fill-extrusion-base':0,'fill-extrusion-opacity':.8}});
   map.addLayer({id:'route-casing',type:'line',source:'route',paint:{'line-color':'#fffaf4','line-width':['interpolate',['linear'],['zoom'],13,8,18,11],'line-opacity':.95},layout:{'line-cap':'round','line-join':'round'}});
-  map.addLayer({id:'route-line',type:'line',source:'route',paint:{'line-color':'#825533','line-width':['interpolate',['linear'],['zoom'],13,4,18,6]},layout:{'line-cap':'round','line-join':'round'}});
+  map.addLayer({id:'route-line',type:'line',source:'route',paint:{'line-color':'#af421e','line-width':['interpolate',['linear'],['zoom'],13,4,18,6]},layout:{'line-cap':'round','line-join':'round'}});
   map.addLayer({id:'walking-direction',type:'symbol',source:'route',minzoom:14,layout:{'symbol-placement':'line','symbol-spacing':64,'icon-image':'walking-direction','icon-size':.6,'icon-rotation-alignment':'map','icon-keep-upright':false,'icon-allow-overlap':true},paint:{'icon-color':'#fffaf4','icon-opacity':.9}});
   // Dashed approach is not a verified campus walkway: it links the actual GPS fix to the closest mapped path.
   map.addLayer({id:'route-approach',type:'line',source:'approach',paint:{'line-color':'#428872','line-width':3,'line-dasharray':[1.5,1.5]},layout:{'line-cap':'round','line-join':'round'}});
-  map.addLayer({id:'clusters',type:'circle',source:'places',filter:['has','point_count'],paint:{'circle-radius':['step',['get','point_count'],15,15,19,40,23],'circle-color':'#7b614b','circle-stroke-width':2,'circle-stroke-color':'#fffaf4','circle-opacity':.94}});
-  map.addLayer({id:'cluster-count',type:'symbol',source:'places',filter:['has','point_count'],layout:{'text-field':['get','point_count_abbreviated'],'text-size':11},paint:{'text-color':'#ffffff'}});
-  map.addLayer({id:'poi',type:'circle',source:'places',filter:['!', ['has','point_count']],paint:{'circle-radius':['interpolate',['linear'],['zoom'],13,3,17,5.5],'circle-color':colours,'circle-stroke-width':1.5,'circle-stroke-color':'#fff'}});
-  map.addLayer({id:'poi-label',type:'symbol',source:'places',filter:['!', ['has','point_count']],minzoom:15.7,layout:{'text-field':['get','name'],'text-size':['interpolate',['linear'],['zoom'],15.7,10,18,12],'text-anchor':'top','text-offset':[0,.8],'text-max-width':9,'text-allow-overlap':false,'text-ignore-placement':false,'text-padding':6,'text-variable-anchor':['top','bottom','left','right']},paint:{'text-color':'#332821','text-halo-color':'#fffaf4','text-halo-width':2}});
+  addPlaceLabels();
   map.addLayer({id:'chosen-poi',type:'circle',source:'chosen',paint:{'circle-radius':8,'circle-color':colours,'circle-stroke-width':3,'circle-stroke-color':'#fffaf4'}});
   map.addLayer({id:'chosen-label',type:'symbol',source:'chosen',layout:{'text-field':['get','name'],'text-size':12,'text-anchor':'top','text-offset':[0,1.1],'text-max-width':10,'text-padding':8,'text-allow-overlap':false,'text-ignore-placement':false,'symbol-sort-key':['case',['get','selected'],0,1]},paint:{'text-color':'#332821','text-halo-color':'#fffaf4','text-halo-width':2.5}});
   map.addLayer({id:'manual-pins',type:'circle',source:'pins',paint:{'circle-radius':6,'circle-color':'#fffaf4','circle-stroke-color':['match',['get','role'],'origin','#428872','#825533'],'circle-stroke-width':2}});
@@ -57,20 +141,21 @@ map.on('load',()=>{
   map.addLayer({id:'my-position',type:'circle',source:'position',paint:{'circle-radius':6,'circle-color':'#367cca','circle-stroke-width':2.5,'circle-stroke-color':'#fff'}});
   map.addLayer({id:'route-endpoints',type:'circle',source:'endpoints',paint:{'circle-radius':11,'circle-color':['match',['get','role'],'origin','#428872','#825533'],'circle-stroke-width':3,'circle-stroke-color':'#fffaf4'}});
   map.addLayer({id:'route-endpoint-labels',type:'symbol',source:'endpoints',layout:{'text-field':['get','label'],'text-size':10,'text-allow-overlap':true},paint:{'text-color':'#fff'}});
-  const placeLayers=['poi','poi-label','chosen-poi','chosen-label'];
+  const placeLayers=[...levels.map(({id})=>'place-'+id),'chosen-poi','chosen-label','campus-label'];
   for(const layer of placeLayers){
-    map.on('click',layer,event=>{const id=event.features?.[0]?.properties?.id;if(id)post({type:'pick',id:String(id)});});
     map.on('mouseenter',layer,()=>{map.getCanvas().style.cursor='pointer';});
     map.on('mouseleave',layer,()=>{map.getCanvas().style.cursor=latest?.pickMode?'crosshair':'';});
   }
-  map.on('click','clusters',async event=>{
-    const feature=event.features?.[0];if(!feature)return;
-    try{const zoom=await map.getSource('places').getClusterExpansionZoom(Number(feature.properties.cluster_id));map.easeTo({center:feature.geometry.coordinates,zoom,duration:duration()});}catch{}
-  });
+  // A single tap can hit both a selected dot and its label. Only send one pick.
   map.on('click',event=>{
-    if(!latest?.pickMode)return;
-    if(map.queryRenderedFeatures(event.point,{layers:[...placeLayers,'clusters','cluster-count']}).length)return;
-    post({type:'point',coordinate:[event.lngLat.lng,event.lngLat.lat]});
+    const feature=map.queryRenderedFeatures(event.point,{layers:placeLayers})[0];
+    if(feature?.layer?.id==='campus-label'){
+      map.easeTo({center:latest.centre,zoom:15.5,duration:duration()});
+    }else if(feature?.properties?.id){
+      post({type:'pick',id:String(feature.properties.id)});
+    }else if(latest?.pickMode){
+      post({type:'point',coordinate:[event.lngLat.lng,event.lngLat.lat]});
+    }
   });
   post({type:'ready'});
   if(latest)apply(latest);
@@ -85,11 +170,26 @@ function apply(incoming){
   // setPadding stops an in-flight camera animation. Unchanged bridge updates
   // must leave it running; a drawer resize must restore the intended framing.
   const paddingKey=JSON.stringify(padding),paddingChanged=paddingKey!==lastPadding;
-  if(paddingChanged){map.setPadding(padding);lastPadding=paddingKey;}
-  if(campusId!==payload.campusId){campusId=payload.campusId;lastRoute='';map.jumpTo({center:payload.centre,zoom:15.5,pitch:0,bearing:0});}
+  if(paddingChanged && (!payload.preserveZoom || campusId!==payload.campusId)){
+    map.setPadding(padding);
+  }
+  lastPadding=paddingKey;
+  if(campusId!==payload.campusId){
+    const firstLoad=!campusId;
+    campusId=payload.campusId;lastRoute='';focusNonce=0;
+    const initial={center:payload.centre,zoom:15.5,pitch:0,bearing:0};
+    if(firstLoad)map.jumpTo(initial);
+    else map.easeTo({...initial,duration:duration()});
+  }
+  const markerKey=JSON.stringify([campusId,payload.centre,payload.campusLabel]);
+  if(lastCampusMarker!==markerKey){
+    const show=validPoint(payload.centre)&&typeof payload.campusLabel==='string'&&payload.campusLabel.trim();
+    map.getSource('campus-marker').setData(show?collection([point(payload.centre,{label:payload.campusLabel})]):empty);
+    lastCampusMarker=markerKey;
+  }
   const selection=`${payload.selectedId??''}.${payload.originId??''}`;
   if(lastPlaces!==payload.places||lastSelection!==selection){
-    const places=(Array.isArray(payload.places)?payload.places:[]).filter(place=>place&&place.latitude!==null&&place.longitude!==null&&validPoint([Number(place.longitude),Number(place.latitude)])).map(place=>point([Number(place.longitude),Number(place.latitude)],{id:place.id,name:place.name,category:place.category,selected:place.id===payload.selectedId,chosen:place.id===payload.selectedId||place.id===payload.originId}));
+    const places=(Array.isArray(payload.places)?payload.places:[]).filter(place=>place&&place.latitude!==null&&place.longitude!==null&&validPoint([Number(place.longitude),Number(place.latitude)])).map(place=>point([Number(place.longitude),Number(place.latitude)],{id:place.id,name:place.name,...placeDisplay(place),category:place.category,selected:place.id===payload.selectedId,chosen:place.id===payload.selectedId||place.id===payload.originId}));
     map.getSource('places').setData(collection(places.filter(place=>!place.properties.chosen)));
     map.getSource('chosen').setData(collection(places.filter(place=>place.properties.chosen)));
     lastPlaces=payload.places;lastSelection=selection;
@@ -112,24 +212,37 @@ function apply(incoming){
   if(validPoint(payload.destination)&&!payload.selectedId)pins.push(point(payload.destination,{role:'destination'}));
   map.getSource('pins').setData(collection(pins));
   const routeKey=payload.routeKey??JSON.stringify(route??null);
-  const frameRoute=coords.length>=2&&(routeKey!==lastRoute||paddingChanged);
+  // A walking route loads after a place is selected. It must not override
+  // the user's magnification or reframe while typing, panning or receiving GPS.
+  const overview=payload.overviewRequest??0;
+  const frameRoute=coords.length>=2&&(payload.preserveZoom
+    ? overview!==lastOverview
+    : (routeKey!==lastRoute||paddingChanged));
+  lastOverview=overview;
   lastRoute=routeKey;
-  const layer=payload.layer==='satellite'&&catalog.sources.some(source=>source.id==='satellite')?'satellite':'osm';
+  if(payload.layer!=='satellite')unavailableTiles='';
+  const layer=payload.layer==='satellite'&&payload.satellite?.url!==unavailableTiles&&catalog.sources.some(source=>source.id==='satellite')?'satellite':'osm';
   const provider=catalog.sources.find(source=>source.id===layer),tiles=JSON.stringify(provider.tiles);
   if(lastLayer!==layer||lastTiles!==tiles){
     map.getSource('base').setTiles(provider.tiles);map.getSource('base').attribution=provider.attribution;
-    map.fire('sourcedata',{sourceId:'base',sourceDataType:'metadata',isSourceLoaded:true});lastLayer=layer;lastTiles=tiles;failures=0;
+    map.fire('sourcedata',{sourceId:'base',sourceDataType:'metadata',isSourceLoaded:true});lastLayer=layer;lastTiles=tiles;failures=0;imageryStyle(layer==='satellite');
   }
   const threeD=payload.layer==='3d',pitchChanged=threeD!==lastThreeD;lastThreeD=threeD;
   map.setLayoutProperty('building-height','visibility',threeD?'visible':'none');
   map.getCanvas().style.cursor=payload.pickMode?'crosshair':'';
   // One camera intent per bridge patch: an explicit selection, route framing,
   // then a layer change. Pitch updates must not interrupt a pending place pan.
-  if(payload.focus&&(payload.focus.nonce!==focusNonce||(paddingChanged&&coords.length<2))&&validPoint(payload.focus.coordinate)){
-    focusNonce=payload.focus.nonce;map.easeTo({center:payload.focus.coordinate,zoom:payload.focus.zoom??17,padding,pitch:threeD?55:0,duration:duration()});
+  if(payload.focus&&(payload.focus.nonce!==focusNonce||(!payload.preserveZoom&&paddingChanged&&coords.length<2))&&validPoint(payload.focus.coordinate)){
+    focusNonce=payload.focus.nonce;
+    const target=payload.focus.zoom??17;
+    // A deliberate campus overview can zoom out. A search result only moves closer.
+    const zoom=payload.preserveZoom && target>=17 ? Math.max(map.getZoom(),target) : target;
+    map.easeTo({center:payload.focus.coordinate,zoom,padding,pitch:threeD?55:0,duration:duration()});
   }else if(frameRoute){
     const bounds=coords.reduce((bounds,coordinate)=>bounds.extend(coordinate),new maplibregl.LngLatBounds(coords[0],coords[0]));
-    map.fitBounds(bounds,{padding,maxZoom:17,pitch:threeD?55:0,duration:duration()});
+    if(liveOrigin)bounds.extend(payload.origin);
+    // MapLibre adds fit padding to the insets already applied to the camera.
+    map.fitBounds(bounds,{padding:16,maxZoom:18,linear:true,pitch:threeD?55:0,duration:duration()});
   }else if(pitchChanged)map.easeTo({pitch:threeD?55:0,duration:duration()});
 }
 const receive=event=>{
@@ -141,7 +254,8 @@ map.on('error',event=>{
   if(event.sourceId!=='base')return;
   failures++;
   if(failures>=2&&lastLayer==='satellite'){
-    const provider=catalog.sources[0];map.getSource('base').setTiles(provider.tiles);lastLayer='osm';lastTiles=JSON.stringify(provider.tiles);
+    unavailableTiles=latest?.satellite?.url??'';
+    const provider=catalog.sources[0];imageryStyle(false);map.getSource('base').attribution=provider.attribution;map.getSource('base').setTiles(provider.tiles);lastLayer='osm';lastTiles=JSON.stringify(provider.tiles);
     post({type:'error',message:'Satellite imagery could not load. Street map is shown.'});
   }else if(failures===3)post({type:'error',message:'Street map tiles could not load. Saved campus paths and places are still available.'});
 });

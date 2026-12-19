@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { Hono, type Context, type Next } from 'hono';
 import type { PGlite } from '@electric-sql/pglite';
 import { createTestDatabase, testDatabaseAdapter, testSqlClient } from './helpers/database';
-import { quoteKira, initializeKira, reconcileKira } from '../src/lib/kira-billing';
+import { quoteKira, initializeKira, reconcileKira, kiraBillingStatus, setKiraExpiry } from '../src/lib/kira-billing';
 import { paymentRoutes } from '../src/routes/payments';
 import { AppError } from '../src/lib/errors';
 import { financeReport } from '../src/lib/admin-reporting';
@@ -35,21 +35,22 @@ beforeAll(async()=>{
  await pg.exec(sql('20261010140000_bachs_collection_cutover.sql'));
  await pg.exec(sql('20261014160000_verified_store_payment_recovery.sql'));
  await pg.exec(sql('20261014200000_commerce_notifications.sql'));
+ await pg.exec(sql('20261218090002_kira_prepaid.sql'));
 
 },60000);
 afterAll(async()=>{await pg?.close();});afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 let reference='',checkoutId='chk_synthetic_cutover',checkout:{amount:string;currency:string;reference:string;status:string;charge?:{payment_id:string}};
-const provider=()=>vi.fn(async(url:string,options?:RequestInit)=>{
+const provider=(price='6000.00',paymentId='ch_synthetic_payment',fee='90.00')=>vi.fn(async(url:string,options?:RequestInit)=>{
  if(url.endsWith('/accounts/checkout/settings'))return Response.json({fee_preference:'org_pays',enabled_payment_methods:{NGN_BANK_TRANSFER:{enabled:true}}});
  if(url.endsWith('/checkout-sessions')&&options?.method==='POST'){
   const body=JSON.parse(String(options.body));reference=body.reference;
-  expect(body.pricing).toEqual({currency:'NGN',amount:'6000.00'});expect(body.payment_method_types).toEqual(['NGN_BANK_TRANSFER']);
+  expect(body.pricing).toEqual({currency:'NGN',amount:price});expect(body.payment_method_types).toEqual(['NGN_BANK_TRANSFER']);
   expect(new Headers(options.headers).get('Idempotency-Key')).toBe(reference);
-  checkout={reference,status:'open',amount:'6000.00',currency:'NGN'};
+  checkout={reference,status:'open',amount:price,currency:'NGN'};
   return Response.json({checkout_id:checkoutId,checkout_url:'https://sandbox-checkout.bachs.io/c/synthetic',reference,status:'open',expires_at:new Date(Date.now()+(body.expires_in_minutes-1)*60000).toISOString()});
  }
  if(url.endsWith('/checkout-sessions/'+checkoutId))return Response.json({checkout_id:checkoutId,...checkout});
- if(url.endsWith('/payments/ch_synthetic_payment'))return Response.json({payment_id:'ch_synthetic_payment',checkout_id:checkoutId,reference,status:'succeeded',amount:'6000.00',amount_paid:'6000.00',currency:'NGN',merchant_bears_cost:true,payment_method:'NGN_BANK_TRANSFER',fees:{amount:'90.00',currency:'NGN'},completed_at:new Date().toISOString()});
+ if(url.endsWith('/payments/'+paymentId))return Response.json({payment_id:paymentId,checkout_id:checkoutId,reference,status:'succeeded',amount:price,amount_paid:price,currency:'NGN',merchant_bears_cost:true,payment_method:'NGN_BANK_TRANSFER',fees:{amount:fee,currency:'NGN'},completed_at:new Date().toISOString()});
  throw Error('Unexpected provider URL '+url);
 });
 
@@ -196,5 +197,65 @@ describe('store BACHS checkout and delayed verified receipt recovery',()=>{
   expect((await pg.query('select status,cancelled_by_user_id from public.orders where id=$1',[id])).rows).toEqual([{status:'CANCELLED',cancelled_by_user_id:admin}]);
   expect((await pg.query('select status from public.payment_attempts where provider_reference=$1',[checkoutReference])).rows).toEqual([{status:'REQUIRES_REVIEW'}]);
   expect((await pg.query('select * from app_private.commerce_settlements where order_id=$1',[id])).rows).toHaveLength(0);
+ });
+});
+
+describe('verified prepaid Kira terms and emailed receipts',()=>{
+ it.each([
+   ['standard',1,550000],['standard',12,5940000],['pro',1,1200000],['pro',12,12240000],['pro',12,6120000],
+ ] as const)('settles %s for %i months and allows expiry without losing paid access',async(tier,months,amount)=>{
+   const id=crypto.randomUUID(), plan=crypto.randomUUID(), email=id+'@example.invalid';
+   const owner={...user,id,email};
+   const monthly=tier==='standard'?550000:amount===6120000?600000:1200000;
+   await pg.query("insert into users(id,email,password_hash,updated_at)values($1,$2,'synthetic',now())",[id,email]);
+   await pg.query("insert into profiles(id,user_id,university_id,username,display_name,updated_at)values($1,$1,$2,left($1::uuid::text,28),'Synthetic owner',now())",[id,campus]);
+   await pg.query("insert into app_private.kira_price_plans(id,university_id,tier,plan_name,version,amount_kobo,listed_amount_kobo,discount_percent,collection,estimated_processing_kobo,approved_by,approval_note,source_url,model_access,available,active_status) select $1,university_id,$2,'Kira prepaid',$3,$4,$4,0,collection,19000,approved_by,'Synthetic approval for prepaid tests','https://example.invalid/pricing',$2,true,true from app_private.kira_price_plans where version='LEGACY_PRO'",[plan,tier,'TEST_PREPAID_'+tier+'_'+months+'_'+monthly,monthly]);
+   await pg.query('update app_private.active_kira_price_plans set plan_id=$1 where university_id=$2 and tier=$3',[plan,campus,tier]);
+   const mailEnv={...env,RESEND_API_KEY:'synthetic',RESEND_FROM_EMAIL:'hello@kampusone.app'};
+   const receiptBodies:string[]=[];
+   const keys:string[]=[];
+   const paymentId='ch_prepaid_'+tier+'_'+months+'_'+monthly;
+   checkoutId='chk_prepaid_'+tier+'_'+months+'_'+monthly;
+   const pay=provider((amount/100).toFixed(2),paymentId,(amount*0.015/100).toFixed(2));
+   vi.stubGlobal('fetch',async(url:string,options?:RequestInit)=>{
+     if(url==='https://api.resend.com/emails'){
+       keys.push(new Headers(options?.headers).get('Idempotency-Key')??'');
+       if (amount===6120000 && keys.length===1) return Response.json({error:'synthetic failure'},{status:503});
+       receiptBodies.push(String(options?.body));
+       return Response.json({id:'synthetic'});
+     }
+     return pay(url,options);
+   });
+   const requestId=crypto.randomUUID(), quote=await quoteKira(mailEnv,owner,tier,'',requestId,months);
+   expect(quote).toMatchObject({termMonths:months,amountKobo:amount,paystackAmountKobo:amount});
+   await expect(quoteKira(mailEnv,owner,tier,'',requestId,months===1?12:1)).rejects.toThrow();
+   if(months===12)await expect(quoteKira(mailEnv,owner,tier,'NO_STACK',crypto.randomUUID(),12)).rejects.toThrow();
+   await expect(initializeKira(mailEnv,owner,crypto.randomUUID(),undefined,'',amount,quote.quoteId,tier,months===1?12:1)).rejects.toThrow();
+   const result=await initializeKira(mailEnv,owner,crypto.randomUUID(),undefined,'',amount,quote.quoteId,tier,months);
+   expect(result.reference).toMatch(/^K1-B-AI-/);
+   expect(receiptBodies).toHaveLength(0);
+   checkout={...checkout,status:'completed',charge:{payment_id:paymentId}};
+   await reconcileKira(mailEnv,result.reference,id);
+   await reconcileKira(mailEnv,result.reference,id);
+   if (amount===6120000) {
+     expect(receiptBodies).toHaveLength(0);
+     expect((await kiraBillingStatus(mailEnv,owner)).paidTier).toBe('pro');
+     await pg.query('update app_private.kira_receipt_outbox set next_attempt=now() where checkout_id=$1',[quote.quoteId]);
+     await reconcileKira(mailEnv,result.reference,id);
+     expect(keys.length).toBe(2);
+     expect(keys[0]).toBe(keys[1]);
+   }
+   const status=await kiraBillingStatus(mailEnv,owner);
+   expect(status).toMatchObject({paidTier:tier,autoRenew:false,cadence:months===12?'yearly':'monthly',canManage:true});
+   expect((await pg.query('select ends_at=starts_at+make_interval(months=>$2) as exact from app_private.kira_billing_periods where user_id=$1',[id,months])).rows).toEqual([{exact:true}]);
+   expect(receiptBodies).toHaveLength(1);
+   expect(receiptBodies[0]).toContain(email);
+   expect(receiptBodies[0]).toContain(result.reference);
+   expect(receiptBodies[0]).toContain(months===12?'yearly':'monthly');
+   await setKiraExpiry(mailEnv,owner,status.currentPeriodEnd!,true,crypto.randomUUID());
+   expect(await kiraBillingStatus(mailEnv,owner)).toMatchObject({paidTier:tier,cancelAtExpiry:true,currentPeriodEnd:status.currentPeriodEnd});
+   await setKiraExpiry(mailEnv,owner,status.currentPeriodEnd!,false,crypto.randomUUID());
+   expect(await kiraBillingStatus(mailEnv,owner)).toMatchObject({paidTier:tier,cancelAtExpiry:false});
+   await expect(setKiraExpiry(mailEnv,owner,new Date().toISOString(),true,crypto.randomUUID())).rejects.toThrow();
  });
 });

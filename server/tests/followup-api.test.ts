@@ -1,3 +1,4 @@
+import {readFileSync} from "node:fs";
 import {afterAll,afterEach,beforeAll,beforeEach,describe,expect,it,vi} from 'vitest';
 import {Hono,type Context,type Next} from 'hono';
 import type {PGlite} from '@electric-sql/pglite';
@@ -24,6 +25,7 @@ async function json(response:Response,status=200){const body=await response.json
 let date:string;
 beforeAll(async()=>{
  db=await october6Database();
+ await db.exec(readFileSync(new URL('../../database/neon/migrations/20261218090000_published_calendar.sql', import.meta.url),'utf8'));
  await db.query("insert into universities(id,name,slug,updated_at)values($1,'Followup API fixture',$1::uuid::text,now())",[campus]);
  for(const id of [user,other]){
   await db.query("insert into users(id,email,password_hash,updated_at)values($1,$1::uuid::text||'@example.invalid','fixture',now())",[id]);
@@ -45,6 +47,14 @@ describe('Followup HTTP boundaries',()=>{
   expect(await json(await request('/exams/import-alarms','POST',{entryIds:papers.map((p:any)=>p.id)},other))).toEqual({imported:0});
   await json(await request('/exams/import-alarms','POST',{entryIds:papers.map((p:any)=>p.id)}));
   expect((await json(await request('/learning/alarms'))).alarms).toHaveLength(4);
+ });
+ it('imports an institution date to separate private reminders, with no duplicates',async()=>{
+  const id=crypto.randomUUID();
+  await db.query("insert into app_private.institution_calendar(id,institution_id,session_year,position,title,starts_on,ends_on,semester) values($1,$2,2026,0,'Campus reminder',$3,$3,'First')",[id,campus,date]);
+  for (const actor of [user,user,other]) {
+    expect(await json(await request('/calendar/import-alarms','POST',{entryIds:[id],time:'08:00'},actor))).toEqual({imported:1});
+    expect((await json(await request('/learning/alarms','GET',undefined,actor))).alarms).toHaveLength(1);
+  }
  });
  it('imports several calendar IDs without duplicate reminders or access to another student’s events',async()=>{
   const rid=crypto.randomUUID(),ids=[crypto.randomUUID(),crypto.randomUUID()];

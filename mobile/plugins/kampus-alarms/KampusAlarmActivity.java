@@ -2,274 +2,189 @@ package app.kampusone.alarms;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.net.Uri;
-import android.graphics.Color;
-import android.graphics.Typeface;
+import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
+import android.net.Uri;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
-import org.json.JSONObject;
-import java.text.SimpleDateFormat;
+import java.util.Calendar;
 import java.util.Locale;
+import java.util.TimeZone;
+import org.json.JSONObject;
 
+/** The lock screen also runs when the React Native app is not running. */
 public class KampusAlarmActivity extends Activity {
-  private static final int INK=Color.rgb(41,35,31);
-  private static final int DEEP=Color.rgb(168,70,46);
-  private static final int BRAND=Color.rgb(195,93,56);
-  private static final int SAND=Color.rgb(241,223,200);
-  private static final int CREAM=Color.rgb(251,247,242);
-  private static final int PEACH=Color.rgb(233,177,142);
+  private static final int CREAM = 0xFFFFF6EF, PEACH = 0xFFF6BA91, TERRACOTTA = 0xFFB44B2D;
+  private final Handler handler = new Handler(Looper.getMainLooper());
+  private TextView title, caption, dismiss, snooze;
+  private Clock clock;
+  private String alarmId;
+  private boolean exam;
+  private int snoozeMinutes, waiting;
+  private boolean closing;
 
-  final Handler handler=new Handler(Looper.getMainLooper());
-  String alarmId;
-  int snoozeMinutes=5;
-  boolean snoozeInitialized=false;
-  TextView headline,course,classTitle,classTime,venue,lecturer,remaining,snoozeLabel;
-  LinearLayout details;
-  Typeface latoBold,latoBlack,interRegular,interSemibold;
-
-  final Runnable refresh=new Runnable(){
-    @Override public void run(){
-      try{
-        String value=KampusAlarmScheduler.prefs(KampusAlarmActivity.this).getString("active",null);
-        if(value==null){finish();return;}
-        JSONObject active=new JSONObject(value);
-        alarmId=active.getString("id");
-        if(!snoozeInitialized){
-          snoozeMinutes=Math.max(1,Math.min(30,active.optInt("snooze_minutes",5)));
-          snoozeInitialized=true;
-          renderSnooze();
+  private final Runnable refresh = new Runnable() {
+    @Override public void run() {
+      if (closing) return;
+      try {
+        String value = KampusAlarmScheduler.prefs(KampusAlarmActivity.this).getString("active", null);
+        if (value == null) {
+          if (alarmId == null && waiting++ < 8) handler.postDelayed(this, 100);
+          else finish();
+          return;
         }
-        renderAlarm(active);
-        long seconds=Math.max(0,(active.optLong("endsAt")-System.currentTimeMillis()+999)/1000);
-        remaining.setText(String.format(Locale.getDefault(),"Ringing · %d:%02d left",seconds/60,seconds%60));
-        if(seconds==0){finish();return;}
-        handler.postDelayed(this,500);
-      }catch(Exception e){finish();}
+        JSONObject active = new JSONObject(value);
+        if (active.optLong("endsAt") <= System.currentTimeMillis()) { finish(); return; }
+        if (!active.getString("id").equals(alarmId)) bind(active);
+        clock.invalidate();
+        handler.postDelayed(this, 1000);
+      } catch (Exception invalidAlarm) { finish(); }
     }
   };
 
-  int dp(float value){return Math.round(value*getResources().getDisplayMetrics().density);}
-
-  Typeface font(String asset,String fallback,int style){
-    try{return Typeface.createFromAsset(getAssets(),asset);}
-    catch(Exception ignored){return Typeface.create(fallback,style);}
+  private static String clean(JSONObject alarm, String key) {
+    String s = alarm.optString(key, "").trim();
+    return s.equalsIgnoreCase("null") || s.equalsIgnoreCase("undefined") ? "" : s;
+  }
+  private void bind(JSONObject active) throws Exception {
+    alarmId = active.getString("id");
+    boolean academic = KampusAlarmService.isClassReminder(active);
+    exam = !academic && !clean(active, "exam_id").isEmpty();
+    String name = clean(active, "label");
+    if (academic) {
+      String code = clean(active, "course_code");
+      String subject = clean(active, "course_title");
+      if (!code.isEmpty()) name = code;
+      else if (!subject.isEmpty()) name = subject;
+    }
+    title.setText(name.isEmpty() ? (academic ? "Your class" : "Your reminder") : name);
+    caption.setText(academic || exam ? "Coming up next" : "One step ahead");
+    dismiss.setText(academic ? "Got it" : "Dismiss");
+    snoozeMinutes = Math.max(1, Math.min(30, active.optInt("snooze_minutes", 5)));
+    snooze.setContentDescription("Snooze for " + snoozeMinutes + (snoozeMinutes == 1 ? " minute" : " minutes"));
+    snooze.setVisibility(academic ? View.GONE : View.VISIBLE);
+    dismiss.setEnabled(true);
+    if (Build.VERSION.SDK_INT < 26 || android.animation.ValueAnimator.areAnimatorsEnabled()) {
+      caption.setAlpha(0f);
+      caption.setTranslationY(dp(10));
+      caption.animate().alpha(1f).translationY(0f).setDuration(340).start();
+    }
+  }
+  private void complete(boolean later) {
+    if (alarmId == null || closing) return;
+    closing = true;
+    if (later) KampusAlarmService.command(this, "snooze", alarmId, snoozeMinutes);
+    else {
+      KampusAlarmService.command(this, "dismiss", alarmId);
+    }
+    finish();
   }
 
-  GradientDrawable rounded(int color,float radius){
-    GradientDrawable shape=new GradientDrawable();
-    shape.setColor(color);
-    shape.setCornerRadius(dp(radius));
-    return shape;
+  private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+  private Typeface font(String name) {
+    try { return Typeface.createFromAsset(getAssets(), "fonts/" + name + ".ttf"); }
+    catch (RuntimeException missing) { return Typeface.DEFAULT_BOLD; }
+  }
+  private TextView text(int size, int color, String face) {
+    TextView v = new TextView(this);
+    v.setTextSize(size); v.setTextColor(color); v.setTypeface(font(face)); v.setGravity(Gravity.CENTER);
+    return v;
+  }
+  private TextView button(boolean later) {
+    TextView v = text(17, Color.WHITE, "inter-semibold");
+    v.setText(later ? "Snooze" : "");
+    v.setMinHeight(dp(58)); v.setPadding(dp(8), dp(12), dp(8), dp(12));
+    GradientDrawable shape = new GradientDrawable();
+    shape.setColor(later ? 0x23FFFFFF : TERRACOTTA);
+    shape.setCornerRadius(dp(20));
+    v.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), shape, null));
+    v.setFocusable(true);
+    v.setOnClickListener(view -> complete(later));
+    v.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+      @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(host, info); info.setClassName(Button.class.getName());
+      }
+    });
+    return v;
   }
 
-  GradientDrawable bordered(int fill,int stroke,float radius){
-    GradientDrawable shape=rounded(fill,radius);
-    shape.setStroke(dp(1),stroke);
-    return shape;
-  }
-
-  TextView text(String value,float size,int color,Typeface face){
-    TextView view=new TextView(this);
-    view.setText(value);
-    view.setTextSize(size);
-    view.setTextColor(color);
-    view.setTypeface(face);
-    view.setGravity(Gravity.CENTER);
-    return view;
-  }
-
-  LinearLayout.LayoutParams match(int height){
-    return new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,height);
-  }
-
-  String clean(JSONObject source,String key){
-    String value=source.optString(key,"").trim();
-    return "null".equalsIgnoreCase(value)?"":value;
-  }
-
-  String friendlyTime(String value){
-    if(value==null||value.trim().isEmpty())return "";
-    try{
-      SimpleDateFormat input=new SimpleDateFormat("HH:mm",Locale.US);
-      SimpleDateFormat output=new SimpleDateFormat("h:mm a",Locale.getDefault());
-      return output.format(input.parse(value.trim()));
-    }catch(Exception ignored){return value;}
-  }
-
-  void renderAlarm(JSONObject active){
-    boolean isClass=!active.isNull("timetable_entry_id")&&!clean(active,"timetable_entry_id").isEmpty();
-    String label=clean(active,"label");
-    String code=clean(active,"course_code");
-    String title=clean(active,"course_title");
-    String starts=friendlyTime(clean(active,"class_starts_at"));
-    String ends=friendlyTime(clean(active,"class_ends_at"));
-    String room=clean(active,"venue");
-    String teacher=clean(active,"lecturer");
-
-    if(isClass){
-      int lead=Math.max(1,active.optInt("reminder_minutes",15));
-      headline.setText("Class in "+lead+" minutes");
-      course.setText(code.isEmpty()?label:code);
-      if(!title.isEmpty()&&!title.equalsIgnoreCase(code)&&!title.equalsIgnoreCase(label)){
-        classTitle.setText(title);
-        classTitle.setVisibility(View.VISIBLE);
-      }else classTitle.setVisibility(View.GONE);
-      if(!starts.isEmpty()){
-        classTime.setText(starts);
-        classTime.setVisibility(View.VISIBLE);
-      }else classTime.setVisibility(View.GONE);
-      if(!room.isEmpty()){
-        venue.setText("Venue  ·  "+room);
-        venue.setVisibility(View.VISIBLE);
-      }else venue.setVisibility(View.GONE);
-      if(!teacher.isEmpty()){
-        lecturer.setText("Lecturer  ·  "+teacher);
-        lecturer.setVisibility(View.VISIBLE);
-      }else lecturer.setVisibility(View.GONE);
-      details.setVisibility((!room.isEmpty()||!teacher.isEmpty())?View.VISIBLE:View.GONE);
-    }else{
-      headline.setText("Reminder");
-      course.setText(label.isEmpty()?"Your reminder":label);
-      classTitle.setVisibility(View.GONE);
-      classTime.setVisibility(View.GONE);
-      venue.setVisibility(View.GONE);
-      lecturer.setVisibility(View.GONE);
-      details.setVisibility(View.GONE);
+  private final class Clock extends View {
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Calendar time = Calendar.getInstance(TimeZone.getTimeZone("Africa/Lagos"));
+    private final Typeface digits = font("lato-black");
+    Clock() { super(KampusAlarmActivity.this); }
+    @Override protected void onDraw(Canvas c) {
+      super.onDraw(c);
+      time.setTimeInMillis(System.currentTimeMillis());
+      int hour = time.get(Calendar.HOUR_OF_DAY), minute = time.get(Calendar.MINUTE);
+      String hh = String.format(Locale.US, "%02d", hour), mm = String.format(Locale.US, "%02d", minute);
+      setContentDescription(hh + ":" + mm);
+      float scale = Math.min(getWidth()/306f, getHeight()/166f);
+      c.save(); c.translate(getWidth()/2f, getHeight()/2f); c.scale(scale, scale);
+      paint.setTextAlign(Paint.Align.CENTER); paint.setTypeface(digits); paint.setTextSize(88);
+      paint.setColor(PEACH); c.drawText(hh, 86, -6, paint);
+      paint.setColor(0xFFCE8D70); c.drawText(mm, 86, 70, paint);
+      c.translate(-77, 0);
+      paint.setStrokeCap(Paint.Cap.ROUND);
+      for (int i = 0; i < 60; i++) {
+        paint.setStrokeWidth(i % 5 == 0 ? 3 : 1.5f);
+        paint.setColor(i % 15 == 0 ? PEACH : i % 5 == 0 ? 0xAAE9B18E : 0x4DE9B18E);
+        c.drawLine(0, -70, 0, i % 5 == 0 ? -61 : -67, paint); c.rotate(6);
+      }
+      paint.setColor(CREAM); paint.setStrokeWidth(5);
+      c.save(); c.rotate((hour%12)*30 + minute*.5f); c.drawLine(0,0,0,-36,paint); c.restore();
+      paint.setColor(PEACH); paint.setStrokeWidth(4);
+      c.rotate(minute*6); c.drawLine(0,0,0,-52,paint); c.drawCircle(0,0,6,paint);
+      c.restore();
     }
   }
 
-  void renderSnooze(){
-    if(snoozeLabel!=null)snoozeLabel.setText("Snooze "+snoozeMinutes+" min");
-  }
-
-  @Override public void onCreate(Bundle state){
+  @Override public void onCreate(Bundle state) {
     super.onCreate(state);
-    if(Build.VERSION.SDK_INT>=27){setShowWhenLocked(true);setTurnScreenOn(true);}
+    if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true); }
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-    getWindow().setStatusBarColor(INK);
-    getWindow().setNavigationBarColor(INK);
-    if(Build.VERSION.SDK_INT>=23)getWindow().getDecorView().setSystemUiVisibility(0);
-
-    latoBold=font("fonts/lato-bold.ttf","sans-serif",Typeface.BOLD);
-    latoBlack=font("fonts/lato-black.ttf","sans-serif-black",Typeface.BOLD);
-    interRegular=font("fonts/inter-regular.ttf","sans-serif",Typeface.NORMAL);
-    interSemibold=font("fonts/inter-semibold.ttf","sans-serif-medium",Typeface.BOLD);
-
-    LinearLayout root=new LinearLayout(this);
+    getWindow().setStatusBarColor(0xFF49251D);
+    getWindow().setNavigationBarColor(0xFF191312);
+    getWindow().getDecorView().setSystemUiVisibility(0);
+    LinearLayout root = new LinearLayout(this);
+    root.setFitsSystemWindows(true);
     root.setOrientation(LinearLayout.VERTICAL);
-    root.setPadding(dp(24),dp(22),dp(24),dp(28));
-    GradientDrawable background=new GradientDrawable(
-      GradientDrawable.Orientation.TL_BR,
-      new int[]{INK,Color.rgb(91,45,36),DEEP,BRAND}
-    );
-    root.setBackground(background);
-
-    TextView brand=text("KampusOne",18,CREAM,latoBold);
-    brand.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-    brand.setLetterSpacing(0.01f);
-    root.addView(brand,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,dp(44)));
-
-    LinearLayout hero=new LinearLayout(this);
-    hero.setOrientation(LinearLayout.VERTICAL);
-    hero.setGravity(Gravity.CENTER);
-    LinearLayout.LayoutParams heroParams=new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,0,1f);
-    heroParams.setMargins(0,dp(4),0,dp(18));
-
-    headline=text("Class in 15 minutes",21,SAND,interSemibold);
-    headline.setPadding(0,0,0,dp(13));
-    hero.addView(headline,match(LinearLayout.LayoutParams.WRAP_CONTENT));
-
-    course=text("",44,Color.WHITE,latoBlack);
-    course.setMaxLines(2);
-    course.setLineSpacing(0f,0.94f);
-    hero.addView(course,match(LinearLayout.LayoutParams.WRAP_CONTENT));
-
-    classTitle=text("",17,CREAM,interRegular);
-    classTitle.setMaxLines(2);
-    classTitle.setPadding(dp(12),dp(8),dp(12),0);
-    hero.addView(classTitle,match(LinearLayout.LayoutParams.WRAP_CONTENT));
-
-    classTime=text("",50,Color.WHITE,latoBold);
-    classTime.setPadding(0,dp(24),0,dp(22));
-    classTime.setIncludeFontPadding(false);
-    hero.addView(classTime,match(LinearLayout.LayoutParams.WRAP_CONTENT));
-
-    details=new LinearLayout(this);
-    details.setOrientation(LinearLayout.VERTICAL);
-    details.setPadding(dp(18),dp(14),dp(18),dp(14));
-    details.setBackground(bordered(0x1AFFFFFF,0x2EFFFFFF,20));
-    LinearLayout.LayoutParams detailsParams=new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT);
-    detailsParams.setMargins(0,0,0,dp(8));
-
-    venue=text("",15,CREAM,interSemibold);
-    venue.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-    venue.setPadding(0,dp(2),0,dp(7));
-    details.addView(venue,match(LinearLayout.LayoutParams.WRAP_CONTENT));
-
-    lecturer=text("",15,SAND,interRegular);
-    lecturer.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-    lecturer.setPadding(0,dp(2),0,0);
-    details.addView(lecturer,match(LinearLayout.LayoutParams.WRAP_CONTENT));
-
-    hero.addView(details,detailsParams);
-
-    remaining=text("",13,PEACH,interSemibold);
-    remaining.setPadding(0,dp(10),0,0);
-    hero.addView(remaining,match(LinearLayout.LayoutParams.WRAP_CONTENT));
-
-    root.addView(hero,heroParams);
-
-    LinearLayout snoozeRow=new LinearLayout(this);
-    snoozeRow.setOrientation(LinearLayout.HORIZONTAL);
-    snoozeRow.setGravity(Gravity.CENTER);
-    LinearLayout.LayoutParams snoozeParams=match(dp(58));
-    snoozeParams.setMargins(0,0,0,dp(24));
-
-    TextView minus=text("−",30,Color.WHITE,interRegular);
-    minus.setBackground(bordered(0x16FFFFFF,0x38FFFFFF,29));
-    minus.setContentDescription("Decrease snooze time");
-    minus.setOnClickListener(v->{snoozeMinutes=Math.max(1,snoozeMinutes-1);renderSnooze();});
-    snoozeRow.addView(minus,new LinearLayout.LayoutParams(dp(58),dp(58)));
-
-    snoozeLabel=text("Snooze 5 min",17,Color.WHITE,interSemibold);
-    snoozeLabel.setBackground(rounded(0x22FFFFFF,22));
-    snoozeLabel.setContentDescription("Snooze alarm");
-    snoozeLabel.setOnClickListener(v->{if(alarmId!=null){KampusAlarmService.command(this,"snooze",alarmId,snoozeMinutes);finish();}});
-    LinearLayout.LayoutParams center=new LinearLayout.LayoutParams(0,dp(58),1f);
-    center.setMargins(dp(12),0,dp(12),0);
-    snoozeRow.addView(snoozeLabel,center);
-
-    TextView plus=text("+",29,Color.WHITE,interRegular);
-    plus.setBackground(bordered(0x16FFFFFF,0x38FFFFFF,29));
-    plus.setContentDescription("Increase snooze time");
-    plus.setOnClickListener(v->{snoozeMinutes=Math.min(30,snoozeMinutes+1);renderSnooze();});
-    snoozeRow.addView(plus,new LinearLayout.LayoutParams(dp(58),dp(58)));
-    root.addView(snoozeRow,snoozeParams);
-
-    FrameLayout dismissWrap=new FrameLayout(this);
-    LinearLayout.LayoutParams dismissWrapParams=new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,dp(154));
-    dismissWrap.setPadding(0,0,0,0);
-
-    TextView dismiss=text("Dismiss",19,Color.WHITE,interSemibold);
-    dismiss.setBackground(bordered(0x18000000,PEACH,77));
-    dismiss.setContentDescription("Dismiss alarm");
-    dismiss.setOnClickListener(v->{
-      boolean exam=false;try{JSONObject active=new JSONObject(KampusAlarmScheduler.prefs(this).getString("active","{}"));exam=!active.optString("exam_id").isEmpty();}catch(Exception ignored){}
-      if(alarmId!=null)KampusAlarmService.command(this,"dismiss",alarmId);
-      if(exam&&alarmId!=null){Intent open=new Intent(Intent.ACTION_VIEW,Uri.parse("kampusone://exam-awareness?alarmId="+Uri.encode(alarmId))).setPackage(getPackageName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);startActivity(open);}
-      finish();
-    });
-    FrameLayout.LayoutParams dismissParams=new FrameLayout.LayoutParams(dp(154),dp(154),Gravity.CENTER);
-    dismissWrap.addView(dismiss,dismissParams);
-    root.addView(dismissWrap,dismissWrapParams);
-
+    root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TR_BL,
+      new int[]{0xFF603023, 0xFF2C1C18, 0xFF191312, 0xFF211713}));
+    LinearLayout body = new LinearLayout(this);
+    body.setOrientation(LinearLayout.VERTICAL);
+    body.setPadding(dp(24), dp(12), dp(24), dp(26));
+    root.addView(body,-1,-1);
+    ScrollView scroll = new ScrollView(this);
+    scroll.setFillViewport(true); scroll.setVerticalScrollBarEnabled(false);
+    LinearLayout hero = new LinearLayout(this);
+    hero.setGravity(Gravity.CENTER); hero.setOrientation(LinearLayout.VERTICAL);
+    boolean compact = getResources().getConfiguration().screenHeightDp < 630;
+    title = text(compact ? 34 : 41, CREAM, "lato-black");
+    hero.addView(title, -1, -2);
+    caption = text(29, PEACH, "caveat-600");
+    caption.setPadding(0, dp(3), 0, dp(compact ? 25 : 58));
+    hero.addView(caption, -1, -2);
+    clock = new Clock();
+    hero.addView(clock, -1, dp(compact ? 137 : 180));
+    scroll.addView(hero, -1, -2);
+    body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+    LinearLayout actions = new LinearLayout(this);
+    actions.setGravity(Gravity.CENTER);
+    dismiss = button(false); dismiss.setEnabled(false);
+    snooze = button(true); snooze.setVisibility(View.GONE);
+    actions.addView(dismiss, new LinearLayout.LayoutParams(0, -2, 1));
+    LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, -2, 1);
+    right.setMarginStart(dp(12)); actions.addView(snooze, right);
+    body.addView(actions, -1, -2);
     setContentView(root);
-    renderSnooze();
   }
-
-  @Override protected void onResume(){super.onResume();handler.post(refresh);}
-  @Override protected void onPause(){handler.removeCallbacksAndMessages(null);super.onPause();}
-  @Override protected void onNewIntent(android.content.Intent intent){super.onNewIntent(intent);setIntent(intent);}
+  @Override protected void onResume() { super.onResume(); handler.removeCallbacks(refresh); handler.post(refresh); }
+  @Override protected void onPause() { handler.removeCallbacks(refresh); super.onPause(); }
+  @Override protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent); setIntent(intent); alarmId = null; waiting = 0;
+  }
 }

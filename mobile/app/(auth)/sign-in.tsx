@@ -1,7 +1,7 @@
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { router, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
-import { Image, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 
 import { useAuth } from "@/src/auth/auth-context";
 import {
@@ -15,15 +15,12 @@ import {
 } from "@/src/components/auth-ui";
 import { ApiError, authApi } from "@/src/lib/api";
 import { validPaymentReference } from '@/src/lib/payment-flow';
-import { theme } from "@/src/theme";
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function SignInScreen() {
-  const { theme, styles } = useThemeStyles(createStyles);
+  const { styles } = useThemeStyles(createStyles);
 
-  const {height}=useWindowDimensions();
-  const illustrationHeight=Math.max(112,Math.min(218,height*0.2));
   const params = useLocalSearchParams<{ email?: string; reason?: string; paymentReference?: string }>();
   const { beginSession } = useAuth();
   const [email, setEmail] = useState(
@@ -67,17 +64,7 @@ export default function SignInScreen() {
   }
 
   return (
-    <AuthShell title="Welcome back">
-      <Image
-        accessible={false}
-        accessibilityElementsHidden
-        accessibilityIgnoresInvertColors
-        importantForAccessibility="no-hide-descendants"
-        resizeMode="contain"
-        source={require("@/assets/illustrations/auth-study-v2.png")}
-        style={[styles.illustration,{height:illustrationHeight}]}
-      />
-
+    <AuthShell gradient title="Welcome back">
       <View style={styles.form}>
         {params.reason === "already_registered" ? (
           <FormNotice>
@@ -140,18 +127,11 @@ export default function SignInScreen() {
 
 const createStyles = (theme: Theme) =>
   StyleSheet.create({
-    illustration: {
-      alignSelf: "center",
-      height: 218,
-      marginBottom: 22,
-      marginTop: -12,
-      width: "100%",
-    },
     form: {
       width: "100%",
     },
     forgot: {
-      alignItems: "flex-end",
+      alignItems: "flex-start",
       marginBottom: 17,
       marginTop: -7,
     },
@@ -171,4 +151,3 @@ const createStyles = (theme: Theme) =>
       fontSize: 13.5,
     },
   });
-const styles = createStyles(theme);

@@ -60,7 +60,7 @@ async function sendFcmPush(env:Bindings,nativeToken:string,message:{title:string
  try{
   const response=await fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(account.project_id)}/messages:send`,{
    method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${access.token}`},signal:AbortSignal.timeout(8000),
-   body:JSON.stringify({message:{token:nativeToken,notification:{title:message.title.slice(0,140),body:message.body.slice(0,1500)},android:{priority:'HIGH',ttl:`${ttl}s`,notification:{channel_id:presentation.channelId,sound:'default'}},data:{...metadata,body:JSON.stringify(metadata),categoryId:presentation.categoryId}}})
+   body:JSON.stringify({message:{token:nativeToken,notification:{title:message.title.slice(0,140),body:message.body.slice(0,1500)},android:{priority:'HIGH',ttl:`${ttl}s`,notification:{channel_id:presentation.channelId,sound:'default',notification_priority:'PRIORITY_HIGH',default_vibrate_timings:true,visibility:'PRIVATE'}},data:{...metadata,body:JSON.stringify(metadata),categoryId:presentation.categoryId,channelId:presentation.channelId,vibrate:'true'}}})
   });
   if(response.ok){await response.json().catch(()=>null);return{status:'ACCEPTED'};}
   const payload=await response.json().catch(()=>null);const errorCode=fcmError(response.status,payload);
@@ -165,4 +165,17 @@ export async function sendDevicePush(
   return sendFcmPush(env,device.nativeToken,message);
  if(device.expoToken.startsWith('fcm:'))return{status:'FAILED',errorCode:'NativeCredentialsMissing'};
  return sendCampusPush(env,device.expoToken,message);
+}
+
+/** Data-only delivery is required for Android's native CallStyle receiver. */
+export async function sendVoiceData(env: Bindings, token: string, data: Record<string,string>) {
+  const access=await fcmAccessToken(env);
+  if(!access.token)return false;
+  const project=(JSON.parse(env.FCM_SERVICE_ACCOUNT_JSON!) as FcmServiceAccount).project_id;
+  const response=await fetch('https://fcm.googleapis.com/v1/projects/'+encodeURIComponent(project)+'/messages:send',{
+    method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+access.token},
+    signal:AbortSignal.timeout(5000),body:JSON.stringify({message:{token,data,android:{priority:'HIGH',ttl:'40s',collapse_key:'voice'}}}),
+  });
+  await response.body?.cancel();
+  return response.ok;
 }

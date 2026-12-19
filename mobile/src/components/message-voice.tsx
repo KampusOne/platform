@@ -16,6 +16,8 @@ import type { VoiceDraft } from "@/src/lib/message-drafts";
 import { ToolButton } from "./toolkit";
 import { api, ApiError } from "@/src/lib/api";
 import { createVoiceUploadQueue } from "@/src/lib/voice-upload";
+import { getDeviceCacheRevision, onDeviceCacheReset } from "@/src/lib/device-cache";
+import { privateMediaUri, forgetPrivateMedia } from "@/src/lib/private-media-cache";
 import { createVoicePlaybackSession } from "@/src/lib/voice-playback";
 import { recordActivityEvent } from "@/src/lib/activity-events";
 import { renderFailureFingerprint } from "@/src/lib/render-diagnostics";
@@ -26,16 +28,17 @@ const playbackListeners = new Set<(owner: object) => void>();
 type PlaybackSpeed = 1 | 1.5 | 2;
 const SPEEDS: PlaybackSpeed[] = [1, 1.5, 2];
 const WAVE_BARS = [8, 14, 22, 12, 26, 18, 10, 24, 16, 28, 13, 20, 9, 25, 17, 12, 29, 15, 21, 11, 27, 18, 9, 23, 14, 26, 12, 19];
-// Speech remains AAC/M4A on native, at 48 kbps instead of the 128 kbps stereo preset.
+// Speech remains AAC/M4A on native, at 40 kbps in mono.
 // Browsers use their supported MediaRecorder codec and the same target bitrate.
 const VOICE_RECORDING_OPTIONS: RecordingOptions = {
   ...RecordingPresets.HIGH_QUALITY,
+  isMeteringEnabled: true,
   sampleRate: 24_000,
   numberOfChannels: 1,
-  bitRate: 48_000,
+  bitRate: 40_000,
   android: { ...RecordingPresets.HIGH_QUALITY.android, sampleRate: 24_000 },
   ios: { ...RecordingPresets.HIGH_QUALITY.ios, sampleRate: 24_000 },
-  web: { ...RecordingPresets.HIGH_QUALITY.web, bitsPerSecond: 48_000 },
+  web: { ...RecordingPresets.HIGH_QUALITY.web, bitsPerSecond: 40_000 },
 };
 class VoiceInputError extends Error {}
 function voiceErrorMessage(caught: unknown, fallback: string) {
@@ -52,24 +55,26 @@ function Waveform({
   progress = 0,
   recording = false,
   light = false,
+  levels,
 }: {
   progress?: number;
   recording?: boolean;
   light?: boolean;
+  levels?: number[];
 }) {
   const { theme, styles } = useThemeStyles(createStyles);
   const activeCount = recording
-    ? Math.max(2, Math.floor(((Date.now() / 180) % WAVE_BARS.length)))
+    ? WAVE_BARS.length
     : Math.round(Math.max(0, Math.min(1, progress)) * WAVE_BARS.length);
 
   return (
     <View pointerEvents="none" style={styles.waveform}>
-      {WAVE_BARS.map((height, index) => (
+      {(levels ?? WAVE_BARS).map((height, index) => (
         <View
           key={index}
           style={[
             styles.waveBar,
-            { height: Math.max(5, height * 0.72) },
+            { height: Math.max(3, height * 0.78) },
             {backgroundColor: light ? "rgba(255,255,255,.5)" : theme.deepBrand},
             index < activeCount && { backgroundColor: light ? "#fff" : theme.deepBrand, opacity: 1 },
           ]}
@@ -81,7 +86,7 @@ function Waveform({
 
 type MessageVoiceProps = {
   disabled: boolean;
-  onReady: (id: string, name: string) => void | Promise<void>;
+  onReady: (id: string, name: string, recording: VoiceDraft) => void | Promise<void>;
   onActiveChange?: (active: boolean) => void;
   compact?: boolean;
   initialDraft?: VoiceDraft | null;
@@ -124,6 +129,7 @@ function ActiveMessageVoice({
   const recorderRef = useRef<AudioRecorder | null>(null);
   const [state, setRecorderState] = useState({ isRecording: false, durationMillis: 0 });
   const [uri, setUri] = useState<string>(initialDraft?.uri ?? "");
+  const [levels, setLevels] = useState<number[]>(() => WAVE_BARS.map(() => 3));
   const [recordedDuration, setRecordedDuration] = useState(initialDraft?.durationMs ?? 0);
   const durationRef = useRef(0); durationRef.current = state.durationMillis;
   const draftRef = useRef(initialDraft);
@@ -151,12 +157,22 @@ function ActiveMessageVoice({
   const { theme, styles } = useThemeStyles(createStyles);
   const active = state.isRecording || paused || recordingPending.current || Boolean(uri);
 
+  const owner = useRef(getDeviceCacheRevision());
+  const requireOwner = () => {
+    if (owner.current !== getDeviceCacheRevision()) throw new VoiceInputError("Your session changed. Record the voice note again.");
+  };
   const uploadQueue = useRef(createVoiceUploadQueue(async (localUri: string) => {
+      requireOwner();
       const source=Platform.OS==='web'?await(await fetch(localUri)).blob():new File(localUri);
       if(!source.size||source.size>10*1024*1024)throw new VoiceInputError('Record a shorter voice note.');
       const bytes=Platform.OS==='web'?source as Blob:await source.arrayBuffer();
       const name = Platform.OS === 'web' ? 'Voice-note.webm' : 'Voice-note.m4a';
-      const result=await api<{id:string}>(`/v1/media?kind=message&name=${name}`,{method:'POST',body:bytes,headers:{'Content-Type':Platform.OS==='web'?(source as Blob).type||'audio/webm':'audio/mp4'},timeoutMs:60000});
+      requireOwner();
+      const result=await api<{id:string;kind:string;private:boolean}>(`/v1/media?kind=message&name=${name}`,{method:'POST',body:bytes,headers:{'Content-Type':Platform.OS==='web'?(source as Blob).type||'audio/webm':'audio/mp4'},timeoutMs:60000});
+      requireOwner();
+      if (!result?.id || result.kind !== "message" || !result.private) {
+        throw new VoiceInputError("Couldn’t confirm the audio upload. Your recording is kept.");
+      }
       return result.id;
   }));
   async function uploadVoice(recording: VoiceDraft): Promise<string> {
@@ -214,13 +230,21 @@ function ActiveMessageVoice({
     const timer = setInterval(() => {
       const recorder = recorderRef.current;
       if (!mounted.current || !recorder) return;
-      try { setRecorderState(recorder.getStatus()); }
+      try {
+        const status = recorder.getStatus();
+        setRecorderState(status);
+        const db = status.metering;
+        if (db != null && Number.isFinite(db)) {
+          const height = Math.max(3, Math.min(32, (db + 54) * 0.66));
+          setLevels(previous => [...previous.slice(1), height]);
+        }
+      }
       catch {
         recordingPending.current = false;
         setRecorderState(current => ({ ...current, isRecording: false }));
         setError("Recording was interrupted. Try recording again.");
       }
-    }, 250);
+    }, 100);
     return () => clearInterval(timer);
   }, [state.isRecording]);
 
@@ -339,7 +363,8 @@ function ActiveMessageVoice({
     setError("");
     try {
       const mediaId = await uploadVoice(recording);
-      await onReady(mediaId, "Voice note");
+      requireOwner();
+      await onReady(mediaId, "Voice note", recording);
       setUri(""); publishDraft();
       setRecordedDuration(0);
       setSettingsOpen(false);
@@ -452,7 +477,7 @@ function ActiveMessageVoice({
               <Ionicons name="trash-outline" size={20} color={theme.error} />
             </Pressable>
             <View style={styles.recordingStatus}>
-              <Waveform recording={!paused} />
+              <Waveform recording={!paused} levels={levels} />
               <Text accessibilityLiveRegion="polite" style={styles.recordingTime}>{formatDuration(state.durationMillis / 1000)}</Text>
             </View>
             <Pressable accessibilityRole="button" accessibilityLabel="Stop recording" disabled={busy} onPress={() => void finishRecording()} style={styles.stopButton}>
@@ -470,7 +495,7 @@ function ActiveMessageVoice({
       {!active ? <ToolButton secondary disabled={disabled || busy} label="Record voice note" onPress={() => void startRecording()} /> : null}
       {state.isRecording || paused ? (
         <View style={styles.recordingBar}>
-          <View style={styles.recordingStatus}><Waveform recording={!paused} /><Text style={styles.recordingTime}>{formatDuration(state.durationMillis / 1000)}</Text></View>
+          <View style={styles.recordingStatus}><Waveform recording={!paused} levels={levels} /><Text style={styles.recordingTime}>{formatDuration(state.durationMillis / 1000)}</Text></View>
           <Pressable onPress={() => void togglePause()} style={styles.recordControl}><Ionicons name={paused ? "play" : "pause"} size={18} color="#FFFFFF" /></Pressable>
           <Pressable onPress={() => void finishRecording()} style={styles.stopButton}><Ionicons name="stop" size={17} color="#FFFFFF" /></Pressable>
         </View>
@@ -489,6 +514,8 @@ function ActiveMessageVoice({
 
 export function VoicePlayback({
   uri = "",
+  mediaId,
+  mimeType,
   loadUri,
   compact = false,
   speed: controlledSpeed,
@@ -496,7 +523,9 @@ export function VoicePlayback({
   mine = false,
   onLongPress,
 }: {
-  uri?: string;
+  uri?: string | undefined;
+  mediaId?: string;
+  mimeType?: string | null;
   loadUri?: () => Promise<string>;
   compact?: boolean;
   speed?: PlaybackSpeed;
@@ -522,29 +551,32 @@ export function VoicePlayback({
 
   useEffect(() => {
     const session = createVoicePlaybackSession({
-      createPlayer: source => createAudioPlayer(source, { updateInterval: 250 }),
+      createPlayer: source => createAudioPlayer(source, { updateInterval: 120 }),
       prepareAudio: () => setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }),
       onStatus: setState,
       onLoading: setWantPlay,
       onError: message => {
         setPlayError(message);
+        if (message && mediaId) forgetPrivateMedia(mediaId);
         if (message) recordActivityEvent('feature_failed', { screen: 'conversation', feature: 'voice_playback', errorCode: 'VOICE_PLAYBACK_FAILED' });
       },
     });
     sessionRef.current = session;
     const stop = (owner: object) => { if (owner !== identity) session.stop(); };
     playbackListeners.add(stop);
+    const reset=onDeviceCacheReset(()=>session.stop());
     const app = AppState.addEventListener("change", status => { if (status !== "active") session.stop(); });
     return () => {
       if (scrubHold.current) clearTimeout(scrubHold.current);
+      reset();
       playbackListeners.delete(stop);
       app.remove();
       session.dispose();
       if (sessionRef.current === session) sessionRef.current = null;
     };
-  }, [identity, uri, loadUri]);
+  }, [identity, uri, mediaId]);
 
-  useEffect(() => { sessionRef.current?.setSpeed(speed); }, [speed, uri, loadUri]);
+  useEffect(() => { sessionRef.current?.setSpeed(speed); }, [speed, uri, mediaId]);
 
   const setSpeed = (value: PlaybackSpeed) => {
     if (onSpeedChange) onSpeedChange(value);
@@ -554,7 +586,16 @@ export function VoicePlayback({
   const cycleSpeed = () => setSpeed(speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1);
   const toggle = () => {
     playbackListeners.forEach(listener => listener(identity));
-    void sessionRef.current?.toggle(() => loadUri ? loadUri() : uri);
+    void sessionRef.current?.toggle(() => {
+      if (!loadUri) return uri;
+      // Native recorder files can be replayed immediately. A cleared cache falls back
+      // to the ordinary access-checked download, including after a session restart.
+      if (uri && Platform.OS !== "web" && uri.startsWith("file:") && new File(uri).exists) return uri;
+      const extension = mimeType?.startsWith("audio/webm") ? "webm"
+        : mimeType?.startsWith("audio/mpeg") ? "mp3"
+        : mimeType?.startsWith("audio/ogg") ? "ogg" : "m4a";
+      return mediaId ? privateMediaUri(mediaId,extension,loadUri,true) : loadUri();
+    });
   };
   const seekFromX = (x: number) => {
     if (!duration || !waveWidth) return;
@@ -571,6 +612,9 @@ export function VoicePlayback({
         <View
           accessibilityRole="adjustable"
           accessibilityLabel="Voice note playback position"
+          accessibilityValue={{ min: 0, max: 100, now: Math.round(progress * 100) }}
+          accessibilityActions={[{name:"increment"},{name:"decrement"}]}
+          onAccessibilityAction={({nativeEvent}) => void sessionRef.current?.seek(Math.max(0,Math.min(duration,current+(nativeEvent.actionName==="increment" ? 5 : -5))))}
           onLayout={(event) => setWaveWidth(Math.max(1, event.nativeEvent.layout.width))}
           onStartShouldSetResponder={() => true}
           onMoveShouldSetResponder={() => true}
@@ -582,7 +626,7 @@ export function VoicePlayback({
         >
           <Waveform progress={progress} light={mine} />
         </View>
-        <Text style={[styles.playbackTime, mine && {color:"#fff"}]}>{wantPlay || state.isBuffering ? "Loading…" : formatDuration(state.playing || current > 0 ? current : duration)}</Text>
+        <Text style={[styles.playbackTime, mine && {color:"#fff"}]}>{wantPlay || state.isBuffering ? "···" : formatDuration(state.playing || current > 0 ? current : duration)}</Text>
       </View>
       <Pressable accessibilityRole="button" accessibilityLabel={`Playback speed ${speed}x`} onPress={cycleSpeed} onLongPress={onLongPress} delayLongPress={350} style={styles.speedButton}>
         <Text style={styles.speedText}>{speed}x</Text>
@@ -627,10 +671,10 @@ const createStyles = (theme: Theme) => StyleSheet.create({
   playButton: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center", backgroundColor: theme.surface },
   playbackMiddle: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 },
   scrubber: { flex: 1, minWidth: 72, minHeight: 34, justifyContent: "center" },
-  waveform: { height: 32, flexDirection: "row", alignItems: "center", gap: 2, overflow: "hidden" },
-  waveBar: { width: 2.4, maxHeight: 28, borderRadius: 2, backgroundColor: theme.textFaint, opacity: 0.6 },
-  playbackTime: { minWidth: 30, color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 10, textAlign: "right" },
-  speedButton: { minWidth: 34, height: 30, paddingHorizontal: 5, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: theme.surface },
+  waveform: { height: 32, flexDirection: "row", alignItems: "center", gap: 1.5, overflow: "hidden" },
+  waveBar: { flex: 1, minWidth: 1, maxWidth: 4, maxHeight: 28, borderRadius: 2, backgroundColor: theme.textFaint, opacity: 0.6 },
+  playbackTime: { minWidth: 30, color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 11, fontVariant: ["tabular-nums"], textAlign: "right" },
+  speedButton: { minWidth: 36, height: 28, paddingHorizontal: 6, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: theme.surface },
   speedText: { color: theme.deepBrand, fontFamily: theme.font.bold, fontSize: 10 },
   compactError: { marginTop: 5, color: theme.error, fontFamily: theme.font.body, fontSize: 11, lineHeight: 16, backgroundColor: theme.surface, borderRadius: 10, padding: 8 },
   pressed: { opacity: 0.68 },

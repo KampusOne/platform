@@ -112,6 +112,9 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
     catch(caught){if(activeFor(owner))setError(caught instanceof Error?caught.message:'The online copy could not be saved on this device. Your edits are kept.');}
     finally{if(activeFor(owner)){working.current=false;setBusy(false);}}
   }
+  const [showCategories,setShowCategories]=useState(false);
+  const chosen=[...new Set((fields?.categories??'').split(',').map(s=>s.trim()).filter(Boolean))];
+  const approved=profile?.approvedCategories ?? [];
   const text = {
     fontFamily: theme.font.body,
     color: theme.textMuted,
@@ -224,6 +227,28 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
             editable={restored.ready && !busy && !confirmed}
             placeholder="Tell people what you offer"
           />
+          {profile?.agentType==="VENDOR" ? <View style={{gap:10,marginBottom:20}}>
+            <Text style={{color:theme.text,fontFamily:theme.font.semibold}}>Shop categories</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Choose approved categories" disabled={busy||confirmed||!editable}
+              accessibilityState={{expanded:showCategories}} onPress={()=>setShowCategories(open=>!open)}
+              style={{padding:14,gap:12,borderColor:theme.border,borderWidth:1,borderRadius:12,flexDirection:'row',alignItems:'center'}}>
+              <Text style={{...text,flex:1,color:theme.text}}>{chosen.join(' · ')||'Choose up to eight categories'}</Text>
+              <Ionicons color={theme.accentText} name={showCategories?'chevron-up':'chevron-down'} size={18}/>
+            </Pressable>
+            {showCategories ? <View style={{gap:4}}>
+              {!approved.length ? <Text style={text}>No approved categories were returned. Refresh your profile to check again.</Text> : null}
+              {[...new Set([...chosen.filter(item=>!approved.includes(item)),...approved])].map(option=>{
+                const checked=chosen.includes(option);
+                const disabled=busy||confirmed||!editable||!checked&&chosen.length>=8;
+                return <Pressable key={option} accessibilityRole="checkbox" accessibilityState={{checked,disabled}}
+                  disabled={disabled} onPress={()=>update("categories",(checked?chosen.filter(value=>value!==option):[...chosen,option]).join(", "))}
+                  style={{flexDirection:"row",gap:12,alignItems:"center",minHeight:44,opacity:disabled?.5:1}}>
+                  <Ionicons name={checked?"checkbox":"square-outline"} size={22} color={theme.accentText}/>
+                  <Text style={{...text,flex:1,color:theme.text}}>{option}{!approved.includes(option)?" · Remove unapproved category":""}</Text>
+                </Pressable>;
+              })}
+            </View>:null}
+          </View> : profile ? <>
           <ToolField
             label="Categories"
             value={fields.categories}
@@ -235,6 +260,7 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
           <Text style={{ ...text, marginTop: -10, marginBottom: 20 }}>
             Separate up to eight categories with commas.
           </Text>
+          </> : null}
           <ToolField
             label="Public phone number (optional)"
             value={fields.phone ?? ""}

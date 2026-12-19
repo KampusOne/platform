@@ -35,7 +35,7 @@ function harness(path, name, api, extra = {}) {
     '@/src/lib/live-updates': { useLiveRefresh() {} },
     ...extra,
   };
-  for (const [file, component] of Object.entries({ 'toolkit': ['ToolPage','ToolButton','ToolField','ToolRow'], 'header-menu': ['HeaderMenu'], 'brand-switch': ['BrandSwitch'], 'campus-place-choice': ['CampusPlaceChoice'], 'skeleton': ['ScreenSkeleton','SkeletonBlock'], 'retry-icon-button': ['RetryIconButton'], 'media-image': ['MediaImage'], 'product-ui': ['EmptyResult'], 'vendor-analytics': ['VendorAnalytics'] })) {
+  for (const [file, component] of Object.entries({ 'catalogue-filter':['CatalogueFilter'], 'toolkit': ['ToolPage','ToolButton','ToolField','ToolRow'], 'header-menu': ['HeaderMenu'], 'brand-switch': ['BrandSwitch'], 'campus-place-choice': ['CampusPlaceChoice'], 'skeleton': ['ScreenSkeleton','SkeletonBlock'], 'retry-icon-button': ['RetryIconButton'], 'media-image': ['MediaImage'], 'product-ui': ['EmptyResult'], 'vendor-analytics': ['VendorAnalytics'] })) {
     const exports = Object.fromEntries(component.map(key => [key, key]));
     mocks['@/src/components/' + file] ??= exports; mocks['./' + file] ??= exports;
   }
@@ -175,4 +175,59 @@ test('vendor rows keep their gallery cover and working edit/delete menu', async 
   const menu = h.by('HeaderMenu', 'Options for Notebook');
   assert.deepEqual(Array.from(menu.props.items, item => item.label), ['Edit product', 'Delete product']);
   assert.equal(menu.props.items[1].destructive, true); h.unmount();
+});
+
+test('tutor dashboard reads summaries, filters locally and opens the correct profile editor',async()=>{
+ const h=harness('mobile/app/agent.tsx','default',async()=>({resources:[material],listings:[{id:'booking',title:'Applied mechanics',status:'DRAFT'}]}),tutorCaps);
+ await h.settle(); assert.equal(h.calls[0][0],'/v1/agents/tutorials?view=dashboard');
+ h.by('CatalogueFilter').props.onApply({kind:'Sessions',status:'Draft'});h.render();
+ assert.ok(h.by('Pressable','Open Applied mechanics'));assert.equal(h.by('Pressable','Open Fluid mechanics'),undefined);
+ h.by('HeaderMenu','Tutor dashboard options').props.items.find(item=>item.label==='Edit tutor profile').onPress();
+ assert.equal(h.routes.at(-1).params.id,'tutor');assert.equal(h.calls.length,1);h.unmount();
+});
+
+test('seller inventory filters approved product categories and opens the correct public profile editor',async()=>{
+  const routes=[];
+  const h=harness('mobile/app/agent.tsx','default', async()=>({products:[
+    {id:'a',name:'Poster',category:'Decor',status:'PUBLISHED',price_kobo:10000,stock_quantity:1},
+    {id:'b',name:'Notebook',category:'Books',status:'PUBLISHED',price_kobo:10000,stock_quantity:0},
+  ]}),{
+    'expo-router':{useFocusEffect:()=>{},useLocalSearchParams:()=>({role:'VENDOR'}),router:{push:route=>routes.push(route)}},
+    '@/src/components/agent-shortcuts':{useCapabilities:()=>({ready:true,profiles:[{id:'brand',agent_type:'VENDOR',display_name:'Campus',status:'ACTIVE'}]})},
+  });
+  h.by('HeaderMenu','Seller dashboard options').props.items[0].onPress(); await h.settle();
+  h.by('CatalogueFilter','Filter products').props.onApply({category:'Books',status:'Sold out'});h.render();
+  assert.ok(h.by('Pressable','Open Notebook'));assert.equal(h.by('Pressable','Open Poster'),undefined);
+  h.by('Pressable','Profile').props.onPress();
+  assert.equal(routes.at(-1).pathname,'/business-profile-edit');assert.equal(routes.at(-1).params.id,'brand');
+  h.by('Pressable','Open Notebook').props.onPress();
+  assert.equal(routes.at(-1).pathname,'/agent-create');assert.equal(routes.at(-1).params.id,'b');h.unmount();
+});
+
+test('rider review is attached to each route and the handoff code belongs to the selected active ride',async()=>{
+  const routes=[];
+  let status='AVAILABLE';
+  const h=harness('mobile/app/agent.tsx','default', async(path,init)=>{
+    if (path.endsWith('/reserve')) status='RESERVED';
+    if (path.endsWith('/pickup')) {assert.equal(JSON.parse(init.body).code,'112233');status='PICKED_UP';}
+    if (path.endsWith('/complete')) {assert.equal(JSON.parse(init.body).code,'223344');status='DELIVERED';}
+    return {jobs:[{id:'job',vendor_name:'Ada',pickup_location:'Gate',status,rider_earning_kobo:100000}],presence:{online:true}};
+  },{
+    'expo-router':{useFocusEffect:()=>{},useLocalSearchParams:()=>({role:'RIDER'}),router:{push:route=>routes.push(route)}},
+    '@/src/components/agent-shortcuts':{useCapabilities:()=>({ready:true,profiles:[{id:'rider',agent_type:'RIDER',display_name:'Rider',status:'ACTIVE'}]})},
+  });
+  h.by('HeaderMenu','Rider options').props.items.find(i=>i.label==='Refresh available rides').onPress(); await h.settle();
+  assert.equal(h.by('BrandSwitch','Online for deliveries').props.value,true);
+  h.by('Pressable','Review pickup route for Ada').props.onPress(); await h.settle();
+  assert.equal(routes.at(-1).params.jobId,'job');
+  h.by('ToolButton','Accept delivery').props.onPress(); await h.settle();
+  assert.equal(h.by('Pressable','Active rides').props.accessibilityState.selected,true);
+  for(const [button,field,code] of [['Confirm pickup','Pickup code','112233'],['Complete delivery','Delivery code','223344']]){
+    h.by('ToolButton',button).props.onPress();h.render();
+    const input=h.by('ToolField',field);
+    assert.equal(input.props.value,'');input.props.onChangeText(code);h.render();
+    h.by('ToolButton','Confirm').props.onPress();await h.settle();
+  }
+  assert.equal(h.by('Pressable','Ride history').props.accessibilityState.selected,true);
+  assert.equal(status,'DELIVERED');h.unmount();
 });

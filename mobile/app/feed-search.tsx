@@ -1,29 +1,17 @@
 import { readMigratedPrivateCache } from "@/src/lib/private-cache-migration";
 import { SearchLoading } from "@/src/components/search-loading";
-import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
-import { KeyboardModal as Modal } from '@/src/components/keyboard-viewport';
+import { KeyboardScrollView as ScrollView } from "@/src/components/keyboard-viewport";
+import { KeyboardModal as Modal } from "@/src/components/keyboard-viewport";
 import { readCache, writeCache } from "@/src/lib/device-cache";
 import { Ionicons } from "@expo/vector-icons";
 import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  FlatList,
-  Keyboard,
-  Pressable,
-  StyleSheet,
-  Switch,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { FlatList, Keyboard, Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/auth-context";
 import { FeedPost } from "@/src/components/feed-post";
 import { ProfileAvatar } from "@/src/components/profile-avatar";
-import {
-  SearchField,
-  useReducedMotionPreference,
-} from "@/src/components/product-ui";
+import { SearchField, useReducedMotionPreference } from "@/src/components/product-ui";
 import { FeedSkeleton, InlineLoading } from "@/src/components/skeleton";
 import { useToast } from "@/src/components/toast";
 import { VerifiedBadge } from "@/src/components/verified-badge";
@@ -32,6 +20,10 @@ import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import {
   activities,
   discoveryPath,
+  searchTerm,
+  initialSearch,
+  searchAcross,
+  type SearchRequest,
   emptySearchFilters,
   languages,
   mergeSearchResults,
@@ -50,18 +42,17 @@ export default function FeedSearch() {
     { theme, styles } = useThemeStyles(createStyles),
     toast = useToast(),
     reduced = useReducedMotionPreference();
-  const [query, setQuery] = useState(
-      typeof q === "string" ? q.slice(0, 200) : "",
-    ),
+  const [query, setQuery] = useState(typeof q === "string" ? q.slice(0, 200) : ""),
     [term, setTerm] = useState(query),
-    [tab, setTab] = useState<SearchTab>("TOP");
+    [tab, setTab] = useState<SearchTab>("ALL");
   const [filters, setFilters] = useState<SearchFilters>(emptySearchFilters),
     [draft, setDraft] = useState(filters),
     [filterOpen, setFilterOpen] = useState(false),
     [filterError, setFilterError] = useState("");
   const [rows, setRows] = useState<SearchResult[]>([]),
     [loadedScope, setLoadedScope] = useState(""),
-    [cursor, setCursor] = useState<string | null>(null),
+    [remaining, setRemaining] = useState<SearchRequest[]>([]),
+    [warning, setWarning] = useState(""),
     [loading, setLoading] = useState(false),
     [more, setMore] = useState(false),
     [error, setError] = useState(""),
@@ -72,12 +63,22 @@ export default function FeedSearch() {
     paging = useRef(false),
     bookmarkLocks = useRef(new Set<string>()),
     recentRef = useRef<string[]>([]);
-  const effectiveTab = query.trim().startsWith("@") ? "PEOPLE" : tab;
-  const path = discoveryPath(term, effectiveTab, filters),
-    scope = `${user?.id}:${user?.universityId}:${path}`,
+  const requestPage = useCallback(
+    (requests: SearchRequest[], signal: AbortSignal) =>
+      searchAcross(requests, ({ source, cursor }) =>
+        api<SearchPage>(discoveryPath(searchTerm(term, source), source, filters, cursor), {
+          signal,
+          cache: "no-store",
+          timeoutMs: 15000,
+        }),
+      ),
+    [term, filters],
+  );
+  const requestController = useRef<AbortController | null>(null);
+  const scope = JSON.stringify([user?.id, user?.universityId, term, tab, filters]),
     active = useRef(scope);
   active.current = scope;
-  const preparingSearch = Boolean(query.trim()) && query.trim()!==term;
+  const preparingSearch = Boolean(query.trim()) && query.trim() !== term;
   const recentKey = `search-recents.${user?.id ?? "anonymous"}`;
   useEffect(() => {
     const timer = setTimeout(() => setTerm(query.trim()), 300);
@@ -88,16 +89,14 @@ export default function FeedSearch() {
     recentRef.current = [];
     setRecents([]);
     if (user)
-      void readMigratedPrivateCache(`k1.search.recents.v1.${user?.id}`,recentKey,user!.id)
+      void readMigratedPrivateCache(`k1.search.recents.v1.${user?.id}`, recentKey, user!.id)
         .then((raw) => {
           if (!live || !raw) return;
           try {
             const parsed: unknown = JSON.parse(raw);
             if (Array.isArray(parsed)) {
               const safe = parsed
-                .filter(
-                  (s): s is string => typeof s === "string" && s.length <= 200,
-                )
+                .filter((s): s is string => typeof s === "string" && s.length <= 200)
                 .slice(0, 8);
               recentRef.current = safe;
               setRecents(safe);
@@ -114,15 +113,10 @@ export default function FeedSearch() {
   function remember() {
     const value = query.trim();
     if (!user || !value) return;
-    const next = [value, ...recentRef.current.filter((r) => r !== value)].slice(
-      0,
-      8,
-    );
+    const next = [value, ...recentRef.current.filter((r) => r !== value)].slice(0, 8);
     recentRef.current = next;
     setRecents(next);
-    void writeCache(recentKey, JSON.stringify(next)).catch(
-      () => undefined,
-    );
+    void writeCache(recentKey, JSON.stringify(next)).catch(() => undefined);
   }
   useEffect(() => {
     const version = ++generation.current,
@@ -130,36 +124,27 @@ export default function FeedSearch() {
     paging.current = false;
     setMore(false);
     setError("");
-    setCursor(null);
-    if (!user || !term || query.trim() !== term) {
+    setRemaining([]);
+    setWarning("");
+    requestController.current = controller;
+    if (!user || !term.replace(/^@+/, "").trim() || query.trim() !== term) {
       setLoading(false);
       return () => controller.abort();
     }
     setLoading(true);
-    void api<SearchPage>(path, {
-      signal: controller.signal,
-      cache: "no-store",
-      timeoutMs: 15000,
-    })
+    void requestPage(initialSearch(tab), controller.signal)
       .then((page) => {
-        if (
-          controller.signal.aborted ||
-          generation.current !== version ||
-          active.current !== scope
-        )
-          return;
+        if (controller.signal.aborted || generation.current !== version || active.current !== scope) return;
         setRows(page.results);
-        setCursor(page.nextCursor);
+        setRemaining(page.next);
+        setWarning(page.warning);
         setReady(page.ready);
         setLoadedScope(scope);
       })
       .catch((e) => {
         if (!controller.signal.aborted && generation.current === version) {
-
           setError(
-            e instanceof Error
-              ? e.message
-              : "Search could not load. Check your connection and retry.",
+            e instanceof Error ? e.message : "Search could not load. Check your connection and retry.",
           );
         }
       })
@@ -167,29 +152,36 @@ export default function FeedSearch() {
         if (generation.current === version) setLoading(false);
       });
     return () => controller.abort();
-  }, [path, scope, retry, term, query, user?.id]);
-  const visible = query.trim() ? rows : [];
+  }, [requestPage, scope, retry, term, query, tab, user?.id]);
+  const visible = query.trim() && !preparingSearch && loadedScope === scope ? rows : [];
+  function changeQuery(value: string) {
+    setQuery(value.slice(0, 200));
+    setTab("ALL");
+  }
   async function next() {
-    if (!cursor || loading || paging.current || query.trim() !== term || loadedScope !== scope) return;
+    if (
+      !remaining.length ||
+      !requestController.current ||
+      loading ||
+      paging.current ||
+      query.trim() !== term ||
+      loadedScope !== scope
+    )
+      return;
     paging.current = true;
     setMore(true);
     const version = generation.current;
     try {
-      const page = await api<SearchPage>(
-        discoveryPath(term, effectiveTab, filters, cursor),
-        { cache: "no-store", timeoutMs: 15000 },
-      );
+      const page = await requestPage(remaining, requestController.current.signal);
       if (version === generation.current && active.current === scope) {
         setRows((old) => mergeSearchResults(old, page.results));
-        setCursor(page.nextCursor);
+        setRemaining(page.next);
+        setWarning(page.warning);
         setError("");
       }
     } catch (e) {
       if (version === generation.current)
-        toast(
-          e instanceof Error ? e.message : "Could not load more results.",
-          "error",
-        );
+        toast(e instanceof Error ? e.message : "Could not load more results.", "error");
     } finally {
       if (version === generation.current) {
         paging.current = false;
@@ -215,10 +207,7 @@ export default function FeedSearch() {
             ),
           );
       } catch (e) {
-        toast(
-          e instanceof Error ? e.message : "Could not update saved posts.",
-          "error",
-        );
+        toast(e instanceof Error ? e.message : "Could not update saved posts.", "error");
       } finally {
         bookmarkLocks.current.delete(post.id);
       }
@@ -231,19 +220,11 @@ export default function FeedSearch() {
         <FeedPost
           post={item.post}
           onBookmark={(p) => void bookmark(p)}
-          onShare={(p) =>
-            void sharePostLink(p).catch(() =>
-              toast("Could not open sharing.", "error"),
-            )
-          }
+          onShare={(p) => void sharePostLink(p).catch(() => toast("Could not open sharing.", "error"))}
           onDeleted={(id) => setRows((old) => old.filter((r) => r.id !== id))}
           onFeedback={toast}
           onChanged={(post) =>
-            setRows((old) =>
-              old.map((r) =>
-                r.kind === "POST" && r.id === post.id ? { ...r, post } : r,
-              ),
-            )
+            setRows((old) => old.map((r) => (r.kind === "POST" && r.id === post.id ? { ...r, post } : r)))
           }
         />
       );
@@ -308,9 +289,7 @@ export default function FeedSearch() {
     );
   };
   const filterCount = Object.keys(filters).filter(
-    (key) =>
-      filters[key as keyof SearchFilters] !==
-      emptySearchFilters[key as keyof SearchFilters],
+    (key) => filters[key as keyof SearchFilters] !== emptySearchFilters[key as keyof SearchFilters],
   ).length;
   if (state === "anonymous") return <Redirect href="/(auth)/welcome" />;
   return (
@@ -320,11 +299,7 @@ export default function FeedSearch() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Go back"
-            onPress={() =>
-              router.canGoBack()
-                ? router.back()
-                : router.replace("/(tabs)/feed")
-            }
+            onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/feed"))}
             style={styles.icon}
           >
             <Ionicons name="arrow-back" color={theme.text} size={23} />
@@ -333,14 +308,14 @@ export default function FeedSearch() {
             <SearchField
               autoFocus
               value={query}
-              onChangeText={(value) => setQuery(value.slice(0, 200))}
+              onChangeText={changeQuery}
               placeholder="Search posts or @username"
               onSubmitEditing={() => {
                 remember();
                 setTerm(query.trim());
               }}
               onFilterPress={
-                effectiveTab === "PEOPLE"
+                tab === "PEOPLE"
                   ? undefined
                   : () => {
                       setDraft(filters);
@@ -357,29 +332,20 @@ export default function FeedSearch() {
             <Pressable
               key={value}
               accessibilityRole="tab"
-              accessibilityState={{
-                selected: effectiveTab === value,
-                disabled: query.trim().startsWith("@") && value !== "PEOPLE",
-              }}
-              disabled={query.trim().startsWith("@") && value !== "PEOPLE"}
+              aria-selected={tab === value}
               onPress={() => {
                 setTab(value);
                 remember();
               }}
-              style={[styles.tab, effectiveTab === value && styles.activeTab]}
+              style={[styles.tab, tab === value && styles.activeTab]}
             >
-              <Text
-                style={[
-                  styles.tabText,
-                  effectiveTab === value && { color: theme.brand },
-                ]}
-              >
+              <Text style={[styles.tabText, tab === value && { color: theme.accentText }]}>
                 {value[0] + value.slice(1).toLowerCase()}
               </Text>
             </Pressable>
           ))}
         </View>
-        {effectiveTab !== "PEOPLE" && filterCount > 0 ? (
+        {tab !== "PEOPLE" && filterCount > 0 ? (
           <Pressable
             accessibilityRole="button"
             onPress={() => {
@@ -403,6 +369,7 @@ export default function FeedSearch() {
           </Pressable>
         ) : null}
         <FlatList
+          key={scope}
           data={visible}
           keyExtractor={(item) => `${item.kind}:${item.id}`}
           renderItem={render}
@@ -411,7 +378,17 @@ export default function FeedSearch() {
           contentContainerStyle={styles.list}
           ListHeaderComponent={
             preparingSearch || loading ? (
-              <SearchLoading label={effectiveTab==="PEOPLE"?"Searching people…":"Searching posts and replies…"} shape={effectiveTab==="PEOPLE"?"list":"posts"} hasResults={visible.length>0}/>
+              <SearchLoading
+                label={
+                  tab === "ALL"
+                    ? "Searching people and posts…"
+                    : tab === "PEOPLE"
+                      ? "Searching people…"
+                      : "Searching posts and replies…"
+                }
+                shape={tab === "PEOPLE" ? "list" : "posts"}
+                hasResults={visible.length > 0}
+              />
             ) : error ? (
               <View style={styles.empty}>
                 <Text accessibilityRole="alert" style={styles.body}>
@@ -428,7 +405,11 @@ export default function FeedSearch() {
             ) : null
           }
           ListEmptyComponent={
-            !loading && !preparingSearch && !error && (!term || loadedScope===scope) ? (
+            !loading &&
+            !preparingSearch &&
+            !error &&
+            !warning &&
+            (!term.replace(/^@+/, "").trim() || loadedScope === scope) ? (
               <View style={styles.empty}>
                 <Ionicons
                   name={!term ? "search-outline" : "file-tray-outline"}
@@ -436,14 +417,14 @@ export default function FeedSearch() {
                   size={32}
                 />
                 <Text style={styles.heading}>
-                  {!term
+                  {!term.replace(/^@+/, "").trim()
                     ? "Find your campus conversation"
                     : !ready
                       ? "Search is being connected"
                       : "No results yet"}
                 </Text>
                 <Text style={styles.muted}>
-                  {!term
+                  {!term.replace(/^@+/, "").trim()
                     ? "Search a word, a name, or use @ for usernames."
                     : !ready
                       ? "Try again shortly."
@@ -458,9 +439,7 @@ export default function FeedSearch() {
                         onPress={() => {
                           recentRef.current = [];
                           setRecents([]);
-                          void writeCache(recentKey,null).catch(
-                            () => undefined,
-                          );
+                          void writeCache(recentKey, null).catch(() => undefined);
                         }}
                         style={styles.clear}
                       >
@@ -471,14 +450,10 @@ export default function FeedSearch() {
                       <Pressable
                         key={value}
                         accessibilityRole="button"
-                        onPress={() => setQuery(value)}
+                        onPress={() => changeQuery(value)}
                         style={styles.recent}
                       >
-                        <Ionicons
-                          name="time-outline"
-                          size={18}
-                          color={theme.textMuted}
-                        />
+                        <Ionicons name="time-outline" size={18} color={theme.textMuted} />
                         <Text style={styles.body}>{value}</Text>
                       </Pressable>
                     ))}
@@ -488,7 +463,7 @@ export default function FeedSearch() {
             ) : null
           }
           ListFooterComponent={
-            cursor && !loading && !error ? (
+            remaining.length > 0 && !preparingSearch && !loading && !error ? (
               <Pressable
                 accessibilityRole="button"
                 disabled={more}
@@ -496,9 +471,9 @@ export default function FeedSearch() {
                 style={styles.more}
               >
                 {more ? (
-                <InlineLoading color={theme.brand} />
+                  <InlineLoading color={theme.brand} />
                 ) : (
-                  <Text style={styles.link}>Load more results</Text>
+                  <Text style={styles.link}>{warning ? warning + " Retry" : "Load more results"}</Text>
                 )}
               </Pressable>
             ) : null
@@ -533,41 +508,48 @@ export default function FeedSearch() {
                 <Ionicons name="close" size={23} color={theme.text} />
               </Pressable>
             </View>
-            <ScrollView
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={styles.form}
-            >
-              <Text style={styles.muted}>
-                These filters apply to posts and replies. Language follows the
-                author’s selection; older posts may be unspecified.
-              </Text>
-              {(["from", "since", "until"] as const).map((key) => (
-                <View key={key}>
-                  <Text style={styles.label}>
-                    {key === "from"
-                      ? "From username"
-                      : key === "since"
-                        ? "From date (UTC)"
-                        : "Through date (UTC)"}
-                  </Text>
-                  <TextInput
-                    accessibilityLabel={
-                      key === "from"
-                        ? "From username"
-                        : `${key} date YYYY-MM-DD`
-                    }
-                    autoCapitalize="none"
-                    maxLength={key === "from" ? 41 : 10}
-                    placeholder={key === "from" ? "@username" : "YYYY-MM-DD"}
-                    placeholderTextColor={theme.textMuted}
-                    value={draft[key]}
-                    onChangeText={(value) =>
-                      setDraft((old) => ({ ...old, [key]: value }))
-                    }
-                    style={styles.input}
-                  />
-                </View>
-              ))}
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.form}>
+              <Text style={styles.label}>Posted by</Text>
+              <View style={styles.searchControl}>
+                <Ionicons name="at" size={19} color={theme.accentText} />
+                <TextInput
+                  accessibilityLabel="From username"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  maxLength={41}
+                  placeholder="Username"
+                  placeholderTextColor={theme.textMuted}
+                  value={draft.from}
+                  onChangeText={(from) => setDraft((old) => ({ ...old, from }))}
+                  style={styles.input}
+                />
+              </View>
+              <View style={{ flexDirection: "row", gap: 10, flexWrap: "wrap" }}>
+                {(["since", "until"] as const).map((key) => (
+                  <View key={key} style={{ flexGrow: 1, flexBasis: 136 }}>
+                    <Text style={styles.label}>{key === "since" ? "From" : "Through"} (UTC)</Text>
+                    <View style={styles.searchControl}>
+                      <Ionicons name="calendar-outline" color={theme.accentText} size={17} />
+                      <TextInput
+                        accessibilityLabel={key + " date YYYY-MM-DD"}
+                        keyboardType="number-pad"
+                        maxLength={10}
+                        placeholder="YYYY-MM-DD"
+                        placeholderTextColor={theme.textMuted}
+                        value={draft[key]}
+                        onChangeText={(value) => {
+                          const digits = value.replace(/\D/g, "").slice(0, 8);
+                          const date = [digits.slice(0, 4), digits.slice(4, 6), digits.slice(6)]
+                            .filter(Boolean)
+                            .join("-");
+                          setDraft((old) => ({ ...old, [key]: date }));
+                        }}
+                        style={styles.input}
+                      />
+                    </View>
+                  </View>
+                ))}
+              </View>
               <Text style={styles.label}>Language</Text>
               <View style={styles.choices}>
                 {languages.map(([key, label]) => (
@@ -575,20 +557,10 @@ export default function FeedSearch() {
                     accessibilityRole="radio"
                     accessibilityState={{ checked: draft.language === key }}
                     key={key}
-                    onPress={() =>
-                      setDraft((old) => ({ ...old, language: key }))
-                    }
-                    style={[
-                      styles.choice,
-                      draft.language === key && styles.chosen,
-                    ]}
+                    onPress={() => setDraft((old) => ({ ...old, language: key }))}
+                    style={[styles.choice, draft.language === key && styles.chosen]}
                   >
-                    <Text
-                      style={[
-                        styles.body,
-                        draft.language === key && { color: theme.brand },
-                      ]}
-                    >
+                    <Text style={[styles.body, draft.language === key && { color: theme.brand }]}>
                       {label}
                     </Text>
                   </Pressable>
@@ -601,17 +573,18 @@ export default function FeedSearch() {
                   accessibilityRole="radio"
                   accessibilityState={{ checked: draft.activity === key }}
                   onPress={() => setDraft((old) => ({ ...old, activity: key }))}
-                  style={styles.activity}
+                  style={[
+                    styles.activity,
+                    {
+                      paddingHorizontal: 10,
+                      borderRadius: 14,
+                      backgroundColor: draft.activity === key ? theme.surfaceTint : "transparent",
+                    },
+                  ]}
                 >
                   <Ionicons
-                    name={
-                      draft.activity === key
-                        ? "radio-button-on"
-                        : "radio-button-off"
-                    }
-                    color={
-                      draft.activity === key ? theme.brand : theme.textMuted
-                    }
+                    name={draft.activity === key ? "checkmark-circle" : "ellipse-outline"}
+                    color={draft.activity === key ? theme.brand : theme.textMuted}
                     size={22}
                   />
                   <Text style={styles.body}>{label}</Text>
@@ -622,9 +595,7 @@ export default function FeedSearch() {
                 <Switch
                   accessibilityLabel="Exclude replies"
                   value={draft.excludeReplies}
-                  onValueChange={(value) =>
-                    setDraft((old) => ({ ...old, excludeReplies: value }))
-                  }
+                  onValueChange={(value) => setDraft((old) => ({ ...old, excludeReplies: value }))}
                   trackColor={{ true: theme.deepBrand }}
                 />
               </View>
@@ -774,10 +745,10 @@ const createStyles = (theme: Theme) =>
       justifyContent: "flex-end",
     },
     sheet: {
-      backgroundColor: theme.canvas,
-      maxHeight: "90%",
-      borderTopLeftRadius: 22,
-      borderTopRightRadius: 22,
+      backgroundColor: theme.surface,
+      maxHeight: "92%",
+      borderTopLeftRadius: 30,
+      borderTopRightRadius: 30,
       width: "100%",
       maxWidth: 640,
       alignSelf: "center",
@@ -797,20 +768,24 @@ const createStyles = (theme: Theme) =>
       marginTop: 17,
       marginBottom: 9,
     },
-    input: {
+    input: { flex: 1, color: theme.text, fontSize: 13, paddingVertical: 12, fontFamily: theme.font.body },
+    searchControl: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
       borderWidth: 1,
       borderColor: theme.border,
-      borderRadius: 11,
-      minHeight: 48,
-      paddingHorizontal: 12,
-      fontFamily: theme.font.body,
-      color: theme.text,
-      backgroundColor: theme.surface,
+      borderRadius: 15,
+      minHeight: 50,
+      paddingHorizontal: 10,
+      backgroundColor: theme.surfaceMuted,
     },
     choices: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
     choice: {
-      padding: 10,
-      borderRadius: 10,
+      paddingHorizontal: 12,
+      minHeight: 44,
+      justifyContent: "center",
+      borderRadius: 16,
       borderColor: theme.border,
       borderWidth: 1,
     },

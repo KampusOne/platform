@@ -1,4 +1,6 @@
-import { isValidFile, trim } from "react-native-video-trim";
+import { File } from "expo-file-system";
+import { withRequestDeadline } from "./request-deadline";
+import { compress, isValidFile, trim } from "react-native-video-trim";
 import type { EditablePostVideo } from "./video-edit-session";
 import type { VideoTrimRange } from "./video-trim-range";
 
@@ -6,10 +8,7 @@ function fileUri(path: string) {
   return path.startsWith("file://") ? path : path.startsWith("/") ? `file://${path}` : path;
 }
 
-export async function getPostVideoDurationMs(
-  uri: string,
-  reportedDurationMs?: number,
-) {
+export async function getPostVideoDurationMs(uri: string, reportedDurationMs?: number) {
   const info = await isValidFile(uri);
   if (!info.isValid || info.fileType !== "video")
     throw new Error("This video could not be read. Choose another video.");
@@ -18,14 +17,9 @@ export async function getPostVideoDurationMs(
   throw new Error("The video duration could not be read. Choose another video.");
 }
 
-export async function trimPostVideo(
-  source: EditablePostVideo,
-  range: VideoTrimRange,
-): Promise<EditablePostVideo> {
+export async function trimPostVideo(source: EditablePostVideo, range: VideoTrimRange): Promise<EditablePostVideo> {
   const fullRange =
-    range.startMs <= 40 &&
-    Math.abs(range.endMs - source.durationMs) <= 80 &&
-    source.type === "video/mp4";
+    range.startMs <= 40 && Math.abs(range.endMs - source.durationMs) <= 80 && source.type === "video/mp4";
   if (fullRange) return source;
   const result = await trim(source.uri, {
     startTime: Math.round(range.startMs),
@@ -35,12 +29,67 @@ export async function trimPostVideo(
     removeAudio: false,
     saveToPhoto: false,
   });
-  if (!result.success || !result.outputPath)
-    throw new Error("The video could not be trimmed. Try again.");
+  if (!result.success || !result.outputPath) throw new Error("The video could not be trimmed. Try again.");
   return {
     uri: fileUri(result.outputPath),
     name: "post-trimmed.mp4",
     type: "video/mp4",
     durationMs: result.duration > 0 ? result.duration : range.endMs - range.startMs,
   };
+}
+
+type Source = {
+  uri: string;
+  durationMs?: number | undefined;
+  width?: number | undefined;
+  height?: number | undefined;
+};
+const maxUploadBytes = 50 * 1024 * 1024;
+const preparedVideos = new WeakMap<Source, Promise<string>>();
+
+// Share the prepared path on retry so a failed chunk resumes the very same
+// bytes. Do not re-encode small clips, replace source files or change a trim.
+export function compactPostVideo(file: Source, maxMs: number) {
+  const existing = preparedVideos.get(file);
+  if (existing) return existing;
+  const pending = prepareClip(file, maxMs);
+  preparedVideos.set(file, pending);
+  void pending.catch(() => preparedVideos.delete(file));
+  return pending;
+}
+async function prepareClip(file: Source, maxMs: number) {
+  const source = new File(file.uri);
+  const size = source.size;
+  if (!source.exists || !size) throw Error("This video is unavailable. Choose it again.");
+  const duration = file.durationMs ?? (await getPostVideoDurationMs(file.uri));
+  if (duration > maxMs) throw Error(`Trim the video to ${maxMs / 1000} seconds or less.`);
+  if (size < 12 * 1024 * 1024 || (size <= maxUploadBytes && (size * 8000) / duration < 3_000_000)) return file.uri;
+  try {
+    const result = await withRequestDeadline(
+      () =>
+        compress(file.uri, {
+          bitrate: 2_100_000,
+          ...(file.width && file.height && Math.max(file.width, file.height) > 1280
+            ? file.width > file.height
+              ? { width: 1280 }
+              : { height: 1280 }
+            : {}),
+          removeAudio: false,
+          outputExt: "mp4",
+        }),
+      75_000,
+    );
+    if (result.outputPath) {
+      const uri = fileUri(result.outputPath);
+      const output = new File(uri);
+      if (output.exists && output.size > 0 && output.size < size && output.size <= maxUploadBytes) {
+        const measured = await getPostVideoDurationMs(uri);
+        if (measured <= maxMs && Math.abs(measured - duration) <= 250) return uri;
+      }
+    }
+  } catch {
+    // A busy or unsupported device codec must not block an eligible original.
+  }
+  if (size > maxUploadBytes) throw Error("Choose a shorter clip. Your video must fit within 50 MB.");
+  return file.uri;
 }

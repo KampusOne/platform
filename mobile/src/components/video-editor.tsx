@@ -124,7 +124,7 @@ export function VideoEditorHost() {
       showEditor(request.video.uri, {
         type: "video",
         outputExt: "mp4",
-        maxDuration: MAX_POST_VIDEO_DURATION_MS,
+        maxDuration: request.video.maxDurationMs ?? MAX_POST_VIDEO_DURATION_MS,
         minDuration: 1_000,
         autoplay: true,
         fullScreenModalIOS: true,

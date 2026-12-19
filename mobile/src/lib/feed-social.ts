@@ -50,3 +50,14 @@ export function safeCount(value: unknown): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : 0;
 }
+
+/** Update an open timeline without reshuffling already-loaded cards on focus. */
+export function refreshVisibleFeed<T extends { id: string }>(current: T[], incoming: T[]): T[] {
+  const updates = new Map(incoming.map((item) => [item.id, item]));
+  const existing = current.map((item) => {
+    const update = updates.get(item.id);
+    updates.delete(item.id);
+    return update ?? item;
+  });
+  return [...updates.values(), ...existing];
+}

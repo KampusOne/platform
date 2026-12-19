@@ -22,10 +22,22 @@ function noteDraftWrite(key: string) {
 let activeScope: string | null = null;
 let activeOwner = "";
 export const getDeviceCacheRevision=()=>generation;
+export const hasDeviceCacheSession=()=>Boolean(activeScope && activeOwner);
+const resetListeners = new Set<() => void>();
+export function onDeviceCacheReset(listener: () => void) {
+  resetListeners.add(listener);
+  return () => { resetListeners.delete(listener); };
+}
+function advanceCacheRevision() {
+  generation++;
+  for (const reset of resetListeners) {
+    try { reset(); } catch { /* A disposable cache must never block sign-out. */ }
+  }
+}
 export const isDeviceCacheOwner = (owner: string) => Boolean(activeScope && owner && activeOwner === owner);
 export function setDeviceCacheScope(scope: string | null, owner = "") {
   if (scope === activeScope) return;
-  generation++; memory.clear(); activeScope = scope; activeOwner = scope ? owner : "";
+  advanceCacheRevision(); memory.clear(); activeScope = scope; activeOwner = scope ? owner : "";
   draftWrites.clear(); prunedWriteEpoch = localWriteEpoch;
   secureSnapshots.activate(Platform.OS === "web" ? null : scope, owner);
 }
@@ -33,7 +45,7 @@ let storageQueue: Promise<void> = Promise.resolve();
 // Persist only non-content bookkeeping. Profiles, last-session and unknown
 // future payloads stay in RAM instead of unencrypted shared device storage.
 const diskSafe = (key: string) => /^(?:streak\.open\.|push-device\.)[0-9a-f-]{36}$/i.test(key);
-const ownerKey = /^(?:profile|settings|home|payment-draft|timetable-draft|exam-draft|kira-draft|kira-plans|ai-draft|ai-workspace-v3|publishing-draft|publisher-draft|listing-draft|campus-activity-draft|answer-draft|message-draft|cart|search-recents|onboarding|calendar-editor-draft|business-profile-draft|calendar-local|telemetry)\./;
+const ownerKey = /^(?:media-index|profile|settings|home|payment-draft|padi-draft|grade-plans|plan-preview|timetable-draft|exam-draft|kira-draft|kira-plans|ai-draft|ai-workspace-v3|publishing-draft|publisher-draft|listing-draft|campus-activity-draft|answer-draft|message-draft|cart|search-recents|onboarding|calendar-editor-draft|business-profile-draft|calendar-local|telemetry)\./;
 const permittedOwner = (key:string) => !ownerKey.test(key) || Boolean(activeScope && activeOwner && key.includes(activeOwner));
 function storageOperation(operation: () => Promise<void>): Promise<void> {
   const next = storageQueue.then(operation, operation);
@@ -175,7 +187,7 @@ export async function saveOwnedDraft(key: string, data: unknown, revision = gene
 }
 
 export async function clearDeviceCache() {
-  generation++;
+  advanceCacheRevision();
   memory.clear();
   draftWrites.clear(); prunedWriteEpoch = localWriteEpoch;
   activeScope = null;
@@ -192,4 +204,10 @@ export async function clearDeviceCache() {
   } else if(typeof indexedDB!=='undefined') {
     await new Promise<void>((resolve,reject)=>{const request=indexedDB.deleteDatabase('kampusone-message-drafts');request.onsuccess=()=>resolve();request.onerror=()=>reject(request.error);request.onblocked=()=>resolve();});
   }
+}
+
+// The replay index uses the same encrypted, account and institution scoped
+// storage as other disposable snapshots. Never store URL grants or file names.
+export function mediaIndexKey() {
+  return hasDeviceCacheSession() ? "media-index." + activeOwner : "";
 }

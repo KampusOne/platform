@@ -1,3 +1,4 @@
+import { gradePlanRoutes } from "./grade-plans";
 import {isSingleCourseCode,courseCodeIdentity} from "../lib/course-code";
 import { Hono } from "hono";
 import { sql } from "drizzle-orm";
@@ -13,6 +14,7 @@ export const learningRoutes = new Hono<{
   Variables: Variables;
 }>();
 learningRoutes.use("/*", requireAuth);
+learningRoutes.route("/grade-plans", gradePlanRoutes);
 const alarmSchema = z
   .object({
     label: z.string().trim().min(1).max(120),
@@ -135,7 +137,7 @@ learningRoutes.delete("/alarms/:id", async (c) => {
 learningRoutes.get("/courses", async (c) => {
   const u = currentUser(c);
   const courses = await database(c.env).execute(
-    sql`select course_code,title,units,grade from public.course_drafts where user_id=${u.id}::uuid order by course_code limit 100`,
+    sql`select course_code,title,units,grade from public.course_drafts where user_id=${u.id}::uuid and institution_id=${u.universityId}::uuid order by course_code limit 100`,
   );
 
   let gradingScale: Record<string, number> | null = null;
@@ -210,7 +212,7 @@ learningRoutes.put("/courses", async (c) => {
   const client = sqlClient(c.env);
   await client.transaction([
     client`select pg_advisory_xact_lock(hashtextextended(${u.id + "-courses"},0))`,
-    client`delete from public.course_drafts where user_id=${u.id}::uuid`,
+    client`delete from public.course_drafts where user_id=${u.id}::uuid and institution_id=${u.universityId}::uuid`,
     ...d.courses.map(
       (v) =>
         client`insert into public.course_drafts(user_id,institution_id,course_code,title,units,grade) values(${u.id}::uuid,${u.universityId}::uuid,${v.courseCode},${v.title},${v.units},${v.grade})`,

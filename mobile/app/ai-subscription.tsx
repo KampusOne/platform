@@ -1,6 +1,11 @@
-import { openHostedPayment } from '@/src/lib/hosted-payment';
+import { KiraMark } from "@/src/components/kira-mark";
+import { useReducedMotionPreference } from "@/src/components/visual-system";
+import { plans, planTotal, currentPlan, currentAndHigherPlans, checkoutTier, type PlanId } from "@/src/lib/plan-cards";
+import { Tabs, Action, Hint, row } from "@/src/components/campus-ui";
+import { LinearGradient } from "expo-linear-gradient";
+import { openHostedPayment } from "@/src/lib/hosted-payment";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Platform, Pressable, Text, View } from "react-native";
+import { Animated, AppState, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { randomUUID } from "expo-crypto";
 import { router, useFocusEffect } from "expo-router";
@@ -12,12 +17,13 @@ import { useAuth } from "@/src/auth/auth-context";
 import { useAppearance } from "@/src/lib/appearance";
 import { api, ApiError } from "@/src/lib/api";
 import { isPlayDistribution } from "@/src/lib/digital-billing-policy";
-import {cacheScopeForUser} from '@/src/lib/request-policy';
-import { readKiraCheckoutQuote, type KiraPricingQuote } from '@/src/lib/kira-checkout-quote';
-import { RetryIconButton } from '@/src/components/retry-icon-button';
+import { cacheScopeForUser } from "@/src/lib/request-policy";
+import { readKiraCheckoutQuote, type KiraPricingQuote } from "@/src/lib/kira-checkout-quote";
+import { RetryIconButton } from "@/src/components/retry-icon-button";
 
 type Tier = "standard" | "pro";
 type Checkout = {
+  term_months?: 1 | 12;
   tier?: Tier;
   pricing_quote_id?: string | null;
   quote_id?: string | null;
@@ -34,6 +40,7 @@ type Checkout = {
 };
 
 type CatalogPlan = {
+  yearlyAmountKobo?: number | null;
   tier: Tier;
   planId: string | null;
   version: string | null;
@@ -50,6 +57,9 @@ type CatalogPlan = {
 type PricingQuote = KiraPricingQuote;
 
 type Plan = {
+  cadence?: "monthly" | "yearly";
+  canManage?: boolean;
+  cancelAtExpiry?: boolean;
   amountKobo: number;
   listedAmountKobo: number;
   discountPercent: number;
@@ -57,6 +67,7 @@ type Plan = {
   checkoutEnabled: boolean;
   complimentary?: boolean;
   currentTier?: Tier;
+  paidTier?: Tier | null;
   selectedTier?: Tier;
   catalog?: Partial<Record<Tier, CatalogPlan | null>>;
   currentPeriodEnd: string | null;
@@ -74,7 +85,7 @@ type Benefits = {
 
 type StatusResponse = {
   tier: Tier;
-  imports?: { limit:number; used:number; remaining:number };
+  imports?: { limit: number; used: number; remaining: number };
   subscription: Plan;
   benefits: Benefits;
   proBenefits: Benefits;
@@ -99,8 +110,8 @@ type CachedKiraView = {
 
 const KIRA_CACHE_PREFIX = "kampusone.kira-plans.v1.";
 const planSeed = (): Plan => ({
-  amountKobo: 600000,
-  listedAmountKobo: 600000,
+  amountKobo: 1200000,
+  listedAmountKobo: 1200000,
   discountPercent: 0,
   available: true,
   checkoutEnabled: false,
@@ -127,8 +138,8 @@ const planSeed = (): Plan => ({
       tier: "pro",
       planId: null,
       version: null,
-      amountKobo: 600000,
-      listedAmountKobo: 600000,
+      amountKobo: 1200000,
+      listedAmountKobo: 1200000,
       discountPercent: 0,
       discountAmountKobo: 0,
       active: true,
@@ -140,7 +151,17 @@ const planSeed = (): Plan => ({
 });
 
 function cacheableSubscription(subscription: Plan): Plan {
-  return { ...subscription, checkout: null, checkoutEnabled: false, catalog: Object.fromEntries(Object.entries(subscription.catalog ?? {}).map(([tier, plan]) => [tier, plan ? { ...plan, checkoutEnabled: false } : plan])) };
+  return {
+    ...subscription,
+    checkout: null,
+    checkoutEnabled: false,
+    catalog: Object.fromEntries(
+      Object.entries(subscription.catalog ?? {}).map(([tier, plan]) => [
+        tier,
+        plan ? { ...plan, checkoutEnabled: false } : plan,
+      ]),
+    ),
+  };
 }
 
 function validCachedPlan(value: unknown): value is CachedKiraView {
@@ -161,7 +182,7 @@ async function readKiraCache(userId: string) {
   try {
     // Scrub the old unencrypted subscription snapshot; private views stay in RAM.
     void AsyncStorage.removeItem(KIRA_CACHE_PREFIX + userId).catch(() => undefined);
-    const parsed = await readCache<CachedKiraView>('kira-plans.' + userId);
+    const parsed = await readCache<CachedKiraView>("kira-plans." + userId);
     return validCachedPlan(parsed) ? parsed : null;
   } catch {
     return null;
@@ -180,144 +201,156 @@ async function writeKiraCache(userId: string, result: StatusResponse) {
     ...(result.imports ? { imports: result.imports } : {}),
   };
   try {
-    await writeCache('kira-plans.' + userId, cached, 60_000);
+    await writeCache("kira-plans." + userId, cached, 60_000);
   } catch {
     // Pricing remains available from the live response even if device cache is full.
   }
 }
 
-const money = (value: number | undefined) => value === undefined ? "Pricing unavailable" :
-  new Intl.NumberFormat("en-NG", {
-    style: "currency",
-    currency: "NGN",
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  }).format(value / 100);
-
-const fileSize = (bytes: number) =>
-  bytes >= 1024 * 1024
-    ? `${Math.round((bytes / 1024 / 1024) * 10) / 10} MB`
-    : `${Math.max(1, Math.round(bytes / 1024))} KB`;
-
-function BenefitRow({
-  icon,
-  title,
-  detail,
-}: {
-  icon: keyof typeof Ionicons.glyphMap;
-  title: string;
-  detail: string;
-}) {
-  const { theme } = useAppearance();
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "flex-start",
-        gap: 12,
-        paddingVertical: 12,
-      }}
-    >
-      <View
-        style={{
-          width: 38,
-          height: 38,
-          borderRadius: 19,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: theme.surfaceMuted,
-        }}
-      >
-        <Ionicons name={icon} size={19} color={theme.deepBrand} />
-      </View>
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text
-          style={{
-            color: theme.text,
-            fontFamily: theme.font.semibold,
-            fontSize: 14.5,
-          }}
-        >
-          {title}
-        </Text>
-        <Text
-          style={{
-            color: theme.textMuted,
-            fontFamily: theme.font.body,
-            fontSize: 12,
-            lineHeight: 18,
-            marginTop: 2,
-          }}
-        >
-          {detail}
-        </Text>
-      </View>
-    </View>
-  );
-}
-
-function offerDates(startsAt: string | null, endsAt: string | null) {
-  const date = (value: string) => new Date(value).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" });
-  if (startsAt && endsAt) return `Offer valid ${date(startsAt)} – ${date(endsAt)}.`;
-  if (endsAt) return `Offer ends ${date(endsAt)}.`;
-  return startsAt ? `Offer started ${date(startsAt)}.` : "Current campus offer.";
-}
-
-function CatalogOffer({ plan, now }: { plan: CatalogPlan | null | undefined; now: number }) {
-  const { theme } = useAppearance();
-  if (!plan?.active || !plan.available || !plan.offer.active || plan.discountPercent <= 0 || plan.discountAmountKobo <= 0 ||
-    (plan.offer.startsAt && Date.parse(plan.offer.startsAt) > now) ||
-    (plan.offer.endsAt && Date.parse(plan.offer.endsAt) <= now)) return null;
-  return (
-    <View style={{ gap: 4 }}>
-      <Text style={{ color: theme.textMuted, fontFamily: theme.font.body, fontSize: 12, textDecorationLine: "line-through" }}>{money(plan.listedAmountKobo)} / month</Text>
-      <Text style={{ color: theme.deepBrand, fontFamily: theme.font.semibold, fontSize: 12 }}>{plan.discountPercent}% off</Text>
-      <Text style={{ color: theme.textMuted, fontFamily: theme.font.body, fontSize: 11, lineHeight: 16 }}>{offerDates(plan.offer.startsAt, plan.offer.endsAt)}</Text>
-    </View>
-  );
-}
+const money = (value: number | undefined) =>
+  value === undefined
+    ? "Pricing unavailable"
+    : new Intl.NumberFormat("en-NG", {
+        style: "currency",
+        currency: "NGN",
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
+      }).format(value / 100);
 
 export default function KiraSubscription() {
   const { user } = useAuth();
-  return isPlayDistribution(Platform.OS,process.env.EXPO_PUBLIC_ANDROID_DISTRIBUTION)
-    ? <PlayPlanAccess key={user?cacheScopeForUser(user):'anonymous'} /> : <AccountSubscription key={user?cacheScopeForUser(user):'anonymous'} />;
+  return isPlayDistribution(Platform.OS, process.env.EXPO_PUBLIC_ANDROID_DISTRIBUTION) ? (
+    <PlayPlanAccess key={user ? cacheScopeForUser(user) : "anonymous"} />
+  ) : (
+    <AccountSubscription key={user ? cacheScopeForUser(user) : "anonymous"} />
+  );
+}
+
+function ManagePlan({plan,live,reload}:{plan:Plan;live:boolean;reload:()=>Promise<void>}) {
+  const {theme}=useAppearance();
+  const [expanded,setExpanded]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const paidUntil=plan.currentPeriodEnd && Date.parse(plan.currentPeriodEnd)>Date.now() ?
+    new Date(plan.currentPeriodEnd).toLocaleDateString("en-NG",{day:"numeric",month:"long",year:"numeric"}) : null;
+  const change=async()=>{
+    if(!live || busy || !plan.canManage || !paidUntil || plan.checkout) return;
+    setBusy(true);setError("");
+    try{
+      await api("/v1/ai/subscription-expiry",{method:"PUT",body:JSON.stringify({
+        currentPeriodEnd:plan.currentPeriodEnd,cancelAtExpiry:!plan.cancelAtExpiry,
+      })});
+      await reload();
+    } catch(e){setError(e instanceof Error?e.message:"Refresh your plan and try again.");}
+    finally{setBusy(false);}
+  };
+  const copy={fontFamily:theme.font.body,color:theme.textMuted,fontSize:13,lineHeight:20};
+  const current=plans.find(item=>item.id===currentPlan(plan,Date.now()));
+  return <View style={{paddingHorizontal:15,borderWidth:1,borderColor:theme.border,borderRadius:17,backgroundColor:theme.surface}}>
+    <Pressable accessibilityRole="button" accessibilityLabel="Manage subscription" accessibilityState={{expanded}}
+      onPress={()=>setExpanded(!expanded)} style={{...row,minHeight:56}}>
+      <Ionicons name="options-outline" color={theme.brandPressed} size={19}/>
+      <Text style={{fontFamily:theme.font.semibold,color:theme.text,flex:1}}>Manage subscription</Text>
+      <Ionicons name={expanded?"chevron-up":"chevron-down"} color={theme.textMuted} size={17}/>
+    </Pressable>
+    {expanded && <View style={{paddingBottom:15,gap:10}}>
+      <Text style={{fontFamily:theme.font.displayStrong,color:theme.text,fontSize:17}}>{current?.name} plan</Text>
+      <Text style={copy}>{paidUntil ? (plan.cancelAtExpiry ? "Cancelled. Your access ends on " : "Your prepaid access ends on ") + paidUntil + ". There is no automatic renewal." :
+        plan.complimentary ? "You have complimentary access. There are no recurring payments." : "The Free plan has no recurring payments or expiry date."}</Text>
+      {paidUntil && !plan.cancelAtExpiry && <Text style={copy}>You can buy another period in the last seven days. Cancelling keeps your access and switches off early renewal.</Text>}
+      {paidUntil && plan.canManage && !plan.checkout && <ToolButton secondary disabled={!live||busy}
+        label={busy?"Saving…":plan.cancelAtExpiry?"Allow early renewal":"Cancel at expiry"} onPress={()=>void change()}/>}
+      {!!plan.checkout && <Text style={copy}>Check your pending payment before changing your subscription.</Text>}
+      {!!error && <Text accessibilityRole="alert" style={{...copy,color:theme.error}}>{error}</Text>}
+    </View>}
+  </View>;
 }
 
 function PlayPlanAccess() {
   const { theme } = useAppearance();
-  const [status,setStatus]=useState<StatusResponse|null>(null),[loading,setLoading]=useState(false),[error,setError]=useState('');
-  const alive=useRef(true),request=useRef(0);
-  useEffect(()=>{alive.current=true;return()=>{alive.current=false;request.current++;};},[]);
-  const load=useCallback(async()=>{
-    const turn=++request.current;setLoading(true);setError('');
-    try{const result=await api<StatusResponse>('/v1/ai/status');if(alive.current&&turn===request.current)setStatus(result);}
-    catch(caught){if(alive.current&&turn===request.current)setError(caught instanceof Error?caught.message:'Your plan could not load. Try again.');}
-    finally{if(alive.current&&turn===request.current)setLoading(false);}
-  },[]);
-  useFocusEffect(useCallback(()=>{void load();},[load]));
-  return <ToolPage title="Kira access" refreshing={loading} onRefresh={()=>void load()}>
-    <View style={{padding:20,gap:12}}>
-      <Text style={{fontFamily:theme.font.semibold,fontSize:22,color:theme.text}}>{status?status.tier==='pro'?'Kira Pro is active':'Kira Standard':loading?'Loading your access…':'Your access could not load'}</Text>
-      <Text style={{fontFamily:theme.font.body,fontSize:14,lineHeight:22,color:theme.textMuted}}>{status?.tier==='pro'?'Your account’s existing Pro access is available here.':status?'Use Kira Standard with your Campus One account.':''} Plan purchases are unavailable in this version.</Text>
-      {status?.subscription.currentPeriodEnd?<Text style={{color:theme.textMuted}}>Current access ends {new Date(status.subscription.currentPeriodEnd).toLocaleDateString("en-NG")}.</Text>:null}
-      {error?<Text accessibilityRole="alert" style={{color:theme.error}}>{error}</Text>:null}
-      <ToolButton label="Open Kira" onPress={()=>router.push('/ai')} />
-      {error?<RetryIconButton label="Refresh Kira plan" busy={loading} onPress={()=>void load()} />:null}
-    </View>
-  </ToolPage>;
+  const [status, setStatus] = useState<StatusResponse | null>(null),
+    [loading, setLoading] = useState(false),
+    [error, setError] = useState("");
+  const alive = useRef(true),
+    request = useRef(0);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      request.current++;
+    };
+  }, []);
+  const load = useCallback(async () => {
+    const turn = ++request.current;
+    setLoading(true);
+    setError("");
+    try {
+      const result = await api<StatusResponse>("/v1/ai/status", { cache: "no-store" });
+      if (alive.current && turn === request.current) setStatus(result);
+    } catch (caught) {
+      if (alive.current && turn === request.current)
+        setError(caught instanceof Error ? caught.message : "Your plan could not load. Try again.");
+    } finally {
+      if (alive.current && turn === request.current) setLoading(false);
+    }
+  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
+  const plan = status
+    ? plans.find(
+        (item) => item.id === currentPlan({ ...status.subscription, currentTier: status.tier }, Date.now()),
+      )
+    : null;
+  return (
+    <ToolPage title="Kira access" refreshing={loading} onRefresh={() => void load()}>
+      <View style={{ padding: 20, gap: 12 }}>
+        <Text style={{ fontFamily: theme.font.semibold, fontSize: 22, color: theme.text }}>
+          {plan ? plan.name + " plan" : loading ? "Loading your access…" : "Your access could not load"}
+        </Text>
+        <Text style={{ fontFamily: theme.font.body, fontSize: 14, lineHeight: 22, color: theme.textMuted }}>
+          Your existing KampusOne access works here. Plan purchases are unavailable in this version.
+        </Text>
+        {status?.subscription.currentPeriodEnd ? (
+          <Text style={{ color: theme.textMuted }}>
+            Current access ends {new Date(status.subscription.currentPeriodEnd).toLocaleDateString("en-NG")}.
+          </Text>
+        ) : null}
+        {error ? (
+          <Text accessibilityRole="alert" style={{ color: theme.error }}>
+            {error}
+          </Text>
+        ) : null}
+        {status && <ManagePlan plan={status.subscription} live={!loading && !error} reload={load}/>}
+        <ToolButton label="Open Kira" onPress={() => router.push("/ai")} />
+        {error ? (
+          <RetryIconButton label="Refresh Kira plan" busy={loading} onPress={() => void load()} />
+        ) : null}
+      </View>
+    </ToolPage>
+  );
 }
 
 function AccountSubscription() {
   const { user, profile } = useAuth();
   const { theme } = useAppearance();
+  const [annual, billYearly] = useState(false);
+  const [chosen, choose] = useState<PlanId>();
+  const reduced=useReducedMotionPreference();
+  const reveal=useRef(new Animated.Value(1)).current;
+  const animateChange=()=>{
+    if(reduced)return;
+    reveal.stopAnimation();
+    reveal.setValue(0);
+    Animated.timing(reveal,{toValue:1,duration:230,useNativeDriver:true}).start();
+  };
+  const [termMonths,setTermMonths]=useState<1|12>(1);
+  const { width, fontScale, height } = useWindowDimensions();
+  const compact = height < 660;
   const [plan, setPlan] = useState<Plan>(() => planSeed());
   const [planSource, setPlanSource] = useState<"seed" | "cache" | "server">("seed");
-  const [benefits, setBenefits] = useState<Benefits | null>(null);
-  const [standardBenefits, setStandardBenefits] = useState<Benefits | null>(null);
-  const [capabilities, setCapabilities] = useState<StatusResponse["capabilities"]>();
-  const [currentTier, setCurrentTier] = useState<"standard"|"pro">("standard");
+
   const [selectedTier, setSelectedTier] = useState<Tier>("pro");
-  const [importLimit, setImportLimit] = useState(30);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -344,78 +377,95 @@ function AccountSubscription() {
 
   useEffect(() => {
     const current = Date.now();
-    const deadlines = Object.values(plan.catalog ?? {}).flatMap((catalogPlan) => catalogPlan?.offer.endsAt ? [Date.parse(catalogPlan.offer.endsAt)] : []);
+    const deadlines = Object.values(plan.catalog ?? {}).flatMap((catalogPlan) =>
+      catalogPlan?.offer.endsAt ? [Date.parse(catalogPlan.offer.endsAt)] : [],
+    );
     if (checkoutScreen && quote) deadlines.push(Date.parse(quote.expiresAt));
+    if (plan.currentPeriodEnd) deadlines.push(Date.parse(plan.currentPeriodEnd));
+    if (plan.checkout) deadlines.push(Date.parse(plan.checkout.expires_at));
     const future = deadlines.filter((deadline) => Number.isFinite(deadline) && deadline > current);
     if (!future.length) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(Math.min(...future) - current + 25, 2_147_483_647));
+    const timer = setTimeout(
+      () => setNow(Date.now()),
+      Math.min(Math.min(...future) - current + 25, 2_147_483_647),
+    );
     return () => clearTimeout(timer);
   }, [plan, quote, checkoutScreen, now]);
 
-  const applySubscription = useCallback((subscription: Plan, tier?: Tier, source: "cache" | "server" = "server") => {
-    if (!alive.current) return;
-    setPlan(subscription);
-    planSourceRef.current = source;
-    setPlanSource(source);
-    setNow(Date.now());
-    setCurrentTier(subscription.currentTier ?? (tier === "pro" ? "pro" : "standard"));
-    if (subscription.checkout) {
-      key.current = subscription.checkout.request_id;
-      setCoupon(subscription.checkout.discount_code ?? "");
-      setSelectedTier(subscription.checkout.tier ?? "pro");
-      setCheckoutScreen(true);
-    }
-  }, []);
+  const applySubscription = useCallback(
+    (subscription: Plan, tier?: Tier, source: "cache" | "server" = "server") => {
+      if (!alive.current) return;
+      setPlan({ ...subscription, currentTier: subscription.currentTier ?? tier ?? "standard" });
+      planSourceRef.current = source;
+      setPlanSource(source);
+      setNow(Date.now());
 
-  const load = useCallback(async (showRefresh = false) => {
-    const turn = ++request.current;
-    setLoading(true);
-    if (showRefresh) setRefreshing(true);
-    setError("");
-
-    if (user?.id) {
-      void readKiraCache(user.id).then((cached) => {
-        if (!cached || !alive.current || turn !== request.current || planSourceRef.current === "server") return;
-        applySubscription(cached.subscription, cached.tier, "cache");
-        setImportLimit(cached.tier === "pro" ? cached.imports?.limit ?? 30 : 30);
-        setBenefits(cached.subscription.complimentary ? cached.benefits : cached.proBenefits);
-        setStandardBenefits(cached.standardBenefits ?? (cached.tier === "standard" ? cached.benefits : null));
-        setCapabilities(cached.capabilities);
-      });
-    }
-
-    let fullPlanApplied=false;
-    const fastPlan = api<{ subscription: Plan }>("/v1/ai/subscription", { cache: "reload",timeoutMs:8000 })
-      .then((result) => {
-        if (!alive.current || turn !== request.current) return true;
-        if(!fullPlanApplied)applySubscription(result.subscription, result.subscription.currentTier, "server");
-        setLoading(false);setRefreshing(false);
-        return true;
-      })
-      .catch(() => false);
-
-    const fullStatus = (async () => {
-      const result = await api<StatusResponse>("/v1/ai/status",{cache:"reload",timeoutMs:8000});
-      if (!alive.current || turn !== request.current) return true;
-      fullPlanApplied=true;
-      applySubscription(result.subscription, result.tier, "server");
-      setImportLimit(result.tier === "pro" ? result.imports?.limit ?? 30 : 30);
-      setBenefits(result.subscription.complimentary ? result.benefits : result.proBenefits);
-      setStandardBenefits(result.standardBenefits ?? (result.tier === "standard" ? result.benefits : null));
-      setCapabilities(result.capabilities);
-      if (user?.id) void writeKiraCache(user.id, result);
-      return true;
-    })().catch(() => false);
-
-    const [fastOk, statusOk] = await Promise.all([fastPlan, fullStatus]);
-    if (alive.current && turn === request.current) {
-      if (!fastOk && !statusOk && planSourceRef.current === "seed") {
-        setError("We couldn't refresh Kira pricing. Check your connection and retry before checkout.");
+      if (subscription.checkout) {
+        key.current = subscription.checkout.request_id;
+        setCoupon(subscription.checkout.discount_code ?? "");
+        setTermMonths(subscription.checkout.term_months===12 ? 12 : 1);
+        setQuote(null);
+        setSelectedTier(subscription.checkout.tier ?? "pro");
+        setCheckoutScreen(true);
       }
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [applySubscription, user?.id]);
+    },
+    [],
+  );
+
+  const load = useCallback(
+    async (showRefresh = false) => {
+      const turn = ++request.current;
+      setLoading(true);
+      if (showRefresh) setRefreshing(true);
+      setError("");
+
+      if (user?.id) {
+        void readKiraCache(user.id).then((cached) => {
+          if (!cached || !alive.current || turn !== request.current || planSourceRef.current === "server")
+            return;
+          applySubscription(cached.subscription, cached.tier, "cache");
+        });
+      }
+
+      let fullPlanApplied = false;
+      const fastPlan = api<{ subscription: Plan }>("/v1/ai/subscription", {
+        cache: "reload",
+        timeoutMs: 8000,
+      })
+        .then((result) => {
+          if (!alive.current || turn !== request.current) return true;
+          if (!fullPlanApplied)
+            applySubscription(result.subscription, result.subscription.currentTier, "server");
+          setLoading(false);
+          setRefreshing(false);
+          return true;
+        })
+        .catch(() => false);
+
+      const fullStatus = (async () => {
+        const result = await api<StatusResponse>("/v1/ai/status", { cache: "reload", timeoutMs: 8000 });
+        if (!alive.current || turn !== request.current) return true;
+        fullPlanApplied = true;
+        applySubscription(result.subscription, result.tier, "server");
+        if (user?.id) void writeKiraCache(user.id, result);
+        return true;
+      })().catch(() => false);
+
+      const [fastOk, statusOk] = await Promise.all([fastPlan, fullStatus]);
+      if (alive.current && turn === request.current) {
+        if (!fastOk && !statusOk) {
+          if (planSourceRef.current === "server") {
+            planSourceRef.current = "cache";
+            setPlanSource("cache");
+          }
+          setError("We couldn't refresh Kira pricing. Check your connection and retry before checkout.");
+        }
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [applySubscription, user?.id],
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -436,16 +486,27 @@ function AccountSubscription() {
   const selected = plan.catalog?.[selectedTier];
   const selectedName = selectedTier === "standard" ? "Standard" : "Pro";
   const checkout = plan.checkout;
-  const offerLive = Boolean(selected?.active && selected.available && selected.offer.active && selected.discountPercent > 0 && selected.discountAmountKobo > 0 &&
+  const offerLive = Boolean(
+    selected?.active &&
+    selected.available &&
+    selected.offer.active &&
+    selected.discountPercent > 0 &&
+    selected.discountAmountKobo > 0 &&
     (!selected.offer.startsAt || Date.parse(selected.offer.startsAt) <= now) &&
-    (!selected.offer.endsAt || Date.parse(selected.offer.endsAt) > now));
+    (!selected.offer.endsAt || Date.parse(selected.offer.endsAt) > now),
+  );
   const listPrice = checkout?.listed_amount_kobo ?? quote?.listedAmountKobo ?? selected?.listedAmountKobo;
-  const offerPercent = checkout?.offer_discount_percent ?? quote?.offerDiscountPercent ?? (offerLive ? selected?.discountPercent ?? 0 : 0);
+  const offerPercent =
+    checkout?.offer_discount_percent ??
+    quote?.offerDiscountPercent ??
+    (offerLive ? (selected?.discountPercent ?? 0) : 0);
   const amount = checkout?.amount_kobo ?? quote?.amountKobo ?? selected?.amountKobo;
-  const discountAmount = checkout?.discount_amount_kobo ?? quote?.discountAmountKobo ?? selected?.discountAmountKobo ?? 0;
+  const discountAmount =
+    checkout?.discount_amount_kobo ?? quote?.discountAmountKobo ?? selected?.discountAmountKobo ?? 0;
   const couponPercent = checkout?.coupon_discount_percent ?? quote?.couponDiscountPercent ?? 0;
-  const quoteValid = Boolean(quote && quote.tier === selectedTier && Date.parse(quote.expiresAt) > now);
-  const checkoutEnabled = selected?.checkoutEnabled ?? false;
+  const quoteValid = Boolean(quote && (quote.termMonths??1) === termMonths && quote.tier === selectedTier && Date.parse(quote.expiresAt) > now);
+  const checkoutEnabled =
+    planSource === "server" && !!selected?.active && !!selected.available && selected.checkoutEnabled;
 
   async function run(work: () => Promise<void>) {
     if (lock.current) return;
@@ -461,11 +522,7 @@ function AccountSubscription() {
         await load();
       }
       if (alive.current)
-        setError(
-          caught instanceof Error
-            ? caught.message
-            : "This could not finish. Your checkout is kept.",
-        );
+        setError(caught instanceof Error ? caught.message : "This could not finish. Your checkout is kept.");
     } finally {
       lock.current = false;
       if (alive.current) setBusy(false);
@@ -477,29 +534,42 @@ function AccountSubscription() {
       key.current = randomUUID();
       const result = await fetchQuote(coupon);
       if (result && alive.current)
-        setNotice(result.couponDiscountPercent > 0 ? `${result.couponDiscountPercent}% discount applied. Review your server total.` : "Your total is ready to review.");
+        setNotice(
+          result.couponDiscountPercent > 0
+            ? `${result.couponDiscountPercent}% discount applied. Review your server total.`
+            : "Your total is ready to review.",
+        );
     });
   }
 
-  async function fetchQuote(discountCode = "", tier: Tier = selectedTier) {
+  async function fetchQuote(discountCode = "", tier: Tier = selectedTier, months:1|12=termMonths) {
     const result = await api<{ quote: PricingQuote }>("/v1/ai/subscription-quote", {
       method: "POST",
       timeoutMs: 20000,
-      body: JSON.stringify({ tier, discountCode: discountCode.trim(), requestId: key.current }),
+      body: JSON.stringify({ tier, termMonths:months, discountCode: discountCode.trim(), requestId: key.current }),
     });
-    const next = readKiraCheckoutQuote(result?.quote, tier);
+    const next = readKiraCheckoutQuote(result?.quote, tier, months);
     if (!alive.current) return null;
+    const entry = plan.catalog?.[tier];
+    const shown = months===12 ? entry?.yearlyAmountKobo : entry?.amountKobo;
+    const listed = months===12 ? shown : entry?.listedAmountKobo;
+    if (!shown || next.listedAmountKobo !== listed || next.amountKobo > shown ||
+        (next.amountKobo !== shown && (!discountCode.trim() || !next.couponDiscountPercent || months===12)))
+      throw Error("The available price has changed. Please refresh the plans.");
     setQuote(next);
     setNow(Date.now());
     return next;
   }
 
   async function enterCheckout(tier: Tier = selectedTier) {
-    if (!plan.catalog?.[tier]?.checkoutEnabled || busy) return;
+    if (!checkoutTier(tier, annual, planSource === "server", !!checkout, plan.catalog?.[tier]) || busy)
+      return;
     await run(async () => {
       if (!checkout) {
         key.current = randomUUID();
-        await fetchQuote("", tier);
+        const months = annual ? 12 : 1;
+        setTermMonths(months);
+        await fetchQuote("", tier, months);
       }
       if (alive.current) {
         setNotice("");
@@ -532,6 +602,7 @@ function AccountSubscription() {
             : "Payment is still awaiting confirmation.",
       );
       await load();
+      if (result.payment.status==="SUCCEEDED") { setQuote(null);setCheckoutScreen(false);choose(undefined); }
     });
   }
 
@@ -549,6 +620,7 @@ function AccountSubscription() {
           requestId: key.current,
           consent: true,
           tier: selectedTier,
+          termMonths,
           quoteId: checkout?.pricing_quote_id ?? checkout?.quote_id ?? quote?.quoteId,
           expectedAmountKobo: amount,
         }),
@@ -557,8 +629,8 @@ function AccountSubscription() {
       if (result.amountKobo !== amount)
         throw new Error("Your checkout total changed. Reopen checkout and try again.");
       opening.current = true;
-      if(!user)throw new Error('Sign in before checkout.');
-      await openHostedPayment(user.id,result);
+      if (!user) throw new Error("Sign in before checkout.");
+      await openHostedPayment(user.id, result);
     });
   }
 
@@ -578,73 +650,28 @@ function AccountSubscription() {
     lineHeight: 19,
   };
 
-  const benefitRows = (tier: Tier, allowance: Benefits | null) => allowance
-    ? [
-        { icon: "cloud-upload-outline" as const, title: `${tier === "standard" ? 5 : importLimit} imports each week`, detail: "Shared across calendars, timetables and Kira source files. Manual entries and grades stay free." },
-        { icon: "bulb-outline" as const, title: tier === "standard" ? "Detailed everyday study answers" : "More room for detailed reasoning", detail: tier === "standard" ? "Teaching answers and worked examples for your everyday study." : "Longer teaching answers, worked examples and more conversation context." },
-        {
-          icon: "sparkles-outline" as const,
-          title: allowance.studyLimit
-            ? `${allowance.studyLimit} study generations ${tier === "standard" ? "in your trial" : "every month"}`
-            : "Unlimited personal study allowance",
-          detail: "Turn class material into summaries, detailed lessons, notes and quizzes.",
-        },
-        {
-          icon: "chatbubbles-outline" as const,
-          title: allowance.askMessagesPerWindow
-            ? `Up to ${allowance.askMessagesPerWindow} Ask Kira messages every 15 minutes`
-            : "Unlimited personal Ask Kira allowance",
-          detail: "Keep longer study conversations moving without losing the thread.",
-        },
-        {
-          icon: "layers-outline" as const,
-          title: `${allowance.historyTurns} turns of conversation context`,
-          detail: "Kira can follow your recent questions instead of treating every message as new.",
-        },
-        {
-          icon: "time-outline" as const,
-          title: `${allowance.historyDays} days of saved conversations`,
-          detail: "Come back to recent study sessions when you need them again.",
-        },
-        {
-          icon: "mic-outline" as const,
-          title: `Voice transcription up to ${allowance.voiceMaxSeconds < 60 ? `${allowance.voiceMaxSeconds} seconds` : `${allowance.voiceMaxSeconds / 60} ${allowance.voiceMaxSeconds === 60 ? "minute" : "minutes"}`}`,
-          detail: "Speak a question or study prompt instead of typing it.",
-        },
-        {
-          icon: "document-text-outline" as const,
-          title: `Files up to ${fileSize(allowance.maxFileBytes)} each`,
-          detail: capabilities?.documents === false
-            ? "File support appears automatically when the study service is available."
-            : "Study from supported PDFs and documents inside Kira.",
-        },
-        ...(capabilities?.images === false
-          ? []
-          : [
-              {
-                icon: "image-outline" as const,
-                title: "Study with images",
-                detail: "Add a supported image when a diagram, page or question needs visual context.",
-              },
-            ]),
-        {
-          icon: "school-outline" as const,
-          title: "Personal campus context",
-          detail: "Kira uses your programme and level when they help answer an academic question.",
-        },
-      ]
-    : tier === "pro" ? [
-        { icon: "bulb-outline" as const, title: "Detailed lessons and worked examples", detail: "Explore concepts, calculations and reasoning at your study level." },
-        { icon: "document-text-outline" as const, title: "Summaries, revision notes and quizzes", detail: "Explain and revise the material you upload." },
-        { icon: "image-outline" as const, title: "Timetables, calendars and study uploads", detail: "Read supported documents and images, then review the result before saving." },
-        { icon: "chatbubbles-outline" as const, title: "Longer study conversations", detail: "Follow up on your questions with more conversation context." },
-      ] : [];
-
   if (checkoutScreen) {
     return (
       <ToolPage title="Kira checkout" refreshing={refreshing} onRefresh={() => void load(true)}>
         <View style={{ gap: 18, paddingVertical: 14 }}>
-        {plan ? <View accessibilityRole="text" style={{flexDirection:"row",alignItems:"center",gap:8,padding:14,backgroundColor:theme.surfaceMuted,borderRadius:12}}><Ionicons name="checkmark-circle" size={18} color={theme.brand}/><Text style={{color:theme.text,fontFamily:theme.font.semibold}}>Current plan: {currentTier=== "pro" ? "Pro" : "Standard"}</Text></View> : null}
+          {plan ? (
+            <View
+              accessibilityRole="text"
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                padding: 14,
+                backgroundColor: theme.surfaceMuted,
+                borderRadius: 12,
+              }}
+            >
+              <Ionicons name="checkmark-circle" size={18} color={theme.brand} />
+              <Text style={{ color: theme.text, fontFamily: theme.font.semibold }}>
+                Current plan · {plans.find((p) => p.id === currentPlan(plan, now))?.name}
+              </Text>
+            </View>
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Back to Kira plan benefits"
@@ -653,9 +680,7 @@ function AccountSubscription() {
             style={{ alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 5 }}
           >
             <Ionicons name="arrow-back" size={18} color={theme.deepBrand} />
-            <Text style={{ ...text, color: theme.deepBrand, fontFamily: theme.font.semibold }}>
-              Benefits
-            </Text>
+            <Text style={{ ...text, color: theme.deepBrand, fontFamily: theme.font.semibold }}>Benefits</Text>
           </Pressable>
 
           <View
@@ -679,10 +704,10 @@ function AccountSubscription() {
                 marginBottom: 4,
               }}
             >
-              <Ionicons name="sparkles" size={22} color={theme.deepBrand} />
+              <KiraMark size={22} color={theme.deepBrand} />
             </View>
             <Text style={{ ...heading, fontSize: 28, lineHeight: 34 }}>Kira {selectedName}</Text>
-            <Text style={muted}>One month of {selectedName} access. No automatic renewal.</Text>
+            <Text style={muted}>{termMonths===12?"One year":"One month"} of {selectedName} access. No automatic renewal.</Text>
           </View>
 
           <View
@@ -695,9 +720,7 @@ function AccountSubscription() {
               gap: 13,
             }}
           >
-            <Text style={{ ...text, fontFamily: theme.font.semibold, fontSize: 15 }}>
-              Checkout details
-            </Text>
+            <Text style={{ ...text, fontFamily: theme.font.semibold, fontSize: 15 }}>Checkout details</Text>
             <View>
               <Text style={{ ...text, fontFamily: theme.font.semibold }}>
                 {profile?.display_name ?? "Your KampusOne account"}
@@ -711,7 +734,7 @@ function AccountSubscription() {
               onPress={() => router.push("/account")}
             />
 
-            {!plan.checkout && offerPercent === 0 ? (
+            {!plan.checkout && termMonths===1 && offerPercent === 0 ? (
               <>
                 <ToolField
                   label="Discount code"
@@ -743,28 +766,43 @@ function AccountSubscription() {
                 gap: 9,
               }}
             >
-              <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 16 }}>
-                <Text style={muted}>Kira {selectedName} · 1 month</Text>
+              <View
+                style={{ flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}
+              >
+                <Text style={muted}>Kira {selectedName} · {termMonths===12?"1 year":"1 month"}</Text>
                 <Text style={text}>{money(listPrice)}</Text>
               </View>
               {discountAmount > 0 ? (
-                <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 16 }}>
-                  <Text style={muted}>{offerPercent ? `${offerPercent}% offer` : couponPercent ? `${couponPercent}% discount` : "Discount"}</Text>
-                  <Text style={{ ...text, color: theme.deepBrand }}>
-                    −{money(discountAmount)}
+                <View
+                  style={{ flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}
+                >
+                  <Text style={muted}>
+                    {offerPercent
+                      ? `${offerPercent}% offer`
+                      : couponPercent
+                        ? `${couponPercent}% discount`
+                        : "Discount"}
                   </Text>
+                  <Text style={{ ...text, color: theme.deepBrand }}>−{money(discountAmount)}</Text>
                 </View>
               ) : null}
-              <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 16 }}>
-                <Text style={{ ...text, fontFamily: theme.font.semibold, fontSize: 15 }}>
-                  Total
-                </Text>
-                <Text style={{ ...text, fontFamily: theme.font.bold, fontSize: 18 }}>
-                  {money(amount)}
-                </Text>
+              <View
+                style={{ flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}
+              >
+                <Text style={{ ...text, fontFamily: theme.font.semibold, fontSize: 15 }}>Total</Text>
+                <Text style={{ ...text, fontFamily: theme.font.bold, fontSize: 18 }}>{money(amount)}</Text>
               </View>
-              <Text style={muted}>Your total includes processing.</Text>
-              {quote && !checkout ? <Text style={muted}>Total valid until {new Date(quote.expiresAt).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit" })}.</Text> : null}
+              <Text style={muted}>Processing is included. A receipt goes to your account email after verification.</Text>
+              {quote && !checkout ? (
+                <Text style={muted}>
+                  Total valid until{" "}
+                  {new Date(quote.expiresAt).toLocaleTimeString("en-NG", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                  .
+                </Text>
+              ) : null}
             </View>
           </View>
 
@@ -776,11 +814,27 @@ function AccountSubscription() {
           {notice ? <Text style={{ ...text, color: theme.deepBrand }}>{notice}</Text> : null}
           {!checkout && !quoteValid ? (
             <View style={{ gap: 9 }}>
-              <Text style={muted}>{quote ? "This quote has expired. Refresh the total before paying." : "Refresh the server total to review your checkout."}</Text>
-              <RetryIconButton label="Refresh checkout total" busy={busy} disabled={!checkoutEnabled} onPress={() => void refreshQuote()} />
+              <Text style={muted}>
+                {quote
+                  ? "This quote has expired. Refresh the total before paying."
+                  : "Refresh the server total to review your checkout."}
+              </Text>
+              <RetryIconButton
+                label="Refresh checkout total"
+                busy={busy}
+                disabled={!checkoutEnabled}
+                onPress={() => void refreshQuote()}
+              />
             </View>
           ) : null}
-          {error ? <ToolButton secondary label="Reload plan and payment" disabled={busy || loading} onPress={() => void load(true)} /> : null}
+          {error ? (
+            <ToolButton
+              secondary
+              label="Reload plan and payment"
+              disabled={busy || loading}
+              onPress={() => void load(true)}
+            />
+          ) : null}
 
           <ToolButton
             label={
@@ -815,57 +869,201 @@ function AccountSubscription() {
 
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Ionicons name="shield-checkmark-outline" size={18} color={theme.textMuted} />
-            <Text style={{ ...muted, flex: 1 }}>
-              KampusOne does not store your card details.
-            </Text>
+            <Text style={{ ...muted, flex: 1 }}>KampusOne does not store your card details.</Text>
           </View>
         </View>
       </ToolPage>
     );
   }
 
+  const current = planSource === "seed" ? null : currentPlan(plan, now);
+  const visible = currentAndHigherPlans(current);
+  const p = visible.find(item=>item.id===chosen) ?? visible[0]!;
+  const tier = checkoutTier(
+    p.id,
+    annual,
+    planSource === "server",
+    !!checkout,
+    p.id === "standard" || p.id === "pro" ? plan.catalog?.[p.id] : null,
+  );
+  const priceEntry = p.id==="standard" || p.id==="pro" ? plan.catalog?.[p.id] : null;
+  const freeStandard = p.id==="standard" && priceEntry?.listedAmountKobo===0 && planSource!=="seed";
+  const paidCard = p.id==="standard" || p.id==="pro";
+  const displayedPrice = paidCard
+    ? planSource==="seed" || !priceEntry ? undefined : annual && !freeStandard ? priceEntry.yearlyAmountKobo ?? undefined : priceEntry.amountKobo
+    : planTotal(p,annual)*100;
+  const on = current === p.id,
+    hero = p.id === "pro",
+    tone = hero ? "#fff7ee" : theme.text,
+    accent = hero ? "#ffceaf" : theme.accentText;
+  const period = annual ? "year" : "month";
+  const caption =
+    freeStandard ? "Included with your account" : p.price === 0 ? "Free forever" : p.id === "squad" ? "per student, per " + period : "per " + period;
+  const status = planSource==="seed" && !error ? "Checking your current plan…" :
+    freeStandard ? "Standard access is included" :
+    on ? plan.complimentary ? "Current plan · Complimentary" : plan.cancelAtExpiry ? "Ends at expiry" : "Current plan" :
+    p.id==="squad" || p.id==="premium" ? "Coming soon" :
+    plan.cancelAtExpiry ? "Allow early renewal in Manage subscription to buy another period." :
+    plan.currentPeriodEnd && Date.parse(plan.currentPeriodEnd)>now+7*86400000 ? "Purchases open in the final seven days of your current period." :
+    annual ? "Yearly billing is unavailable for this plan." : loading ? "" : "Checkout unavailable";
   return (
-    <ToolPage title="Kira plans" refreshing={refreshing} onRefresh={() => void load(true)}>
-      <View style={{ gap: 18, paddingVertical: 14 }}>
-        {planSource !== "seed" ? <View accessibilityRole="text" style={{ flexDirection: "row", alignItems: "center", gap: 8, padding: 14, backgroundColor: theme.surfaceMuted, borderRadius: 12 }}>
-          <Ionicons name="checkmark-circle" size={18} color={theme.brand} />
-          <Text style={{ color: theme.text, fontFamily: theme.font.semibold }}>Current plan: {currentTier === "pro" ? "Pro" : "Standard"}</Text>
-        </View> : null}
-        <Text style={muted}>Choose the study support that works for you. Each plan includes the features below.</Text>
-        {error ? <View style={{ padding: 14, gap: 10,flexDirection:'row',alignItems:'center', backgroundColor: theme.surfaceMuted, borderRadius: 14 }}><Text accessibilityRole="alert" style={{ ...text,flex:1, color: theme.error }}>{error}</Text><RetryIconButton label="Refresh Kira pricing" busy={busy || loading} onPress={() => void load(true)} /></View> : null}
-        {(["standard", "pro"] as const).map((tier) => {
-          const catalog = plan.catalog?.[tier];
-          const allowance = tier === "standard" ? standardBenefits : benefits;
-          const name = tier === "standard" ? "Standard" : "Pro";
-          const complimentary = tier === "pro" && plan.complimentary;
-          const free = catalog?.amountKobo === 0;
-          const isCurrent = planSource !== "seed" && currentTier === tier;
-          const rows = benefitRows(tier, allowance);
-          return <View key={tier} style={{ borderRadius: 22, borderWidth: 1, borderColor: tier === "pro" ? theme.brand : theme.border, backgroundColor: tier === "pro" ? theme.surfaceSoft : theme.surface, padding: 18 }}>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-              <Text style={{ ...heading, fontSize: 24, flexShrink: 1 }}>Kira {name}</Text>
-              {isCurrent ? <Text style={{ ...muted, color: theme.deepBrand }}>Current plan</Text> : null}
-            </View>
-            <Text style={{ ...heading, fontSize: 29, lineHeight: 36, marginTop: 10 }}>
-              {complimentary ? "Complimentary" : free ? "Free" : catalog ? `${money(catalog.amountKobo)} / month` : "Pricing unavailable"}
+    <ToolPage title="KampusOne plans" refreshing={refreshing} onRefresh={() => void load(true)}>
+      <View style={{ gap: compact ? 9 : 15 }}>
+        <View
+          accessibilityRole="tablist"
+          style={{ ...row, gap: 3, justifyContent: "space-between", flexWrap: "wrap" }}
+        >
+          {visible.map((item) => {
+            const active = item.id === p.id;
+            return (
+              <Pressable
+                key={item.id}
+                accessibilityRole="tab"
+                accessibilityLabel={item.name}
+                accessibilityState={{ selected: active }}
+                disabled={busy}
+                onPress={() => { if(!active){animateChange();choose(item.id);} }}
+                style={({ pressed }) => ({
+                  alignItems: "center",
+                  justifyContent: "center",
+                  minHeight: 44,
+                  paddingHorizontal: width < 360 ? 3 : 6,
+                  flexGrow: 1,
+                  borderRadius: 11,
+                  backgroundColor: active ? "#a54329" : pressed ? theme.surfaceMuted : "transparent",
+                })}
+              >
+                <Text
+                  style={{
+                    fontFamily: theme.font.semibold,
+                    color: active ? "white" : theme.text,
+                    fontSize: width < 360 ? 12 : 13,
+                  }}
+                >
+                  {item.name}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        {error ? <Hint retry={() => void load(true)}>{error}</Hint> : null}
+        {!!checkout && (
+          <Action
+            text="Review pending payment"
+            icon="receipt-outline"
+            variant="soft"
+            onPress={() => setCheckoutScreen(true)}
+          />
+        )}
+        <Animated.View style={{opacity:reveal.interpolate({inputRange:[0,1],outputRange:[0.45,1]}),
+          transform:[{translateY:reveal.interpolate({inputRange:[0,1],outputRange:[8,0]})}]}}>
+        <LinearGradient
+          colors={
+            hero
+              ? ["#a9472a", "#59271d"]
+              : [theme.surface, p.id === "premium" ? theme.surfaceSoft : theme.surface]
+          }
+          style={{
+            padding: compact ? 14 : 19,
+            borderRadius: 22,
+            borderWidth: 1,
+            borderColor: hero ? "transparent" : theme.border,
+            gap: compact ? 10 : 16,
+          }}
+        >
+          <View style={{ ...row, justifyContent: "space-between", flexWrap: "wrap" }}>
+            <Text
+              accessibilityRole="header"
+              style={{
+                ...heading,
+                fontFamily: theme.font.displayStrong,
+                fontSize: 24,
+                lineHeight: 32,
+                color: tone,
+              }}
+            >
+              {p.name}
             </Text>
-            {!complimentary ? <CatalogOffer plan={catalog} now={now} /> : null}
-            <Text style={{ ...muted, marginTop: 7, marginBottom: 8 }}>{tier === "standard" ? "Everyday study help, teaching answers and worked examples." : "More generations, longer lessons and more room to reason through your material."}</Text>
-            {isCurrent && plan.currentPeriodEnd ? <Text style={{ ...muted, marginVertical: 10 }}>Active until {new Date(plan.currentPeriodEnd).toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" })}</Text> : null}
-            {complimentary ? <Text style={muted}>Your owner account has complimentary Pro access.</Text> : <ToolButton
-              label={free ? `${name} is included` : planSource === "seed" ? loading ? "Checking availability…" : "Retry plan check" : !catalog ? "Plan could not load" : checkout && (checkout.tier ?? "pro") === tier ? "Continue your payment" : catalog.checkoutEnabled ? `Continue with ${name}` : isCurrent ? `${name} is active` : `${name} is unavailable`}
-              disabled={busy || free || (planSource === "seed" ? loading : !catalog?.checkoutEnabled) || Boolean(checkout && (checkout.tier ?? "pro") !== tier)}
+            {!!p.discount && annual && !!displayedPrice && (
+              <Text style={{ fontFamily: theme.font.bold, color: accent, fontSize: 13 }}>
+                Save {p.discount}%
+              </Text>
+            )}
+          </View>
+          <Tabs options={["Monthly", "Yearly"]} value={annual ? 1 : 0} choose={i=>{if(!busy && !!i!==annual){animateChange();billYearly(!!i);}}} />
+          <View accessibilityLiveRegion="polite" style={{ gap: 2 }}>
+            <Text
+              style={{
+                color: tone,
+                fontSize: width < 360 || fontScale > 1.25 ? 32 : 38,
+                lineHeight: width < 360 || fontScale > 1.25 ? 44 : 50,
+                fontFamily: theme.font.displayStrong,
+                fontVariant: ["tabular-nums"],
+              }}
+            >
+              {displayedPrice===undefined ? loading?"…":"Unavailable" : money(displayedPrice)}
+            </Text>
+            <Text style={{ ...text, color: accent, fontSize: 14, fontFamily: theme.font.medium }}>
+              {displayedPrice!==undefined ? caption : ""}
+            </Text>
+            {p.id === "squad" && (
+              <Text style={{ ...muted, color: tone }}>
+                ₦{(planTotal(p, annual) * 4).toLocaleString("en-US")} per {period} for all four students
+              </Text>
+            )}
+          </View>
+          <View style={{ height: 1, backgroundColor: hero ? "#ffffff36" : theme.border }} />
+          <View style={{ gap: compact ? 6 : 11 }}>
+            {(freeStandard ? ["Ask Kira","Standard study tools","Academic imports"] : p.features).map((v) => (
+              <View style={{ ...row, alignItems: "flex-start", gap: 8 }} key={v}>
+                <Ionicons name="checkmark" color={accent} size={17} />
+                <Text style={{ ...text, fontSize: 13, lineHeight: 19, flex: 1, color: tone }}>{v}</Text>
+              </View>
+            ))}
+          </View>
+          {on && plan.currentPeriodEnd && (
+            <Text style={{ ...muted, color: accent }}>
+              Active until {new Date(plan.currentPeriodEnd).toLocaleDateString("en-NG")}
+            </Text>
+          )}
+          {tier && (!on || plan.currentPeriodEnd && !plan.complimentary) ? (
+            <Action
+              text={busy ? "Preparing checkout…" : (on?"Renew ":"Choose ") + p.name + (annual?" yearly":" monthly")}
+              disabled={busy}
+              variant={hero ? "soft" : "solid"}
               onPress={() => {
-                if (planSource === "seed") { void load(true); return; }
-                setSelectedTier(tier); setQuote(null); setCoupon(checkout?.discount_code ?? ""); setNotice("");
-                if (!checkout) key.current = randomUUID();
-                // Quote the selected card explicitly; state updates are async.
+                setSelectedTier(tier);
+                setQuote(null);
+                setCoupon("");
+                setNotice("");
                 void enterCheckout(tier);
               }}
-            />}
-            {tier === "pro" ? rows.map((row) => <BenefitRow key={row.title} {...row} />) : null}
-          </View>;
-        })}
+            />
+          ) : (
+            !!status && (
+              <View
+                style={{
+                  ...row,
+                  paddingTop: compact ? 6 : 11,
+                  borderTopWidth: 1,
+                  borderColor: hero ? "#ffffff36" : theme.border,
+                }}
+              >
+                <Ionicons
+                  name={on && (!annual || !p.price) ? "checkmark-circle" : "information-circle-outline"}
+                  color={accent}
+                  size={18}
+                />
+                <Text style={{ ...muted, flex: 1, fontFamily: theme.font.semibold, color: accent }}>
+                  {status}
+                </Text>
+              </View>
+            )
+          )}
+        </LinearGradient>
+        </Animated.View>
+        {notice && <Text accessibilityLiveRegion="polite" style={muted}>{notice}</Text>}
+        {current && <ManagePlan plan={plan} live={planSource==="server" && !busy} reload={load}/>}
       </View>
     </ToolPage>
   );

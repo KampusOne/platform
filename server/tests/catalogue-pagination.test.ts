@@ -4,6 +4,7 @@ import { Hono, type Context, type Next } from 'hono';
 import type { PGlite } from '@electric-sql/pglite';
 import { october6Database } from './helpers/oct6-database';
 import { testDatabaseAdapter } from './helpers/database';
+import {requireSingleStore} from '../src/lib/commerce-pricing';
 import { studentRoutes } from '../src/routes/student';
 import { AppError } from '../src/lib/errors';
 import type { Bindings } from '../src/types';
@@ -55,10 +56,72 @@ it('shares a 30-item learning budget across resources and sessions and reaches m
  const match=await get('tutorials?page=1&q=Material%20155');expect(match.resources.map((r:{id:string})=>r.id)).toEqual([materials[154]]);expect(match.pagination.total).toBe(1);
  const tutors=await get('tutorials?page=1&category=Tutors');expect(tutors.resources).toEqual([]);expect(tutors.listings).toHaveLength(8);
 });
+it('groups sellers before pagination, filters sold out products and scopes shop pages',async()=>{
+  await pg.query('update vendor_products set stock_quantity=0 where id=$1',[products[224]]);
+  try {
+    const page=await get('store?page=1&view=shops&includeIds='+products[224]);
+    expect(page.pagination.total).toBe(1);
+    expect(page.includedProducts).toEqual([]);
+    expect(page.shops[0]).toMatchObject({vendor_profile_id:vendor,product_count:224,vendor_name:'Ada campus shop'});
+    expect(page.shops[0].preview_products.map((p:{id:string})=>p.id)).toEqual([products[223],products[222]]);
+    expect((await get('store?page=1&view=shops&q=Book%20225')).shops).toEqual([]);
+    expect((await get('store?page=1&view=shops',foreign)).shops).toEqual([]);
+    expect((await get('store?page=1&vendor='+vendor)).pagination.total).toBe(224);
+    expect((await get('store?page=1&vendor='+tutor)).products).toEqual([]);
+    await get('store?page=1&vendor=invalid',campus,buyer,400);
+  } finally { await pg.query('update vendor_products set stock_quantity=5 where id=$1',[products[224]]); }
+});
+it('rejects store orders that name another seller or campus',async()=>{
+  const items=products.slice(0,2).map(productId=>({productId,quantity:1}));
+  await expect(requireSingleStore(env,campus,{vendorProfileId:vendor,items})).resolves.toBeUndefined();
+  await expect(requireSingleStore(env,campus,{vendorProfileId:tutor,items})).rejects.toThrow('one shop');
+  await expect(requireSingleStore(env,foreign,{vendorProfileId:vendor,items})).rejects.toThrow('one shop');
+});
+it('returns a compact tutor preview and applies material filters before pagination',async()=>{
+  const result=await get('tutors?compact=1');
+  expect(result.tutors).toHaveLength(1);
+  expect(result.pagination).toBeUndefined();
+  const filtered=await get('tutorials?page=1&category=PDFs&resourceType=PDF&cost=Free&subject=Physics');
+  expect(filtered.pagination.total).toBe(78);
+  expect(filtered.resources.every((r:{subject:string;pricing_ready:boolean})=>r.subject==='Physics'&&r.pricing_ready)).toBe(true);
+});
+it('uses business edits across search, preview and shop without replacing the actual pickup address', async () => {
+  await pg.exec("alter table public.agent_profiles add column if not exists public_details jsonb not null default '{}'::jsonb");
+  const details = { displayName: 'Ada stationery', biography: 'Pens and books', profileImageUrl: 'https://example.invalid/p.png',
+    coverImageUrl: 'https://example.invalid/c.png', pickupLocation: 'East campus', categories: ['Books'], private: 'not public' };
+  await pg.query('update agent_profiles set public_details=$1::jsonb where id=$2', [JSON.stringify(details),vendor]);
+  try {
+    const preview = (await get('store?page=1&view=shops&q=stationery')).shops[0];
+    const item = (await get('store?page=1&vendor='+vendor)).products[0];
+    for (const row of [preview,item]) {
+      expect(row).toMatchObject({vendor_name: details.displayName, vendor_description: details.biography,
+        vendor_avatar: details.profileImageUrl, vendor_cover: details.coverImageUrl, vendor_location: 'East campus', vendor_categories: ['Books']});
+      expect(JSON.stringify(row)).not.toContain('not public');
+    }
+    expect(item.pickup_location).toBe('Campus counter');
+  } finally {
+    await pg.query("update agent_profiles set public_details='{}'::jsonb where id=$1",[vendor]);
+  }
+});
+
+it('returns ranked, verified brands only on the unfiltered first shop page for the current campus',async()=>{
+  await pg.exec("alter table public.agent_profiles add column if not exists public_details jsonb not null default '{}'::jsonb");
+  await pg.query("insert into profiles(id,user_id,university_id,username,display_name,updated_at)values($1,$1,$2,left($1::uuid::text,28),'Synthetic owner',now()) on conflict do nothing",[owner,campus]);
+  await pg.query('insert into app_private.featured_brands(institution_id,agent_profile_id,created_by,position)values($1,$2,$3,1),($1,$4,$3,2)',[campus,tutor,buyer,vendor]);
+  const shelf=await get('store?page=1&view=shops');
+  expect(shelf.brands.map((item:{id:string})=>item.id)).toEqual([tutor,vendor]);
+  expect(shelf.brands.every((item:{verified:boolean})=>item.verified)).toBe(true);
+  expect((await get('store?page=2&view=shops')).brands).toEqual([]);
+  expect((await get('store?page=1&view=shops&q=Book')).brands).toEqual([]);
+  expect((await get('store?page=1&view=shops',foreign)).brands).toEqual([]);
+});
+
 it('scopes counts, facets, cart lookups and tutor pages to campus and mutual blocks',async()=>{
  expect((await get('tutorials?page=1',foreign)).pagination.total).toBe(0);
  const directory=await get('tutors?page=1');expect(directory.tutors).toHaveLength(1);expect(directory.tutors[0].verified).toBe(true);expect(directory.pagination.total).toBe(1);
  await pg.query('insert into user_blocks(blocker_id,blocked_id)values($1,$2)',[owner,buyer]);
+ const blocked=await get('store?page=1&view=shops');
+ expect(blocked.shops).toEqual([]);expect(blocked.brands).toEqual([]);
  const store=await get(`store?page=1&includeIds=${products[0]}`);expect(store.products).toEqual([]);expect(store.includedProducts).toEqual([]);expect(store.categories).toEqual([]);expect(store.pagination.total).toBe(0);
  expect((await get('tutorials?page=1')).pagination.total).toBe(0);expect((await get('tutors?page=1')).pagination.total).toBe(0);
 });

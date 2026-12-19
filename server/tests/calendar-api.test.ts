@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeAll, afterAll, describe, it, expect, vi } from "vitest";
 import { Hono, type Context, type Next } from "hono";
 import type { PGlite } from "@electric-sql/pglite";
@@ -254,4 +255,56 @@ describe('calendar receipts, campus boundaries and conditional edits',()=>{
   const fresh=await(await request('/dates/'+event.id)).json();expect(failure.details.event.title).toBe(fresh.event.title);
   expect((await request('/'+event.id,'PATCH',{event:personal,expectedEvent:personal},other)).status).toBe(404);
  });
+});
+
+it('shares the same public dates within one institution without exposing personal dates to other students',async()=>{
+  const id=crypto.randomUUID(),university=crypto.randomUUID();
+  await db.query("insert into public.universities(id,name,slug,updated_at) values($1,'Test institution',$1::uuid::text,now())",[university]);
+  await db.query("insert into app_private.institution_calendar(id,institution_id,session_year,position,title,starts_on,ends_on,semester) values($1,$2,2026,0,'Semester break','2027-02-27','2027-02-27','First semester')",[id,university]);
+  const published=async(actor:string,school:string)=>(await (await request('','GET',undefined,actor,school)).json()).events;
+  const a=await published(owner,university);
+  expect(a).toEqual([expect.objectContaining({id,shared:true,title:'Semester break'})]);
+  expect(await published(other,university)).toEqual(a);
+  expect((await published(other,campus)).some((e:{id:string})=>e.id===id)).toBe(false);
+  expect((await request('/dates/'+id,'GET',undefined,other,campus)).status).toBe(404);
+  expect((await request('/dates/'+id,'GET',undefined,other,university)).status).toBe(200);
+});
+
+it("uses current publication visibility for date links and preserves private edit recovery", async () => {
+  const school = crypto.randomUUID();
+  const published = crypto.randomUUID();
+  const previous = crypto.randomUUID();
+  await db.query(
+    "insert into universities(id,name,slug,updated_at) values($1,'Publishing campus',$1::uuid::text,now())",
+    [school],
+  );
+  const created = await request("", "POST", { requestId: crypto.randomUUID(), event: personal }, owner, school);
+  expect(created.status).toBe(201);
+  const { event } = await created.json();
+  const detail = (id: string, user = owner) => request("/dates/" + id, "GET", undefined, user, school);
+  // Fixed sessions test ordering, independent of the date the suite runs.
+  await db.query(
+    `insert into app_private.institution_calendar
+       (id,institution_id,session_year,position,title,starts_on,ends_on,semester) values
+       ($1,$3,2026,0,'New term','2026-09-15','2026-09-15','First semester'),
+       ($2,$3,2025,0,'Old term','2025-09-15','2025-09-15','First semester')`,
+    [published, previous, school],
+  );
+  expect((await detail(published, other)).status).toBe(200);
+  expect((await detail(previous)).status).toBe(404);
+  expect((await detail(event.id)).status).toBe(200);
+  expect((await detail(event.id, other)).status).toBe(404);
+
+  // The admin bridge retains unpublished rows for alarm references.
+  for (const filename of [
+    "20261218120000_admin_v2_calendar_support_milestones.sql",
+    "20261218120100_admin_v2_calendar_bridge.sql",
+  ]) {
+    await db.exec(readFileSync(new URL("../../database/neon/migrations/" + filename, import.meta.url), "utf8"));
+  }
+  expect((await detail(published)).status).toBe(200);
+  await db.query("update app_private.institution_calendar set visible=false where id=$1", [published]);
+  expect((await detail(published)).status).toBe(404);
+  expect((await detail(event.id)).status).toBe(200);
+  expect((await detail(event.id, other)).status).toBe(404);
 });

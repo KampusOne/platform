@@ -67,40 +67,38 @@ export function useCapabilities() {
   useLiveRefresh('/v1/account/capabilities',()=>api<Capabilities>('/v1/account/capabilities',{cache:'reload'}).then(r=>{setData(normalizeCapabilities(r));setReady(true);setError('');}),30_000);
   return {...data,ready,error};
 }
-export function AgentShortcuts() {
-  const data = useCapabilities();
-  if (!data.profiles.length && !data.communities.length) return null;
+
+const dashboards = [
+  { role: "VENDOR", title: "Seller dashboard", detail: "Products, orders & earnings", icon: "storefront-outline" },
+  { role: "TUTOR", title: "Tutor dashboard", detail: "Materials, tutorials & bookings", icon: "easel-outline" },
+  { role: "RIDER", title: "Rider dashboard", detail: "Delivery jobs & earnings", icon: "bicycle-outline" },
+] as const;
+
+// A workspace is addressed by role. Multiple profiles of the same type share one shortcut.
+export function dashboardLinks(profiles: Capabilities["profiles"]) {
+  return dashboards.flatMap((entry) => {
+    const profile = profiles.find((p) => p.agent_type === entry.role && (p.status === "ACTIVE" || p.status === "PAUSED"));
+    return profile ? [{
+      ...entry,
+      detail: profile.status === "PAUSED" ? "Paused · View details" : entry.detail,
+      href: { pathname: "/agent", params: { role: entry.role } } as const,
+    }] : [];
+  });
+}
+
+export function useDashboardLinks() {
+  const { profiles, communities } = useCapabilities();
+  return { dashboards: dashboardLinks(profiles), courseRep: communities.length > 0 };
+}
+
+export function CourseRepShortcut({ onPress }: { onPress?: () => void }) {
   return (
     <View style={{ marginVertical: 16 }}>
-      {data.profiles.map((p) => (
-        <ToolRow
-          key={p.id}
-          title={
-            p.agent_type === "VENDOR"
-              ? "Seller dashboard"
-              : p.agent_type === "TUTOR"
-                ? "Tutor dashboard"
-                : "Rider dashboard"
-          }
-          icon={
-            p.agent_type === "VENDOR"
-              ? "storefront-outline"
-              : p.agent_type === "TUTOR"
-                ? "school-outline"
-                : "bicycle-outline"
-          }
-          onPress={() =>
-            router.push({ pathname: "/agent", params: { role: p.agent_type } })
-          }
-        />
-      ))}
-      {data.communities.length ? (
-        <ToolRow
-          title="Course rep dashboard"
-          icon="people-outline"
-          onPress={() => router.push("/communities")}
-        />
-      ) : null}
+      <ToolRow
+        title="Course rep dashboard"
+        icon="people-outline"
+        onPress={onPress ?? (() => router.push("/communities"))}
+      />
     </View>
   );
 }

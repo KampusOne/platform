@@ -1,27 +1,32 @@
-import { FeedSkeleton, SkeletonBlock } from "@/src/components/skeleton";
+import { FeedSkeleton } from "@/src/components/skeleton";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "@/src/lib/haptics";
 import { useFocusEffect, useLocalSearchParams, router } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, FlatList, Image, Platform, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View, type ViewToken } from "react-native";
+import { AppState, Animated, Image, Platform, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View, type ViewToken } from "react-native";
 import { useScrollAnalytics } from "@/src/lib/scroll-analytics";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/auth-context";
-import { FilterRow, SearchField } from "@/src/components/product-ui";
+import { FeedTabs, type FeedTopic } from "@/src/components/feed-tabs";
+import { FeedOutbox } from "@/src/components/feed-outbox";
+import { FeedMotion, FeedCell } from "@/src/components/feed-motion";
+import { followedAccounts, followingPage } from "@/src/lib/following-feed";
+import { useReducedMotionPreference } from "@/src/components/visual-system";
+import { SlideIn } from "@/src/components/slide-in";
 import { FeedPost } from "@/src/components/feed-post";
 import { PostCreationMenu } from "@/src/components/post-creation-menu";
 import type { MediaPlaybackHandle } from "@/src/components/media-preview";
 import { PostLinkDialog } from "@/src/components/post-menu";
 import { ApiError, api, peekApiCache } from "@/src/lib/api";
 import { sharePostLink, wasPostDeleted, type FeedPostData } from "@/src/lib/feed-posts";
-import { mergeById, type FeedPage, type SocialFeedPost } from "@/src/lib/feed-social";
+import { mergeById, refreshVisibleFeed, type FeedPage, type SocialFeedPost } from "@/src/lib/feed-social";
 import { recordPostView } from "@/src/lib/post-views";
 import { applyPostViewCounts } from "@/src/lib/feed-view-state";
 
 import {opportunityTypes,opportunityLabels} from '../../../packages/contracts/src/opportunities';
 import {ChoiceField} from '@/src/components/choice-field';
-const categories = ["All", "Update", "Event", "Sports", "Opportunity", "Emergency"] as const;
+
 const emptyFeedIllustration = require("@/assets/illustrations/feed-empty-v2.png");
 function safePosts(page: FeedPage | null | undefined): SocialFeedPost[] {
   return Array.isArray(page?.posts)
@@ -35,6 +40,13 @@ function FeedEmptyState({ filtered }: { filtered: boolean }) {
 export default function FeedScreen() {
   const recordScroll = useScrollAnalytics("/feed");
   const { theme, styles } = useThemeStyles(createStyles);
+  const reduced=useReducedMotionPreference();
+  const scroll=useRef(new Animated.Value(0)).current;
+  const [height,setHeight]=useState(0);
+  const motion=useMemo(()=>({scroll,height,reduced}),[scroll,height,reduced]);
+  const scrollMotion = useMemo(()=>Animated.event([{nativeEvent:{contentOffset:{y:scroll}}}],{
+    useNativeDriver:true,listener:recordScroll,
+  }),[scroll,recordScroll]);
   const { width } = useWindowDimensions();
   const { user, state: authState } = useAuth();
   const [posts, setPosts] = useState<SocialFeedPost[]>([]);
@@ -42,7 +54,7 @@ export default function FeedScreen() {
   const [query, setQuery] = useState(hashtag ?? "");
   useEffect(() => { if (typeof hashtag === "string") { setQuery(hashtag); setSelected("All"); } }, [hashtag]);
   const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState<(typeof categories)[number]>("All");
+  const [selected, setSelected] = useState<FeedTopic>("All");
   const [opportunityType,setOpportunityType] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -123,37 +135,53 @@ export default function FeedScreen() {
   useEffect(() => () => setVideoPlayback(null), [setVideoPlayback]);
 
   useEffect(() => { const timer = setTimeout(() => setSearch(query.trim()), 300); return () => clearTimeout(timer); }, [query]);
-  const path = useMemo(() => `/v1/student/feed?limit=20&q=${encodeURIComponent(search)}${selected === "All" ? "" : `&category=${selected.toUpperCase()}`}${selected === "Opportunity" && opportunityType ? `&opportunityType=${opportunityType}` : ""}`, [search, selected, opportunityType]);
-  const scope = `${user?.id ?? "anonymous"}:${path}`;
+  const following = selected === "Following";
+  const accounts = useRef(new Set<string>());
+  const requests = useRef<AbortController | null>(null);
+  const path = useMemo(() => `/v1/student/feed?limit=${selected==="Following"?40:20}&q=${encodeURIComponent(search)}${selected === "All" && !search ? "&order=ranked" : ""}${selected === "All" || selected==="Following" ? "" : `&category=${selected.toUpperCase()}`}${selected === "Opportunity" && opportunityType ? `&opportunityType=${opportunityType}` : ""}`, [search, selected, opportunityType]);
+  const scope = JSON.stringify([user?.id,user?.universityId,selected,path]);
   const load = useCallback(async (refresh = false) => {
     const version = ++loadVersion.current;
+    requests.current?.abort();
+    const controller = new AbortController();
+    requests.current = controller;
+    const read = <T,>(url:string) => api<T>(url,{signal:controller.signal,timeoutMs:15_000,cache:refresh?"reload":"default"});
     paging.current = false; setLoadingMore(false);
     const newScope = loadedScope.current !== scope;
-    const cached = !refresh ? peekApiCache<FeedPage>(path, { allowStale: true }) : undefined;
+    const cached = !following && !refresh ? peekApiCache<FeedPage>(path, { allowStale: true }) : undefined;
     if (newScope) {
+      loadedScope.current = scope;
       setPosts(safePosts(cached).filter((post) => !wasPostDeleted(post.id)));
       setCursor(cached?.nextCursor ?? null);
     }
     if (refresh) setRefreshing(true); else if (newScope) setLoading(!cached);
     setError("");
     try {
-      const response = await api<FeedPage>(path, { timeoutMs: 15_000, cache: refresh ? "reload" : "default" });
+      let response:FeedPage;
+      if (following && user) {
+        const ids=await followedAccounts(user.id,read);
+        if (version!==loadVersion.current) return;
+        accounts.current=ids;
+        response=await followingPage(path,ids,null,read);
+      } else response=following?{posts:[]}:await read<FeedPage>(path);
       if (version === loadVersion.current) {
         const incoming = safePosts(response).filter((post) => !wasPostDeleted(post.id));
         // Returning from a conversation refreshes visible data without discarding loaded pages.
-        setPosts((current) => newScope || refresh ? mergeById([], incoming) : mergeById(incoming, current.filter((post) => !incoming.some((fresh) => fresh.id === post.id))).filter((post) => !wasPostDeleted(post.id)));
-        if (newScope || refresh) setCursor(response.nextCursor ?? null);
-        loadedScope.current = scope;
+        setPosts((current) => newScope || refresh || following
+          ? mergeById([], incoming)
+          : refreshVisibleFeed(current, incoming).filter((post) => !wasPostDeleted(post.id)));
+        if (newScope || refresh || following) setCursor(response.nextCursor ?? null);
       }
     } catch (caught) { if (version === loadVersion.current) setError(caught instanceof ApiError ? caught.message : "Posts could not be loaded. Check your connection."); }
     finally { if (version === loadVersion.current) { setLoading(false); setRefreshing(false); } }
-  }, [path, scope]);
+  }, [path, scope, following, user?.id]);
   useFocusEffect(useCallback(() => {
     feedFocused.current = true;
     setVideoPlayback(appActive.current ? visibleVideoId.current : null);
     void load();
     return () => {
       feedFocused.current = false;
+      requests.current?.abort();
       loadVersion.current++;
       setVideoPlayback(null);
     };
@@ -163,7 +191,10 @@ export default function FeedScreen() {
     paging.current = true; setLoadingMore(true);
     const version = loadVersion.current;
     try {
-      const response = await api<FeedPage>(`${path}&cursor=${encodeURIComponent(cursor)}`, { timeoutMs: 15_000 });
+      const signal=requests.current?.signal;
+      const read=<T,>(url:string)=>api<T>(url,{ timeoutMs: 15_000, ...(signal ? {signal} : {}) });
+      const response = following ? await followingPage(path,accounts.current,cursor,read)
+        : await read<FeedPage>(path+"&cursor="+encodeURIComponent(cursor));
       if (version === loadVersion.current) { setPosts((items) => mergeById(items, safePosts(response)).filter((post) => !wasPostDeleted(post.id))); setCursor(response.nextCursor ?? null); setError(""); }
     } catch (caught) { if (version === loadVersion.current) setFeedback(caught instanceof ApiError ? caught.message : "Older posts could not load. Tap Load more to retry."); }
     finally { if (version === loadVersion.current) { paging.current = false; setLoadingMore(false); } }
@@ -193,22 +224,50 @@ export default function FeedScreen() {
   const bookmarkAction = useCallback((post: FeedPostData) => { void toggleBookmark(post); }, [toggleBookmark]);
   const shareAction = useCallback((post: FeedPostData) => { void sharePost(post); }, [sharePost]);
   const renderPost = useCallback(({ item }: { item: SocialFeedPost }) => <FeedPost post={item} onBookmark={bookmarkAction} onShare={shareAction} onDeleted={removePost} onFeedback={setFeedback} onChanged={changedPost} onVideoHandle={registerVideoHandle} videoAutoPlay />, [bookmarkAction, shareAction, removePost, changedPost, registerVideoHandle]);
+  const compact = width < 360;
+  const createButton = <Pressable accessibilityLabel="Share a post, event, sport or opportunity" accessibilityRole="button"
+    onPress={() => setCreating(true)} style={({ pressed }) => [
+      compact ? styles.composeInHeader : [styles.composeFab, { right: Math.max(22, (width - 540) / 2 + 22) }],
+      pressed && styles.pressed,
+    ]}>
+    <Ionicons color="#FFFFFF" name="add" size={compact ? 24 : 29} />
+  </Pressable>;
   return <SafeAreaView edges={["top"]} style={styles.screen}>
-    <FlatList onScroll={recordScroll} scrollEventThrottle={250} contentContainerStyle={styles.listContent} data={filtered} initialNumToRender={4} keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" keyExtractor={(post) => post.id}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} tintColor="transparent" colors={["transparent"]} progressBackgroundColor="transparent" />} viewabilityConfig={viewabilityConfig} onViewableItemsChanged={onViewableItemsChanged}
-      ListEmptyComponent={!loading && !error ? <FeedEmptyState filtered={Boolean(search) || selected !== "All"} /> : null}
-      ListHeaderComponent={<><View style={{ height: 4, opacity: refreshing ? 1 : 0 }}><SkeletonBlock height={4} /></View><Pressable accessibilityRole="button" accessibilityLabel="Search posts and people" onPress={()=>router.push({pathname:"/feed-search",params:{q:query}})} style={{flexDirection:"row",alignItems:"center",gap:12,minHeight:54,borderWidth:1,borderColor:theme.border,borderRadius:18,paddingHorizontal:17,backgroundColor:theme.surface}}><Ionicons name="search-outline" size={22} color={theme.brand}/><Text style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:14,flex:1}}>{query || "Search posts or @username"}</Text><Ionicons name="options-outline" size={20} color={theme.brand}/></Pressable>{query?<Pressable accessibilityRole="button" accessibilityLabel="Clear feed keyword" onPress={()=>setQuery("")} style={{minHeight:44,justifyContent:"center"}}><Text style={{color:theme.brand,fontFamily:theme.font.medium}}>Clear keyword filter</Text></Pressable>:null}<View style={styles.filters}><FilterRow items={categories} onSelect={(item) => setSelected(item as typeof selected)} selected={selected} /></View>{selected === "Opportunity" ? <ChoiceField label="Opportunity category" value={opportunityType} options={[{value:"",label:"All opportunities"},...opportunityTypes.map(value=>({value,label:opportunityLabels[value]}))]} onChange={setOpportunityType}/> : null}{loading ? <FeedSkeleton /> : null}{error ? <Pressable accessibilityRole="button" onPress={() => void load()} style={styles.error}><Ionicons color={theme.deepBrand} name="cloud-offline-outline" size={20} /><Text style={styles.errorText}>{error} Tap to retry.</Text></Pressable> : null}</>}
+    <FeedOutbox owner={user?.id} onSent={()=>{if(feedFocused.current)void load();}}/>
+    <FeedMotion.Provider value={motion}>
+    <Animated.FlatList<SocialFeedPost> CellRendererComponent={FeedCell} onLayout={e=>setHeight(e.nativeEvent.layout.height)}
+      onScroll={reduced?recordScroll:scrollMotion} scrollEventThrottle={reduced?250:16} contentContainerStyle={styles.listContent} data={filtered} initialNumToRender={4} keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" keyExtractor={(post) => post.id}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} tintColor={theme.accentText} colors={[theme.deepBrand]} progressBackgroundColor={theme.surface} />} viewabilityConfig={viewabilityConfig} onViewableItemsChanged={onViewableItemsChanged}
+      ListEmptyComponent={!loading && !error ? following ? <Text style={styles.followEmpty}>{cursor?"No matches on this page. Load older posts below.":"No posts from accounts you follow yet."}</Text> : <FeedEmptyState filtered={Boolean(search) || selected !== "All"} /> : null}
+      ListHeaderComponent={<><SlideIn from={-12} reduced={reduced}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Search posts and people" onPress={()=>router.push({pathname:"/feed-search",params:{q:query}})} style={[styles.find,{backgroundColor:theme.surfaceTint,flex:1}]}>
+          <Ionicons name="search-outline" size={20} color={theme.accentText}/>
+          <Text numberOfLines={1} style={styles.findLabel}>{query || (compact ? "Search posts" : "Search posts or @username")}</Text>
+          {query ? <Pressable accessibilityRole="button" accessibilityLabel="Clear feed keyword" hitSlop={9} onPress={e=>{e.stopPropagation();setQuery("");}}>
+            <Ionicons name="close-circle" size={21} color={theme.textMuted}/>
+          </Pressable> : <Ionicons name="options-outline" size={19} color={theme.accentText}/>}
+        </Pressable>
+        {compact && createButton}
+        </View>
+        <FeedTabs selected={selected} onSelect={setSelected} reduced={reduced}/>
+      </SlideIn>{selected === "Opportunity" ? <ChoiceField label="Opportunity category" value={opportunityType} options={[{value:"",label:"All opportunities"},...opportunityTypes.map(value=>({value,label:opportunityLabels[value]}))]} onChange={setOpportunityType}/> : null}{loading ? <FeedSkeleton /> : null}{error ? <Pressable accessibilityRole="button" onPress={() => void load()} style={styles.error}><Ionicons color={theme.deepBrand} name="cloud-offline-outline" size={20} /><Text style={styles.errorText}>{error} Tap to retry.</Text></Pressable> : null}</>}
       ListFooterComponent={cursor ? <Pressable accessibilityRole="button" accessibilityLabel="Load more posts" disabled={loadingMore} onPress={() => void loadMore()} style={styles.more}>{loadingMore ? <FeedSkeleton count={1} /> : <Text style={styles.moreText}>Load more posts</Text>}</Pressable> : null}
       maxToRenderPerBatch={5} removeClippedSubviews={Platform.OS === "android"} updateCellsBatchingPeriod={40}
       renderItem={renderPost}
       showsVerticalScrollIndicator={false} style={[styles.list, { width: Math.min(width, 540) }]} windowSize={5} />
+    </FeedMotion.Provider>
     {feedback ? <View pointerEvents="none" style={styles.feedbackRail}><View accessibilityRole="alert" style={styles.feedback}><Text style={styles.feedbackText}>{feedback}</Text></View></View> : null}
-    <Pressable accessibilityLabel="Share a post, event, sport or opportunity" accessibilityRole="button" onPress={() => setCreating(true)} style={({ pressed }) => [styles.composeFab, { right: Math.max(22, (width - 540) / 2 + 22) }, pressed && styles.pressed]}><Ionicons color="#FFFFFF" name="add" size={29} /></Pressable>
+    {!compact && createButton}
     <PostCreationMenu visible={creating} onClose={() => setCreating(false)} />
     <PostLinkDialog id={copyId} onClose={() => setCopyId(null)} />
   </SafeAreaView>;
 }
 const createStyles = (theme: Theme) => StyleSheet.create({
-  screen: { backgroundColor: theme.canvas, flex: 1 }, list: { alignSelf: "center" }, listContent: { paddingBottom: 118, paddingHorizontal: 12, paddingTop: 8 }, filters: { borderBottomColor: theme.border, borderBottomWidth: StyleSheet.hairlineWidth, marginTop: 11, paddingBottom: 11 }, loading: { alignItems: "center", gap: 9, paddingVertical: 30 }, loadingText: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 12.5 }, error: { alignItems: "center", backgroundColor: theme.surfaceMuted, borderRadius: 14, flexDirection: "row", gap: 11, marginTop: 18, minHeight: 72, padding: 14 }, errorText: { color: theme.textMuted, flex: 1, fontFamily: theme.font.body, fontSize: 12, lineHeight: 18 },
+  screen: { backgroundColor: theme.surface, flex: 1 }, list: { alignSelf: "center" }, listContent: { paddingBottom: 118, paddingHorizontal: 12, paddingTop: 8 }, find:{minHeight:45,borderRadius:17,marginHorizontal:3,marginBottom:4,flexDirection:"row",alignItems:"center",gap:11,paddingHorizontal:15},
+  composeInHeader: { width: 44, height: 44, borderRadius: 18, marginBottom: 4, alignItems: "center", justifyContent: "center", backgroundColor: theme.deepBrand },
+  findLabel:{color:theme.textMuted,fontFamily:theme.font.body,fontSize:14,flex:1},
+  followEmpty:{textAlign:"center",padding:30,color:theme.textMuted,fontFamily:theme.font.medium,lineHeight:21},
+  loading: { alignItems: "center", gap: 9, paddingVertical: 30 }, loadingText: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 12.5 }, error: { alignItems: "center", backgroundColor: theme.surfaceMuted, borderRadius: 14, flexDirection: "row", gap: 11, marginTop: 18, minHeight: 72, padding: 14 }, errorText: { color: theme.textMuted, flex: 1, fontFamily: theme.font.body, fontSize: 12, lineHeight: 18 },
   emptyState: { alignItems: "center", minHeight: 450, paddingHorizontal: 20, paddingTop: 55 }, emptyIllustration: { height: 235, width: "100%" }, emptyTitle: { color: theme.text, fontFamily: theme.font.display, fontSize: 24, marginTop: 18, textAlign: "center" }, emptyBody: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 14, lineHeight: 21, marginTop: 8, maxWidth: 330, textAlign: "center" }, feedbackRail: { alignItems: "center", bottom: 176, left: 18, position: "absolute", right: 18 }, feedback: { backgroundColor: theme.surfaceGlassStrong, borderColor: theme.border, borderRadius: 14, borderWidth: 1, maxWidth: 500, padding: 13, width: "100%", ...theme.floatingShadow }, feedbackText: { color: theme.text, fontFamily: theme.font.medium, fontSize: 12, lineHeight: 18 }, composeFab: { alignItems: "center", backgroundColor: theme.deepBrand, borderRadius: 27, bottom: 106, height: 54, justifyContent: "center", position: "absolute", width: 54, ...theme.floatingShadow }, pressed: { opacity: 0.72 }, more: { minHeight: 48, alignItems: "center", justifyContent: "center", marginTop: 14 }, moreText: { color: theme.deepBrand, fontFamily: theme.font.semibold, fontSize: 13 },
 });

@@ -28,7 +28,7 @@ function harness({ initialDraft = null, readFails = false, readError = false, pe
     '@/src/auth/auth-context': { useAuth: () => ({ user: { id: 'owner' } }) }, '@/src/lib/appearance': { useAppearance: () => ({ theme: { font: { body: 'Inter' } } }) },
     '@/src/lib/api': { api: async (path, init) => { calls.push([path, init]); if (request) return request(path, init); if (readError) throw Error('Offline'); return { resources: [current], listings: [current] }; } },
     '@/src/lib/device-cache': device, '@/src/lib/request-policy': { cacheScopeForUser: () => 'owner:campus' },
-    '@/src/lib/uploads': { pickAndUpload: async () => ({ url: 'https://example.invalid/new-cover.jpg' }) },
+    '@/src/lib/uploads': { pickLearningCover: async () => ({ url: 'https://example.invalid/new-cover.jpg' }) },
     '@/src/lib/use-owned-draft-restore': restore, '@/src/lib/use-owned-draft-save': save, '@/src/lib/tutor-listing-editor': editor,
     '@/src/components/toast': { useToast: () => (...args) => notices.push(args) },
   };

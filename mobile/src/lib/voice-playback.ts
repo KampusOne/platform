@@ -15,7 +15,16 @@ export function createVoicePlaybackSession(options: {
   let requested = false;
   let generation = 0;
   let speed = 1;
+  let finished = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+
+  // Keep a finished player briefly for instant replay. Release its native
+  // decoder if the user keeps scrolling. The cached bytes remain reusable.
+  let replayTimer: ReturnType<typeof setTimeout> | null = null;
+  function cancelReplayTimer() {
+    if (replayTimer) clearTimeout(replayTimer);
+    replayTimer = null;
+  }
 
   function clearLoading() {
     if (timer) clearTimeout(timer);
@@ -25,8 +34,10 @@ export function createVoicePlaybackSession(options: {
   }
 
   function release() {
+    cancelReplayTimer();
     const previous = player;
     player = null;
+    finished = false;
     try { subscription?.remove(); } catch { /* Native listener was already removed. */ }
     subscription = null;
     if (previous) {
@@ -70,8 +81,16 @@ export function createVoicePlaybackSession(options: {
         return;
       }
       if (player && status.isLoaded) {
+        cancelReplayTimer();
         requested = true;
-        startLoaded(player, generation);
+        const current = player;
+        const token = generation;
+        if (finished) {
+          finished = false;
+          try { await current.seekTo(0); }
+          catch { if (token === generation) fail("Tap to reload this voice note."); return; }
+        }
+        startLoaded(current, token);
         return;
       }
       const token = ++generation;
@@ -93,7 +112,17 @@ export function createVoicePlaybackSession(options: {
           status = next;
           options.onStatus(next);
           if (next.error) { fail('Voice note could not play. Tap to retry.'); return; }
-          if (next.didJustFinish) { this.stop(); return; }
+          if (next.didJustFinish) {
+            finished = true;
+            cancelReplayTimer();
+            replayTimer = setTimeout(() => {
+              if (finished && current === player && token === generation && !disposed) this.stop();
+            }, 60_000);
+            clearLoading();
+            status = { ...next, playing: false, currentTime: 0, isBuffering: false };
+            options.onStatus(status);
+            return;
+          }
           startLoaded(current, token);
         });
         status = current.currentStatus;
@@ -113,7 +142,8 @@ export function createVoicePlaybackSession(options: {
       const current = player;
       if (!current || !status.isLoaded || disposed) return;
       const token = generation;
-      try { await current.seekTo(seconds); }
+      cancelReplayTimer();
+      try { finished = false; await current.seekTo(seconds); }
       catch { if (!disposed && token === generation) fail('Could not seek. Tap to retry.'); }
     },
     stop() {

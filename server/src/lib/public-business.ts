@@ -86,7 +86,7 @@ export async function readPublicBusiness(
             count(*) over()::int as total_count
           from public.vendor_products p
           join public.product_categories cat on cat.id=p.category_id and cat.university_id=p.university_id and cat.status='APPROVED'
-          where p.vendor_profile_id=${record.id}::uuid and p.university_id=${viewer.universityId}::uuid and p.status='PUBLISHED'
+          where p.vendor_profile_id=${record.id}::uuid and p.university_id=${viewer.universityId}::uuid and p.status='PUBLISHED' and p.stock_quantity>0
           order by p.updated_at desc,p.id limit 100
         `),
         schema?.reviews

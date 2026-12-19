@@ -114,3 +114,33 @@ it('rejects creating or publishing a product until both pickup address and map l
   await pg.query('update vendor_storefronts set pickup_location=$2,pickup_place_id=$3,status=$4 where vendor_profile_id=$1',[vendor,saved.pickup_location,saved.pickup_place_id,saved.status]);
  }
 });
+
+it('previews and reverses a campus archival batch without losing order history or new products',async()=>{
+ const script=readFileSync(new URL('../../database/operations/20261217-marketplace-listings.sql',import.meta.url),'utf8');
+ const id=await create(), batch=crypto.randomUUID(), order=crypto.randomUUID();
+ await pg.query("insert into orders(id,university_id,buyer_user_id,vendor_profile_id,status,subtotal_kobo)values($1,$2,$3,$4,'PAID',100000)",[order,campus,owner,vendor]);
+ await pg.query('insert into order_items(order_id,product_id,quantity,unit_price_kobo)values($1,$2,1,100000)',[order,id]);
+ await pg.query("select set_config('k1.market_campus',$1,false), set_config('k1.market_actor',$2,false), set_config('k1.market_batch',$3,false), set_config('k1.market_cutoff',clock_timestamp()::text,false)",[campus,owner,batch]);
+ const run=async(mode:string,digest='')=>{
+   await pg.query("select set_config('k1.market_mode',$1,false), set_config('k1.market_digest',$2,false)",[mode,digest]);
+   try {
+     const result=await pg.exec(script);
+     return result.at(-2)!.rows[0] as {digest:string;listings:number;linked_order_items:number};
+   }catch(error){await pg.exec('rollback');throw error;}
+ };
+ await expect(run('preview')).rejects.toThrow('Marketplace management');
+ await pg.query("insert into operator_roles(user_id,role,university_id) values($1,'INSTITUTION_ADMIN',$2)",[owner,campus]);
+ const preview=await run('preview');
+ expect(Number(preview.linked_order_items)).toBeGreaterThan(0);
+ expect((await row(id)).status).toBe('PUBLISHED');
+ await expect(run('archive','stale')).rejects.toThrow('changed selection');
+ const newer=await create();
+ await run('archive',preview.digest);
+ expect((await row(id)).status).toBe('ARCHIVED');
+ expect((await row(newer)).status).toBe('PUBLISHED');
+ expect((await pg.query('select quantity,unit_price_kobo from order_items where order_id=$1',[order])).rows).toEqual([{quantity:1,unit_price_kobo:100000}]);
+ const undo=await run('preview_restore');
+ await run('restore',undo.digest);
+ expect((await row(id)).status).toBe('PUBLISHED');
+ expect((await pg.query('select action from app_private.audit_events where request_id=$1 and target_id=$2 order by id',[batch,id])).rows).toEqual([{action:'product.batch_archived'},{action:'product.batch_restored'}]);
+});

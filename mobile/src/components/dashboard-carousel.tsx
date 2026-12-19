@@ -8,10 +8,10 @@ import { useOffline } from '@/src/lib/network-state';
 
 // Each destination has a distinct illustration, with reduced-motion support.
 const slides: { title: string; detail: string; action: string; route: Href; image: number; wide?: boolean }[] = [
-  { title: "Everything you need for today", detail: "Your campus, all in one place.", action: "Explore now", route: "/(tabs)/explore", image: require("@/assets/illustrations/home-student-v2.png") },
+  { title: "Your academic year", detail: "Follow the semester, one date at a time.", action: "Open calendar", route: "/academic-calendar", image: require("@/assets/illustrations/home-student-v2.png") },
   { title: "Study with Kira", detail: "Summarise notes. Understand more.", action: "Chat with Kira", route: "/ai", image: require("@/assets/illustrations/auth-study-v2.png"), wide: true },
   { title: "Shop on campus", detail: "Find what you need, close to you.", action: "Shop now", route: "/(tabs)/store", image: require("@/assets/illustrations/carousel-shop-v3.webp") },
-  { title: "Know your CGPA", detail: "Plan your courses and your next goal.", action: "Calculate now", route: "/course-planner", image: require("@/assets/illustrations/carousel-cgpa-v3.webp") },
+  { title: "Know your CGPA", detail: "Track your results across semesters.", action: "Calculate now", route: "/gpa", image: require("@/assets/illustrations/carousel-cgpa-v3.webp") },
   { title: "Make time for your day", detail: "Classes, plans and everything between.", action: "Open timetable", route: "/(tabs)/timetable", image: require("@/assets/illustrations/carousel-timetable-v3.webp") },
 ];
 

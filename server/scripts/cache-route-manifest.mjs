@@ -11,8 +11,15 @@ const join = (prefix, path) => (prefix + "/" + path).replace(/\/{2,}/g, "/").rep
 function parse(file) {
   if (files.has(file)) return files.get(file);
   const text = readFileSync(file, "utf8"), source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-  const imports = new Map(), registrations = [];
+  const imports = new Map(), registrations = [], factories = new Map();
   function visit(node) {
+    // A mounted factory can return a local router from a shared module.
+    // Resolve only direct returns so nested handlers cannot be mistaken for routers.
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      const returns = node.body.statements.filter(ts.isReturnStatement);
+      const result = returns.length === 1 && returns[0].expression;
+      if (result && ts.isIdentifier(result)) factories.set(node.name.text, result.text);
+    }
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text.startsWith(".")) {
       const bindings = node.importClause?.namedBindings;
       if (bindings && ts.isNamedImports(bindings)) for (const name of bindings.elements)
@@ -21,12 +28,15 @@ function parse(file) {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression)) {
       const [path, child] = node.arguments;
       const method = node.expression.name.text;
-      if (path && ts.isStringLiteral(path) && ["get","head","post","put","patch","delete","options","route"].includes(method))
-        registrations.push({ router: node.expression.expression.text, method, path: path.text, child: child && ts.isIdentifier(child) ? child.text : null, line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
+      if (path && ts.isStringLiteral(path) && ["get","head","post","put","patch","delete","options","route"].includes(method)) {
+        const factory = method === "route" && child && ts.isCallExpression(child);
+        const target = factory ? child.expression : child;
+        registrations.push({ router: node.expression.expression.text, method, path: path.text, factory, child: target && ts.isIdentifier(target) ? target.text : null, line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
+      }
     }
     ts.forEachChild(node, visit);
   }
-  visit(source); const result = { imports, registrations }; files.set(file, result); return result;
+  visit(source); const result = { imports, registrations, factories }; files.set(file, result); return result;
 }
 function functionExports(path) {
   const text = readFileSync(resolve(root, path), "utf8");
@@ -45,7 +55,10 @@ function walk(file, router, prefix, parents = []) {
     const path = join(prefix, registration.path);
     if (registration.method === "route") {
       const imported = parsed.imports.get(registration.child);
-      walk(imported?.file ?? file, imported?.name ?? registration.child, path, [...parents, key]);
+      const module = imported?.file ?? file, name = imported?.name ?? registration.child;
+      const target = registration.factory ? parse(module).factories.get(name) : name;
+      if (!target) throw new Error("Unresolved router mount: " + file + ":" + registration.line);
+      walk(module, target, path, [...parents, key]);
     } else {
       const method = registration.method.toUpperCase(), routeKey = method + " " + path;
       const existing = routes.get(routeKey);

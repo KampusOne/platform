@@ -2,7 +2,7 @@ const fs = require("fs");
 const path = require("path");
 
 module.exports = ({ config }) => {
-  const shareOrigin = new URL(process.env.EXPO_PUBLIC_SHARE_ORIGIN || "https://links.kampusone.app");
+  const shareOrigin = new URL(process.env.EXPO_PUBLIC_SHARE_ORIGIN || "https://kampusone.app");
   if (shareOrigin.protocol !== "https:" || !["links.kampusone.app", "kampusone.app"].includes(shareOrigin.hostname) || shareOrigin.username || shareOrigin.password || shareOrigin.port || shareOrigin.pathname !== "/" || shareOrigin.search || shareOrigin.hash) throw new Error("Configure a verified KampusOne share origin.");
   const distribution=process.env.EXPO_PUBLIC_ANDROID_DISTRIBUTION;
   if(distribution && !['play','direct'].includes(distribution))throw new Error('Unknown Android distribution.');
@@ -20,6 +20,7 @@ module.exports = ({ config }) => {
     plugins: [...(config.plugins || []), "expo-sharing", ["expo-media-library", { photosPermission: "Allow KampusOne to save photos you choose.", savePhotosPermission: "Allow KampusOne to save downloaded photos and videos.", granularPermissions: [] }]],
     extra: {
       ...config.extra,
+      campusMapPage: require("./scripts/native-map.cjs")(),
       buildId: process.env.EXPO_PUBLIC_BUILD_ID || process.env.GITHUB_SHA || process.env.VERCEL_GIT_COMMIT_SHA || config.extra?.buildId || null,
       ...(projectId
         ? {
@@ -32,14 +33,14 @@ module.exports = ({ config }) => {
     },
     ios: {
       ...config.ios,
-      associatedDomains: [`applinks:${shareOrigin.hostname}`],
+      associatedDomains: config.ios.associatedDomains,
       ...(fs.existsSync(googleServiceInfoPath)
         ? { googleServicesFile: googleServiceInfoFile }
         : {}),
     },
     android: {
       ...config.android,
-      intentFilters: [{ action: "VIEW", autoVerify: true, data: [{ scheme: "https", host: shareOrigin.hostname, pathPrefix: "/s/" }], category: ["BROWSABLE", "DEFAULT"] }],
+      intentFilters: config.android.intentFilters,
       ...(fs.existsSync(googleServicesPath) ? { googleServicesFile } : {}),
     },
   };

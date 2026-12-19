@@ -16,7 +16,7 @@ vi.mock('../src/services/community-push',()=>({deliverCommunityPush:async()=>({}
 const app=new Hono().route('/communities',communityRoutes).route('/groups',studentGroupRoutes).route('/calendar',calendarRoutes).route('/learning',learningRoutes).route('/student',studentRoutes);
 app.onError((e,c)=>c.json({error:e.message},e instanceof AppError?e.status:500));
 const req=(path:string,method='GET',body?:unknown,user=owner)=>app.request(path,{method,headers:{'x-user':user,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
-beforeAll(async()=>{db=await createTestDatabase();for(const [i,uni] of [campus,otherCampus].entries())await db.query("insert into public.universities(id,name,slug,updated_at) values($1,$2,$3,now())",[uni,'Group campus '+i,'group-campus-'+i]);for(const [i,user] of [owner,member,nonmember,foreign].entries()){await db.query("insert into public.users(id,email,password_hash,updated_at) values($1,$2,'test-only',now())",[user,'groups'+i+'@example.invalid']);await db.query("insert into public.profiles(id,user_id,university_id,username,display_name,updated_at) values(gen_random_uuid(),$1,$2,$3,$4,now())",[user,user===foreign?otherCampus:campus,'groupuser'+i,'Group person '+i]);}},60000);
+beforeAll(async()=>{db=await createTestDatabase();for(const file of ["20261217183000_campus_tools.sql","20261217224001_circle_threads.sql","20261218090001_group_study.sql", "20261218150001_announcement_threads.sql", "20261219020000_chat_edits.sql"])await db.exec(readFileSync(new URL("../../database/neon/migrations/"+file,import.meta.url),"utf8"));for(const [i,uni] of [campus,otherCampus].entries())await db.query("insert into public.universities(id,name,slug,updated_at) values($1,$2,$3,now())",[uni,'Group campus '+i,'group-campus-'+i]);for(const [i,user] of [owner,member,nonmember,foreign].entries()){await db.query("insert into public.users(id,email,password_hash,updated_at) values($1,$2,'test-only',now())",[user,'groups'+i+'@example.invalid']);await db.query("insert into public.profiles(id,user_id,university_id,username,display_name,updated_at) values(gen_random_uuid(),$1,$2,$3,$4,now())",[user,user===foreign?otherCampus:campus,'groupuser'+i,'Group person '+i]);}},60000);
 afterAll(async()=>db?.close());
 describe('student communities and private study groups',()=>{
  it('creates creator admin idempotently, enforces membership/tenant and permits study members to post',async()=>{
@@ -39,7 +39,7 @@ describe('student communities and private study groups',()=>{
   expect((await req('/groups/'+group.id+'/posts/'+post.id+'/comments/'+comment.id,'DELETE',{},member)).status).toBe(404);
   expect((await req('/groups/'+group.id+'/posts/'+post.id+'/comments/'+comment.id,'DELETE')).status).toBe(200);
   expect((await db.query("select id from app_private.notification_outbox where dedupe_key like 'community-post:%'")).rows).toHaveLength(0);
-  expect((await db.query("select id from public.in_app_notifications where dedupe_key like 'community-post:%'")).rows).toHaveLength(1);
+  expect((await db.query("select id from public.in_app_notifications where dedupe_key like 'community-post:%'")).rows).toHaveLength(0);
   const startKey=crypto.randomUUID();const started=await req('/groups/'+group.id+'/study/start','POST',{requestId:startKey},member);expect(started.status).toBe(201);const session=(await started.json()).active;
   expect((await (await req('/groups/'+group.id+'/study/start','POST',{requestId:startKey},member)).json()).active.id).toBe(session.id);
   await db.query("update public.student_group_study_sessions set started_at=now()-interval '35 minutes' where id=$1",[session.id]);
@@ -50,14 +50,14 @@ describe('student communities and private study groups',()=>{
   expect((await req('/groups/'+group.id+'/join','DELETE',{},member)).status).toBe(200);
   expect((await req('/groups/'+group.id+'/posts','GET',undefined,member)).status).toBe(403);
  });
- it('allows members to post by default, lets admins restrict posting and respects notification opt-in',async()=>{
+ it('allows only admins to post announcements and respects notification opt-in',async()=>{
   const created=await req('/groups','POST',{requestId:crypto.randomUUID(),kind:'COMMUNITY',name:'Faculty notices'});const group=(await created.json()).group;
   const requested=await req('/groups/'+group.id+'/join','POST',{fullName:'Group member',matriculationNumber:'SCI22001',department:'Computer Science',level:'200',nickname:'Member',guidelinesVersion:1,guidelinesAccepted:true},member);expect(requested.status).toBe(202);
   expect((await req('/groups/'+group.id+'/posts','POST',{requestId:crypto.randomUUID(),title:'Before approval',body:'Cannot publish yet'},member)).status).toBe(403);
   expect((await req('/groups/'+group.id+'/requests','GET',undefined,member)).status).toBe(403);
   const reviewed=await req('/groups/'+group.id+'/requests/review','POST',{all:true,decision:'APPROVED'});expect(reviewed.status,await reviewed.clone().text()).toBe(200);
-  expect((await req('/groups/'+group.id+'/posts','POST',{requestId:crypto.randomUUID(),title:'Hello',body:'A member post'},member)).status).toBe(201);
-  const before=await(await req('/groups/'+group.id,'GET',undefined,member)).json();expect(before.group.notifications_enabled).toBe(true);expect(before.canPost).toBe(true);
+  expect((await req('/groups/'+group.id+'/posts','POST',{requestId:crypto.randomUUID(),title:'Hello',body:'A member post'},member)).status).toBe(403);
+  const before=await(await req('/groups/'+group.id,'GET',undefined,member)).json();expect(before.group.notifications_enabled).toBe(true);expect(before.canPost).toBe(false);
   expect((await req('/groups/'+group.id,'PATCH',{name:'Faculty notices',description:'Member feed',membersCanPost:false},member)).status).toBe(403);
   expect((await req('/groups/'+group.id,'PATCH',{name:'Faculty notices',description:'Admin feed',membersCanPost:false})).status).toBe(200);
   expect((await req('/groups/'+group.id+'/posts','POST',{requestId:crypto.randomUUID(),title:'Hello',body:'Member after restriction'},member)).status).toBe(403);
@@ -74,10 +74,47 @@ describe('student communities and private study groups',()=>{
   expect((await db.query('select id from public.in_app_notifications where dedupe_key like $1',['community-post:'+mutedId+':%'])).rows).toHaveLength(0);
   expect((await db.query('select id from app_private.notification_outbox where dedupe_key like $1',['community-post:'+mutedId+':%'])).rows).toHaveLength(0);
   expect((await req('/groups/'+group.id+'/notifications','PATCH',{enabled:true},nonmember)).status).toBe(403);
+  const base='/groups/'+group.id;
+  const discussion=base+'/posts/'+post.id+'/discussion';
+  const comment={requestId:crypto.randomUUID(),body:"Can everyone attend?"};
+  expect((await req(discussion,'POST',comment,nonmember)).status).toBe(404);
+  const first=await req(discussion,'POST',comment,member);
+  expect(first.status,await first.clone().text()).toBe(201);
+  const parentId=(await first.json()).id;
+  expect((await req(discussion,'POST',{...comment,requestId:crypto.randomUUID(),parentId})).status).toBe(201);
+  expect((await req(base+'/posts/'+mutedId+'/discussion','POST',{...comment,requestId:crypto.randomUUID(),parentId},member)).status).toBe(404);
+  expect((await req(base+'/admin','POST',{member,enabled:true},member)).status).toBe(403);
+  expect((await req(base+'/admin','POST',{member,enabled:true},foreign)).status).toBe(403);
+  expect((await req(base+'/admin','POST',{member,enabled:true})).status).toBe(200);
+  const edited=await req(base+'/posts/'+post.id,'PATCH',{body:'Meet at LT 3.'},owner);
+  expect(edited.status, await edited.clone().text()).toBe(200);
+  expect((await edited.json()).edited_at).toBeTruthy();
+  expect((await req(base+'/posts/'+post.id,'PATCH',{body:'Not my post'},member)).status).toBe(409);
+  const reactionPath=discussion+'/'+parentId+'/reaction';
+  expect((await req(reactionPath,'PUT',{emoji:'🔥'},nonmember)).status).toBe(404);
+  expect((await req(reactionPath,'PUT',{emoji:'🔥'})).status).toBe(200);
+  expect((await req(reactionPath,'PUT',{emoji:'👍'})).status).toBe(200);
+  expect((await (await req(discussion)).json()).comments[0].reactions).toEqual({'👍':1});
+  expect((await req(reactionPath,'PUT',{emoji:null})).status).toBe(200);
+  expect((await req(discussion+'/'+parentId,'PATCH',{body:'Different text'})).status).toBe(409);
+  const quote={requestId:crypto.randomUUID(),body:'Everyone is welcome.',replyTo:post.id,quoteCommentId:parentId};
+  const announcement=await req(base+'/posts','POST',quote,member);
+  expect(announcement.status,await announcement.clone().text()).toBe(201);
+  expect((await req(base+'/admin','POST',{member,enabled:false})).status).toBe(200);
+  expect((await req(base+'/posts','POST',{...quote,requestId:crypto.randomUUID()},member)).status).toBe(403);
+  const visible=await req(base+'/posts?thread=yes','GET',undefined,member);
+  expect(visible.status,await visible.clone().text()).toBe(200);
+  const all=(await visible.json()).posts;
+  expect(all.find((item:any)=>item.id===post.id).comments).toBe(2);
+  expect(all[0].comment_quote.body).toBe(comment.body);
+  expect((await req(discussion+'/'+parentId,'PATCH',{body:'Changed text'},member)).status).toBe(200);
+  expect((await (await req(discussion)).json()).comments[0].body).toBe('Changed text');
+  expect((await req(discussion+'/'+parentId,'DELETE',{},member)).status).toBe(200);
+  expect((await(await req(base+'/posts?thread=yes')).json()).posts[0].comment_quote).toBeNull();
   const ownImage=crypto.randomUUID(),stolenImage=crypto.randomUUID();for(const[id,actor]of[[ownImage,owner],[stolenImage,member]])await db.query("insert into public.media_objects(id,owner_user_id,institution_id,kind,object_key,content_type,size_bytes,original_name) values($1,$2,$3,'post',$4,'image/jpeg',12,'Test photo')",[id,actor,campus,'test/'+id]);
   expect((await req('/groups/'+group.id,'PATCH',{name:'Updated faculty',description:'New description',membersCanPost:true,avatarMediaId:stolenImage})).status).toBe(400);
   expect((await req('/groups/'+group.id,'PATCH',{name:'Updated faculty',description:'New description',membersCanPost:true,avatarMediaId:ownImage})).status).toBe(200);
-  const updated=await(await req('/groups/'+group.id,'GET',undefined,member)).json();expect(updated.group).toMatchObject({name:'Updated faculty',description:'New description',members_can_post:true});expect(updated.group.avatar_url).toContain('/v1/media/'+ownImage);expect(updated.canPost).toBe(true);
+  const updated=await(await req('/groups/'+group.id,'GET',undefined,member)).json();expect(updated.group).toMatchObject({name:'Updated faculty',description:'New description',members_can_post:false});expect(updated.group.avatar_url).toContain('/v1/media/'+ownImage);expect(updated.canPost).toBe(false);
   const searchResponse=await req('/communities?q=Updated');expect(searchResponse.status).toBe(200);const search=await searchResponse.json();expect(search.rows.find((row:any)=>row.id===group.id)).toMatchObject({name:'Updated faculty',description:'New description',members:2});expect(search.rows.find((row:any)=>row.id===group.id).avatar_url).toContain('/v1/media/'+ownImage);
   expect((await(await req('/communities?q=Updated','GET',undefined,foreign)).json()).rows).toEqual([]);
   const members=await(await req('/groups/'+group.id+'/members','GET',undefined,nonmember)).json();expect(members.members).toHaveLength(2);expect(members.members[0].role).toBe('ADMIN');
@@ -85,9 +122,8 @@ describe('student communities and private study groups',()=>{
  });
 
  it('supports feed-style community images, likes, replies and admin deletion',async()=>{
-  const created=await req('/groups','POST',{requestId:crypto.randomUUID(),kind:'COMMUNITY',name:'Community media test'});const group=(await created.json()).group;
+  const created=await req('/groups','POST',{requestId:crypto.randomUUID(),kind:'STUDY_GROUP',name:'Community media test'});const group=(await created.json()).group;
   await req('/groups/'+group.id+'/join','POST',{fullName:'Group member',matriculationNumber:'CPE22001',department:'Computer Education',level:'200',nickname:'Member',guidelinesVersion:1,guidelinesAccepted:true},member);
-  expect((await req('/groups/'+group.id+'/requests/review','POST',{all:true,decision:'APPROVED'})).status).toBe(200);
   const ownerImage=crypto.randomUUID(),memberImage=crypto.randomUUID();
   for(const[id,actor]of[[ownerImage,owner],[memberImage,member]])await db.query("insert into public.media_objects(id,owner_user_id,institution_id,kind,object_key,content_type,size_bytes,original_name) values($1,$2,$3,'post',$4,'image/jpeg',12,'Community image')",[id,actor,campus,'community/'+id]);
   const posted=await req('/groups/'+group.id+'/posts','POST',{requestId:crypto.randomUUID(),title:'',body:'',mediaId:memberImage},member);expect(posted.status,await posted.clone().text()).toBe(201);const post=(await posted.json()).post;
@@ -152,3 +188,23 @@ describe('student communities and private study groups',()=>{
    }finally{await legacy.close();}
   },60000);
  });
+
+it("limits class reactions to members and five-minute announcement edits to the posting rep",async()=>{
+  const faculty=crypto.randomUUID(),dept=crypto.randomUUID(),cohort=crypto.randomUUID(),post=crypto.randomUUID();
+  await db.query("insert into public.faculties(id,university_id,name,slug,updated_at) values($1,$2,'Engineering','engineering',now())",[faculty,campus]);
+  await db.query("insert into public.departments(id,faculty_id,name,slug,updated_at) values($1,$2,'Engineering','engineering',now())",[dept,faculty]);
+  await db.query("insert into public.cohort_communities(id,institution_id,department_id,admission_year,name,level_code,rep_user_id) values($1,$2,$3,2026,'CPE 2026','100',$4)",[cohort,campus,dept,owner]);
+  for(const user of [owner,member]) await db.query("insert into public.community_members(community_id,user_id) values($1,$2)",[cohort,user]);
+  const base='/communities/'+cohort;
+  const path=base+'/announcements/'+post;
+  expect((await req(base+'/announcements','POST',{title:"Tutorial",body:"Meet at 6",idempotencyKey:post})).status).toBe(201);
+  expect((await req(path,'PATCH',{body:"Meet at 7"},member)).status).toBe(409);
+  expect((await req(path,'PATCH',{body:"Meet at 7"})).status).toBe(200);
+  for(const user of [nonmember,foreign]) expect((await req(path+'/reaction','PUT',{emoji:'👍'},user)).status).toBe(404);
+  for(const emoji of ['👍','❤️']) expect((await req(path+'/reaction','PUT',{emoji},member)).status).toBe(200);
+  const detail=await req(base,"GET",undefined,member);
+  expect((await detail.json()).announcements[0]).toMatchObject({body:"Meet at 7",mine:false,my_reaction:'❤️',reactions:{'❤️':1}});
+  expect((await req(path+'/reaction','PUT',{emoji:null},member)).status).toBe(200);
+  await db.query("update public.community_announcements set created_at=now()-interval '5 minutes' where id=$1",[post]);
+  expect((await req(path,'PATCH',{body:"Too late"})).status).toBe(409);
+});

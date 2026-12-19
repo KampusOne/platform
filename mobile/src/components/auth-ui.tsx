@@ -18,7 +18,7 @@ import {
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { theme } from "@/src/theme";
+import { AuthCanvas } from "./auth-canvas";
 import { analyticsScreenName, trackAuthAction, trackUiInteraction } from "@/src/lib/analytics";
 import { useAuth } from "@/src/auth/auth-context";
 import {
@@ -34,6 +34,7 @@ export function AuthShell({
   title,
   subtitle,
   eyebrow,
+  gradient = false,
   back = true,
   onBack,
 }: {
@@ -41,6 +42,7 @@ export function AuthShell({
   title: string;
   subtitle?: string;
   eyebrow?: string;
+  gradient?: boolean;
   back?: boolean;
   onBack?: (() => void) | undefined;
 }) {
@@ -55,8 +57,8 @@ export function AuthShell({
     return () => node.remove();
   }, [theme.surface,theme.text]);
 
-  return (
-    <SafeAreaView edges={["top", "bottom"]} style={styles.safe}>
+  const content = (
+    <SafeAreaView edges={["top", "bottom"]} style={[styles.safe, !gradient && { backgroundColor: theme.canvas }]}>
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         style={styles.safe}
@@ -72,7 +74,7 @@ export function AuthShell({
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.topbar}>
-            {back && (onBack || router.canGoBack()) ? (
+            {back && (gradient || onBack || router.canGoBack()) ? (
               <Pressable
                 accessibilityLabel="Go back"
                 accessibilityRole="button"
@@ -82,7 +84,9 @@ export function AuthShell({
                     screen: analyticsScreenName(pathname),
                     component: "auth_header",
                   });
-                  (onBack ?? (() => router.back()))();
+                  if (onBack) onBack();
+                  else if (router.canGoBack()) router.back();
+                  else router.replace("/(auth)/welcome");
                 }}
                 style={({ pressed }) => [
                   styles.back,
@@ -95,7 +99,7 @@ export function AuthShell({
               <View style={styles.backPlaceholder} />
             )}
           </View>
-          <View style={styles.heading}>
+          <View style={[styles.heading, gradient && styles.gradientHeading]}>
             {eyebrow ? <Text style={styles.eyebrow}>{eyebrow}</Text> : null}
             <Text style={styles.title}>{title}</Text>
             {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
@@ -105,6 +109,7 @@ export function AuthShell({
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
+  return gradient ? <AuthCanvas>{content}</AuthCanvas> : content;
 }
 
 type AuthFieldProps = TextInputProps & {
@@ -403,7 +408,6 @@ export function TextLink({
 const createStyles = (theme: Theme) =>
   StyleSheet.create({
     safe: {
-      backgroundColor: theme.canvas,
       flex: 1,
     },
     content: {
@@ -438,6 +442,7 @@ const createStyles = (theme: Theme) =>
       marginBottom: 24,
       marginTop: 10,
     },
+    gradientHeading: { marginTop: 24, marginBottom: 34 },
     eyebrow: {
       color: theme.accentText,
       fontFamily: theme.font.bold,
@@ -473,10 +478,10 @@ const createStyles = (theme: Theme) =>
     field: {
       alignItems: "center",
       backgroundColor: theme.surface,
-      borderColor: "#9A8D84",
+      borderColor: theme.textFaint,
       borderRadius: 14,
-      borderWidth: 1.25,
-      minHeight: 56,
+      borderWidth: 1,
+      minHeight: 52,
       position: "relative",
       overflow: "hidden",
     },
@@ -500,7 +505,7 @@ const createStyles = (theme: Theme) =>
       width: "100%",
       fontFamily: theme.font.body,
       fontSize: 15,
-      minHeight: 53,
+      minHeight: 50,
       paddingLeft: 46,
       paddingRight: 14,
       paddingVertical: 0,
@@ -514,7 +519,7 @@ const createStyles = (theme: Theme) =>
     eye: {
       position:"absolute",
       right:6,
-      top:4,
+      top:3,
       zIndex:1,
       alignItems: "center",
       height: 44,
@@ -542,8 +547,8 @@ const createStyles = (theme: Theme) =>
       fontSize: 15,
     },
     controlDisabled: {
-      backgroundColor: "#C9A99B",
-      opacity: 0.72,
+      backgroundColor: DEEP_TERRACOTTA,
+      opacity: 0.84,
     },
     socialSection: {
       marginTop: 14,
@@ -577,11 +582,11 @@ const createStyles = (theme: Theme) =>
       marginBottom: 10,
     },
     googleButton: {
-      backgroundColor: "#FFFFFF",
-      borderColor: "#D7CEC7",
+      backgroundColor: theme.surface,
+      borderColor: theme.border,
     },
     socialButtonPressed: {
-      backgroundColor: "#EEE7E1",
+      backgroundColor: theme.surfaceTint,
       transform: [{ scale: 0.99 }],
     },
     socialButtonDisabled: {
@@ -655,4 +660,3 @@ const createStyles = (theme: Theme) =>
       opacity: 0.42,
     },
   });
-const styles = createStyles(theme);

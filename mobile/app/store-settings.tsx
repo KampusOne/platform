@@ -136,6 +136,12 @@ function StoreForm() {
       { label: "Share current pickup position", icon: "locate-outline", onPress: () => void sharePickupPosition(), disabled: busy || !vendorProfileId || !savedPickupPlace },
     ]} />}>
       {loading ? <ScreenSkeleton variant="list" compact /> : loadError ? <Text accessibilityRole="alert" style={{ color: theme.error }}>{loadError}</Text> : <>
+      <View style={{flexDirection:"row",alignItems:"center",gap:8,paddingVertical:14}}>
+        <Text style={{flex:1,fontFamily:theme.font.displayStrong,fontSize:20,color:theme.text}}>Store details</Text>
+        <Text style={{fontFamily:theme.font.semibold,fontSize:12,color:storeStatus==="APPROVED"?theme.success:theme.brandPressed}}>
+          {storeStatus.replaceAll("_"," ").toLowerCase().replace(/^./,c=>c.toUpperCase())}
+        </Text>
+      </View>
       <ToolField label="Store name" value={name} onChangeText={setName} editable={!busy} />
       {fieldError('name')}
       <ToolField
@@ -153,6 +159,15 @@ function StoreForm() {
       />
       {fieldError('phone')}
       <ToolField
+        label="Opening hours (optional)" value={hours} onChangeText={setHours} editable={!busy}
+        placeholder="Mon–Fri 8am–6pm, Sat 10am–4pm"
+      />
+      {fieldError('hours')}
+      <Text style={{fontFamily:theme.font.displayStrong,fontSize:20,color:theme.text,marginVertical:12}}>Pickup details</Text>
+      <Text style={{color:theme.textMuted,fontFamily:theme.font.body,lineHeight:19,fontSize:13,marginBottom:12}}>
+        Save your store address and choose a map point so riders can collect orders.
+      </Text>
+      <ToolField
         label="Vendor pickup address"
         value={pickup}
         onChangeText={setPickup} editable={!busy}
@@ -160,42 +175,30 @@ function StoreForm() {
       {fieldError('pickup')}
       <ToolField label="Additional buyer pickup locations (one per line)" value={pickupLocations} onChangeText={setPickupLocations} editable={!busy} multiline placeholder="Faculty entrance\nLibrary meeting point"/>
       {fieldError('additionalLocations')}
-      <Text style={{color:theme.textMuted,fontFamily:theme.font.body,lineHeight:21}}>Save your pickup address and a map location before uploading products. Your saved store location stays available for riders.</Text>
       <CampusPlaceChoice
         options={pickupPoints} disabled={busy}
-        label="Approved store or agreed pickup point on the campus map"
+        label="Pickup point on the campus map"
         endpoint="/v1/agents/storefront"
         value={pickupPlace}
         onChange={setPickupPlace}
       />
-      <Text style={{color:theme.textMuted,fontFamily:theme.font.body,lineHeight:21}}>
-        Use your actual store location as the pickup address. If you meet riders at a campus entrance or another agreed point, select that sourced map point and explain the handoff below.
-      </Text>
       <ToolField
-        label="Pickup instructions"
+        label="Pickup instructions" placeholder="For example, meet at the east entrance."
         value={instructions}
         onChangeText={setInstructions} editable={!busy}
         multiline
       />
       {fieldError('instructions')}
-      {vendorProfileId ? <View style={{gap:10,marginVertical:14,padding:16,backgroundColor:theme.surfaceMuted,borderRadius:14}}>
-        <Text style={{color:theme.text,fontFamily:theme.font.semibold,fontSize:15}}>Ready for rider pickup?</Text>
-        <Text style={{color:theme.textMuted,fontFamily:theme.font.body,lineHeight:21}}>Share your location while you are at the pickup point. Riders use this accurate position for 2 minutes, then routes use the approved store map point.</Text>
-        {locationStatus ? <Text accessibilityRole="alert" style={{color:theme.textMuted,fontFamily:theme.font.body,lineHeight:21}}>{locationStatus}</Text> : null}
-        {!savedPickupPlace ? <Text style={{color:theme.textMuted,fontFamily:theme.font.body,lineHeight:21}}>Save a sourced pickup map point first.</Text> : null}
-      </View> : null}
-      <ToolField
-        label="Opening hours (optional)"
-        value={hours}
-        onChangeText={setHours} editable={!busy}
-        placeholder="Mon–Fri 8am–6pm, Sat 10am–4pm"
-      />
-      {fieldError('hours')}
+      {vendorProfileId && savedPickupPlace && <View style={{gap:6,marginBottom:10,padding:13,backgroundColor:theme.surface,borderRadius:15}}>
+        <Text style={{color:theme.text,fontFamily:theme.font.semibold}}>Rider pickup</Text>
+        <Text style={{color:theme.textMuted,fontFamily:theme.font.body,fontSize:13,lineHeight:20}}>Share your current position from Store options. After two minutes, riders see the saved map point again.</Text>
+        {!!locationStatus && <Text accessibilityRole="alert" style={{color:theme.textMuted,fontFamily:theme.font.body,lineHeight:20}}>{locationStatus}</Text>}
+      </View>}
       <View
         style={{
-          gap: 18,
-          marginTop: 28,
-          paddingTop: 20,
+          gap: 12,
+          marginTop: 12,
+          paddingTop: 16,
           borderTopWidth: 1,
           borderColor: theme.border,
         }}
@@ -236,10 +239,12 @@ function StoreForm() {
             lineHeight: 21,
           }}
         >
-          Customers can choose pickup or rider delivery. Mark an order ready before requesting a rider.
+          Mark the order ready before requesting a rider.
         </Text>
         {!fulfilmentReady ? <Text accessibilityRole="alert" style={{ color: theme.error }}>Delivery options could not load. Reopen your store profile to try again.</Text> : null}
         {saveError ? <Text accessibilityRole="alert" style={{ color: theme.error }}>{saveError}</Text> : null}
+        {["DRAFT","NEEDS_CORRECTION"].includes(storeStatus) && <ToolButton secondary disabled={busy}
+          label="Submit for review" onPress={()=>void save(true)}/>}
         <ToolButton label={busy ? "Saving store…" : "Save store"} disabled={busy} onPress={() => void save(false)} />
       </View>
       </>}

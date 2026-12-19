@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
+import { OpsOverview } from "@/components/ops/overview";
 
-import { AccessGate } from "@/components/access-gate";
-import { ScopedAdminDashboard } from "@/components/scoped-admin-dashboard";
-
-export const metadata: Metadata = { title: "Administration" };
+export const metadata: Metadata = { title: "Overview" };
 
 export default function AdminPage() {
-  return <AccessGate surface="admin"><ScopedAdminDashboard /></AccessGate>;
+  return <OpsOverview />;
 }

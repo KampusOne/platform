@@ -1,10 +1,11 @@
 import {api} from "./api";
 import { syncWebAlarms, stopWebAlarms } from "./web-alarms";
 import { Platform } from "react-native";
-import { router, type Href } from "expo-router";
+import { isAlarmCategory, notificationBehavior } from "./notification-routing";
+import { router } from "expo-router";
 import { nativeAlarms } from "./native-alarms";
-import {alarmFollowupKind,campusDateKey} from "./alarm-followup";
-import {shouldOfferClassAlarmChoice} from "./class-alarm-prompt";
+import {alarmFollowupKind,campusDateKey,prepareClassAlarms,classSoundAt} from "./alarm-followup";
+
 import * as Notifications from "expo-notifications";
 export type Alarm = {
   id: string;
@@ -13,6 +14,7 @@ export type Alarm = {
   days: number[];
   enabled: boolean;
   sound: "default" | "silent" | `media:${string}`;
+  classSounds?: Record<string, boolean>;
   sound_name?: string | null;
   sound_url?: string | null;
   vibration: boolean;
@@ -101,7 +103,7 @@ export async function syncAlarms(
   alarms: Alarm[],
   requestPermission = false,
 ): Promise<boolean> {
-  alarms = normalizeAlarms(alarms);
+  alarms = prepareClassAlarms(normalizeAlarms(alarms));
   try{const runtime=await api<{policy:{alarms_enabled:boolean}}>("/v1/notifications/runtime");if(runtime?.policy?.alarms_enabled===false)alarms=alarms.map(alarm=>({...alarm,enabled:false}));}catch{/* Keep the last known local schedule available offline. */}
   if (Platform.OS === "web") return syncWebAlarms(alarms, requestPermission);
   const operation = queue
@@ -157,10 +159,13 @@ export async function syncAlarms(
           options: { opensAppToForeground: true },
         },
       ]);
+      await Notifications.setNotificationCategoryAsync("k1-class", [
+        {identifier:"dismiss",buttonTitle:"Got it",options:{opensAppToForeground:false}},
+      ]);
       const scheduled = await Notifications.getAllScheduledNotificationsAsync();
       const expected = new Map<string, { alarm: Alarm; day: number; date?:Date }>();
       for (const alarm of alarms.filter((a) => a.enabled)) {
-        if(alarm.days.length&&alarm.timetable_entry_id&&(alarm.muted_on||(alarm.pause_from&&alarm.pause_until))){
+        if(alarm.days.length&&alarm.classSounds&&(alarm.muted_on||(alarm.pause_from&&alarm.pause_until)||Object.keys(alarm.classSounds).some(key=>key.length===10))){
           const campusNow=new Date(Date.now()+3600000),[hour,minute]=alarm.time.split(':').map(Number);
           for(let offset=0;offset<56;offset++){
             const date=new Date(Date.UTC(campusNow.getUTCFullYear(),campusNow.getUTCMonth(),campusNow.getUTCDate()+offset,hour!-1,minute!));
@@ -194,8 +199,12 @@ export async function syncAlarms(
           await Notifications.cancelScheduledNotificationAsync(
             entry.identifier,
           );
-      for (const [identifier, { alarm, day,date:occurrence }] of expected) {
-        const signature=JSON.stringify([alarm.time,alarm.days,alarm.fires_at,alarm.pause_from,alarm.pause_until,alarm.muted_on,occurrence?.toISOString(),alarm.label,alarm.sound,alarm.vibration,alarm.snooze_minutes,new Date().getTimezoneOffset()]);
+      for (const [identifier, { alarm: original, day,date:occurrence }] of expected) {
+        const key = day === -1 ? campusDateKey(occurrence?.getTime() ?? Date.parse(original.fires_at!)) : undefined;
+        const alarm = { ...original, sound: classSoundAt(original, day, key) };
+        const category=alarmFollowupKind({timetableEntryId:alarm.timetable_entry_id,examId:alarm.exam_id,
+          classStartsAt:alarm.class_starts_at,courseCode:alarm.course_code}) === "CLASS" ? "k1-class" : "k1-alarm";
+        const signature=JSON.stringify([category,alarm.time,alarm.days,alarm.fires_at,alarm.pause_from,alarm.pause_until,alarm.muted_on,occurrence?.toISOString(),alarm.label,alarm.sound,alarm.vibration,alarm.snooze_minutes,new Date().getTimezoneOffset()]);
         if(signatures.get(identifier)===signature)continue;
         const notificationSound = alarm.sound === "silent" ? "silent" : "default";
         const [hour, minute] = alarm.time.split(":").map(Number);
@@ -216,7 +225,7 @@ export async function syncAlarms(
                   .join(" · ")
               : "Time for your reminder",
             sound: notificationSound === "default" ? "default" : false,
-            categoryIdentifier: "k1-alarm",
+            categoryIdentifier: category,
             data: {
               alarmId: alarm.id,
               examId:alarm.exam_id??undefined,
@@ -278,49 +287,52 @@ export async function snoozeNotification(original: Pick<Notifications.Notificati
 }
 export function listenForSnooze() {
   if (Platform.OS === "web") return () => {};
-  Notifications.setNotificationHandler({handleNotification: async n => ({shouldPlaySound: Boolean(n.request.content.sound),shouldSetBadge: false,shouldShowBanner: true,shouldShowList: true})});
+  // Expo only supports one global presentation handler. Keep it mounted even
+  // before the session restores and preserve silent reminders.
+  Notifications.setNotificationHandler({handleNotification: async n => ({
+    ...notificationBehavior(n.request.content),
+    priority: Notifications.AndroidNotificationPriority.HIGH,
+  })});
   let disposed=false;
   const handled=new Set<string>();
   const respond=async(r:Notifications.NotificationResponse)=>{
+    if (!isAlarmCategory(r.notification.request.content.categoryIdentifier)) return;
     const key=r.notification.request.identifier+":"+r.notification.date+":"+r.actionIdentifier;
     if(handled.has(key)||disposed)return;handled.add(key);
     const original=r.notification.request.content;
-    if(original.categoryIdentifier==='k1-alarm'){
-      await Notifications.dismissNotificationAsync(r.notification.request.identifier);
-      if(r.actionIdentifier==='snooze'){await snoozeNotification(original);return;}
-      if(r.actionIdentifier==='dismiss'){
-        const kind=alarmFollowupKind({timetableEntryId:original.data?.timetableEntryId,
-          examId:original.data?.examId,classStartsAt:original.data?.classStartsAt,courseCode:original.data?.courseCode});
-        if(kind==='EXAM' && typeof original.data?.alarmId==='string')
-          router.push({pathname:'/exam-awareness',params:{alarmId:original.data.alarmId}});
-        else if(kind==='CLASS' && typeof original.data?.alarmId==='string' && await shouldOfferClassAlarmChoice())
-          router.push({pathname:'/class-alarm-day',params:{alarmId:original.data.alarmId}});
-        await Notifications.clearLastNotificationResponseAsync();
-        return;
+    function clearCurrentTap() {
+      const current = Notifications.getLastNotificationResponse();
+      if (current?.notification.request.identifier === r.notification.request.identifier &&
+          current.actionIdentifier === r.actionIdentifier && current.notification.date === r.notification.date) {
+        Notifications.clearLastNotificationResponse();
       }
-      router.push({pathname:'/alarm-ring',params:{
-        alarmId:String(original.data?.alarmId??''),
-        examId:typeof original.data?.examId==='string'?original.data.examId:undefined,
-        timetableEntryId:typeof original.data?.timetableEntryId==='string'?original.data.timetableEntryId:undefined,
-        alarmTime:typeof original.data?.alarmTime==='string'?original.data.alarmTime:undefined,
-        label:String(original.data?.label??original.title??'Alarm'),
-        snooze:String(original.data?.snoozeMinutes??5),
-        notificationId:r.notification.request.identifier,
-        courseCode:typeof original.data?.courseCode==='string'?original.data.courseCode:undefined,
-        classTitle:typeof original.data?.classTitle==='string'?original.data.classTitle:undefined,
-        classStartsAt:typeof original.data?.classStartsAt==='string'?original.data.classStartsAt:undefined,
-        classEndsAt:typeof original.data?.classEndsAt==='string'?original.data.classEndsAt:undefined,
-        venue:typeof original.data?.venue==='string'?original.data.venue:undefined,
-        lecturer:typeof original.data?.lecturer==='string'?original.data.lecturer:undefined,
-        leadMinutes:String(original.data?.leadMinutes??15),
-      }});
-    }else{
-      const path=original.data?.path;
-      if(typeof path==='string'&&path.startsWith('/')&&!path.startsWith('//'))router.push(path as Href);
     }
-    await Notifications.clearLastNotificationResponseAsync();
+    await Notifications.dismissNotificationAsync(r.notification.request.identifier);
+    if(r.actionIdentifier==='snooze'){await snoozeNotification(original);clearCurrentTap();return;}
+    if(r.actionIdentifier==='dismiss'){
+      clearCurrentTap();
+      return;
+    }
+    router.push({pathname:'/alarm-ring',params:{
+      alarmId:String(original.data?.alarmId??''),
+      examId:typeof original.data?.examId==='string'?original.data.examId:undefined,
+      timetableEntryId:typeof original.data?.timetableEntryId==='string'?original.data.timetableEntryId:undefined,
+      alarmTime:typeof original.data?.alarmTime==='string'?original.data.alarmTime:undefined,
+      label:String(original.data?.label??original.title??'Alarm'),
+      snooze:String(original.data?.snoozeMinutes??5),
+      notificationId:r.notification.request.identifier,
+      courseCode:typeof original.data?.courseCode==='string'?original.data.courseCode:undefined,
+      classTitle:typeof original.data?.classTitle==='string'?original.data.classTitle:undefined,
+      classStartsAt:typeof original.data?.classStartsAt==='string'?original.data.classStartsAt:undefined,
+      classEndsAt:typeof original.data?.classEndsAt==='string'?original.data.classEndsAt:undefined,
+      venue:typeof original.data?.venue==='string'?original.data.venue:undefined,
+      lecturer:typeof original.data?.lecturer==='string'?original.data.lecturer:undefined,
+      leadMinutes:String(original.data?.leadMinutes??15),
+    }});
+    clearCurrentTap();
   };
   const response=Notifications.addNotificationResponseReceivedListener(r=>{void respond(r).catch(()=>undefined);});
-  void Notifications.getLastNotificationResponseAsync().then(r=>{if(r)void respond(r).catch(()=>undefined);});
+  const initial = Notifications.getLastNotificationResponse();
+  if (initial) void respond(initial).catch(() => undefined);
   return()=>{disposed=true;response.remove();};
 }

@@ -62,6 +62,9 @@ it('rejects invented badge types and retains existing legacy controls', async ()
 });
 it('deduplicates a shared-composer comment retry and keeps the campus binding', async () => {
     const send = () => app.request(`/groups/${group}/posts/${post}/comments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: 'Thanks for the update', requestId: key }) }, env);
+    expect((await send()).status).toBe(403);
+    expect((await db.query('select id from student_group_comments')).rows).toHaveLength(0);
+    await db.query("update student_group_members set role='ADMIN' where group_id=$1 and user_id=$2",[group,stub.user.id]);
     expect((await send()).status).toBe(201);
     expect((await send()).status).toBe(201);
     expect((await db.query('select body,institution_id from student_group_comments')).rows).toEqual([{ body: 'Thanks for the update', institution_id: stub.scope }]);

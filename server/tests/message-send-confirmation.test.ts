@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import type { PGlite } from '@electric-sql/pglite';
@@ -15,8 +16,13 @@ app.use('*',async(c,next)=>{c.set('user',{id:c.req.header('X-Test-User')??sender
 app.route('/messages',messageRoutes);
 app.onError((error,c)=>c.json({error:error.message},error instanceof AppError?error.status:500));
 function send(id:string,body='A synthetic confirmation fixture',user=sender){return app.request('/messages/threads/'+thread+'/messages',{method:'POST',headers:{'Content-Type':'application/json','X-Test-User':user},body:JSON.stringify({id,body})},{} as Bindings);}
+const migration = (file:string) => readFileSync(new URL("../../database/neon/migrations/"+file,import.meta.url),"utf8");
 beforeAll(async()=>{
   db=await createTestDatabase();
+  await db.exec(migration("20261218150002_dm.sql"));
+  await db.exec(migration("20261217224002_stories_and_direct_hides.sql"));
+  await db.exec(migration("20261218150003_stories.sql"));
+  await db.exec(migration("20261219031500_story_replies.sql"));
   await db.query("insert into public.universities(id,name,slug,updated_at)values($1,'Synthetic confirmation campus',$1::uuid::text,now())",[campus]);
   for(const user of [sender,recipient,outsider]){
     await db.query("insert into public.users(id,email,password_hash,updated_at)values($1,$1::uuid::text||'@example.invalid','synthetic',now())",[user]);
@@ -64,4 +70,84 @@ describe('agent DM contact rules',()=>{
   await db.query("update agent_profiles set agent_type='TUTOR'where id=$1",[profile]);
   expect((await send(crypto.randomUUID(),'Call me on 08012345678')).status).toBe(201);
  });
+});
+
+describe("Padi introductions", () => {
+  const roomId = crypto.randomUUID();
+  const post = (user: string, path:string, body:object, method="POST") =>
+    app.request("/messages/threads/"+path, {
+      method, headers: {"Content-Type":"application/json","X-Test-User":user},
+      body: JSON.stringify(body),
+    },{} as Bindings);
+  beforeAll(async () => {
+    await db.exec(migration("20261217183000_campus_tools.sql").split("create table app_private.circles")[0]+"commit;");
+    await db.query("insert into app_private.padi_rooms(id,institution_id,owner,area,description,price,intro,photos) values($1,$2,$3,'Test','Test',100,'{}','[1,2,3,4,5]')",[roomId,campus,recipient]);
+  });
+  it("validates the room and preserves an existing accepted chat",async()=>{
+    expect((await post(outsider,"padi",{roomId,body:"Free text"})).status).toBe(400);
+    expect((await post(recipient,"padi",{roomId})).status).toBe(404);
+    expect((await post(outsider,"padi",{roomId:crypto.randomUUID()})).status).toBe(404);
+    const existing=await post(sender,"padi",{roomId});
+    expect(await existing.json()).toEqual({thread:{id:thread,status:"ACCEPTED",sent:false}});
+  });
+  it("sends just one preset and keeps the sender locked after acceptance until a reply",async()=>{
+    const first=await post(outsider,"padi",{roomId});
+    const result=await first.json() as {thread:{id:string;sent:boolean}};
+    expect(result.thread.sent).toBe(true);
+    const tid=result.thread.id;
+    expect((await post(outsider,"padi",{roomId})).status).toBe(200);
+    expect((await db.query("select body from direct_messages where thread_id=$1",[tid])).rows)
+      .toEqual([{body:"Hi, I saw your room on Padi. Is it still available?"}]);
+    const write=(who:string)=>post(who,tid+"/messages",{id:crypto.randomUUID(),body:"Hi again"});
+    expect((await write(outsider)).status).toBe(403);
+    expect((await post(recipient,tid+"/accept",{accept:true},"PUT")).status).toBe(200);
+    expect((await write(outsider)).status).toBe(403);
+    expect((await write(recipient)).status).toBe(201);
+    expect((await write(outsider)).status).toBe(201);
+  });
+  it("checks owner, declined requests and blocks, and prevents forwarding to a waiting Padi chat",async()=>{
+    const room=crypto.randomUUID(), requestId=crypto.randomUUID();
+    await db.query("insert into app_private.padi_rooms(id,institution_id,owner,area,description,price,intro,photos) values($1,$2,$3,'Test','Test',100,'{}','[1,2,3,4,5]')",[room,campus,sender]);
+    await db.query("insert into app_private.padi_requests(id,room_id,user_id,intro,status) values($1,$2,$3,'{}','declined')",[requestId,room,outsider]);
+    expect((await post(sender,"padi",{requestId})).status).toBe(404);
+    expect((await post(outsider,"padi",{roomId:room})).status).toBe(404);
+    await db.query("update app_private.padi_requests set status='pending' where id=$1",[requestId]);
+    expect((await post(recipient,"padi",{requestId})).status).toBe(404);
+    await db.query("insert into user_blocks(blocker_id,blocked_id) values($1,$2)",[outsider,sender]);
+    expect((await post(sender,"padi",{requestId})).status).toBe(404);
+    await db.query("delete from user_blocks where blocker_id=$1 and blocked_id=$2",[outsider,sender]);
+    const sent=await post(sender,"padi",{requestId});
+    expect(sent.status).toBe(201);
+    const {thread:{id:tid}}=await sent.json() as {thread:{id:string}};
+    const intro=await db.query<{id:string;body:string}>("select id,body from direct_messages where thread_id=$1",[tid]);
+    expect(intro.rows[0]!.body).toBe("Hi, I saw your request on Padi. Are you still looking for a room?");
+    expect((await post(outsider,tid+"/accept",{accept:true},"PUT")).status).toBe(200);
+    const source=crypto.randomUUID();
+    expect((await send(source,"Forward test")).status).toBe(201);
+    expect((await post(sender,thread+"/messages/"+source+"/forward",{targetThreadId:tid})).status).toBe(403);
+    await db.query("insert into app_private.direct_thread_hides(user_id,thread_id,institution_id,cleared_at) values($1,$2,$3,now())",[sender,tid,campus]);
+    const hidden=await app.request("/messages/threads/"+tid,{headers:{"X-Test-User":sender}},{} as Bindings);
+    expect(await hidden.json()).toMatchObject({thread:{padi_waiting:true},messages:[]});
+  });
+});
+
+describe("Story reply references", () => {
+  it("binds an idempotent reply to an accessible story by the other participant and rejects expired or foreign references", async () => {
+    const storyId = crypto.randomUUID(), id = crypto.randomUUID();
+    const reply = (messageId: string, story: string) => app.request("/messages/threads/" + thread + "/messages", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Test-User": sender },
+      body: JSON.stringify({ id: messageId, storyId: story, body: "Congrats" }),
+    }, {} as Bindings);
+    await db.query("insert into app_private.stories(id,institution_id,author_id,kind,body) values($1,$2,$3,'STORY','Graduation')", [storyId, campus, recipient]);
+    const sent = await reply(id, storyId);
+    expect(sent.status).toBe(201);
+    expect(await sent.json()).toMatchObject({message: {story_id: storyId}});
+    expect((await reply(id, storyId)).status).toBe(200);
+    expect((await reply(id, crypto.randomUUID())).status).toBe(409);
+    await db.query("update app_private.stories set author_id=$2 where id=$1", [storyId, sender]);
+    expect((await reply(crypto.randomUUID(), storyId)).status).toBe(409);
+    await db.query("update app_private.stories set author_id=$2,deleted_at=now() where id=$1", [storyId, recipient]);
+    expect((await reply(crypto.randomUUID(), storyId)).status).toBe(409);
+    expect((await db.query("select body from public.direct_messages where story_id=$1", [storyId])).rows).toEqual([{body:"Congrats"}]);
+  });
 });

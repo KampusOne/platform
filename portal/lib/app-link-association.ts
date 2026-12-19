@@ -50,6 +50,9 @@ export const sharedKinds = [
   "study-group",
   "class-community",
   "message",
+  "circle",
+  "contribute",
+  "event",
 ] as const;
 export function validSharedPath(kind:string,id:string){
  if(kind==='ai')return id==='kira';

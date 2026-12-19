@@ -108,3 +108,11 @@ test('a genuinely expired session keeps the payment reference through interactiv
   assert.equal(s.events[0].push.pathname,'/(auth)/sign-in');
   assert.equal(s.events[0].push.params.paymentReference,reference);s.close();
 });
+
+test("writing report references route back without granting access from the callback", () => {
+  const ref = "K1-W-22222222-2222-4222-8222-222222222222";
+  assert.equal(links.normalizePaymentReturn("https://links.kampusone.app/payment/return?reference=" + ref),
+    "/payment-return?reference=" + ref);
+  assert.equal(links.validPaymentReference("K1-W-"),false);
+  assert.equal(links.validPaymentReference("K1-W-../../orders"),false);
+});

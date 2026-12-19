@@ -1,7 +1,7 @@
 import {draftFormatError,draftIdentifier,draftRecord,draftString} from './draft-fields';
 import type {PreparedPhoto} from './uploads';
 export type BusinessFields={displayName:string;biography:string;categories:string;phone:string;whatsapp:string;pickupLocation:string;avatarMediaId:string|null;coverMediaId:string|null};
-export type BusinessProfile={agentType:'VENDOR'|'TUTOR'|'RIDER';displayName:string;biography:string;categories:string[];phone:string|null;whatsapp:string|null;pickupLocation:string|null;profileImageUrl:string|null;coverImageUrl:string|null;avatarMediaId:string|null;coverMediaId:string|null;revision?:string};
+export type BusinessProfile={approvedCategories?:string[];agentType:'VENDOR'|'TUTOR'|'RIDER';displayName:string;biography:string;categories:string[];phone:string|null;whatsapp:string|null;pickupLocation:string|null;profileImageUrl:string|null;coverImageUrl:string|null;avatarMediaId:string|null;coverMediaId:string|null;revision?:string};
 export type BusinessDraft={fields:BusinessFields;base:BusinessFields;revision?:string;photos?:Partial<Record<'avatar'|'cover',PreparedPhoto>>;missingPhotos?:('avatar'|'cover')[]};
 export function businessFields(profile:BusinessProfile):BusinessFields {
   return{displayName:profile.displayName,biography:profile.biography,categories:profile.categories.join(', '),phone:profile.phone??'',whatsapp:profile.whatsapp??'',pickupLocation:profile.pickupLocation??'',avatarMediaId:profile.avatarMediaId,coverMediaId:profile.coverMediaId};

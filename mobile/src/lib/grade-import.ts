@@ -8,7 +8,7 @@ export function prepareGradePlannerImport(courses:PlannerGrade[],scale:Record<st
  for(const course of courses){const code=course.course_code.trim().toUpperCase(),grade=course.grade?.trim().toUpperCase()??'',units=Number(course.units);
   if(!isSingleCourseCode(code)){warnings.push(`${code||'An unnamed row'} contains more than one course code. Separate the courses in Grade Planner and confirm each course’s units.`);continue;}
   if((counts.get(courseCodeIdentity(code))??0)>1){const warning=`${code} appears more than once. Confirm its grade and units in Grade Planner before importing.`;if(!warnings.includes(warning))warnings.push(warning);continue;}
-  if(!grade||!course.title.trim()||!Number.isFinite(units)||units<=0||units>30){warnings.push(`${code} needs a title, grade and valid course units before importing.`);continue;}
+  if(!grade||course.title.trim().length<2||!Number.isFinite(units)||units<=0||units>30){warnings.push(`${code} needs a title, grade and valid course units before importing.`);continue;}
   const gradePoint=scale[grade];if(typeof gradePoint!=="number"||!Number.isFinite(gradePoint)||gradePoint<0||gradePoint>7){warnings.push(`${code}: grade ${grade} is missing from your university’s grading scale.`);continue;}
   rows.push({courseCode:code,courseTitle:course.title.trim(),units,grade,gradePoint});
  }

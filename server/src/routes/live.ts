@@ -39,3 +39,65 @@ liveRoutes.get('/',async c=>{
   const stub=c.env.LIVE_USERS!.get(c.env.LIVE_USERS!.idFromName(liveScope(claims.sub,claims.institutionId as string|null)));
   return stub.fetch('https://live.internal/connect',{headers:{Upgrade:'websocket','X-Live-Expires':String(Math.min(Date.now()+60_000,Number(claims.exp)*1000))}});
 });
+
+import { z } from '@kampusone/contracts';
+import { input } from '../lib/input';
+
+// A foreground client can cheaply detect a change without fetching all messages,
+// downloading media links or marking a thread read. One round trip, no draft text.
+liveRoutes.post('/pulse', requireAuth, async c => {
+  const u = currentUser(c);
+  const {kind,room,typing} = await input(c,z.object({
+    kind:z.enum(['direct','circle','legacy']),room:z.string().uuid(),typing:z.boolean().optional(),
+  }).strict());
+  const me=sql`${u.id}::uuid`, campus=sql`${u.universityId}::uuid`, key=sql`${room}::uuid`;
+  const blocked = (peer:ReturnType<typeof sql>)=>sql`exists(select 1 from public.user_blocks b
+    where (b.blocker_id=${me} and b.blocked_id=${peer}) or (b.blocked_id=${me} and b.blocker_id=${peer}))`;
+  // Keep the pulse small and ignore seen receipts. A changed reaction or edit
+  // on the most recent visible message prompts a fetch even when its ID is unchanged.
+  const groupStamp = (legacy:boolean) => sql`concat(a.id,':',a.edited_at,':',
+    (select v.reaction_at from app_private.group_interactions v
+      where v.legacy=${legacy} and v.post_id=a.id and v.reaction_at is not null and not ${blocked(sql`v.user_id`)}
+      order by v.reaction_at desc limit 1))`;
+  const membership = kind==='direct' ? sql`
+    select t.status='ACCEPTED' and (t.suspended_until is null or t.suspended_until<=now())
+      and (not t.padi_intro or t.recipient_id=${me} or exists(select 1 from public.direct_messages d
+        where d.thread_id=t.id and d.sender_id=t.recipient_id)) writable,
+      concat(t.status,':',(select concat(m.id,':',m.unsent_at,':',m.edited_at) from public.direct_messages m
+        where m.thread_id=t.id order by m.created_at desc,m.id desc limit 1)) stamp
+    from public.direct_threads t where t.id=${key} and t.institution_id=${campus}
+      and ${me} in (t.initiator_id,t.recipient_id) and t.status<>'DECLINED'
+      and not ${blocked(sql`case when t.initiator_id=${me} then t.recipient_id else t.initiator_id end`)}`
+  : kind==='legacy' ? sql`
+    select (g.kind='STUDY_GROUP' or m.role='ADMIN') writable,
+      (select ${groupStamp(true)} from public.student_group_posts a where a.group_id=g.id
+        and not ${blocked(sql`a.author_user_id`)}
+        order by a.created_at desc,a.id desc limit 1) stamp
+    from public.student_groups g join public.student_group_members m on m.group_id=g.id
+    where m.user_id=${me} and g.id=${key} and g.institution_id=${campus}`
+  : sql`
+    select (g.kind<>'info' or g.owner=m.user_id or m.is_admin) writable,
+      (select ${groupStamp(false)} from app_private.circle_messages a where a.circle_id=g.id and a.deleted_at is null
+        and not ${blocked(sql`a.author`)}
+        order by a.created_at desc,a.id desc limit 1) stamp
+    from app_private.circles g join app_private.circle_members m on m.circle_id=g.id
+    where m.user_id=${me} and m.state='joined' and g.id=${key} and g.institution_id=${campus}`;
+  const change=typing===undefined ? sql`` : typing ? sql`
+    changed as (insert into app_private.chat_presence(user_id,institution_id,kind,room_id,expires_at)
+      select ${me},${campus},${kind},${key},now()+interval '6 seconds' from permitted where writable
+      on conflict(user_id) do update set institution_id=excluded.institution_id,kind=excluded.kind,
+        room_id=excluded.room_id,expires_at=excluded.expires_at),`
+    : sql`changed as (delete from app_private.chat_presence where user_id=${me}
+      and room_id=${key} and kind=${kind} and institution_id=${campus}),`;
+  const result=firstRow(await database(c.env).execute<{stamp:string;typing:unknown[]}>(sql`
+    with permitted as (${membership}), ${change}
+    peers as (select f.display_name,f.profile_image_url avatar_url
+      from app_private.chat_presence p join public.profiles f on f.user_id=p.user_id and f.university_id=p.institution_id
+      where p.kind=${kind} and p.room_id=${key} and p.institution_id=${campus}
+        and p.user_id<>${me} and p.expires_at>now() and f.deleted_at is null and not ${blocked(sql`p.user_id`)}
+      order by p.expires_at desc limit 3)
+    select coalesce(stamp,'') stamp,coalesce((select jsonb_agg(peers) from peers),'[]'::jsonb) typing from permitted`));
+  if(!result)throw new AppError(404,'NOT_FOUND','Conversation unavailable.');
+  c.header('Cache-Control','private, no-store');
+  return c.json(result);
+});

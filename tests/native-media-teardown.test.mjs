@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
 import { createNativeMediaLifetime, isReleasedNativeMediaError } from '../mobile/src/lib/native-media-lifetime.ts';
-import { postVideoSource } from '../mobile/src/lib/video-source.ts';
+import { postVideoSource, postPreviewAspect } from '../mobile/src/lib/video-source.ts';
 
 const require = createRequire(new URL('../server/package.json', import.meta.url));
 const ts = require('typescript');
@@ -72,14 +72,15 @@ function nativeHarness(file, exported = 'default') {
     '@/src/lib/appearance': { useAppearance: () => ({ theme }) },
     '@/src/components/toast': { useToast: () => () => {} },
     '@/src/lib/media-downloads': { downloadPostMedia: async () => {} },
+    '@/src/lib/video-handoff': { stagedVideoPost: () => undefined },
     '@/src/lib/signed-media': { useSignedMedia: (url) => url },
     '@/src/lib/video-playback-session': { readVideoPlaybackSession: () => null, writeVideoPlaybackSession() {} },
     '@/src/lib/feed-video-playback': { isFeedRoutePlaybackActive: () => false, isFeedMuted: () => true, setFeedMuted() {}, subscribeFeedMute: () => () => {},
       subscribeFeedRoutePlayback: (fn) => { routeListeners.push(fn); fn(false); return () => {}; } },
-    '@/src/lib/video-source': { cachedVideoSource: (uri) => ({ uri, useCaching: true }), FAST_VIDEO_BUFFER_OPTIONS: {}, postVideoSource },
+    '@/src/lib/video-source': { cachedVideoSource: (uri) => ({ uri, useCaching: true }), FAST_VIDEO_BUFFER_OPTIONS: {}, postVideoSource, postPreviewAspect },
     '@/src/lib/native-media-lifetime': { createNativeMediaLifetime },
     '@/src/lib/video-playback-lifecycle': { createVideoPlaybackLifecycle: () => { let v = 0; return { beginSource: () => ++v, currentVersion: () => v, completeSource: (n) => n === v, invalidate: () => { v++; }, canPlay: () => false }; } },
-    '@/src/lib/api': { api: () => new Promise(() => {}), ApiError: Error },
+    '@/src/lib/api': { api: () => new Promise(() => {}), peekApiCache: () => undefined, ApiError: Error },
     '@/src/lib/feed-posts': { validPostId: () => true, sharePostLink: async () => {} },
     '@/src/lib/feed-time': { compactCount: String },
     '@/src/lib/feed-social': { safeCount: Number },
@@ -115,6 +116,7 @@ function nativeHarness(file, exported = 'default') {
       for (const fn of appListeners) fn('background');
     },
     afterReleaseAccesses: () => afterReleaseAccesses,
+    advanceTimers() { for (const fn of timers.splice(0)) fn(); },
     render,
     tree: () => tree,
     handle: () => handle,
@@ -168,4 +170,27 @@ test('retired native lifetimes cannot affect a replacement player and active fai
   assert.throws(() => next.run(() => { throw new Error('Actual playback failure'); }), /Actual playback failure/);
   assert.equal(isReleasedNativeMediaError(new Error('Cannot use shared object that was already released')), true);
   assert.equal(isReleasedNativeMediaError(new Error('Actual playback failure')), false);
+});
+
+test('feed scroll pauses once, tolerates a reversal, and releases a retained cell without changing its dimensions', { skip: Boolean(process.env.NATIVE_MEDIA_SOURCE_REF) }, () => {
+  const harness = nativeHarness('mobile/src/components/media-preview.tsx', 'ManagedVideo');
+  const visible = harness.handle().setViewportVisible;
+  visible(true);
+  const states = [];
+  harness.render().props.children.props.onPlaybackHandle({ setViewportVisible: value => states.push(value) });
+  visible(true);
+  visible(false);
+  visible(false);
+  visible(true);
+  harness.advanceTimers();
+  assert.equal(harness.render().props.children.type.name, 'Video');
+  assert.deepEqual(states, [true, false, true]);
+  visible(false);
+  harness.advanceTimers();
+  const placeholder = harness.render().props.children;
+  assert.notEqual(placeholder.type.name, 'Video');
+  assert.equal(placeholder.props.style[1].aspectRatio, 4 / 3);
+  visible(true);
+  assert.equal(harness.render().props.children.type.name, 'Video');
+  harness.unmount();
 });

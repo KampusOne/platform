@@ -12,8 +12,8 @@ function fixture({ loaded = true, seek, ...props } = {}) {
   const mocks = {
     react: host.react, 'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
     'react-native': { View: 'View', Text: 'Text', Pressable: 'Pressable', ActivityIndicator: 'ActivityIndicator' }, '@expo/vector-icons': { Ionicons: 'Icon' },
-    'expo-audio': { useAudioPlayer: (url, options) => { assert.equal(url, 'https://private.invalid/audio?access=synthetic'); assert.equal(options.downloadFirst, false); return player; }, useAudioPlayerStatus: () => status },
-    '@/src/lib/appearance': { useAppearance: () => ({ theme: { font: {} } }) }, './playback-slider': { PlaybackSlider: 'Slider' }, './skeleton': { InlineLoading: 'InlineLoading' },
+    'expo-audio': { setAudioModeAsync:async mode=>calls.push(['mode',mode.shouldPlayInBackground,mode.interruptionMode]), useAudioPlayer: (url, options) => { assert.equal(url, 'https://private.invalid/audio?access=synthetic'); assert.equal(options.downloadFirst, false); return player; }, useAudioPlayerStatus: () => status },
+    '@/src/lib/appearance': { useAppearance: () => ({ theme: { font: {} } }) }, './lesson-artwork':{LessonArtwork:'LessonArtwork'}, './playback-slider': { PlaybackSlider: 'Slider' }, './skeleton': { InlineLoading: 'InlineLoading' },
   };
   const exports = {};
   runInNewContext(ts.transpileModule(readFileSync(new URL('../mobile/src/components/audiobook-player.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText,
@@ -65,4 +65,45 @@ test('playback failures are visible and chapter controls invoke real callbacks',
   h.by('Previous chapter').props.onPress(); h.by('Next chapter').props.onPress(); assert.deepEqual(chapter, [1, 3]);
   h.slider().props.onSeek(20); await h.settle(); assert.ok(h.by('Retry audio')); assert.equal(h.by('Play audio').props.disabled, true); h.unmount();
   const first = fixture({ chapter: 'Chapter 1 of 2', onNext() {} }); assert.equal(first.by('Previous chapter').props.disabled, true); first.unmount();
+});
+
+test('lessons configure background playback and lock screen controls without disclosing the signed stream',async()=>{
+ const h=fixture({title:'Lesson',artist:'Ada',album:'Physics'});
+ const controls=[];
+ h.player.setActiveForLockScreen=(...args)=>controls.push(args);
+ h.player.clearLockScreenControls=()=>controls.push('cleared');
+ h.by('Play audio').props.onPress();await h.settle();
+ assert.deepEqual(h.calls,[['mode',true,'doNotMix'],'play']);
+ const [active,metadata,options]=controls[0];assert.equal(active,true);assert.equal(metadata.artist,'Ada');
+ assert.equal(options.showSeekForward,true);assert.equal(options.showSeekBackward,true);
+ assert.doesNotMatch(JSON.stringify(controls),/access=|private.invalid/);
+ h.unmount();assert.equal(controls.at(-1),'cleared');assert.equal(h.calls.at(-1)[1],false);
+});
+test('rapid audiobook taps preserve the final queued seek while a native seek is busy',async()=>{
+ const waits=[],h=fixture({title:'Lesson',seek:()=>new Promise(resolve=>waits.push(resolve))});
+ const art=h.nodes().find(n=>n.type==='LessonArtwork');
+ art.props.onSeek(15);art.props.onSeek(25);art.props.onSeek(35);
+ assert.deepEqual(h.calls,[['seek',15]]);
+ waits.shift()();await h.settle();assert.deepEqual(h.calls,[['seek',15],['seek',35]]);
+ waits.shift()();await h.settle();h.unmount();
+});
+
+test('Studio seeks and restores speed before playing, with one advance per completion',async()=>{
+  let advances=0, stops=0;const progress=[];
+  const h=fixture({studio:true,chapter:'Part 3 of 5',initialSeconds:18.5,initialSpeed:1.5,autoPlay:true,
+    onPlayback:(...values)=>progress.push(values),continueOnEnd:true,onNext:()=>advances++,onStop:()=>stops++});
+  await h.settle();
+  assert.deepEqual(h.calls,[['seek',18.5],['rate',1.5],'play']);
+  h.status.playing=true;h.status.currentTime=23;h.render();
+  assert.deepEqual(progress.at(-1),[23,60,1.5,true,false]);
+  assert.ok(h.by('Next part'));
+  h.by('Stop audio').props.onPress();assert.equal(stops,1);
+  h.status.playing=false;h.status.didJustFinish=true;h.render();await h.settle();
+  assert.equal(advances,1);h.unmount();
+});
+
+test('switching lessons during a resume seek prevents orphaned playback',async()=>{
+  let finish;const h=fixture({studio:true,autoPlay:true,initialSeconds:12,seek:()=>new Promise(resolve=>finish=resolve)});
+  h.unmount();finish();await h.clock.advance(0);
+  assert.deepEqual(h.calls,[['seek',12]]);
 });

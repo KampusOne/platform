@@ -18,7 +18,18 @@ const money=(value:number)=>new Intl.NumberFormat('en-NG',{style:'currency',curr
 export default function PaymentReturn() {
   const {reference:raw,trxref}=useLocalSearchParams<{reference?:string;trxref?:string}>();
   const reference=raw??trxref??'',{user,state}=useAuth();
+  if (validPaymentReference(reference) && reference.startsWith('K1-W-') && state === 'authenticated') {
+    return <WritingReportReturn />;
+  }
   return <OwnedPaymentReturn key={(user?.id??state)+':'+reference} reference={reference}/>;
+}
+// A callback is not proof of access. Resume the editor and recheck the
+// owner's permission for the current document on the server.
+function WritingReportReturn() {
+  useFocusEffect(useCallback(() => {
+    router.dismissTo('/writing-review');
+  }, []));
+  return <ToolPage title="Writing report"><InlineLoading /></ToolPage>;
 }
 function OwnedPaymentReturn({reference}:{reference:string}) {
   const {theme}=useAppearance(),{user,state,sessionRestoreError,retrySessionRestore}=useAuth();
@@ -27,7 +38,7 @@ function OwnedPaymentReturn({reference}:{reference:string}) {
   useFocusEffect(useCallback(()=>{
     // The cached account can arrive before its secure session on a cold launch.
     // Do not start owned payment requests until that session is authenticated.
-    if(state!=='authenticated'||!user||!validPaymentReference(reference))return;
+    if(state!=='authenticated'||!user||!validPaymentReference(reference)||reference.startsWith('K1-W-'))return;
     let alive=true,running=false,available=AppState.currentState==='active',connected=true,attempts=0,done=false;
     let timer:ReturnType<typeof setTimeout>|undefined,controller:AbortController|undefined;
     const revision=getDeviceCacheRevision();

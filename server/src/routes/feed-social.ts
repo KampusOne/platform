@@ -1,3 +1,4 @@
+import { rankFeedPage } from "../lib/feed-rank";
 import {opportunityTypes} from '../../../packages/contracts/src/opportunities';
 import { feedExperienceReady } from "../lib/feed-experience";
 import { sql, type SQL } from "drizzle-orm";
@@ -268,8 +269,13 @@ feedSocialRoutes.get("/", requireAuth, async (c, next) => {
     });
   }
 
+  const ranked = c.req.query("order") === "ranked" && !author && !category && !search && !opportunityType;
+  const signals = ranked ? sql`
+    exists(select 1 from public.profile_follows f where f.follower_id=${user.id}::uuid and f.followed_id=posts.author_user_id) as rank_followed,
+    ${withViews ? sql`exists(select 1 from public.feed_post_views v where v.post_id=posts.id and v.user_id=${user.id}::uuid)` : sql`false`} as rank_seen,
+  ` : sql``;
   const result = await database(c.env).execute(sql`
-    select ${projection(user, withViews, withPublishing)}, posts.published_at as activity_at,
+    select ${signals} ${projection(user, withViews, withPublishing)}, posts.published_at as activity_at,
       to_char(posts.published_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at,
       case when latest.user_id is null then null else jsonb_build_object('user_id', latest.user_id, 'name', latest.display_name) end as repost_by
     from public.feed_posts posts ${joins(user, quotedAuthorVisible)}
@@ -290,7 +296,10 @@ feedSocialRoutes.get("/", requireAuth, async (c, next) => {
     order by activity_at desc, posts.id desc limit ${pageLimit + 1}
   `);
   const posts = result.rows.slice(0, pageLimit);
-  return c.json({ posts, nextCursor: result.rows.length > pageLimit ? nextFeedCursor(posts[posts.length - 1]!, "activity_at") : null });
+  const nextCursor = result.rows.length > pageLimit ? nextFeedCursor(posts[posts.length - 1]!, "activity_at") : null;
+  if (!ranked) return c.json({ posts, nextCursor });
+  const ordered = rankFeedPage(posts, Date.now()).map(({ rank_followed, rank_seen, ...post }) => post);
+  return c.json({ posts: ordered, nextCursor });
 });
 
 feedSocialRoutes.get("/:id", requireAuth, async (c, next) => {
@@ -299,7 +308,11 @@ feedSocialRoutes.get("/:id", requireAuth, async (c, next) => {
   return c.json({ post: await readPost(c, id(c.req.param("id"))) });
 });
 
-feedSocialRoutes.post("/", requireAuth, async (c) => {
+// A separate endpoint fails closed on older Workers that would ignore a new
+// audience field and publish a campus-only post to the shared feed.
+feedSocialRoutes.post("/", requireAuth, c=>publishStudentPost(c,false));
+feedSocialRoutes.post("/campus-post", requireAuth, c=>publishStudentPost(c,true));
+async function publishStudentPost(c:Context<Env>,campusOnly:boolean) {
   await requireSocial(c);
   const user = currentUser(c);
   const university = campus(user);
@@ -378,8 +391,10 @@ feedSocialRoutes.post("/", requireAuth, async (c) => {
       quoted_post_id: string | null;
       language: string;
       media_matches: boolean;
+      campus_only: boolean;
     }>(sql`
       select id, body, image_url, quoted_post_id,coalesce(audience->>'language','und') as language,
+        coalesce(audience->>'campusOnly','false')='true' as campus_only,
         coalesce(audience->'media', '[]'::jsonb) = ${mediaPayloadJson}::jsonb as media_matches
       from public.feed_posts
       where author_user_id = ${user.id}::uuid and client_request_id = ${data.requestId}::uuid
@@ -390,6 +405,7 @@ feedSocialRoutes.post("/", requireAuth, async (c) => {
     if (
       retry.body !== data.body ||
       retry.language !== data.language ||
+      Boolean(retry.campus_only) !== campusOnly ||
       (retry.quoted_post_id ?? null) !== (data.quotedPostId ?? null) ||
       (retry.image_url ?? null) !== imageUrl ||
       (hasMediaArray && !retry.media_matches)
@@ -433,8 +449,9 @@ feedSocialRoutes.post("/", requireAuth, async (c) => {
         'language',${data.language}::text,
         'mediaType', ${mediaType}::text,
         'media', ${mediaPayloadJson}::jsonb,
-        'visibility', case when ${data.quotedPostId ?? null}::uuid is null
-          or (select audience->>'visibility' from target) = 'PUBLIC' then 'PUBLIC' else 'CAMPUS' end
+        'campusOnly', ${campusOnly}::boolean,
+        'visibility', case when not ${campusOnly}::boolean and (${data.quotedPostId ?? null}::uuid is null
+          or (select audience->>'visibility' from target) = 'PUBLIC') then 'PUBLIC' else 'CAMPUS' end
       ),
       'PUBLISHED',
       now(),
@@ -446,6 +463,7 @@ feedSocialRoutes.post("/", requireAuth, async (c) => {
     do update set client_request_id = excluded.client_request_id
       where feed_posts.body = excluded.body
         and coalesce(feed_posts.audience->>'language','und')=coalesce(excluded.audience->>'language','und')
+        and coalesce(feed_posts.audience->>'campusOnly','false')=excluded.audience->>'campusOnly'
         and feed_posts.image_url is not distinct from excluded.image_url
         and feed_posts.quoted_post_id is not distinct from excluded.quoted_post_id
         and (
@@ -460,7 +478,7 @@ feedSocialRoutes.post("/", requireAuth, async (c) => {
   await notifyProfilePostPublished(c.env, post.id);
   await notifyPostMentions(c.env,post.id,user.id);
   return c.json(post, 201);
-});
+}
 
 feedSocialRoutes.delete("/:id", requireAuth, async (c, next) => {
   if (!await socialSchemaReady(c.env)) return next();

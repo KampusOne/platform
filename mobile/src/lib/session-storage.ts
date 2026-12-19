@@ -4,7 +4,8 @@ import { Platform } from "react-native";
 const REFRESH_TOKEN_KEY = "kampusone.refresh-token.v1";
 
 export async function readRefreshToken() {
-  if (Platform.OS === "web" || !await SecureStore.isAvailableAsync()) return null;
+  if (Platform.OS === "web") return null;
+  if (!await SecureStore.isAvailableAsync()) throw new Error("Unlock this device and retry session recovery.");
   return SecureStore.getItemAsync(REFRESH_TOKEN_KEY);
 }
 
