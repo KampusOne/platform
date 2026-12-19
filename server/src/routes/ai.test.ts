@@ -94,6 +94,31 @@ describe("AI router security and idempotency",()=>{
   it("replays completed requests without paid I/O",async()=>{mocks.execute.mockResolvedValueOnce(cached("COMPLETED",{text:"Saved"}));const r=await post();expect((await r.json() as {text:string}).text).toBe("Saved");expect(mocks.transaction).not.toHaveBeenCalled();expect(mocks.fetch).not.toHaveBeenCalled();});
   it("rejects mutated keys, deleted results and processing replays",async()=>{for(const [row,status] of [[cached("COMPLETED",{text:"Private"},"other-hash"),409],[cached("COMPLETED",{deleted:true}),410],[cached("PROCESSING",null),409]] as const){mocks.execute.mockResolvedValueOnce(row);const r=await post();expect(r.status).toBe(status);expect(JSON.stringify(await r.json())).not.toContain("Private");}expect(mocks.fetch).not.toHaveBeenCalled();});
   it("returns a persistent-limit reset without provider I/O",async()=>{mocks.transaction.mockResolvedValueOnce([[],[],[]]);const r=await post();expect(r.status).toBe(429);expect(r.headers.get("Retry-After")).toBeTruthy();expect((await r.json() as {error:{details:{reason:string}}}).error.details.reason).toBe("AI_CHAT_LIMIT");expect(mocks.fetch).not.toHaveBeenCalled();});
+  it.each(["study", "explanation"])("sends ordered same-thread context through the %s route", async mode => {
+    const stamp = "2026-12-19 21:00:00.123456+00";
+    const older = { prompt: "Give me ways to calculate current.", text: "Option A uses power. Option B uses voltage and resistance." };
+    const parent = { prompt: "Use option B with 12 V and 4 Ω.", text: "Current is 12 V divided by 4 Ω, or 3 A." };
+    const followup = "wait y divide again abeg?";
+    mocks.execute.mockImplementation(async (s: SQL) => {
+      const { sql: statement } = query(s);
+      if (statement.includes("consume_request_rate_limit")) return { rows: [{ allowed: true }] };
+      if (statement.includes("select result,created_at::text as created_at")) return { rows: [{ result: { ...parent, provider: "huggingface", threadId: owner }, created_at: stamp }] };
+      if (statement.includes("order by created_at desc,idempotency_key desc limit") && statement.includes("left(coalesce(result->>'prompt'")) return { rows: [parent, older] };
+      return { rows: [] };
+    });
+    const response = await post({ mode, prompt: followup, replyTo: mediaId });
+    expect(response.status).toBe(200);
+    const init = mocks.fetch.mock.calls[0]?.[1] as RequestInit;
+    const { messages } = JSON.parse(String(init.body));
+    expect(messages.slice(-5)).toEqual([
+      { role: "user", content: older.prompt }, { role: "assistant", content: older.text },
+      { role: "user", content: parent.prompt }, { role: "assistant", content: parent.text },
+      { role: "user", content: followup },
+    ]);
+    expect(messages[0].content).toContain("respond naturally in it");
+    const scoped = queries().find(q => q.sql.includes("(created_at,idempotency_key) <="));
+    expect(scoped?.params).toEqual(expect.arrayContaining([owner, stamp, mediaId]));
+  });
   it("accepts timetable notes and forwards them as filtering preferences",async()=>{
     mocks.fetch.mockResolvedValueOnce(Response.json({choices:[{finish_reason:"stop",message:{content:JSON.stringify({documentType:'class_timetable',entries:[{title:'MTH 201',courseCode:'MTH 201',dayOfWeek:1,startsAt:'08:00',endsAt:'10:00'}],events:[],warnings:[],coverage:{complete:true,daysRead:[1],rowCount:1,uncertain:[]}})}}]}));
     const response=await post({mode:"timetable",prompt:"Monday MTH 201 08:00-10:00",notes:"I do not offer CSE 201. Include my other courses."});

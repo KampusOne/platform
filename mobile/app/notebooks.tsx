@@ -16,7 +16,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { randomUUID } from "expo-crypto";
-import { router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import * as Clipboard from "expo-clipboard";
 import { useAuth } from "@/src/auth/auth-context";
 import { api, ApiError } from "@/src/lib/api";
@@ -78,11 +78,12 @@ const deletionNotice = "Sources, chats and saved work will be deleted from this 
 
 export default function Notebooks() {
   const { user } = useAuth();
+  const { book } = useLocalSearchParams<{book?:string}>();
   return user ? (
-    <Library key={JSON.stringify([user.id, user.universityId])} owner={user.id} campus={user.universityId} />
+    <Library key={JSON.stringify([user.id, user.universityId])} owner={user.id} campus={user.universityId} {...(typeof book==="string" ? {entry:book} : {})} />
   ) : null;
 }
-function Library({ owner, campus }: { owner: string; campus: string | null }) {
+function Library({ owner, campus, entry }: { owner: string; campus: string | null; entry?:string }) {
   const { t, paper, pale, ink, muted, line, clay, soft } = useInk(),
     toast = useToast(),
     reduced = useReducedMotionPreference();
@@ -118,6 +119,15 @@ function Library({ owner, campus }: { owner: string; campus: string | null }) {
   const retryKey = useRef<{ fingerprint: string; key: string } | null>(null);
   const book = books.find((b) => b.id === id),
     draft = drafts[id] ?? "";
+  const opened = useRef<string|undefined>(undefined);
+  useEffect(()=>{
+    if(!entry||opened.current===entry||loading)return;
+    opened.current=entry;
+    const saved=books.find(item=>item.id===entry);
+    const note=saved?.sources.find(source=>source.kind==="note");
+    if(!saved||!note)return;
+    select(saved.id);choose("Sources");read(note);show("read");
+  },[entry,books,loading]);
   const selected = book?.sources.filter((s) => s.selected) ?? [];
   const count = selected.length;
   const busy = Boolean(stage);

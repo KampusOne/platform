@@ -102,13 +102,23 @@ let queue: Promise<unknown> = Promise.resolve();
 export async function syncAlarms(
   alarms: Alarm[],
   requestPermission = false,
+  requiredExactAlarmId?: string,
+  current: () => boolean = () => true,
 ): Promise<boolean> {
   alarms = prepareClassAlarms(normalizeAlarms(alarms));
   try{const runtime=await api<{policy:{alarms_enabled:boolean}}>("/v1/notifications/runtime");if(runtime?.policy?.alarms_enabled===false)alarms=alarms.map(alarm=>({...alarm,enabled:false}));}catch{/* Keep the last known local schedule available offline. */}
-  if (Platform.OS === "web") return syncWebAlarms(alarms, requestPermission);
+  if (!current()) return false;
+  const exactTarget = requiredExactAlarmId ? alarms.find(alarm=>alarm.id===requiredExactAlarmId &&
+    alarm.enabled && !alarm.days.length && alarm.fires_at && Date.parse(alarm.fires_at)>Date.now()) : undefined;
+  if (requiredExactAlarmId && !exactTarget) return false;
+  if (Platform.OS === "web") {
+    const active = await syncWebAlarms(alarms, requestPermission);
+    return !requiredExactAlarmId && active;
+  }
   const operation = queue
     .catch(() => undefined)
     .then(async () => {
+      if (!current()) return false;
       if (Platform.OS === "android")
         for (const sound of ["default", "silent"])
           for (const vibration of [true, false])
@@ -125,6 +135,7 @@ export async function syncAlarms(
       let permissions = await Notifications.getPermissionsAsync();
       if (!permissions.granted && requestPermission)
         permissions = await Notifications.requestPermissionsAsync();
+      if (!current()) return false;
       if (nativeAlarms) {
         if (requestPermission) await nativeAlarms.requestExactPermission();
         for (const alarm of alarms) {
@@ -137,6 +148,7 @@ export async function syncAlarms(
             }
           }
         }
+        if (!current()) return false;
         const nativeScheduled = await nativeAlarms.sync(JSON.stringify(alarms));
         const nativeReady = await nativeAlarms.status();
         if (nativeScheduled && nativeReady && permissions.granted) {
@@ -146,7 +158,7 @@ export async function syncAlarms(
           return true;
         }
       }
-      if (!permissions.granted) return false;
+      if (!permissions.granted || !current()) return false;
       await Notifications.setNotificationCategoryAsync("k1-alarm", [
         {
           identifier: "snooze",
@@ -200,6 +212,7 @@ export async function syncAlarms(
             entry.identifier,
           );
       for (const [identifier, { alarm: original, day,date:occurrence }] of expected) {
+        if (!current()) return false;
         const key = day === -1 ? campusDateKey(occurrence?.getTime() ?? Date.parse(original.fires_at!)) : undefined;
         const alarm = { ...original, sound: classSoundAt(original, day, key) };
         const category=alarmFollowupKind({timetableEntryId:alarm.timetable_entry_id,examId:alarm.exam_id,
@@ -262,20 +275,29 @@ export async function syncAlarms(
                 },
         });
       }
+      if (requiredExactAlarmId) {
+        if (Platform.OS === "android") return false; // Expo fallback is not an exact Android alarm.
+        const verified = await Notifications.getAllScheduledNotificationsAsync();
+        return verified.some(item=>item.identifier===`k1-alarm-${requiredExactAlarmId}--1`);
+      }
       return true;
     });
   queue = operation;
   return operation;
 }
 export async function clearScheduledAlarms() {
-  if (Platform.OS === "web") { stopWebAlarms(); return; }
-  if (nativeAlarms) { const active=await nativeAlarms.active(); if(active)await nativeAlarms.dismiss(JSON.parse(active).id); await nativeAlarms.sync("[]"); }
-  for (const n of await Notifications.getAllScheduledNotificationsAsync())
-    if (
-      n.identifier.startsWith("k1-alarm-") ||
-      n.identifier.startsWith("k1-snooze-")
-    )
-      await Notifications.cancelScheduledNotificationAsync(n.identifier);
+  const operation=queue.catch(()=>undefined).then(async()=>{
+    if (Platform.OS === "web") { stopWebAlarms(); return; }
+    if (nativeAlarms) { const active=await nativeAlarms.active(); if(active)await nativeAlarms.dismiss(JSON.parse(active).id); await nativeAlarms.sync("[]"); }
+    for (const n of await Notifications.getAllScheduledNotificationsAsync())
+      if (
+        n.identifier.startsWith("k1-alarm-") ||
+        n.identifier.startsWith("k1-snooze-")
+      )
+        await Notifications.cancelScheduledNotificationAsync(n.identifier);
+  });
+  queue=operation;
+  await operation;
 }
 export async function snoozeNotification(original: Pick<Notifications.NotificationContent,"title"|"body"|"data"|"sound">) {
   const raw = Number(original.data?.snoozeMinutes);

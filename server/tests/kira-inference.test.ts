@@ -41,3 +41,28 @@ it("only routes text to an enabled private Ollama host and preserves the configu
   expect((await completeAI(settings,input,chat,undefined,post)).text).toBe("fallback");
   expect(inferenceEndpoint(env,"chat")).toBeUndefined();
 });
+
+it("keeps tool-backed tasks, campus records, and private source documents on the configured API",async()=>{
+  const {completeAI}=await import("../src/lib/ai-provider");
+  const cloud=vi.fn().mockResolvedValue({response:"cloud"});
+  const settings={...env,KIRA_OLLAMA_ENABLED:"true",AI:{run:cloud}};
+  const post=vi.fn();
+  const messages=[{role:"user" as const,content:"Synthetic question"}];
+  const input={mode:"study" as const,prompt:"Synthetic question"};
+  for(const flags of [{localAssist:false},{sourceDocument:true}]){
+    expect((await completeAI(settings,{...input,...flags},messages,undefined,post)).provider).toBe("workers-ai");
+  }
+  expect((await completeAI(settings,input,messages,[{type:"function",function:{
+    name:"read_student_data",description:"Synthetic read",parameters:{type:"object"},
+  }}],post)).provider).toBe("workers-ai");
+  expect(post).not.toHaveBeenCalled();
+  expect(cloud).toHaveBeenCalledTimes(3);
+});
+it("applies the same student-facing output filter to an Ollama response",async()=>{
+  const {completeAI}=await import("../src/lib/ai-provider");
+  const settings={...env,KIRA_OLLAMA_ENABLED:"true",AI:{run:vi.fn()}};
+  const post=vi.fn().mockResolvedValue(Response.json({text:"Read https://admin.kampusone.app/admin."}));
+  const messages=[{role:"user" as const,content:"Synthetic question"}];
+  const response=await completeAI(settings,{mode:"study",prompt:"Synthetic question"},messages,undefined,post);
+  expect(response).toEqual({text:"Read [restricted link]",provider:"ollama",calls:[]});
+});

@@ -1,23 +1,39 @@
 export { campusAlarm, localClock, studentZone } from "../../../packages/contracts/src/reminder";
 
-export type CampusSearch = { kind: "products" | "lessons"; query: string; cheapest?: boolean; maxNaira?: number; vendor?: string; limit?: number };
+export type CampusSearch = { kind: "products" | "lessons"; query: string; cheapest?: boolean; maxNaira?: number; vendor?: string; limit?: number; additionalQueries?: string[] };
 export function campusSearch(prompt: string): CampusSearch | undefined {
   if (prompt.length > 420 || /@|https?:|\d{7}|\b(?:don't|do not|no) (?:show|find|search|suggest|recommend)\b/i.test(prompt)) return;
   // Catalogue lookups use selected terms, never the student's full prompt.
   const shopping = /\b(?:buy|purchase|marketplace|shop|store|suggest|recommend|need|want|find|show|looking for|cheap|affordable)\b/i.test(prompt);
   if (/\b(?:do not|don't|not interested in|never|avoid)\s+(?:want|need|buy|find|show|shop|recommend)\b/i.test(prompt)) return;
   const explicitCourse = /\b(?:[a-z]{2,4}[ -]?\d{3}|tutorials?|courses?|lessons?|learning|materials?|study|teach)\b/i.test(prompt);
-  const productName = /\b(laptops?|notebook computers?|macbooks?|headphones?|earbuds?|power ?banks?|textbooks?|calculators?|backpacks?|sneakers?|shoes?|shirts?|hoodies?|jeans|stationer(?:y|ies)|school supplies|clothes|clothing|outfits?|fashion|apparel)\b/i.exec(prompt);
-  if (shopping && productName && !explicitCourse && !/\b(?:no|not|never|don't)\b/i.test(prompt)) {
-    const term=productName[1]!.toLowerCase();
-    const query=/^(?:clothes|clothing|outfits?|fashion|apparel)$/.test(term) ? "clothing"
+  const productNames = [...prompt.matchAll(/\b(laptops?|notebook computers?|macbooks?|headphones?|earbuds?|perfumes?|fragrances?|colognes?|power ?banks?|textbooks?|calculators?|backpacks?|sneakers?|shoes?|shirts?|hoodies?|jeans|stationer(?:y|ies)|school supplies|clothes|clothing|outfits?|fashion|apparel)\b/gi)];
+  // An explicit store source lets students search the real catalogue for new
+  // terms, not just the starter vocabulary. Do not reuse full personal prompts.
+  const explicitStore = /\b(?:campus store|marketplace|the store|shop for)\b/i.test(prompt);
+  const shoppingClause = explicitStore
+    ? /\b(?:look(?:ing)? for|search for|find(?: me)?|show(?: me)?|recommend|buy|shop for)\s+([^.!?;]{2,170})/i.exec(prompt)?.[1]
+    : undefined;
+  const requested = shoppingClause?.split(/\s+(?:in|on|from|at|under|below|within|and recommend|and suggest|and show)\b/i)[0]
+    ?.split(/\s*(?:,|\band\b|&)+\s*/i)
+    .map(term => term.trim().replace(/^(?:(?:a|an|some|the|me|new|cheap|affordable)\s+|[1-6]\s+)*/i, ""))
+    .map(term => term.replace(/\s+please$/i, "").trim())
+    .filter(term => /^[a-z][a-z0-9' -]{1,45}$/i.test(term) && !/\b(?:my|personal|private|address|phone number|record|account)\b/i.test(term)
+      && !/^(?:items?|products?|stuff|things?|options?|them|it|this|that)$/i.test(term));
+  if (shopping && (productNames.length || requested?.length) && !explicitCourse && !/\b(?:no|not|never|don't)\b/i.test(prompt)) {
+    const normalizeProduct = (term: string) => /^(?:clothes|clothing|outfits?|fashion|apparel)$/.test(term) ? "clothing"
       : /^(?:stationer|school supplies)/.test(term) ? "stationery"
-      : term.startsWith("notebook") ? "laptop" : term==="jeans" ? term : term.replace(/s$/,"");
+      : term.startsWith("notebook") ? "laptop" : term==="jeans" ? term
+      : productNames.some(match => match[1]!.toLowerCase() === term) ? term.replace(/s$/,"") : term;
+    const queries = [...new Set((requested?.length ? requested : productNames.map(match => match[1]!))
+      .map(term => normalizeProduct(term.toLowerCase())))].slice(0, 6);
+    const query = queries[0]!;
     const max = /(?:\b(?:under|below|within|up to|max(?:imum)?|budget(?: of)?|less than|not more than)\s*(?:is\s*)?|<=?\s*)(?:₦|ngn|n)?\s*([0-9][\d,]*(?:\.\d+)?)\s*(k|m|million|thousand)?\b/i.exec(prompt);
     const amount = max ? Number(max[1]!.replace(/,/g,"")) * (/^k|thousand/i.test(max[2]??"")?1000:/^m/i.test(max[2]??"")?1e6:1) : 0;
     const count = /\b([1-6])\s+(?:(?:cheap|affordable|best|different)\s+)?(?:laptops?|options?|items?|products?|vendors?)\b/i.exec(prompt);
     const vendor = /\bfrom\s+(?:vendor\s+)?([a-z][\w&' -]{1,50})/i.exec(prompt)?.[1]?.split(/\s+(?:under|at|on|for|below|and|within|with|please)\b/i)[0]?.trim();
     return {kind:"products", query,
+      ...(queries.length > 1 ? {additionalQueries: queries.slice(1)} : {}),
       ...(/\b(?:cheap\w*|affordable|lowest|budget|inexpensive|low price)\b/i.test(prompt)?{cheapest:true}:{}),
       ...(amount>0 && amount<=1e9 ? {maxNaira:amount,cheapest:true}:{}),
       ...(count ? {limit:Number(count[1])}:{}),
