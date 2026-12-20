@@ -19,6 +19,8 @@ import { VerifiedBadge } from "@/src/components/verified-badge";
 import { ScreenSkeleton } from "@/src/components/skeleton";
 import { useAppearance } from "@/src/lib/appearance";
 import { learningMediaUrl } from "@/src/lib/learning-media-url";
+import { consumeKiraPlayback } from "@/src/lib/kira-play-intent";
+import { useActiveScreen } from "@/src/lib/use-active-screen";
 import { learningTitle } from "@/src/lib/learning-title";
 
 type Part = { mediaId: string; title: string };
@@ -70,8 +72,14 @@ export default function LearningViewer() {
   );
 }
 function OwnedLearningViewer() {
-  const { id, part: initialPart } = useLocalSearchParams<{ id: string; part?: string }>(),
+  const { id, part: initialPart, play } = useLocalSearchParams<{ id: string; part?: string; play?: string }>(),
     { theme } = useAppearance();
+  const active = useActiveScreen();
+  const { user } = useAuth();
+  const [playTicket, setPlayTicket] = useState<string | null>(null);
+  useEffect(() => {
+    if (user && typeof play === "string" && consumeKiraPlayback(user.id,id,play)) setPlayTicket(play);
+  }, [user?.id,id,play]);
   const [mode, setMode] = useState<TheaterMode>("inline");
   const full = mode !== "inline";
   const reducedMotion = useReducedMotionPreference();
@@ -116,6 +124,9 @@ function OwnedLearningViewer() {
     video = resource?.resource_type === "VIDEO",
     audio = resource?.resource_type === "AUDIOBOOK";
   const canAccess = resource?.can_access || resource?.access_model === "FREE";
+  // The Kira route parameter is only a playback preference. Entitlements and
+  // media URLs still come from the authenticated KampusOne resource endpoints.
+  const autoPlay = active && !!playTicket && playTicket === play && resource?.can_access === true && index === 0 && revision === 0;
   const title = learningTitle(
       resource?.title,
       video ? "Video lesson" : audio ? "Audiobook" : "Learning material",
@@ -322,6 +333,7 @@ function OwnedLearningViewer() {
                 key={part?.mediaId}
                 {...playback}
                 label={partTitle}
+                autoPlay={autoPlay}
                 mode={mode}
                 setMode={setMode}
                 onRetry={() => setRevision((n) => n + 1)}
@@ -444,6 +456,7 @@ function OwnedLearningViewer() {
             <AudiobookPlayer
               key={part?.mediaId}
               url={playback.url}
+              autoPlay={autoPlay}
               title={partTitle}
               album={title}
               artist={tutorName}

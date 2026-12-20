@@ -13,9 +13,11 @@ function load(relative,modules,globals={}) {
 }
 const fields=load('src/lib/draft-fields.ts',{}),photos=load('src/lib/listing-photos.ts',{'./draft-fields':fields}),editor=load('src/lib/calendar-editor.ts',{'./draft-fields':fields}),forms=load('src/lib/form-drafts.ts',{'./draft-fields':fields,'./listing-photos':photos,'./calendar-editor':editor});
 const business=load('src/lib/business-draft.ts',{'./draft-fields':fields});
-const reminder=load('src/lib/kira-reminder.ts',{'../../../packages/contracts/src/reminder':load('../packages/contracts/src/reminder.ts',{})});
+const reminderContract=load('../packages/contracts/src/reminder.ts',{});
+const reminder=load('src/lib/kira-reminder.ts',{'../../../packages/contracts/src/reminder':reminderContract});
+const personalActions=load('src/lib/kira-personal-actions.ts',{'../../../packages/contracts/src/reminder':reminderContract,'./kira-blocks':load('src/lib/kira-blocks.ts',{})});
 const policy=load('src/lib/request-policy.ts',{});
-function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFails=false,commit,upload,refreshFails=false,params={},calendarRows=[],read,editorDraft,calendarCopyFails=false,calendarCopyHangs=false,uploadPhoto,pick,aiStatus}={}) {
+function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFails=false,commit,upload,refreshFails=false,params={},calendarRows=[],read,editorDraft,calendarCopyFails=false,calendarCopyHangs=false,uploadPhoto,pick,aiStatus,scheduleAlarms=async()=>true}={}) {
   const host=hookRenderer(),time=virtualClock(),records=new Map(),writes=[],clears=[],requests=[],routes=[];let tree,reads=0,uploads=0,revision=1;
   const key=screen==='business-profile-edit'?'business-profile-draft.'+account+'.'+post:screen==='academic-calendar'?'calendar-local.'+account:screen==='ai'?'ai-workspace-v3.'+account+'.ask':screen==='publishing-create'?'publisher-draft.v2.'+account:'answer-draft.'+account+'.'+post;
   if(initialDraft)records.set(key,initialDraft);
@@ -65,8 +67,11 @@ function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFa
     '@/src/components/kira-narration':{Narration:'Narration'},
     '@/src/components/visual-system':{useReducedMotionPreference:()=>false},
     '@/src/components/kira-voice-input':{KiraVoiceInput:'KiraVoiceInput'},'@/src/components/import-progress':{ImportProgress:'ImportProgress',useImportProgress:()=>{const[stage,setStage]=host.react.useState(null);return{stage,setStage,failureStage:'uploading'};}},
-    '@/src/components/attachment-preview':{AttachmentPreview:'AttachmentPreview'},'@/src/components/study-answer':{StudyAnswer:'StudyAnswer'},'@/src/components/ai-edge-glow':{AIEdgeGlow:'AIEdgeGlow'},'@/src/components/toast':{useToast:()=>()=>{}},'@/src/lib/alarms':{syncAlarms:async()=>true},
+    '@/src/components/attachment-preview':{AttachmentPreview:'AttachmentPreview'},'@/src/components/study-answer':{StudyAnswer:'StudyAnswer'},'@/src/components/ai-edge-glow':{AIEdgeGlow:'AIEdgeGlow'},'@/src/components/toast':{useToast:()=>()=>{}},'@/src/lib/alarms':{syncAlarms:scheduleAlarms},
     '@/src/lib/kira-reminder':reminder,
+    '@/src/lib/kira-play-intent':load('src/lib/kira-play-intent.ts',{}),
+    '@/src/lib/kira-personal-actions':personalActions,
+    '@/src/lib/notebook-store':{notebookStore(){throw Error('Unexpected notebook access in the draft lifecycle fixture.');}},
     '@/src/lib/kira-allowances':load('src/lib/kira-allowances.ts',{}),
     '@/src/lib/plan-cards':load('src/lib/plan-cards.ts',{}),
     '@/src/lib/kira-request':{requestKiraResult:async args=>args.submit()},
@@ -292,4 +297,30 @@ test('on a legacy Worker, dictated cooking reminders preview immediately and sav
   assert.ok(h.all().some(({props})=>props?.children==='View alarms'));
   assert.equal(h.by('TextInput','Message Kira').props.value,'');
   h.host.unmount();
+});
+
+test('explicit alarm bypasses model and only confirms exact scheduling after the device accepts the saved alarm',async()=>{
+  for(const accepted of [true,false]){
+    let saved;
+    const scheduleCalls=[];
+    const h=harness('ai',{
+      read:async path=>{assert.equal(path,'/v1/learning/alarms');return {alarms:saved?[saved]:[]};},
+      commit:async({path,body})=>{assert.equal(path,'/v1/learning/alarms');saved={...body,id:post,fires_at:body.firesAt};return {id:post};},
+      scheduleAlarms:async(records,force,alarmId,isCurrent)=>{scheduleCalls.push({records,force,alarmId,current:isCurrent()});return accepted;},
+    });
+    await h.settle();
+    await h.by('KiraVoiceInput').props.onSendTranscript("I'm going to the market, set an alarm for me in 15 minutes.");
+    await h.settle();
+    assert.equal(h.requests.length,1);
+    assert.equal(h.requests[0].body.label,'Market');
+    assert.match(h.requests[0].body.clientRequestId,/^[0-9a-f-]{36}$/i);
+    assert.deepEqual(scheduleCalls,[{records:[saved],force:true,alarmId:post,current:true}]);
+    const copy=h.by('StudyAnswer').props.value;
+    if(accepted)assert.match(copy,/Market alarm set for /);
+    else {
+      assert.doesNotMatch(copy,/Market alarm set for /);
+      assert.match(copy,/couldn't verify an exact alarm/);
+    }
+    h.host.unmount();
+  }
 });

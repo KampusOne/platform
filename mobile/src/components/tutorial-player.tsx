@@ -43,6 +43,7 @@ export function TutorialPlayer({
   mode,
   setMode,
   onRetry,
+  autoPlay = false,
 }: {
   url: string;
   kind: "file" | "embed";
@@ -50,6 +51,7 @@ export function TutorialPlayer({
   mode: TheaterMode;
   setMode: (next: TheaterMode) => void;
   onRetry: () => void;
+  autoPlay?: boolean;
 }) {
   const { theme } = useAppearance();
   const transport = useRef<Transport | null>(null);
@@ -59,6 +61,7 @@ export function TutorialPlayer({
     [speed, setSpeed] = useState(1);
   const pendingSeek = useRef<PendingSeek | null>(null);
   const handledShape = useRef(false);
+  const autoPlayAttempt = useRef(false);
   const report = useCallback((sample: VideoProgress) => {
     const { pending, position } = lessonPosition(
       sample.position,
@@ -79,6 +82,11 @@ export function TutorialPlayer({
   const full = mode !== "inline";
   const landscape = mode === "landscape";
   const { playing, duration, status } = state;
+  useEffect(() => {
+    if (kind !== "file" || !autoPlay || autoPlayAttempt.current || status !== "ready" || !transport.current) return;
+    autoPlayAttempt.current = true;
+    if (!playing) transport.current.play();
+  }, [autoPlay, kind, playing, status]);
   const position = boundedTime(preview ?? state.position, duration);
   const failed = stalled || status === "error";
   const controls = visible || !playing || preview !== null;

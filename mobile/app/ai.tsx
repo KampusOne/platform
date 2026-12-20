@@ -36,17 +36,20 @@ import { SkeletonBlock } from "@/src/components/skeleton";
 import { useToast } from "@/src/components/toast";
 import { syncAlarms, type Alarm } from "@/src/lib/alarms";
 import { quickReminder, isAlarmConfirmation, saveReminder, type QuickReminder } from "@/src/lib/kira-reminder";
+import { issueKiraPlayback, kiraPlayIntent } from "@/src/lib/kira-play-intent";
+import { alarmReceipt, explicitAlarm, currentClass, isCurrentClassRequest, noteFromAnswer, noteRequest, noteSource } from "@/src/lib/kira-personal-actions";
+import { notebookStore } from "@/src/lib/notebook-store";
 import { requestKiraResult } from "@/src/lib/kira-request";
 
 type Mode="study"|"summary"|"explanation"|"notes"|"quiz";
 type Tier="standard"|"pro";
-type Card={id:string;kind:"product"|"vendor"|"tutor"|"material"|"video";title:string;subtitle:string;path:string;thumbnail?:string;description?:string;source?:string};
+type Card={id:string;kind:"product"|"vendor"|"tutor"|"material"|"video"|"event"|"community"|"room";title:string;subtitle:string;path:string;thumbnail?:string;description?:string;source?:string};
 type ActionState={id:string;confirmed?:boolean;undone?:boolean};
 type Action=
   | (ActionState&{type:"timetable";entry:{title:string;courseCode?:string;venue?:string;dayOfWeek:number;date?:string;startsAt:string;endsAt:string};operation?:"update";entryId?:string})
   | (ActionState&{type:"alarm";alarm:{label:string;time:string;days:number[];firesAt?:string|null;sound:"default"|"silent";vibration:boolean;snoozeMinutes:number}})
   | (ActionState&{type:"calendar";event:{title:string;startsOn:string;endsOn:string;semester?:string}});
-type Turn={quick?:QuickReminder;existingAlarm?:boolean;feedback?:{rating:"like"|"dislike"}|null;requestId:string;text:string;prompt?:string;fileName?:string;fileType?:string;mediaId?:string;file?:StagedAttachment;mode?:Mode;cards?:Card[];actions?:Action[]};
+type Turn={personal?:"alarm"|"note"|"class"; notebookId?:string; quick?:QuickReminder;existingAlarm?:boolean;feedback?:{rating:"like"|"dislike"}|null;requestId:string;text:string;prompt?:string;fileName?:string;fileType?:string;mediaId?:string;file?:StagedAttachment;mode?:Mode;cards?:Card[];actions?:Action[]};
 type Draft={prompt:string;mode:Mode;tier:Tier;attachment?:StagedAttachment;replyTo?:string;pending?:boolean;key:string};
 type Status=KiraUsage & {
   contextVersion?:number;narrationEnabled?:boolean;voiceEnabled?:boolean;enabled:boolean;
@@ -136,7 +139,7 @@ function normalizeCards(value: unknown): Card[] {
   for (const item of value) {
     const raw = recordOf(item);
     if (!raw || typeof raw.id !== "string") continue;
-    if (!["product", "vendor", "tutor", "material", "video"].includes(String(raw.kind))) continue;
+    if (!["product", "vendor", "tutor", "material", "video", "event", "community", "room"].includes(String(raw.kind))) continue;
     output.push({
       id: raw.id,
       kind: raw.kind as Card["kind"],
@@ -259,7 +262,7 @@ function normalizeSavedWork(value: unknown): SavedWork[] {
     return [{
       id: raw.id,
       title: typeof raw.title === "string" && raw.title.trim() ? raw.title : "Saved conversation",
-      mode: raw.mode === "summary" || raw.mode === "explanation" || raw.mode === "notes" ? raw.mode : "study",
+      mode: raw.mode === "summary" || raw.mode === "explanation" || raw.mode === "notes" || raw.mode === "quiz" ? raw.mode : "study",
       created_at: typeof raw.created_at === "string" ? raw.created_at : "",
     } satisfies SavedWork];
   });
@@ -307,6 +310,7 @@ function AccountAI() {
   const alarmAttempts = useRef(new Set<string>());
   const followChat=useRef(true), reducedMotion=useReducedMotionPreference();
   const key=useRef(randomUUID()),lock=useRef(false),scroll=useRef<ScrollView>(null);
+  const alarmClarification=useRef<{prompt:string;expires:number}|undefined>(undefined);
   const owner=useRef(user?.id);owner.current=user?.id;
   const generation=useRef(0),alive=useRef(true),draftOwner=useRef<string | undefined>(undefined),explicitThread=useRef<{id:string;mode:Mode}|undefined>(undefined);
   const requestedHistory=useRef(false),transfer=useRef<AbortController|null>(null);
@@ -368,6 +372,7 @@ function AccountAI() {
     const version=++generation.current;const account=user?.id;draftOwner.current=account;
     transfer.current?.abort();
     alarmAttempts.current.clear();
+    alarmClarification.current=undefined;
     confirmationLock.current=false;
     setConfirming(undefined);
     pendingIntent.current=null;
@@ -378,8 +383,15 @@ function AccountAI() {
     void (async()=>{
       if(requestedThread){
         setMode(requestedThread.mode==='study'?'study':requestedThread.mode==='quiz'?'quiz':requestedThread.mode==='explanation'?'explanation':requestedThread.mode==='notes'?'notes':'summary');
-        setReplyTo(requestedThread.id);key.current=randomUUID();
-        try{await restoreThread(requestedThread.id,version);}
+        key.current=randomUUID();
+        try{
+          const restored=await restoreThread(requestedThread.id,version);
+          if(valid()&&version===generation.current){
+            const last=restored.turns.at(-1);
+            if(!last)throw new Error("This conversation is no longer available.");
+            setReplyTo(last.requestId);
+          }
+        }
         catch{if(valid()&&version===generation.current){setReplyTo(undefined);setError("That saved conversation could not be restored. Open History to try again.");key.current=randomUUID();}}
       }
       if(valid()&&version===generation.current)setThreadReady(true);
@@ -408,7 +420,11 @@ function AccountAI() {
   // Pilot builds can reach the existing student alarm service even while
   // the cloud assistant still lacks regional clock support.
   const directAlarm = workspace==="ask" && !attachment && !retrying && ((status?.contextVersion??1)<2 || !!reached);
+  const timetableContext = turns.at(-1)?.personal==="class" || /\b(?:class|lecture|timetable)\b/i.test(turns.at(-1)?.prompt??"");
+  const personalBypass = !attachment && !retrying &&
+    (isCurrentClassRequest(prompt,timetableContext) || noteRequest(prompt) || !!explicitAlarm(prompt, Date.now(), deviceTimeZone(), alarmFollowUp()));
   const bypassModel = !!reached && !attachment && (
+    personalBypass || (!retrying && !!kiraPlayIntent(prompt, turns.at(-1)?.cards ?? [])) ||
     (directAlarm && !!quickReminder(prompt)) ||
     (!!turns.at(-1)?.actions?.some(a => a.type==="alarm" && !a.undone && !a.confirmed) && isAlarmConfirmation(prompt))
   );
@@ -427,14 +443,102 @@ function AccountAI() {
     return ()=>clearTimeout(timer);
   },[activeScreen,reset,!!reached,loadStatus,now]);
   function changePrompt(value:string){if(!loaded||lock.current)return;draftSave.begin();setPrompt(value);key.current=randomUUID();setError("");}
-  function newConversation(){if(lock.current||!loaded)return;draftSave.begin();setDocumentStage(null);setDocumentName(undefined);followChat.current=true;setTurns([]);setReplyTo(undefined);setPrompt("");setAttachment(undefined);setError("");key.current=randomUUID();}
+  function newConversation(){if(lock.current||!loaded)return;alarmClarification.current=undefined;draftSave.begin();setDocumentStage(null);setDocumentName(undefined);followChat.current=true;setTurns([]);setReplyTo(undefined);setPrompt("");setAttachment(undefined);setError("");key.current=randomUUID();}
   async function attach(){if(lock.current||!loaded)return;const version=generation.current;try{const file=await pickAttachment();if(file && valid()&&version===generation.current){draftSave.begin();setDocumentStage(null);setDocumentName(undefined);setAttachment(file);setError("");key.current=randomUUID();}}catch(e){if(valid()&&version===generation.current)setError(e instanceof Error?e.message:"This file could not be attached.");}}
   async function switchWorkspace(target:"ask"|"study"){if(lock.current||!loaded||target===workspace)return;lock.current=true;setBusy(true);const version=generation.current;try{await draftSave.persist(currentDraft());if(valid()&&version===generation.current)setWorkspace(target);}catch(e){if(valid()&&version===generation.current)setError(e instanceof Error?e.message:"Your draft could not be saved. Keep this workspace open.");}finally{if(valid()&&version===generation.current){lock.current=false;setBusy(false);}}}
   async function openFile(file:StagedAttachment){const version=generation.current;try{let uri=file.uri;if(!uri&&file.mediaId)uri=(await api<{url:string}>(`/v1/media/${file.mediaId}/access`,{method:"POST"})).url;if(!uri)throw new Error("Reattach this file to preview it.");if(!valid()||version!==generation.current)return;if((typeof file.type==="string"?file.type:"").startsWith('image/'))setPreview({uri,name:typeof file.name==="string"?file.name:"Attachment"});else if(uri.startsWith('file://')) { const sharing=await import('expo-sharing'); if(!await sharing.isAvailableAsync())throw new Error('No document viewer is available on this device.'); await sharing.shareAsync(uri,{mimeType:file.type,dialogTitle:'Open document'}); } else await Linking.openURL(uri);}catch(e){if(valid()&&version===generation.current)toast(e instanceof Error?e.message:"Could not open this file.","error");}}
+  function alarmFollowUp(){const pending=alarmClarification.current;return pending && pending.expires>Date.now() ? pending.prompt : undefined;}
+  function deviceTimeZone(){return Intl.DateTimeFormat().resolvedOptions().timeZone || "Africa/Lagos";}
+  async function personalAction(outgoing:string) {
+    if(attachment||retrying||!user)return false;
+    const alarm=explicitAlarm(outgoing,Date.now(),deviceTimeZone(),alarmFollowUp());
+    const isClass=isCurrentClassRequest(outgoing,timetableContext);
+    const isNote=noteRequest(outgoing);
+    if(!alarm && !isClass && !isNote){alarmClarification.current=undefined;return false;}
+    const version=generation.current, account=user.id, campus=user.universityId;
+    const current=()=>valid()&&version===generation.current&&owner.current===account;
+    const requestId=key.current;
+    const finish=(personal:NonNullable<Turn["personal"]>,text:string,notebookId?:string)=>{
+      if(!current())return;
+      setTurns(rows=>[...rows,{requestId,prompt:outgoing,personal,text,...(notebookId?{notebookId}:{})}]);
+      setPrompt("");setError("");key.current=randomUUID();draftSave.discard();
+      void writeCache(storageKey,null).catch(()=>undefined);
+      setDocumentStage(null);setDocumentName(undefined);
+    };
+    lock.current=true;setBusy(true);setWaitingStarted(Date.now());
+    setPending({prompt:outgoing});
+    try {
+      if(alarm?.kind==="clarify"){
+        alarmClarification.current={prompt:alarm.original,expires:Date.now()+5*60_000};
+        finish("alarm",alarm.question);
+      } else if(alarm?.kind==="save"){
+        await draftSave.persist(currentDraft(outgoing,undefined,requestId));
+        if(!current())return true;
+        const saved=await api<{id:string}>("/v1/learning/alarms",{
+          method:"POST",timeoutMs:15000,
+          body:JSON.stringify({...alarm.alarm,enabled:true,sound:"default",vibration:true,snoozeMinutes:5,clientRequestId:requestId})
+        });
+        if(!current())return true;
+        alarmClarification.current=undefined;
+        if(typeof saved?.id!=="string" || !saved.id)throw Error("I couldn't verify whether your alarm was saved. Check Alarms before trying again.");
+        clearApiCache();
+        const readings=await api<{alarms:Alarm[]}>("/v1/learning/alarms",{cache:"no-store",timeoutMs:12000}).catch(()=>null);
+        if(!current())return true;
+        const alarms=Array.isArray(readings?.alarms)?readings.alarms:[];
+        const record=alarms.find(a=>a.id===saved.id && a.enabled && !a.days.length && !!a.fires_at && Date.parse(a.fires_at)>Date.now());
+        const exact=record ? await syncAlarms(alarms,true,record.id,current).catch(()=>false) : false;
+        if(!current())return true;
+        finish("alarm",alarmReceipt(exact,record,Platform.OS,alarm.timeZone));
+      } else if(isNote){
+        alarmClarification.current=undefined;
+        const answer=noteSource(outgoing,turns);
+        const book=answer && noteFromAnswer(answer.requestId,answer.text,Date.now(),answer.prompt?.slice(0,72));
+        if(!book){finish("note",answer ? "I couldn't turn that answer into one note. Try asking for a shorter answer first." : "Which reply should I save? Ask me for the content here first.");return true;}
+        const store=notebookStore(account,campus);
+        const previous=(await store.list()).find(item=>item.id===book.id);
+        if(!current())return true;
+        if(!previous)await store.save(book);
+        if(!current())return true;
+        const verified=(await store.list()).find(item=>item.id===book.id && item.sources.some(source=>source.kind==="note"));
+        if(!verified)throw Error("I couldn't verify the note was saved. Try again.");
+        finish("note",(previous?"That note is already saved: ":"Saved ")+verified.title+" in your Notebooks"+(Platform.OS==="web"?" for this browser session.":" on this device."),verified.id);
+      } else if(isClass){
+        alarmClarification.current=undefined;
+        const data=await api<{entries:Parameters<typeof currentClass>[0]}>("/v1/student/timetable",{cache:"no-store",timeoutMs:12000});
+        if(!Array.isArray(data?.entries))throw Error("I couldn't read your timetable right now.");
+        finish("class",currentClass(data.entries,Date.now(),/\bnext\b/i.test(outgoing)));
+      }
+    } catch(e){
+      if(current())setError(e instanceof ApiError && e.status>=400 && e.status<500 ? e.message :
+        alarm ? "I couldn't confirm your alarm. Check Alarms, or retry the same message to recover it." :
+        e instanceof Error ? e.message : "I couldn't complete that action.");
+    } finally{
+      if(current()){lock.current=false;setBusy(false);setPending(undefined);}
+    }
+    return true;
+  }
   async function send(promptOverride?:string){
     const outgoing=(promptOverride??prompt).trim();
     if(lock.current||!loaded||confirming||(!outgoing&&!attachment))return;
     followChat.current=true;
+    if (!attachment && !retrying) {
+      const play = kiraPlayIntent(outgoing, turns.at(-1)?.cards ?? []);
+      if (play?.kind === "choose") {
+        setError("Which tutorial should I play? Ask me to find one first or give me its title.");
+        return;
+      }
+      if (play?.kind === "open" && user) {
+        const ticket=issueKiraPlayback(user.id,play.id,randomUUID());
+        if (!ticket) return;
+        setError("");
+        setPrompt("");
+        key.current=randomUUID();
+        draftSave.discard();
+        void writeCache(storageKey,null).catch(()=>undefined);
+        router.push({ pathname:"/learning-viewer", params:{id:play.id,play:ticket} });
+        return;
+      }
+    }
     // The last visible alarm card is the only target of typed or dictated confirmation.
     const recent=turns.at(-1);
     const prepared=recent?.actions?.filter(a=>a.type==="alarm" && !a.undone && !a.confirmed);
@@ -445,6 +549,7 @@ function AccountAI() {
       }
       return;
     }
+    if(await personalAction(outgoing)||lock.current||!loaded)return;
     const quick = directAlarm ? quickReminder(outgoing) : undefined;
     if (quick && user) {
       const requestId = randomUUID();
@@ -510,7 +615,7 @@ function AccountAI() {
     }finally{if(transfer.current===controller)transfer.current=null;if(valid()&&version===generation.current){lock.current=false;setBusy(false);setUploading(false);setPending(undefined);}}
   }
   async function loadHistory(query=search,offset=0){const version=generation.current;setHistoryBusy(true);setHistoryError("");try{const data=await api<{sessions:SavedWork[];nextOffset:number|null}>(`/v1/ai/history?q=${encodeURIComponent(query)}&offset=${offset}`);if(!valid()||version!==generation.current)return;const sessions=normalizeSavedWork(data?.sessions);setHistory(current=>offset?[...current,...sessions.filter(s=>!current.some(c=>c.id===s.id))]:sessions);setNextOffset(Number.isInteger(data?.nextOffset)&&Number(data.nextOffset)>offset?Number(data.nextOffset):null);setHistoryQuery(query);}catch(e){if(valid()&&version===generation.current)setHistoryError(e instanceof Error?e.message:"History could not load.");}finally{if(valid()&&version===generation.current)setHistoryBusy(false);}}
-  async function openHistory(item:SavedWork){if(lock.current||!loaded)return;lock.current=true;const version=generation.current;setHistoryBusy(true);try{await draftSave.persist(currentDraft());if(!valid()||version!==generation.current)return;const data=await restoreThread(item.id,version);if(!valid()||version!==generation.current)return;const last=data.turns.at(-1);if(!last)throw new Error("This conversation is no longer available.");
+  async function openHistory(item:SavedWork){if(lock.current||!loaded)return;alarmClarification.current=undefined;lock.current=true;const version=generation.current;setHistoryBusy(true);try{await draftSave.persist(currentDraft());if(!valid()||version!==generation.current)return;const data=await restoreThread(item.id,version);if(!valid()||version!==generation.current)return;const last=data.turns.at(-1);if(!last)throw new Error("This conversation is no longer available.");
     setDocumentStage(null);setDocumentName(undefined);
     const target=item.mode==='study'?'ask':'study';
     if(target!==workspace){explicitThread.current={id:last.requestId,mode:item.mode};setWorkspace(target);}else{draftSave.begin();setReplyTo(last.requestId);setMode(item.mode);key.current=randomUUID();}
@@ -607,7 +712,10 @@ function AccountAI() {
         void Linking.openURL(card.path).catch(() => toast("Could not open this video.", "error"));
       } else if (
         (card.kind === "material" && /^\/learning-preview\?id=[0-9a-f-]{36}$/i.test(card.path)) ||
-        (!video && /^\/student-service\?(id|product)=[0-9a-f-]{36}$/i.test(card.path))
+        (card.kind === "event" && /^\/events\?id=[0-9a-f-]{36}$/i.test(card.path)) ||
+        (card.kind === "community" && /^\/circle\?id=[0-9a-f-]{36}$/i.test(card.path)) ||
+        (card.kind === "room" && /^\/padi\?id=[0-9a-f-]{36}$/i.test(card.path)) ||
+        ((card.kind === "product" || card.kind === "vendor" || card.kind === "tutor") && /^\/student-service\?(id|product)=[0-9a-f-]{36}$/i.test(card.path))
       ) router.push(card.path as never);
       else toast("This link is unavailable.", "error");
     };
@@ -629,14 +737,14 @@ function AccountAI() {
         ) : !video ? (
           <View style={{ width: 65, height: portrait ? 82 : 65, borderRadius: portrait ? 8 : 14,
             overflow: "hidden", backgroundColor: theme.surfaceTint, alignItems: "center", justifyContent: "center" }}>
-            <Ionicons name={portrait ? "book-outline" : card.kind === "tutor" ? "school-outline" : card.kind === "vendor" ? "storefront-outline" : "bag-outline"}
+            <Ionicons name={portrait ? "book-outline" : card.kind === "tutor" ? "school-outline" : card.kind === "vendor" ? "storefront-outline" : card.kind === "event" ? "calendar-outline" : card.kind === "community" ? "people-outline" : card.kind === "room" ? "home-outline" : "bag-outline"}
               size={21} color={theme.accentText} />
             {thumbnail && <Image accessible={false} source={{uri:thumbnail}} resizeMode="cover" style={StyleSheet.absoluteFill}/>}
           </View>
         ) : null}
         <View style={video ? undefined : { flex: 1 }}>
           {!video && <Text numberOfLines={1} style={{fontFamily:theme.font.semibold,fontSize:10,letterSpacing:1,color:theme.accentText,marginBottom:4}}>
-            {portrait?"COURSE MATERIAL":card.kind==="tutor"?"TUTORIAL":card.kind==="vendor"?"CAMPUS STORE":"IN STOCK"}</Text>}
+            {portrait?"COURSE MATERIAL":card.kind==="tutor"?"TUTORIAL":card.kind==="vendor"?"CAMPUS STORE":card.kind==="event"?"CAMPUS EVENT":card.kind==="community"?"PUBLIC COMMUNITY":card.kind==="room"?"PADI ROOM":"IN STOCK"}</Text>}
           <Text numberOfLines={3} style={{ ...text, fontFamily: theme.font.semibold, fontSize: 15 }}>{card.title}</Text>
           <Text numberOfLines={2} style={{ ...muted, marginTop: 3 }}>{card.subtitle}</Text>
           {video && card.description ? <Text numberOfLines={3} style={{...muted, marginTop: 7}}>{card.description}</Text> : null}
@@ -685,7 +793,10 @@ function AccountAI() {
           return <Reveal key={turn.requestId}>{renderUser(turn.prompt??'',file)}<View style={{width:7,height:7,borderRadius:4,marginVertical:9,backgroundColor:clay}}/><StudyAnswer value={turn.text}/>
             {turn.cards?.map(recommendation)}
              {turn.actions?.map(action=>renderAction(turn,action))}
-            {!turn.quick && <View style={{alignSelf:'flex-start',marginTop:0,marginLeft:-12,flexDirection:'row'}}>{feedbackButton('copy-outline','Copy answer',()=>void copy(turn.text))}{(status?.narrationEnabled||Platform.OS==="android")&&feedbackButton(reading===turn.requestId?'stop-circle-outline':'volume-medium-outline',reading===turn.requestId?'Stop reading':'Read aloud',()=>setReading(current=>current===turn.requestId?"":turn.requestId))}{feedbackButton('share-outline','Share answer',()=>void share(turn.text))}{feedbackButton(turn.feedback?.rating==='like'?'thumbs-up':'thumbs-up-outline','Helpful answer',()=>void rate(turn,'like'))}{feedbackButton(turn.feedback?.rating==='dislike'?'thumbs-down':'thumbs-down-outline','Unhelpful answer',()=>void rate(turn,'dislike'))}</View>}
+            {turn.personal==="alarm" && smallButton("View alarms",()=>router.push("/alarms"))}
+            {turn.personal==="class" && smallButton("View timetable",()=>router.push("/(tabs)/timetable"))}
+            {turn.notebookId && smallButton("Open note",()=>router.push({pathname:"/notebooks",params:{book:turn.notebookId}}))}
+            {!turn.quick && !turn.personal && <View style={{alignSelf:'flex-start',marginTop:0,marginLeft:-12,flexDirection:'row'}}>{feedbackButton('copy-outline','Copy answer',()=>void copy(turn.text))}{(status?.narrationEnabled||Platform.OS==="android")&&feedbackButton(reading===turn.requestId?'stop-circle-outline':'volume-medium-outline',reading===turn.requestId?'Stop reading':'Read aloud',()=>setReading(current=>current===turn.requestId?"":turn.requestId))}{feedbackButton('share-outline','Share answer',()=>void share(turn.text))}{feedbackButton(turn.feedback?.rating==='like'?'thumbs-up':'thumbs-up-outline','Helpful answer',()=>void rate(turn,'like'))}{feedbackButton(turn.feedback?.rating==='dislike'?'thumbs-down':'thumbs-down-outline','Unhelpful answer',()=>void rate(turn,'dislike'))}</View>}
             {reading===turn.requestId&&<Narration text={turn.text} available={!!status?.narrationEnabled}/>}
           </Reveal>;
         }):null}
