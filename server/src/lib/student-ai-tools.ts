@@ -4,7 +4,7 @@ import { sql } from "drizzle-orm";
 import { z, timetableEntrySchema } from "@kampusone/contracts";
 import { database } from "./database";
 import { unblockedAuthor } from "./profile-safety";
-import { studentZone, localClock, campusAlarm, campusSearch, type CampusSearch } from "./kira-intent";
+import { alarmSpeech, studentZone, localClock, campusAlarm, campusSearch, type CampusSearch } from "./kira-intent";
 import { aiMessages, completeAI, selectAIProvider, type AIInput, type AITool } from "./ai-provider";
 import { KAMPUSONE_COMPANION_BEHAVIOUR, kampusOnePublicContext } from "./kampusone-public-context";
 import { findLearningVideo, learningVideoContext, verifiedLearningLinks } from "./youtube-learning";
@@ -286,8 +286,21 @@ async function studentRecommendationContext(env: Bindings, user: AuthenticatedUs
 }
 
 export function needsCampusTools(input: AIInput): boolean {
+  if (input.sourceDocument || input.media) return false;
   const recent = [input.requestPrompt ?? input.prompt, ...(input.history ?? []).slice(-2).map(turn => turn.prompt)].join(" ");
-  return /\b(alarm|remind|reminder|calendar|timetable|schedule|class(?:es)?|lecture(?:s)?|exam(?:s)?|deadline(?:s)?|product(?:s)?|item(?:s)?|vendor(?:s)?|seller(?:s)?|store|shop|buy|purchase|food|textbook(?:s)?|tutor(?:s)?|tutorial(?:s)?|lesson(?:s)?|teach|teacher(?:s)?|recommend|suggest|availability|available|price|cost|affordable)\b/i.test(recent);
+  // "Class" alone is often academic (class interval, class of drugs), so it needs a timetable meaning.
+  return /\b(?:(?:my|our|next|upcoming|current) (?:classes|class|lectures?)|(?:class|classes|lectures?) (?:today|tomorrow|now|am i|do i|i get|i dey get))\b/i.test(recent)
+    || /\b(alarm|remind|reminder|calendar|timetable|schedule|exam(?:s)?|deadline(?:s)?|product(?:s)?|item(?:s)?|vendor(?:s)?|seller(?:s)?|store|shop|buy|purchase|food|textbook(?:s)?|tutor(?:s)?|tutorial(?:s)?|lesson(?:s)?|teach|teacher(?:s)?|recommend|suggest|availability|available|price|cost|affordable)\b/i.test(recent);
+}
+
+/** The app never claims an alarm exists unless a prepared card came with the answer. */
+export function reviewAlarmText(text: string, actions: AIAction[]) {
+  if (actions.some(action => action.type === "alarm")) return "Check the time and sound below, then tap **Add alarm** to save it.";
+  return /\b(?:prepare_alarm|alarm_(?:id|time|prepared)|tool result)\b/i.test(text)
+    || /\b(?:your|the) (?:[\w'-]+ ){0,3}(?:alarm|reminder) (?:has been |is |was )?(?:set|created|saved|prepared|scheduled)\b/i.test(text)
+    || /\bI(?:['’]ve| have| just)? (?:set|created|saved|prepared|scheduled) (?:[\w'-]+ ){0,4}(?:alarm|reminder)\b/i.test(text)
+    || /\bI(?:['’]ll| will) (?:wake you|remind you)\b/i.test(text)
+    ? "I couldn’t prepare an alarm. Nothing was saved. Try “Wake me up at 6 am tomorrow”." : text;
 }
 
 function needsRecommendationContext(input: AIInput): boolean {
@@ -353,7 +366,9 @@ export async function runStudentAssistant(env: Bindings, user: AuthenticatedUser
   const prompt = input.media || input.sourceDocument ? "" : input.requestPrompt ?? input.prompt;
   const timeZone = studentZone(input.timeZone);
   const now = Date.now();
-  const draft = campusAlarm(prompt, now, timeZone);
+  // A silent or vibrating alarm needs the tool, which keeps the student's sound choice.
+  const silent = /\b(?:vibrat(?:e|ion|ing)|silent|no sound|without sound)\b/i.test(prompt);
+  const draft = !silent && prompt.length <= 500 ? campusAlarm(alarmSpeech(prompt), now, timeZone) : undefined;
   if (draft) {
     const provider = selectAIProvider(input.mode, undefined, input.provider, env, input.tier);
     if (draft.question) return { text: draft.question, provider, cards: [], actions: [] };
@@ -379,7 +394,7 @@ export async function runStudentAssistant(env: Bindings, user: AuthenticatedUser
     scoped ? lookupCampusDiscovery(env, user, scoped) : undefined,
   ]);
   const systemContext = [input.systemContext ?? '',
-    `Student local date and time: ${localClock(now, timeZone)}. Student timezone: ${timeZone}. Use this zone for one-off alarms. Academic schedules and repeating alarms use Africa/Lagos. Never claim an alarm was prepared unless the prepare_alarm tool returned an action. Never require a label, use the activity or Reminder. You are operating inside the signed-in KampusOne student experience.`,
+    `Student local date and time: ${localClock(now, timeZone)}. Student timezone: ${timeZone}. Use this zone for one-off alarms. Academic schedules and repeating alarms use Africa/Lagos. Never claim an alarm was prepared unless the prepare_alarm tool returned an action. Never display a tool name, pretend to run a tool or invent a result. A prepared action still needs student approval. Never require a label, use the activity or Alarm. You are operating inside the signed-in KampusOne student experience.`,
     `Current KampusOne runtime availability: tutor discovery=${env.TUTORIALS_ENABLED === "true" && env.PHASE_2_SCHEMA_READY === "true"}; store/product/vendor discovery=${env.STORE_ENABLED === "true" && env.PHASE_3_SCHEMA_READY === "true"}; payments=${env.PAYMENTS_ENABLED === "true"}; logistics=${env.LOGISTICS_ENABLED === "true"}. Treat unavailable capabilities as unavailable now, not as promises.`,
     "Canonical public KampusOne information:",
     kampusOnePublicContext(env),
@@ -420,7 +435,7 @@ export async function runStudentAssistant(env: Bindings, user: AuthenticatedUser
   if (discovery) cards.unshift(...discovery.flatMap(group => group.cards));
   if (scopedResults) cards.unshift(...scopedResults.cards);
   const actions: AIAction[] = [];
-  if (!first.calls.length) return { text: verifiedLearningLinks(first.text,video), provider: first.provider, cards, actions };
+  if (!first.calls.length) return { text: reviewAlarmText(verifiedLearningLinks(first.text,video), actions), provider: first.provider, cards, actions };
 
   messages.push({ role: "assistant", content: first.text || null, tool_calls: first.calls });
   // Up to three independent read/prepare tools can be requested at once.
@@ -428,6 +443,11 @@ export async function runStudentAssistant(env: Bindings, user: AuthenticatedUser
   const toolResults = await Promise.all(first.calls.map(async (call) => {
     let args: unknown;
     try { args = JSON.parse(call.function.arguments); } catch { args = null; }
+    if (call.function.name === "prepare_alarm" && silent) {
+      const alarm = alarmDraftSchema.safeParse(args);
+      if (!alarm.success || alarm.data.sound !== "silent" || !alarm.data.vibration)
+        return { call, result: { data: { error: "Only a silent vibrating alarm is allowed. No alarm was created." } } as Awaited<ReturnType<typeof runStudentTool>> };
+    }
     return { call, result: await runStudentTool(env, user, call.function.name, args) };
   }));
   for (const { call, result } of toolResults) {
@@ -436,5 +456,5 @@ export async function runStudentAssistant(env: Bindings, user: AuthenticatedUser
     messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result.data) });
   }
   const final = await completeAI(env, {...routedInput,localAssist:false}, messages);
-  return { text: verifiedLearningLinks(final.text,video), provider: final.provider, cards: [...new Map(cards.map(card => [card.id, card])).values()], actions };
+  return { text: reviewAlarmText(verifiedLearningLinks(final.text,video), actions), provider: final.provider, cards: [...new Map(cards.map(card => [card.id, card])).values()], actions };
 }

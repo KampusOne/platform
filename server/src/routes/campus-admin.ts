@@ -149,8 +149,8 @@ campusAdminRoutes.get("/:id/places", async (context) => {
           room_label, search_aliases, status
         from public.campus_places
         where campus_id = ${campusId}::uuid
-        order by name
-        limit 500
+        order by name,id
+        limit 2000
       `)
     ).rows,
   });

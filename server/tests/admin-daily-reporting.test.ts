@@ -83,7 +83,8 @@ describe("daily app records, finance and contextual reporting",()=>{
   const products=await result(await request("/admin/reports/workspace?module=marketplace",analyst));expect(products.categories.reduce((sum:number,r:{value:number})=>sum+r.value,0)).toBe(1);expect(products.daily).toHaveLength(30);
  });
  it("saves reports through cron and marks achieved milestones once per staff account and scope",async()=>{
-  await captureDailyAppReports(env);const saved=await db.query("select day from app_private.daily_app_reports where scope_key='all'");expect(saved.rows.length).toBeGreaterThanOrEqual(3);
+  // Each upkeep run saves one day, starting with the whole platform.
+  const windowStart=Math.floor(Date.now()/21600000)*21600000;for(const minutes of [0,5,10])await captureDailyAppReports(env,windowStart+minutes*60000);const saved=await db.query("select day from app_private.daily_app_reports where scope_key='all'");expect(saved.rows.length).toBeGreaterThanOrEqual(3);
   for(let i=0;i<50;i++){const id=crypto.randomUUID();await db.query("insert into public.users(id,email,password_hash,created_at,updated_at)values($1,$2,'test-only','2025-01-01',now())",[id,`milestone-${id}@example.invalid`]);await db.query("insert into public.profiles(id,user_id,display_name,username,university_id,updated_at)values(gen_random_uuid(),$1,'Milestone fixture',$2,$3,now())",[id,"m"+id.replaceAll("-","").slice(0,24),campus]);}
   const milestones=await result(await request("/admin/reports/milestones?universityId="+campus,analyst));expect(milestones.milestones.some((m:{key:string})=>m.key==="signups_50")).toBe(true);
   await result(await request("/admin/reports/milestones/acknowledge?universityId="+campus,analyst,"POST",{key:"signups_50"}));const next=await result(await request("/admin/reports/milestones?universityId="+campus,analyst));expect(next.milestones.some((m:{key:string})=>m.key==="signups_50")).toBe(false);

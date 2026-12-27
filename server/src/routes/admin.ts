@@ -1,3 +1,5 @@
+import {feedControlRoutes} from "./feed-control";
+import {newsletterRoutes} from "./newsletter";
 import { sql } from "drizzle-orm";
 import { materialCommerceReady } from '../lib/material-commerce';
 import { inclusiveStoreReady } from '../lib/commerce-pricing';
@@ -143,6 +145,8 @@ adminRoutes.route("/",operationsRoutes);
 adminRoutes.route("/operations/orders",orderOperationsRoutes);
 adminRoutes.route('/',adminExtensionRoutes);
 adminRoutes.route('/',adminV2Routes);
+adminRoutes.route("/feed-control",feedControlRoutes);
+adminRoutes.route("/newsletter",newsletterRoutes);
 adminRoutes.route("/academic",academicAdminRoutes);
 adminRoutes.route("/broadcasts",broadcastRoutes);
 adminRoutes.route("/",applicationCheckRoutes);

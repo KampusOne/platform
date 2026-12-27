@@ -5,6 +5,7 @@ import { database, firstRow } from "../lib/database";
 import { input, id } from "../lib/input";
 import { sha256 } from "../lib/security";
 import { AppError } from "../lib/errors";
+import { queueFeedReview } from "../lib/feed-moderation";
 import { currentUser, requireAuth } from "../middleware/auth";
 import type { Bindings, Variables } from "../types";
 import { notifyProfilePostPublished } from "../services/profile-post-notifications";
@@ -75,7 +76,10 @@ publishingRoutes.post("/publishing/posts", async c => {
       where id=${saved!.id}::uuid and author_user_id=${currentUser(c).id}::uuid
     `);
   }
-  if (saved!.outcome === "CREATED") await notifyProfilePostPublished(c.env, saved!.id);
+  if (saved!.outcome === "CREATED") {
+    queueFeedReview(c, saved!.id, school(c), [data.body, ...(data.options ?? [])].join("\n"));
+    await notifyProfilePostPublished(c.env, saved!.id);
+  }
   return c.json({ id: saved!.id }, saved!.outcome === "CREATED" ? 201 : 200);
 });
 publishingRoutes.get("/publishing/posts/:id", async c => {

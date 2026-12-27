@@ -4,6 +4,7 @@ import {database,firstRow} from "../lib/database";
 import {AppError} from "../lib/errors";
 import {sha256} from "../lib/security";
 import {inferenceRequest,inferenceEndpoint} from "../lib/kira-inference";
+import {cloudSpeech,encoded,voiceService} from "./kira-studio";
 import {studentExperienceReady,studentAIPolicy} from "../lib/student-ai-policy";
 
 type Speech = {text:string; voice:"marius"|"alba"};
@@ -15,6 +16,8 @@ async function synthesize(env:Bindings, user:AuthenticatedUser, request:Speech, 
     select app_private.consume_request_rate_limit('KIRA_SPEECH',${scope},${policy.pro?240:120},3600,3600) as ok`));
   if(!allowed?.ok)throw new AppError(429,"RATE_LIMITED","Audio generation is paused. Your transcript is saved.");
   try {
+    if(!inferenceEndpoint(env,"speech") && voiceService(env))
+      return encoded((await cloudSpeech(env,request.text,request.voice==="marius")).bytes);
     const response=await inferenceRequest(env,"speech",{...request,scope},70_000);
     const size=Number(response.headers.get("Content-Length"));
     if(!response.headers.get("Content-Type")?.startsWith("audio/mpeg") || !Number.isSafeInteger(size) || size<128 || size>1_400_000)
@@ -25,14 +28,14 @@ async function synthesize(env:Bindings, user:AuthenticatedUser, request:Speech, 
     for(let n=0;n<size;n+=8192)binary+=String.fromCharCode(...bytes.subarray(n,n+8192));
     return btoa(binary);
   } catch {
-    throw new AppError(503,"PROVIDER_UNAVAILABLE","Studio voice could not load. Your transcript is saved.");
+    throw new AppError(503,"PROVIDER_UNAVAILABLE","Studio couldn’t generate this part. Retry or use your Android voice.");
   }
 }
 
 // The account-scoped digest coalesces concurrent requests in this isolate.
 // The private inference service also caches completed segments across retries.
 export async function narrate(env:Bindings,user:AuthenticatedUser,request:Speech) {
-  if(!inferenceEndpoint(env,"speech") || !await studentExperienceReady(env))
+  if((!inferenceEndpoint(env,"speech") && !voiceService(env)) || !await studentExperienceReady(env))
     throw new AppError(503,"PROVIDER_UNAVAILABLE","Studio voice is unavailable.");
   const scope=await sha256(JSON.stringify([user.id,user.universityId]));
   const hash=await sha256(JSON.stringify([scope,request.text,request.voice]));

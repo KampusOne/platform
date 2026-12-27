@@ -22,6 +22,7 @@ export function preferenceCategoryFor(dedupeKey:string,_notice?:Notice|null):Not
  if(dedupeKey.startsWith('commerce:'))return 'orders';
  if(dedupeKey.startsWith('managed-profile-post:'))return 'newsletter';
  if(dedupeKey.startsWith('voice-group:'))return 'messages';
+ if(dedupeKey.startsWith('padi-message:'))return 'messages';
  if(dedupeKey.startsWith('message:'))return 'messages';
  if(dedupeKey.startsWith('feed-favourite:'))return 'likes';
  if(dedupeKey.startsWith('feed-like:'))return 'likes';
@@ -43,13 +44,36 @@ export function preferenceCategoryFor(dedupeKey:string,_notice?:Notice|null):Not
  return 'campusUpdates';
 }
 
-export async function deliverCommunityPush(env:Bindings){
+/** Pass one dedupe key to send a new message now instead of waiting for the minute schedule. */
+export async function deliverCommunityPush(env:Bindings,only?:string){
  if(env.UNIFIED_SCHEMA_READY!=='true')return {sent:0};
  const db=database(env);let sent=0;
- const pending=await db.execute<{id:string;user_id:string;subject:string;body:string;dedupe_key:string;created_at:string}>(sql`with ready as(select id from app_private.notification_outbox where channel='PUSH' and state in('PENDING','PROCESSING') and next_attempt_at<=now() and attempts<8 order by case when dedupe_key like 'community-urgent:%' or dedupe_key like 'announcement-push:%' then 0 when dedupe_key like 'message:%' then 1 else 2 end,next_attempt_at limit 200 for update skip locked) update app_private.notification_outbox o set state='PROCESSING',attempts=attempts+1,next_attempt_at=now()+interval '5 minutes' from ready where ready.id=o.id returning o.id,o.user_id,o.subject,o.body,o.dedupe_key,o.created_at::text`);
+ const pending=await db.execute<{id:string;user_id:string;subject:string;body:string;dedupe_key:string;created_at:string}>(sql`with ready as(select id from app_private.notification_outbox where channel='PUSH' ${only?sql`and dedupe_key=${only}`:sql``} and state in('PENDING','PROCESSING') and next_attempt_at<=now() and attempts<8 order by case when dedupe_key like 'community-urgent:%' or dedupe_key like 'announcement-push:%' then 0 when dedupe_key like 'message:%' then 1 else 2 end,next_attempt_at limit 200 for update skip locked) update app_private.notification_outbox o set state='PROCESSING',attempts=attempts+1,next_attempt_at=now()+interval '5 minutes' from ready where ready.id=o.id returning o.id,o.user_id,o.subject,o.body,o.dedupe_key,o.created_at::text`);
  for(let offset=0;offset<pending.rows.length;offset+=8)await Promise.all(pending.rows.slice(offset,offset+8).map(async row=>{
   const maxAge=row.dedupe_key.startsWith('class-reminder:')?30*60*1000:row.dedupe_key.startsWith('community-urgent:')||row.dedupe_key.startsWith('announcement-push:')?60*60*1000:24*60*60*1000;
   if(Date.now()-Date.parse(row.created_at)>maxAge){await db.execute(sql`update app_private.notification_outbox set state='FAILED',last_error_code='PUSH_EXPIRED',completed_at=now() where id=${row.id}::uuid`);return;}
+  if(row.dedupe_key.startsWith('padi-message:')&&!firstRow(await db.execute(sql`
+     select m.id from public.profiles p
+     cross join lateral app_private.padi_access(p.user_id,p.university_id) t
+     join app_private.padi_messages m on m.thread_id=t.id and m.sender_id=t.peer
+     where p.user_id=${row.user_id}::uuid and m.id=${row.dedupe_key.split(':')[1]}::uuid and m.read_at is null`))){
+   await db.execute(sql`update app_private.notification_outbox set state='FAILED',last_error_code='PADI_UNAVAILABLE',completed_at=now() where id=${row.id}::uuid`);return;
+  }
+  // Recheck at send time. An unsent, read, hidden or blocked message is never pushed.
+  if(row.dedupe_key.startsWith('message:')){
+   const message=firstRow(await db.execute<{body:string;edited:boolean}>(sql`
+    select m.body,to_jsonb(m)->>'edited_at' is not null as edited
+    from public.direct_messages m join public.direct_threads t on t.id=m.thread_id
+    join public.profiles sender on sender.user_id=m.sender_id and sender.deleted_at is null
+    where m.id=${row.dedupe_key.split(':')[1]}::uuid
+      and ${row.user_id}::uuid in(t.initiator_id,t.recipient_id) and t.status<>'DECLINED'
+      and m.sender_id<>${row.user_id}::uuid and m.unsent_at is null and m.read_at is null
+      and not exists(select from app_private.direct_message_hides h where h.user_id=${row.user_id}::uuid and h.message_id=m.id)
+      and not exists(select from app_private.direct_thread_hides h where h.user_id=${row.user_id}::uuid and h.thread_id=m.thread_id and m.created_at<=h.cleared_at)
+      and not exists(select from public.user_blocks b where (b.blocker_id=m.sender_id and b.blocked_id=${row.user_id}::uuid) or (b.blocked_id=m.sender_id and b.blocker_id=${row.user_id}::uuid))`));
+   if(!message){await db.execute(sql`update app_private.notification_outbox set state='FAILED',last_error_code='MESSAGE_NO_LONGER_PENDING',completed_at=now() where id=${row.id}::uuid`);return;}
+   if(message.edited)row.body=message.body.slice(0,180);
+  }
   if(row.dedupe_key.startsWith('voice-group:')){
    const active=firstRow(await db.execute(sql`select r.id from app_private.voice_rooms r where r.id=${row.dedupe_key.split(':')[1]}::uuid and r.ended_at is null and r.empty_until is null and r.kind='group'
      and exists(select from app_private.voice_source(${row.user_id}::uuid,r.institution_id,r.kind,r.thread_id))`));
@@ -95,13 +119,14 @@ export async function deliverCommunityPush(env:Bindings){
    if(!attempt)return; // Never blindly replay an external send with an uncertain acknowledgement.
    const result=await sendDevicePush(env,{expoToken:device.token,nativeToken:device.native_token,platform:device.platform},{
     title:row.subject,
+    createdAt:new Date(row.created_at).toISOString(),
     body:row.body,
     path:notice?.path??'/notifications',
     id:attempt.id,
     ...(notice?.id?{notificationId:notice.id}:{}),
     ...(row.dedupe_key.startsWith('message:')?{messageId:row.dedupe_key.split(':')[1]}:{}),
     preferenceCategory:category,
-    ...(notice?.actor_user_id?{actorUserId:notice.actor_user_id,actorName:notice.actor_name??"KampusOne user",actorImageUrl:notice.actor_profile_image_url??""}:{}),
+    ...(notice?.actor_user_id&&!row.dedupe_key.startsWith('padi-message:')?{actorUserId:notice.actor_user_id,actorName:notice.actor_name??"KampusOne user",actorImageUrl:notice.actor_profile_image_url??""}:{}),
    });
    await db.execute(sql`update app_private.community_push_deliveries set status=${result.status},ticket_id=${result.ticketId??null},error_code=${result.errorCode??null},updated_at=now(),next_attempt_at=now()+make_interval(secs=>${pushRetryDelaySeconds(attempt.attempts)}) where id=${attempt.id}::uuid`);
    if(result.status==='ACCEPTED')sent++;
@@ -109,7 +134,7 @@ export async function deliverCommunityPush(env:Bindings){
   }));
   await db.execute(sql`with result as(select bool_or(status in('ACCEPTED','RECEIPT_OK')) accepted,bool_or(status='FAILED' and error_code in('MessageRateExceeded','PUSH_HTTP_429') and attempts<6) retry,bool_or(status in('UNKNOWN','SENDING')) uncertain,min(next_attempt_at) next_retry from app_private.community_push_deliveries where outbox_id=${row.id}::uuid) update app_private.notification_outbox set state=case when result.retry then 'PENDING' when result.accepted then 'SENT' else 'FAILED' end,last_error_code=case when result.retry then 'RETRYABLE_PROVIDER_REJECTION' when result.accepted then null when result.uncertain then 'DELIVERY_UNCONFIRMED' else 'PUSH_DELIVERY_FAILED' end,next_attempt_at=coalesce(result.next_retry,now()+interval '1 minute'),completed_at=case when result.retry then null else now() end from result where id=${row.id}::uuid`);
  }));
- await db.execute(sql`update app_private.community_push_deliveries set status='UNKNOWN',error_code='SEND_ACKNOWLEDGEMENT_MISSING' where status='SENDING' and updated_at<now()-interval '10 minutes'`);
+ if(!only)await db.execute(sql`update app_private.community_push_deliveries set status='UNKNOWN',error_code='SEND_ACKNOWLEDGEMENT_MISSING' where status='SENDING' and updated_at<now()-interval '10 minutes'`);
  return {sent};
 }
 export async function checkCommunityPushReceipts(env:Bindings){

@@ -141,13 +141,18 @@ export function groupEngagementRoutes(legacy: boolean) {
      select id,institution_id,owner_user_id,kind from public.student_groups where id=${group}::uuid
      and institution_id=${u.universityId}::uuid and owner_user_id=${u.id}::uuid for update
    ) update public.student_group_members m set role=${d.enabled ? "ADMIN" : "MEMBER"} from managed g
-   where m.group_id=g.id and g.owner_user_id=${u.id}::uuid and g.kind='COMMUNITY' and ${condition} returning m.role`
+   where m.group_id=g.id and g.owner_user_id=${u.id}::uuid and m.institution_id=g.institution_id and ${condition} returning m.role`
         : sql`with managed as (
      select id,institution_id,owner,kind from app_private.circles where id=${group}::uuid
      and institution_id=${u.universityId}::uuid and owner=${u.id}::uuid for update
    ) update app_private.circle_members m set is_admin=${d.enabled} from managed g
-   where m.circle_id=g.id and m.state='joined' and g.owner=${u.id}::uuid and g.kind='info' and ${condition} returning m.is_admin`,
-    );
+   where m.circle_id=g.id and m.state='joined' and g.owner=${u.id}::uuid and ${condition} returning m.is_admin`,
+    ).catch((error: unknown) => {
+      const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+      if (cause instanceof Error && cause.message.includes("chat_admin_limit"))
+        throw new AppError(409, "CONFLICT", "You can have five admins, including the owner. Remove an admin before adding another.");
+      throw error;
+    });
     if (!firstRow(result))
       throw new AppError(403, "FORBIDDEN", "Only the owner can change another member’s role.");
     return c.json({ enabled: d.enabled });

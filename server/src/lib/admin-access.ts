@@ -63,6 +63,7 @@ export async function resolveAdminScope(env:Bindings,user:AdminUser,requested?:s
 export function permissionForAdminRoute(path:string,method:string):string|null{
  const read=method==='GET'||method==='HEAD';
  if(path==='/access')return 'access';
+ if(path.startsWith('/newsletter/')||path==='/feed-control'||path.startsWith('/feed-control/'))return 'content.manage';
  if(path==='/attention')return 'overview.view';
  // Publishing and restoring the official calendar are separate from preparing a draft.
  if(path==='/calendar'||path.startsWith('/calendar/'))return read?'calendar.view':/\/(publish|restore)$/.test(path)?'calendar.publish':'calendar.manage';

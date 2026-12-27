@@ -38,9 +38,12 @@ websiteRoutes.get('/download/android',async c=>{
  if(c.req.method==='GET'&&startsAtZero){const count=database(c.env).execute(sql`insert into app_private.android_download_events(release_sha) select ${r.sourceSha} where to_regclass('app_private.android_download_events') is not null`).catch(()=>undefined);try{c.executionCtx.waitUntil(count);}catch{await count;}}
  return new Response(object.body,{status,headers:h});
 });
+/** Up to five images. The first one is always the cover that older clients read. */
+const coverUrls=sql`case when jsonb_array_length(a.cover_urls)>0 and a.cover_urls->>0=a.cover_url then a.cover_urls
+  when a.cover_url<>'' then jsonb_build_array(a.cover_url) else '[]'::jsonb end as cover_urls`;
 websiteRoutes.get('/articles',async c=>{
  const articles=await cachedVersionedRead(c,'website-articles','website.articles','published',30,async()=>
-  (await database(c.env).execute(sql`select id,slug,title,excerpt,cover_url,author_name,published_at,(select count(*)::int from app_private.website_article_likes where article_id=a.id)likes from public.website_articles a where status='PUBLISHED' order by published_at desc,id limit 60`)).rows);
+  (await database(c.env).execute(sql`select id,slug,title,excerpt,cover_url,${coverUrls},author_name,published_at,(select count(*)::int from app_private.website_article_likes where article_id=a.id)likes from public.website_articles a where status='PUBLISHED' order by published_at desc,id limit 60`)).rows);
  // Publication revisions are checked on each request; browser/CDN snapshots
  // would otherwise keep an archived article visible after invalidation.
  c.header('Cache-Control','no-store');return c.json({articles});
@@ -48,7 +51,7 @@ websiteRoutes.get('/articles',async c=>{
 websiteRoutes.get('/articles/:slug',async c=>{
  const slug=z.string().regex(/^[a-z0-9][a-z0-9-]{1,119}$/).safeParse(c.req.param('slug'));if(!slug.success)throw new AppError(404,'NOT_FOUND','Article not found.');
  const article=await cachedVersionedRead(c,'website-article','website.articles',slug.data,30,async()=>{
-  const row=firstRow(await database(c.env).execute(sql`select id,slug,title,excerpt,body,cover_url,author_name,published_at,updated_at,(select count(*)::int from app_private.website_article_likes where article_id=a.id)likes from public.website_articles a where slug=${slug.data} and status='PUBLISHED'`));
+  const row=firstRow(await database(c.env).execute(sql`select id,slug,title,excerpt,body,cover_url,${coverUrls},author_name,published_at,updated_at,(select count(*)::int from app_private.website_article_likes where article_id=a.id)likes from public.website_articles a where slug=${slug.data} and status='PUBLISHED'`));
   if(!row)throw new AppError(404,'NOT_FOUND','Article not found.');return row;
  });c.header('Cache-Control','no-store');return c.json({article});
 });
@@ -61,5 +64,29 @@ const downloadUrl=z.string().trim().max(1500).refine(s=>!s||/^https:\/\/(?:testf
 websiteRoutes.put('/admin/settings',async c=>{await globalAccess(c,'content.manage');const d=await input(c,z.object({waitlistEnabled:z.boolean(),iosUrl:downloadUrl,playStoreUrl:downloadUrl}).strict());const u=currentUser(c);await database(c.env).execute(sql`update app_private.website_settings set waitlist_enabled=${d.waitlistEnabled},ios_url=${d.iosUrl},play_store_url=${d.playStoreUrl},updated_by=${u.id}::uuid,updated_at=now()where singleton`);await recordAudit(c.env,{actorUserId:u.id,action:'website.settings.updated',targetType:'website',targetId:'settings',requestId:c.get('requestId'),metadata:d});return c.json({saved:true});});
 websiteRoutes.get('/admin/waitlist',async c=>{await globalAccess(c,'content.view');const rows=await database(c.env).execute(sql`select w.id,w.email,w.full_name,w.university_name,coalesce(to_jsonb(w)->>'faculty','') as faculty,coalesce(to_jsonb(w)->>'department','') as department,coalesce(to_jsonb(w)->>'current_level','') as current_level,w.platform,w.created_at from app_private.website_waitlist w order by w.created_at desc limit 500`),count=firstRow(await database(c.env).execute(sql`select count(*)::int total from app_private.website_waitlist`));c.header('Cache-Control','private,no-store');return c.json({entries:rows.rows,...count});});
 websiteRoutes.get('/admin/articles',async c=>{await globalAccess(c,'content.view');return c.json({articles:(await database(c.env).execute(sql`select * from public.website_articles order by updated_at desc limit 100`)).rows});});
-const articleDraft=z.object({id:z.string().uuid().optional(),revision:z.number().int().min(1).optional(),slug:z.string().regex(/^[a-z0-9][a-z0-9-]{1,119}$/),title:z.string().trim().min(3).max(180),excerpt:z.string().trim().max(600),body:z.string().trim().min(10).max(80000),coverUrl:z.string().trim().max(1500).refine(s=>!s||/^https:\/\//.test(s),'Use an HTTPS image URL.'),authorName:z.string().trim().min(2).max(120),status:z.enum(['DRAFT','PUBLISHED','ARCHIVED'])}).strict();
-websiteRoutes.put('/admin/articles',async c=>{await globalAccess(c,'content.manage');const u=currentUser(c),d=await input(c,articleDraft),id=d.id??crypto.randomUUID();const r=firstRow(await database(c.env).execute(sql`insert into public.website_articles(id,slug,title,excerpt,body,cover_url,author_name,status,created_by,updated_by,published_at)values(${id}::uuid,${d.slug},${d.title},${d.excerpt},${d.body},${d.coverUrl},${d.authorName},${d.status},${u.id}::uuid,${u.id}::uuid,case when ${d.status}='PUBLISHED'then now()end)on conflict(id)do update set slug=excluded.slug,title=excluded.title,excerpt=excluded.excerpt,body=excluded.body,cover_url=excluded.cover_url,author_name=excluded.author_name,status=excluded.status,is_demo=false,revision=website_articles.revision+1,updated_by=excluded.updated_by,updated_at=now(),published_at=coalesce(website_articles.published_at,excluded.published_at)where website_articles.revision=${d.revision??null} returning id,revision`));if(!r)throw new AppError(409,'CONFLICT','This article changed. Reopen it before saving.');await recordAudit(c.env,{actorUserId:u.id,action:'website.article.saved',targetType:'website_article',targetId:id,requestId:c.get('requestId'),metadata:{slug:d.slug,status:d.status}});return c.json({article:r});});
+const imageUrl=z.string().trim().max(1500).refine(value=>{
+ if(!value)return true;
+ try{const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password;}catch{return false;}
+},'Choose a secure image URL.');
+const articleDraft=z.object({id:z.string().uuid().optional(),revision:z.number().int().min(1).optional(),slug:z.string().regex(/^[a-z0-9][a-z0-9-]{1,119}$/),title:z.string().trim().min(3).max(180),excerpt:z.string().trim().max(600),body:z.string().trim().max(80000),coverUrl:imageUrl,coverUrls:z.array(imageUrl).max(5).optional(),authorName:z.string().trim().min(2).max(120),status:z.enum(['DRAFT','PUBLISHED','ARCHIVED'])}).strict()
+ .refine(d=>d.body.length>=10||!!d.coverUrl,'Add a story or a photo.')
+ .refine(d=>!d.coverUrls||(d.coverUrls[0]??'')===d.coverUrl&&d.coverUrls.every(Boolean)&&new Set(d.coverUrls).size===d.coverUrls.length,'Choose up to five different images.');
+websiteRoutes.put('/admin/articles',async c=>{
+ await globalAccess(c,'content.manage');
+ const u=currentUser(c),d=await input(c,articleDraft),id=d.id??crypto.randomUUID(),covers=d.coverUrls??(d.coverUrl?[d.coverUrl]:[]);
+ // An older editor sends one cover. It keeps the saved gallery unless that cover changed.
+ const r=firstRow(await database(c.env).execute(sql`
+  insert into public.website_articles(id,slug,title,excerpt,body,cover_url,cover_urls,author_name,status,created_by,updated_by,published_at)
+  values(${id}::uuid,${d.slug},${d.title},${d.excerpt},${d.body},${d.coverUrl},${JSON.stringify(covers)}::jsonb,
+   ${d.authorName},${d.status},${u.id}::uuid,${u.id}::uuid,case when ${d.status}='PUBLISHED' then now() end)
+  on conflict(id) do update set slug=excluded.slug,title=excluded.title,excerpt=excluded.excerpt,
+   body=excluded.body,cover_url=excluded.cover_url,author_name=excluded.author_name,status=excluded.status,
+   cover_urls=case when ${d.coverUrls===undefined}::boolean and website_articles.cover_url=excluded.cover_url
+    then website_articles.cover_urls else excluded.cover_urls end,
+   is_demo=false,revision=website_articles.revision+1,updated_by=excluded.updated_by,updated_at=now(),
+   published_at=coalesce(website_articles.published_at,excluded.published_at)
+  where website_articles.revision=${d.revision??null} returning id,revision`));
+ if(!r)throw new AppError(409,'CONFLICT','This article changed. Reopen it before saving.');
+ await recordAudit(c.env,{actorUserId:u.id,action:'website.article.saved',targetType:'website_article',targetId:id,requestId:c.get('requestId'),metadata:{slug:d.slug,status:d.status}});
+ return c.json({article:r});
+});

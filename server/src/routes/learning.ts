@@ -110,7 +110,7 @@ learningRoutes.post("/alarms", async (c) => {
     const {clientRequestId: _key, ...fields} = body;
     const d = alarmSchema.safeParse(fields);
     if (!d.success) throw new AppError(400, "BAD_REQUEST", "Choose a valid future alarm.");
-    if (d.data.days.length || !d.data.enabled || d.data.sound !== "default")
+    if (d.data.days.length || !d.data.enabled || (d.data.sound !== "default" && !(d.data.sound === "silent" && d.data.vibration)))
       throw new AppError(400, "BAD_REQUEST", "Kira can only schedule a new, one-time alarm.");
     const hash = await sha256("kira-alarm:v1:" + user.id + ":" + key.toLowerCase());
     const alarmId = hash.slice(0, 8) + "-" + hash.slice(8, 12) + "-4" + hash.slice(13, 16) +
@@ -121,13 +121,15 @@ learningRoutes.post("/alarms", async (c) => {
       client`select pg_advisory_xact_lock(hashtextextended(${user.id + "-alarms"},0))`,
       client`insert into public.student_alarms(id,user_id,institution_id,label,time,days,enabled,sound,vibration,snooze_minutes,fires_at)
         select ${alarmId}::uuid,${user.id}::uuid,${user.universityId}::uuid,${values.label},${values.time}::time,
-          '{}'::smallint[],true,'default',${values.vibration},${values.snoozeMinutes},${values.firesAt!}::timestamptz
+          '{}'::smallint[],true,${values.sound},${values.vibration},${values.snoozeMinutes},${values.firesAt!}::timestamptz
         where (select count(*) from public.student_alarms where user_id=${user.id}::uuid)<100
         on conflict(id) do nothing returning id`,
-      client`select id,label,fires_at,enabled from public.student_alarms where id=${alarmId}::uuid and user_id=${user.id}::uuid`,
+      client`select id,label,fires_at,enabled,sound,vibration from public.student_alarms where id=${alarmId}::uuid and user_id=${user.id}::uuid`,
     ]);
     const accepted=results[2]?.[0];
     if (!accepted) throw new AppError(409, "CONFLICT", "Your alarm list is full.");
+    if (accepted.sound !== values.sound || accepted.vibration !== values.vibration || accepted.label !== values.label)
+      throw new AppError(409, "CONFLICT", "This request already refers to another alarm. Please check your alarms.");
     return c.json(accepted, results[1]?.length ? 201 : 200);
   }
   const d=await input(c,alarmSchema);

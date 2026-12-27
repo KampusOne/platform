@@ -133,8 +133,14 @@ operationsRoutes.get('/workspaces/:module',async c=>{
  const search=q?`%${q.replace(/[\\%_]/g,'\\$&')}%`:null;
  const filter=sql`(${scope}::uuid is null or institution_id=${scope}::uuid) and (${search}::text is null or ${searchColumn} ilike ${search}) and (${status}::text is null or status=${status}) and (${type}::text is null or type=${type})`;
  const db=database(c.env);
- const [rows,count]=await Promise.all([db.execute(sql`with workspace as (${source}) select * from workspace where ${filter} order by ${sql.identifier(sort)} ${sql.raw(direction)},id limit ${Math.trunc(pageSize)} offset ${Math.trunc((page-1)*pageSize)}`),db.execute<{total:number}>(sql`with workspace as (${source}) select count(*)::int total from workspace where ${filter}`)]);
- return c.json({rows:rows.rows,total:firstRow(count)?.total??0,page:Math.trunc(page),pageSize:Math.trunc(pageSize),generatedAt:new Date().toISOString()});
+ const [rows,count]=await Promise.all([db.execute(sql`with workspace as (${source}) select * from workspace where ${filter} order by ${sql.identifier(sort)} ${sql.raw(direction)},id limit ${Math.trunc(pageSize)} offset ${Math.trunc((page-1)*pageSize)}`),db.execute<{total:number;breakdown:{status:string;type:string|null;records:number}[]|null}>(sql`
+  with workspace as (${source}), groups as (
+   select status,type,count(*)::int records from workspace where ${filter} group by status,type
+  )
+  select coalesce(sum(records),0)::int total,
+   case when count(*)<=250 then jsonb_agg(jsonb_build_object('status',status,'type',type,'records',records) order by records desc,status,type) end breakdown
+  from groups`)]);
+ return c.json({rows:rows.rows,total:firstRow(count)?.total??0,breakdown:firstRow(count)?.breakdown??null,page:Math.trunc(page),pageSize:Math.trunc(pageSize),generatedAt:new Date().toISOString()});
 });
 operationsRoutes.post('/academic-submissions/:id/review',async c=>{
  const d=await input(c,z.object({decision:z.enum(['APPROVED','REJECTED','NEEDS_CORRECTION']),departmentId:z.string().uuid().optional(),reason:z.string().trim().min(10).max(2000)}));
@@ -181,8 +187,25 @@ operationsRoutes.get('/reports/engagement',async c=>{
  return c.json({days,since,generatedAt:new Date().toISOString(),totals:firstRow(totals),daily:daily.rows,screens:screens.rows,universities:universities.rows,retention:firstRow(retention),platforms:platforms.rows,interactions:interactions.rows,platformReady:extended,definition:'Recorded activity only. Platforms are reported by the app; older events stay unclassified. An account can appear on multiple platforms. Return rate is activity 1–7 days after first recorded activity, among users with eight days of observation.'});
 });
 operationsRoutes.get('/reports/ai',async c=>{
- const scope=await resolveAdminScope(c.env,currentUser(c),c.req.query('universityId'),'ai.view');
- const rows=await database(c.env).execute(sql`select r.mode,r.status,count(*)::int requests,max(r.created_at) latest_at from app_private.ai_requests r join public.profiles p on p.user_id=r.user_id where r.created_at>=now()-interval '30 days' and (${scope}::uuid is null or p.university_id=${scope}::uuid) group by r.mode,r.status order by r.mode,r.status`);
+ const scope=await resolveAdminScope(c.env,currentUser(c),c.req.query('universityId'),'ai.view'),days=Number(c.req.query('days')??30);
+ if(![7,14,30,90].includes(days))throw new AppError(400,'BAD_REQUEST','Select a reporting window of 7, 14, 30 or 90 days.');
+ // Counts and ratings only. A report never reads what a student asked.
+ const rows=await database(c.env).execute(sql`
+  with requests as (
+   select r.mode,r.status,r.created_at,(r.created_at at time zone 'Africa/Lagos')::date as day,
+    case when r.status='COMPLETED' and r.result ? 'text' and coalesce(r.result->>'deleted','false')<>'true'
+     then r.result#>>'{feedback,rating}' end as rating
+   from app_private.ai_requests r join public.profiles p on p.user_id=r.user_id
+   where r.created_at>=((now() at time zone 'Africa/Lagos')::date-(${days}::int-1))::timestamp at time zone 'Africa/Lagos'
+    and r.created_at<=now() and (${scope}::uuid is null or p.university_id=${scope}::uuid)
+  ), daily as (
+   select mode,status,day,count(*)::int as count,max(created_at) as latest_at,
+    count(*) filter(where rating='like')::int likes,count(*) filter(where rating='dislike')::int dislikes
+   from requests group by mode,status,day
+  )
+  select mode,status,sum(count)::int requests,max(latest_at) latest_at,sum(likes)::int likes,sum(dislikes)::int dislikes,
+   jsonb_agg(jsonb_build_object('day',day,'requests',count,'likes',likes,'dislikes',dislikes) order by day) as daily
+  from daily group by mode,status order by mode,status`);
  c.header('Cache-Control','private, no-store');
- return c.json({usage:rows.rows,configuration:{enabled:c.env.AI_ASSISTANT_ENABLED==='true',textConfigured:Boolean(c.env.HF_TOKEN&&c.env.HF_CHAT_MODEL),visionConfigured:Boolean(c.env.HF_TOKEN&&c.env.HF_VISION_MODEL)},measuredProviderLatency:null,measuredCost:null});
+ return c.json({usage:rows.rows,days,generatedAt:new Date().toISOString(),configuration:{enabled:c.env.AI_ASSISTANT_ENABLED==='true',textConfigured:Boolean(c.env.HF_TOKEN&&c.env.HF_CHAT_MODEL),visionConfigured:Boolean(c.env.HF_TOKEN&&c.env.HF_VISION_MODEL)},measuredProviderLatency:null,measuredCost:null});
 });

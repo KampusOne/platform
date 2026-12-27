@@ -8,6 +8,7 @@ import { AppError } from "../lib/errors";
 import { input } from "../lib/input";
 import { sha256 } from "../lib/security";
 import { commentRepliesSchemaReady, socialSchemaReady, visiblePost } from "../lib/feed-social";
+import { unblockedAuthor } from "../lib/profile-safety";
 import { currentUser, requireAuth } from "../middleware/auth";
 import type { Bindings, Variables } from "../types";
 
@@ -84,15 +85,33 @@ feedExperienceRoutes.put("/:id/view", requireAuth, async (c) => {
   await quota(c, "FEED_VIEW", 1800);
   await database(c.env).execute(sql`
     insert into public.feed_post_views(post_id,institution_id,user_id)
-    select posts.id,posts.university_id,${user.id}::uuid from public.feed_posts posts where posts.id=${postId}::uuid and ${visiblePost(university)}
+    select posts.id,posts.university_id,${user.id}::uuid from public.feed_posts posts where posts.id=${postId}::uuid and ${visiblePost(university)} and ${unblockedAuthor(user.id, sql`posts.author_user_id`)}
     on conflict(post_id,user_id) do nothing
   `);
   const result = firstRow(await database(c.env).execute<{ view_count: number }>(sql`
     select (select count(*)::int from public.feed_post_views v where v.post_id=posts.id) as view_count
-    from public.feed_posts posts where posts.id=${postId}::uuid and ${visiblePost(university)}
+    from public.feed_posts posts where posts.id=${postId}::uuid and ${visiblePost(university)} and ${unblockedAuthor(user.id, sql`posts.author_user_id`)}
   `));
   if (!result) throw new AppError(404, "NOT_FOUND", "This post is unavailable.");
   return c.json(result);
+});
+// Watch time only improves ranking. A claim longer than the real elapsed time is ignored.
+feedExperienceRoutes.put("/:id/watch", requireAuth, async (c) => {
+  c.header("Cache-Control", "private, no-store");
+  if (c.env.FEED_DISCOVERY_V2 !== "true") return c.body(null, 204);
+  const user = currentUser(c), university = campus(c);
+  const data = await input(c, z.object({ seconds: z.number().finite().positive().max(1200), duration: z.number().finite().positive().max(600) }).strict());
+  await quota(c, "FEED_VIEW", 1800);
+  await database(c.env).execute(sql`
+    update public.feed_post_views v set watched_fraction=greatest(coalesce(v.watched_fraction,0),${Math.min(data.seconds / data.duration, 1)}::real)
+    from public.feed_posts posts where posts.id=${identifier(c.req.param("id"))}::uuid
+      and v.user_id=${user.id}::uuid and v.post_id=posts.id and posts.author_user_id<>v.user_id
+      and ${visiblePost(university)} and ${unblockedAuthor(user.id, sql`posts.author_user_id`)}
+      and ${data.seconds}::real <= extract(epoch from now()-v.first_viewed_at)*2+3
+      and (posts.audience->>'mediaType' like 'video%' or exists(
+        select 1 from jsonb_array_elements(case when jsonb_typeof(posts.audience->'media')='array' then posts.audience->'media' else '[]'::jsonb end) m where m->>'type' like 'video/%'))
+  `);
+  return c.json({ ok: true });
 });
 feedExperienceRoutes.post("/:id/comments", requireAuth, async (c, next) => {
   if (!await feedExperienceReady(c.env)) {

@@ -1,5 +1,20 @@
 export { campusAlarm, localClock, studentZone } from "../../../packages/contracts/src/reminder";
 
+/** Everyday phrasing, normalised before the strict alarm reader decides anything. */
+export function alarmSpeech(value: string) {
+  return value.trim().replace(/[.!?]+$/, "").replace(/\s+/g, " ")
+    .replace(/\b(?:tmr|tmrw|tomorow|tommorow)\b/gi, "tomorrow")
+    .replace(/\b([ap])\.?\s*m\.?(?=\s|$)/gi, "$1m")
+    .replace(/^(?:abeg|please|kira)[ ,]+(?=(?:abeg|please|kira|can|could|would|wake|set|send|create|remind|add)\b)/i, "")
+    .replace(/\s+and wake me(?: up)? to (read|study|revise|[a-z][\w ’'-]{1,44})$/i, (_match, reason: string) =>
+      " for " + (({ read: "reading", study: "studying", revise: "revision" } as Record<string, string>)[reason.toLowerCase()] ?? reason))
+    .replace(/\bwake me(?: up)?\b/i, "set an alarm")
+    .replace(/\b(?:i want|i need) to be reminded\b/i, "remind me")
+    .replace(/\b(?:when it(?:['’]s| is|s)(?: like)?|around) (?=\d)/i, "at ")
+    .replace(/\b(?:at |by |for )?noon\b/i, "at 12 pm")
+    .replace(/(?:\s+)(?:to (?:read|study))$/i, (reason) => reason.toLowerCase().endsWith("read") ? " for reading" : " for studying");
+}
+
 export type CampusSearch = { kind: "products" | "lessons"; query: string; cheapest?: boolean; maxNaira?: number; vendor?: string; limit?: number; additionalQueries?: string[] };
 export function campusSearch(prompt: string): CampusSearch | undefined {
   if (prompt.length > 420 || /@|https?:|\d{7}|\b(?:don't|do not|no) (?:show|find|search|suggest|recommend)\b/i.test(prompt)) return;

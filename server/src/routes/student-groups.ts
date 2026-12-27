@@ -2,6 +2,7 @@ import { groupTags, mentionedMember, studyNotices } from "../lib/group-mentions"
 import { groupEngagementRoutes, engagementFields,validQuote } from "./group-engagement";
 import {groupStudyRoutes} from "./group-study";
 import {deliverCommunityPush} from '../services/community-push';
+import {groupQuiz,recordQuiz,sameQuiz} from '../lib/group-quizzes';
 import {Hono} from 'hono';
 import {sql} from 'drizzle-orm';
 import {z} from '@kampusone/contracts';
@@ -42,7 +43,7 @@ studentGroupRoutes.post('/',async c=>{
 });
 studentGroupRoutes.get('/:id',async c=>{
  const {group}=await access(c,false,true);
- return c.json({group:{...group,members_can_post:group.kind==="STUDY_GROUP",avatar_url:mediaUrl(c,group.avatar_media_id),cover_url:mediaUrl(c,group.cover_media_id)},canPost:canPublish(group)});
+ return c.json({group:{...group,quiz_enabled:true,admin_assignment:true,members_can_post:group.kind==="STUDY_GROUP",avatar_url:mediaUrl(c,group.avatar_media_id),cover_url:mediaUrl(c,group.cover_media_id)},canPost:canPublish(group)});
 });
 studentGroupRoutes.patch('/:id',async c=>{
  const {u,group}=await access(c,true);if(group.member_role!=='ADMIN')throw new AppError(403,'FORBIDDEN','Only community admins can edit the community.');
@@ -142,8 +143,8 @@ studentGroupRoutes.get('/:id/posts',async c=>{
  const {u,group}=await access(c,true);
  const focus=c.req.query('post')?id(c.req.query('post')!):null;
  const before=c.req.query('before')?id(c.req.query('before')!):null,thread=c.req.query('replies')?id(c.req.query('replies')!):null;
- const rows=await database(c.env).execute(sql`select ${c.req.query("thread")==="yes"?engagementFields(true,u.id):sql``} p.*,case when p.is_kira then 'Kira' else coalesce(nullif(author_member.nickname,''),pr.display_name) end display_name,pr.username,case when not p.is_kira then pr.profile_image_url end avatar_url,
-  f.content_type,f.original_name,f.size_bytes,f.kind media_kind,r.id quoted_id,left(r.body,160) reply_body,
+ const rows=await database(c.env).execute(sql`select ${c.req.query("thread")==="yes"?engagementFields(true,u.id):sql``} ${groupQuiz(true,u.id)} p.*,case when p.is_kira then 'Kira' else coalesce(nullif(author_member.nickname,''),pr.display_name) end display_name,pr.username,case when not p.is_kira then pr.profile_image_url end avatar_url,
+  f.content_type,f.original_name,f.size_bytes,f.kind media_kind,r.id quoted_id,left(r.body,160) reply_body,rf.id reply_media_id,rf.content_type reply_media_type,rf.kind reply_media_kind,
   case when r.is_kira then 'Kira' else rp.display_name end reply_author,
   (select count(*)::int from public.student_group_posts z where z.group_id=p.group_id and z.reply_to=p.id
    and not exists(select 1 from app_private.student_group_hidden h where h.post_id=z.id and h.user_id=${u.id}::uuid)
@@ -152,6 +153,7 @@ studentGroupRoutes.get('/:id/posts',async c=>{
  left join public.student_group_posts r on r.group_id=p.group_id and r.id=p.reply_to
  and not exists(select 1 from app_private.student_group_hidden h where h.post_id=r.id and h.user_id=${u.id}::uuid)
  and not exists(select 1 from public.user_blocks b where (b.blocker_id=r.author_user_id and b.blocked_id=${u.id}::uuid) or (b.blocked_id=r.author_user_id and b.blocker_id=${u.id}::uuid))
+ left join public.media_objects rf on rf.id=r.media_id and rf.owner_user_id=r.author_user_id and rf.institution_id=p.institution_id and rf.kind in ('message','post') and rf.deleted_at is null
  left join public.profiles rp on rp.user_id=r.author_user_id and rp.university_id=p.institution_id and rp.deleted_at is null
  where p.group_id=${group.id}::uuid and p.institution_id=${u.universityId}::uuid and pr.university_id=p.institution_id and pr.deleted_at is null
  and exists(select 1 from public.student_group_members me where me.group_id=p.group_id and me.institution_id=p.institution_id and me.user_id=${u.id}::uuid)
@@ -166,17 +168,17 @@ studentGroupRoutes.get('/:id/posts',async c=>{
 });
 studentGroupRoutes.post('/:id/posts',async c=>{
  const {u,group}=await access(c,true);if(!canPublish(group))throw new AppError(403,'FORBIDDEN','This community currently allows only admin posts.');
- const d=await input(c,z.object({title:z.string().trim().max(140).default(''),body:z.string().trim().max(5000).default(''),mediaId:z.string().uuid().nullable().optional(),urgent:z.boolean().default(false),venue:z.string().trim().max(180).optional(),quoteCommentId:z.string().uuid().optional(),replyTo:z.string().uuid().optional(),question:z.boolean().default(false),answer:z.string().trim().min(1).max(3000).optional(),pollOptions:z.array(z.string().trim().min(1).max(120)).max(6).default([]),requestId:z.string().uuid()}).strict());
+ const d=await input(c,z.object({title:z.string().trim().max(140).default(''),body:z.string().trim().max(5000).default(''),mediaId:z.string().uuid().nullable().optional(),urgent:z.boolean().default(false),venue:z.string().trim().max(180).optional(),quoteCommentId:z.string().uuid().optional(),replyTo:z.string().uuid().optional(),question:z.boolean().default(false),answer:z.string().trim().min(1).max(3000).optional(),correct:z.number().int().min(0).max(5).optional(),pollOptions:z.array(z.string().trim().min(1).max(120)).max(6).default([]),requestId:z.string().uuid()}).strict());
  if((!d.body&&(!d.mediaId||d.question||d.pollOptions.length))||(d.answer&&!d.question)||(d.question&&d.pollOptions.length))throw new AppError(400,'BAD_REQUEST','Write a message or add a file.');
- if(d.pollOptions.length===1||new Set(d.pollOptions.map(v=>v.toLowerCase())).size!==d.pollOptions.length)throw new AppError(400,'BAD_REQUEST','A poll needs 2 to 6 different options.');
+ if((d.correct!==undefined&&d.correct>=d.pollOptions.length)||d.pollOptions.length===1||new Set(d.pollOptions.map(v=>v.toLowerCase())).size!==d.pollOptions.length)throw new AppError(400,'BAD_REQUEST','A poll needs 2 to 6 different options.');
  if(d.urgent&&group.member_role!=='ADMIN')throw new AppError(403,'FORBIDDEN','Only an admin can send urgent alerts.');
  if(d.mediaId){const media=firstRow(await database(c.env).execute(sql`select id from public.media_objects where id=${d.mediaId}::uuid and owner_user_id=${u.id}::uuid and institution_id=${u.universityId}::uuid and (kind='message' or (kind='post' and content_type like 'image/%')) and deleted_at is null`));if(!media)throw new AppError(400,'BAD_REQUEST','Choose a file uploaded by your account.');}
  const title=(d.title||d.body.split('\n')[0]?.trim()||'Photo').slice(0,140);
  const post=firstRow(await database(c.env).execute<{id:string;inserted:boolean}>(sql`with posted as (insert into public.student_group_posts(group_id,institution_id,author_user_id,request_id,title,body,media_id,urgent,venue,poll_options,author_role,reply_to,question,answer,quote_comment_id) select g.id,g.institution_id,${u.id}::uuid,${d.requestId}::uuid,${title},${d.body},${d.mediaId??null}::uuid,${d.urgent},${d.venue??null},${JSON.stringify(d.pollOptions)}::jsonb,m.role,${d.replyTo??null}::uuid,${d.question},${d.answer??null},${d.quoteCommentId??null}::uuid from public.student_groups g join public.student_group_members m on m.group_id=g.id and m.user_id=${u.id}::uuid where g.id=${group.id}::uuid and g.institution_id=${u.universityId}::uuid and (g.kind='STUDY_GROUP' or m.role='ADMIN')
  and (${validQuote(true,d.quoteCommentId,d.replyTo,u.id)}) and (${d.replyTo??null}::uuid is null or exists(select 1 from public.student_group_posts a where a.group_id=g.id and a.id=${d.replyTo??null}::uuid
  and not exists(select 1 from app_private.student_group_hidden h where h.post_id=a.id and h.user_id=m.user_id)
- and not exists(select 1 from public.user_blocks b where (b.blocker_id=a.author_user_id and b.blocked_id=m.user_id) or (b.blocked_id=a.author_user_id and b.blocker_id=m.user_id)))) and (not ${d.urgent} or m.role='ADMIN') on conflict(author_user_id,request_id) do update set request_id=excluded.request_id where not student_group_posts.is_kira and student_group_posts.group_id=excluded.group_id and student_group_posts.question=excluded.question and student_group_posts.answer is not distinct from excluded.answer and student_group_posts.quote_comment_id is not distinct from excluded.quote_comment_id and student_group_posts.reply_to is not distinct from excluded.reply_to and student_group_posts.title=excluded.title and student_group_posts.body=excluded.body and student_group_posts.media_id is not distinct from excluded.media_id and student_group_posts.poll_options=excluded.poll_options and student_group_posts.urgent=excluded.urgent and student_group_posts.venue is not distinct from excluded.venue
- returning id,group_id,author_user_id author,(xmax=0) inserted), ${studyNotices(d.body)}
+ and not exists(select 1 from public.user_blocks b where (b.blocker_id=a.author_user_id and b.blocked_id=m.user_id) or (b.blocked_id=a.author_user_id and b.blocker_id=m.user_id)))) and (not ${d.urgent} or m.role='ADMIN') on conflict(author_user_id,request_id) do update set request_id=excluded.request_id where not student_group_posts.is_kira and student_group_posts.group_id=excluded.group_id and student_group_posts.question=excluded.question and student_group_posts.answer is not distinct from excluded.answer and student_group_posts.quote_comment_id is not distinct from excluded.quote_comment_id and student_group_posts.reply_to is not distinct from excluded.reply_to and student_group_posts.title=excluded.title and student_group_posts.body=excluded.body and student_group_posts.media_id is not distinct from excluded.media_id and student_group_posts.poll_options=excluded.poll_options and student_group_posts.urgent=excluded.urgent and student_group_posts.venue is not distinct from excluded.venue ${sameQuiz(true,d.correct)}
+ returning id,group_id,author_user_id author,(xmax=0) inserted), ${recordQuiz(true,d.correct)} ${studyNotices(d.body)}
  select id,inserted from posted`));
  if(!post)throw new AppError(409,'CONFLICT','This save request belongs to a different post. Start a new draft.');
  const tags=groupTags(d.body);
@@ -240,8 +242,19 @@ studentGroupRoutes.delete('/:id/posts/:postId/comments/:commentId',async c=>{
  const {u,group}=await access(c,true);const result=await database(c.env).execute(sql`delete from public.student_group_comments where id=${id(c.req.param('commentId'))}::uuid and post_id=${id(c.req.param('postId'))}::uuid and group_id=${group.id}::uuid and institution_id=${u.universityId}::uuid and(author_user_id=${u.id}::uuid or ${group.member_role}='ADMIN') returning id`);if(!firstRow(result))throw new AppError(404,'NOT_FOUND','Comment not found or you cannot delete it.');return c.json({deleted:true});
 });
 studentGroupRoutes.post('/:id/posts/:postId/vote',async c=>{
- const {u,group}=await access(c,true);const d=await input(c,z.object({optionIndex:z.number().int().min(0).max(5)}).strict());
- const vote=firstRow(await database(c.env).execute(sql`insert into public.student_group_votes(post_id,group_id,institution_id,user_id,option_index) select id,group_id,institution_id,${u.id}::uuid,${d.optionIndex} from public.student_group_posts where id=${id(c.req.param('postId'))}::uuid and group_id=${group.id}::uuid and jsonb_array_length(poll_options)>${d.optionIndex} on conflict(post_id,user_id) do update set option_index=excluded.option_index returning option_index`));if(!vote)throw new AppError(404,'NOT_FOUND','Poll not found.');return c.json({vote});
+ const {u,group}=await access(c,true),d=await input(c,z.object({optionIndex:z.number().int().min(0).max(5)}).strict()),postId=id(c.req.param('postId'));
+ // A quiz answer is final. A poll choice can change. Hidden and blocked posts take no votes.
+ const vote=firstRow(await database(c.env).execute(sql`insert into public.student_group_votes(post_id,group_id,institution_id,user_id,option_index)
+  select p.id,p.group_id,p.institution_id,m.user_id,${d.optionIndex}
+  from public.student_group_posts p join public.student_group_members m on m.group_id=p.group_id and m.institution_id=p.institution_id and m.user_id=${u.id}::uuid
+  where p.id=${postId}::uuid and p.group_id=${group.id}::uuid and p.institution_id=${u.universityId}::uuid and jsonb_array_length(p.poll_options)>${d.optionIndex}
+   and not exists(select 1 from app_private.student_group_hidden h where h.post_id=p.id and h.user_id=m.user_id)
+   and not exists(select 1 from public.user_blocks b where (b.blocker_id=p.author_user_id and b.blocked_id=m.user_id) or (b.blocked_id=p.author_user_id and b.blocker_id=m.user_id))
+  on conflict(post_id,user_id) do update set option_index=excluded.option_index
+   where student_group_votes.option_index=excluded.option_index or not exists(select 1 from app_private.group_quizzes q where q.group_post_id=student_group_votes.post_id)
+  returning option_index,(select correct from app_private.group_quizzes where group_post_id=${postId}::uuid) correct`));
+ if(!vote)throw new AppError(404,'NOT_FOUND','Choice unavailable or answer already saved.');
+ return c.json({vote,correct:vote.correct});
 });
 studentGroupRoutes.route("/",groupStudyRoutes(true));
 studentGroupRoutes.route("/",groupEngagementRoutes(true));

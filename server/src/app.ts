@@ -18,6 +18,7 @@ import {campusAdminRoutes} from "./routes/campus-admin";
 import { peopleRoutes } from "./routes/people";
 import { voiceRoutes } from "./routes/voice";
 import { messageRoutes } from "./routes/messages";
+import { giphyRoutes } from "./routes/giphy";
 import { publicBadgeAdminRoutes, publicBadgeProfileRoutes } from "./routes/public-badges";
 import { sql } from "drizzle-orm";
 import { Hono } from "hono";
@@ -79,7 +80,9 @@ app.use("/v1/*", async (c, next) => {
   const isWritingDraft = c.req.method === "POST" && c.req.path === "/v1/writing-review";
   // A single scanned page is capped at 2,500,000 base64 characters by the receiver.
   const isScanPage = c.req.method === "POST" && /^\/v1\/ai\/document-pages\/?$/.test(c.req.path);
-  const maxSize = isScanPage ? 2_500_000 + 4096 : isWritingDraft ? 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/learning/grade-plans/scan" ? 3 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/writing-review/extract" ? 5 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/campus/rooms" ? 800 * 1024 : isMessagePart ? 5 * 1024 * 1024 : rawPostVideoUpload
+  // A reviewed campus file can hold 40,000 vertices.
+  const isCampusDataset = c.req.method === "POST" && /^\/v1\/maps\/admin\/campuses\/[0-9a-f-]{36}\/dataset\/?$/i.test(c.req.path);
+  const maxSize = isCampusDataset ? 2 * 1024 * 1024 : isScanPage ? 2_500_000 + 4096 : isWritingDraft ? 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/learning/grade-plans/scan" ? 3 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/writing-review/extract" ? 5 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/campus/rooms" ? 800 * 1024 : isMessagePart ? 5 * 1024 * 1024 : rawPostVideoUpload
     ? 50 * 1024 * 1024 + 4096
     : isMediaUpload
       ? 10 * 1024 * 1024 + 4096
@@ -144,6 +147,18 @@ app.get("/health/crypto", async (context) => {
   if (!verified) return errorResponse(context, 500, "INTERNAL_ERROR", "Password hashing runtime verification failed.");
   return context.json({ status: "ok" as const, algorithm: "pbkdf2-sha256" as const, requestId: context.get("requestId") });
 });
+// The synthetic pilot runs on an isolated database. It refuses to start with real payments.
+app.use("/v1/*", async (c, next) => {
+  if (c.env.SYNTHETIC_PILOT === "true") {
+    if (c.env.ENVIRONMENT !== "staging" || c.env.PAYMENTS_ENABLED === "true" || c.env.PAYOUTS_ENABLED === "true")
+      return errorResponse(c, 503, "PROVIDER_UNAVAILABLE", "Test configuration needs review.");
+    const path = c.req.path.replace(/\/+$/, "");
+    if ((path.startsWith("/v1/auth/") && !["/v1/auth/login", "/v1/auth/logout", "/v1/auth/refresh"].includes(path)) ||
+        /^\/v1\/(?:payments|payouts|broadcasts|website|admin\/bootstrap)(?:\/|$)/.test(path))
+      return errorResponse(c, 403, "FORBIDDEN", "Only invited test accounts can use this build. Payments and email are off.");
+  }
+  await next();
+});
 app.get("/v1/config/public", (context) => context.json(getPublicConfig(context.env)));
 app.use("/v1/*", async (c, next) => {
   if (/^\/v1\/(account|media|learning|applications|manage|communities)(\/|$)/.test(c.req.path) && c.env.UNIFIED_SCHEMA_READY !== "true")
@@ -178,6 +193,7 @@ app.route("/v1/account", accountRoutes);
 app.route("/v1/people", peopleRoutes);
 app.route("/v1/voice", voiceRoutes);
 app.route("/v1/messages", messageRoutes);
+app.route("/v1/chat/giphy", giphyRoutes);
 app.route("/v1/live", liveRoutes);
 app.route("/v1/link-preview", previewRoutes);
 app.route("/v1/discovery", discoveryRoutes);

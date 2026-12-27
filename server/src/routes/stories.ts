@@ -74,6 +74,8 @@ storyRoutes.get("/", requireAuth, async (c) => {
     select s.id,s.author_id,s.kind,s.created_at,s.expires_at,author.display_name,author.profile_image_url,
       s.duration_ms,s.media_id is not null as photo,
       case when s.author_id=viewer.user_id and s.media_id is null then left(s.body,32) end as "ownText",
+      case when s.author_id=viewer.user_id then to_jsonb(s)->'presentation' end as "ownStyle",
+      case when s.author_id=viewer.user_id then s.palette end as "ownPalette",
       exists(select 1 from app_private.story_views v where v.story_id=s.id and v.viewer_id=viewer.user_id) as seen,
       exists(select 1 from app_private.story_views v where v.story_id=s.id and v.viewer_id=viewer.user_id and v.liked) as liked
     ${visibleStories(user.id, university)}
