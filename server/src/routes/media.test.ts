@@ -1,3 +1,4 @@
+import { mp4, webm } from "../../tests/fixtures/video";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { SignJWT } from "jose";
@@ -55,9 +56,7 @@ describe("media upload and delivery regression", () => {
     expect(await result.json()).toMatchObject({ kind: "message", private: true, content_type: "image/gif" });
   });
   it("detects WebM and accepts a browser-trimmed post video", async () => {
-    const bytes = new Uint8Array([
-      0x1a, 0x45, 0xdf, 0xa3, 0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d,
-    ]);
+    const bytes = webm();
     expect(detectedMime(bytes)).toBe("video/webm");
     state.execute
       .mockResolvedValueOnce({ rows: [{ allowed: true }] })
@@ -72,6 +71,12 @@ describe("media upload and delivery regression", () => {
     );
     expect(response.status).toBe(201);
     expect(state.put).toHaveBeenCalledOnce();
+  });
+  it("refuses a post video longer than five minutes before it is stored", async () => {
+    state.execute.mockResolvedValueOnce({ rows: [{ allowed: true }] }).mockResolvedValue({ rows: [] });
+    const response = await app.request("https://api.example/v1/media?kind=post&name=long.mp4", { method: "POST", headers: { ...auth, "Content-Type": "video/mp4" }, body: mp4(4096, 301) }, env);
+    expect(response.status).toBe(400);
+    expect(state.put).not.toHaveBeenCalled();
   });
   it("accepts raw resource bytes from the current mobile upload transport", async () => {
     state.execute.mockResolvedValueOnce({ rows: [{ allowed: true }] }).mockResolvedValue({ rows: [] });
@@ -107,8 +112,7 @@ describe("media upload and delivery regression", () => {
 
   it("accepts raw post videos larger than the image and document limit", async () => {
     state.execute.mockResolvedValueOnce({ rows: [{ allowed: true }] }).mockResolvedValue({ rows: [] });
-    const bytes = new Uint8Array(10 * 1024 * 1024 + 1024);
-    bytes.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d], 0);
+    const bytes = mp4(10 * 1024 * 1024 + 1024);
     const response = await app.request(
       "https://api.example/v1/media?kind=post&name=trimmed.mp4",
       { method: "POST", headers: { ...auth, "Content-Type": "video/mp4" }, body: bytes },

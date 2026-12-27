@@ -100,6 +100,8 @@ beforeAll(async () => {
     "20261217224002_stories_and_direct_hides.sql",
     "20261217224005_events.sql",
     "20261218090006_contribution_retries.sql",
+    "20261222090002_group_quizzes_and_admin_cap.sql",
+    "20261222090006_contribution_service_fee.sql",
   ])
     await db.exec(
       readFileSync(new URL("../../database/neon/migrations/" + migration, import.meta.url), "utf8"),

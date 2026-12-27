@@ -14,6 +14,8 @@ import { checkCommunityPushReceipts, deliverCommunityPush } from "./community-pu
 import { expireLessons } from "./kira-studio";
 import { deliverQueuedNotifications } from "./notification-outbox";
 import { queueDuePurchaseReviews } from "./purchase-reviews";
+import { queueDigest, sendAlerts } from "../noah/alerts";
+import { sweepContent } from "../noah/moderation";
 import { clearVoiceSessions } from "./voice-provider";
 
 /** Delivery runs every minute. Upkeep has its own invocation, so it can never use up the delivery allowance. */
@@ -30,6 +32,9 @@ async function tidy(env: Bindings) {
     sql`delete from app_private.chat_presence where expires_at < now()`,
     sql`update public.student_alarms set enabled=false,updated_at=now() where enabled and cardinality(days)=0 and fires_at<=now()`,
     sql`select app_private.cleanup_request_rate_limits() as deleted`,
+    sql`delete from app_private.noah_slack_events where received_at < now() - interval '2 days'`,
+    sql`delete from app_private.noah_link_codes where expires_at < now()`,
+    sql`delete from app_private.website_visits where created_at < now() - interval '400 days'`,
   ]);
 }
 
@@ -68,6 +73,7 @@ export function deliveryJobs(env: Bindings): Jobs {
     "mail.kira_receipts": () => flushKiraReceipts(env),
     "push.delivery": () => deliverCommunityPush(env),
     "commerce.expiry": () => expireCommerce(env),
+    "noah.alerts": () => sendAlerts(env),
   };
 }
 
@@ -85,6 +91,8 @@ export function upkeepJobs(env: Bindings, scheduledTime: number): Jobs {
         await database(env).execute(sql`select app_private.release_due_material_earnings(null::uuid)`);
     },
     "reports.daily": () => captureDailyAppReports(env, scheduledTime),
+    "noah.content": () => sweepContent(env),
+    "noah.digest": () => queueDigest(env, scheduledTime),
     ...(minute === 10 && env.UNIFIED_SCHEMA_READY === "true" ? { "kira.retention": () => database(env).execute(retentionStatement) } : {}),
     ...(minute === 15 && env.KIRA_LESSON_JOBS === "true" ? { "kira.lessons_expiry": () => expireLessons(env) } : {}),
   };

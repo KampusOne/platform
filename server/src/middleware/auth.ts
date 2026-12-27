@@ -14,6 +14,14 @@ const authenticatedRequests = new WeakSet<object>();
 
 type AppEnvironment = { Bindings: Bindings; Variables: Variables };
 
+/**
+ * Lets trusted code inside this Worker act as a staff member who has just
+ * confirmed something. A request cannot carry a symbol, so it can never set this.
+ */
+export const actingStaff = Symbol("acting staff");
+export const actAs = (env: Bindings, userId: string): Bindings => ({ ...env, [actingStaff]: userId }) as Bindings;
+const actor = (env: Bindings) => (env as unknown as Record<symbol, string | undefined>)[actingStaff];
+
 function bearerToken(header: string | undefined) {
   if (!header?.startsWith("Bearer ")) return undefined;
   return header.slice(7).trim() || undefined;
@@ -23,11 +31,12 @@ export const requireAuth = createMiddleware<AppEnvironment>(
   async (context, next) => {
     if (authenticatedRequests.has(context)) return next();
     await measureAuthorization(context.env, async () => {
+      const staff = actor(context.env);
       const bearer = bearerToken(context.req.header("Authorization"));
       const token = bearer ?? getCookie(context, "k1_access");
-      if (!token)
+      if (!token && !staff)
         throw new AppError(401, "UNAUTHENTICATED", "Sign in to continue.");
-      if (!bearer && !["GET", "HEAD", "OPTIONS"].includes(context.req.method)) {
+      if (!staff && !bearer && !["GET", "HEAD", "OPTIONS"].includes(context.req.method)) {
         const origin = context.req.header("Origin");
         if (!origin || !allowedOrigins(context.env).has(origin)) {
           throw new AppError(
@@ -38,8 +47,8 @@ export const requireAuth = createMiddleware<AppEnvironment>(
         }
       }
 
-      const claims = await verifyAccessToken(context.env, token);
-      if (context.env.UNIFIED_SCHEMA_READY === "true" && !claims.sessionFamilyId)
+      const claims: { id: string; sessionFamilyId?: string } = staff ? { id: staff } : await verifyAccessToken(context.env, token!);
+      if (!staff && context.env.UNIFIED_SCHEMA_READY === "true" && !claims.sessionFamilyId)
         throw new AppError(
           401,
           "UNAUTHENTICATED",

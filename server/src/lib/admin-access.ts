@@ -69,7 +69,12 @@ export function permissionForAdminRoute(path:string,method:string):string|null{
  const read=method==='GET'||method==='HEAD';
  if(path==='/access')return 'access';
  if(path.startsWith('/newsletter/')||path==='/feed-control'||path.startsWith('/feed-control/'))return 'content.manage';
- if(path==='/attention')return 'overview.view';
+ if(path==='/attention'||path==='/insights')return 'overview.view';
+ // Noah answers inside the person's own permissions. Each lookup and change checks its own.
+ if(path==='/noah'||path.startsWith('/noah/'))return 'overview.view';
+ if(path==='/moderation'||path.startsWith('/moderation/'))return 'content.manage';
+ if(path==='/notices')return 'notifications.manage';
+ if(path.startsWith('/settings/'))return 'system.view';
  // Publishing and restoring the official calendar are separate from preparing a draft.
  if(path==='/calendar'||path.startsWith('/calendar/'))return read?'calendar.view':/\/(publish|restore)$/.test(path)?'calendar.publish':'calendar.manage';
  if(path.startsWith('/broadcasts'))return read?'broadcasts.view':/(send|test|schedule)$/.test(path)?'broadcasts.send':'broadcasts.manage';

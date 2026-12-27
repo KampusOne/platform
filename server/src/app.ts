@@ -19,6 +19,7 @@ import { peopleRoutes } from "./routes/people";
 import { voiceRoutes } from "./routes/voice";
 import { messageRoutes } from "./routes/messages";
 import { giphyRoutes } from "./routes/giphy";
+import { slackRoutes } from "./routes/slack";
 import { publicBadgeAdminRoutes, publicBadgeProfileRoutes } from "./routes/public-badges";
 import { sql } from "drizzle-orm";
 import { Hono } from "hono";
@@ -28,7 +29,9 @@ import { mediaAwareSecureHeaders } from "./middleware/security-headers";
 import { readPerformance } from "./middleware/read-performance";
 import { bodyLimit } from "hono/body-limit";
 
+import { appControls } from "./lib/app-controls";
 import { allowedOrigins, getPublicConfig, readiness } from "./lib/config";
+import { setting } from "./lib/platform-settings";
 import { database } from "./lib/database";
 import { AppError, errorResponse } from "./lib/errors";
 import { hashPassword, verifyPassword } from "./lib/security";
@@ -159,7 +162,11 @@ app.use("/v1/*", async (c, next) => {
   }
   await next();
 });
-app.get("/v1/config/public", (context) => context.json(getPublicConfig(context.env)));
+app.get("/v1/config/public", async (context) => {
+  const controls = await setting(context.env, "app_controls");
+  return context.json({ ...getPublicConfig(context.env), ...(controls.notice ? { notice: controls.notice } : {}) });
+});
+app.use("/v1/*", appControls);
 app.use("/v1/*", async (c, next) => {
   if (/^\/v1\/(account|media|learning|applications|manage|communities)(\/|$)/.test(c.req.path) && c.env.UNIFIED_SCHEMA_READY !== "true")
     throw new AppError(503, "PROVIDER_UNAVAILABLE", "This service is being connected. Please try again shortly.");
@@ -194,6 +201,7 @@ app.route("/v1/people", peopleRoutes);
 app.route("/v1/voice", voiceRoutes);
 app.route("/v1/messages", messageRoutes);
 app.route("/v1/chat/giphy", giphyRoutes);
+app.route("/v1/slack", slackRoutes);
 app.route("/v1/live", liveRoutes);
 app.route("/v1/link-preview", previewRoutes);
 app.route("/v1/discovery", discoveryRoutes);

@@ -1,0 +1,51 @@
+import { sql } from "drizzle-orm";
+import type { Bindings } from "../types";
+import { database } from "../lib/database";
+import { insightPeriod, insights } from "../lib/insights";
+import { noahSettings } from "./settings";
+import { postSlack, type Block } from "./slack";
+import { adminOrigin, naira } from "./words";
+
+type Waiting = { id: string; kind: string; title: string; body: string; path: string | null; school: string | null };
+const marks: Record<string, string> = { PAYMENT: ":moneybag:", SUBSCRIPTION: ":star:", SIGNUP: ":wave:", REPORT: ":triangular_flag_on_post:", CONTENT: ":warning:", APPLICATION: ":briefcase:", SUPPORT: ":speech_balloon:", PAYOUT: ":bank:", SYSTEM: ":rotating_light:", DIGEST: ":bar_chart:" };
+const escape = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Runs every minute: finds new events, then sends what is waiting as one Slack message. */
+export async function sendAlerts(env: Bindings) {
+  const db = database(env);
+  await db.execute(sql`select app_private.collect_noah_alerts()`);
+  const waiting = await db.execute<Waiting>(sql`select a.id::text,a.kind,a.title,a.body,a.path,u.name school from app_private.noah_alerts a left join public.universities u on u.id=a.institution_id where a.slack_state='WAITING' order by a.id limit 12`);
+  if (!waiting.rows.length) return { sent: 0 };
+  const settings = await noahSettings(env), channel = settings.channel?.id, wanted = new Set<string>(settings.alerts);
+  const chosen = settings.enabled && settings.token && channel ? waiting.rows.filter((alert) => wanted.has(alert.kind)) : [];
+  const skipped = waiting.rows.filter((alert) => !chosen.includes(alert)).map((alert) => alert.id);
+  let state = "SENT";
+  if (chosen.length) {
+    const portal = adminOrigin(env);
+    const blocks: Block[] = chosen.map((alert) => ({
+      type: "section", text: { type: "mrkdwn", text: (marks[alert.kind] ?? "") + " *" + escape(alert.title) + "*" + (alert.school ? "  _" + escape(alert.school) + "_" : "") + (alert.body ? "\n" + escape(alert.body).slice(0, 900) : "") },
+      ...(alert.path ? { accessory: { type: "button", action_id: "noah_open", url: portal + alert.path, text: { type: "plain_text", text: "Open", emoji: false } } } : {}),
+    }));
+    const posted = await postSlack(settings.token!, { channel: channel!, text: chosen.length === 1 ? chosen[0]!.title : chosen.length + " new updates from KampusOne", blocks }).catch(() => ({ ok: false, error: "unavailable" }));
+    // Slack being briefly away keeps the alerts waiting. A real refusal is not repeated every minute.
+    if (!posted.ok) state = /ratelimited|unavailable|internal_error/.test(posted.error ?? "") ? "WAITING" : "FAILED";
+  }
+  await db.execute(sql`update app_private.noah_alerts set slack_state=case when id=any(${sql.param(skipped)}::bigint[]) then 'SKIPPED' else ${state} end where id=any(${sql.param(waiting.rows.map((alert) => alert.id))}::bigint[])`);
+  return { sent: state === "SENT" ? chosen.length : 0 };
+}
+
+/** One summary each evening, at 8 PM in Nigeria. */
+export async function queueDigest(env: Bindings, now = Date.now()) {
+  const clock = new Date(now + 3_600_000);
+  if (clock.getUTCHours() !== 20) return;
+  const day = clock.toISOString().slice(0, 10), report = await insights(env, null, insightPeriod("today", now), { money: true, activity: true });
+  const money = report.money!, activity = report.activity!, website = report.website!;
+  const lines = [
+    "Sales: " + naira(money.gross) + " from " + money.sales + (money.sales === 1 ? " payment" : " payments") + ". You keep " + naira(money.service) + ".",
+    "People: " + report.people.joined + " joined, " + activity.active + " used the app, " + activity.sessions + " sessions, " + activity.views + " page views.",
+    "Website: " + website.visitors + " visitors, " + website.views + " page views.",
+    "Kira: " + report.kira.requests + " requests" + (report.kira.likes + report.kira.dislikes ? ", " + report.kira.likes + " liked and " + report.kira.dislikes + " disliked." : "."),
+    "Waiting for you: " + (report.queues.reviews + report.queues.reports) + " content checks, " + report.queues.support + " support messages, " + report.queues.applications + " seller applications, " + report.queues.payouts + " payouts.",
+  ];
+  await database(env).execute(sql`insert into app_private.noah_alerts(kind,title,body,path,dedupe_key) values('DIGEST',${"Today on KampusOne"},${lines.join("\n")},'/admin',${"digest:" + day}) on conflict(dedupe_key) do nothing`);
+}

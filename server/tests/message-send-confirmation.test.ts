@@ -73,61 +73,12 @@ describe('agent DM contact rules',()=>{
 });
 
 describe("Padi introductions", () => {
-  const roomId = crypto.randomUUID();
-  const post = (user: string, path:string, body:object, method="POST") =>
-    app.request("/messages/threads/"+path, {
-      method, headers: {"Content-Type":"application/json","X-Test-User":user},
-      body: JSON.stringify(body),
-    },{} as Bindings);
-  beforeAll(async () => {
-    await db.exec(migration("20261217183000_campus_tools.sql").split("create table app_private.circles")[0]+"commit;");
-    await db.query("insert into app_private.padi_rooms(id,institution_id,owner,area,description,price,intro,photos) values($1,$2,$3,'Test','Test',100,'{}','[1,2,3,4,5]')",[roomId,campus,recipient]);
-  });
-  it("validates the room and preserves an existing accepted chat",async()=>{
-    expect((await post(outsider,"padi",{roomId,body:"Free text"})).status).toBe(400);
-    expect((await post(recipient,"padi",{roomId})).status).toBe(404);
-    expect((await post(outsider,"padi",{roomId:crypto.randomUUID()})).status).toBe(404);
-    const existing=await post(sender,"padi",{roomId});
-    expect(await existing.json()).toEqual({thread:{id:thread,status:"ACCEPTED",sent:false}});
-  });
-  it("sends just one preset and keeps the sender locked after acceptance until a reply",async()=>{
-    const first=await post(outsider,"padi",{roomId});
-    const result=await first.json() as {thread:{id:string;sent:boolean}};
-    expect(result.thread.sent).toBe(true);
-    const tid=result.thread.id;
-    expect((await post(outsider,"padi",{roomId})).status).toBe(200);
-    expect((await db.query("select body from direct_messages where thread_id=$1",[tid])).rows)
-      .toEqual([{body:"Hi, I saw your room on Padi. Is it still available?"}]);
-    const write=(who:string)=>post(who,tid+"/messages",{id:crypto.randomUUID(),body:"Hi again"});
-    expect((await write(outsider)).status).toBe(403);
-    expect((await post(recipient,tid+"/accept",{accept:true},"PUT")).status).toBe(200);
-    expect((await write(outsider)).status).toBe(403);
-    expect((await write(recipient)).status).toBe(201);
-    expect((await write(outsider)).status).toBe(201);
-  });
-  it("checks owner, declined requests and blocks, and prevents forwarding to a waiting Padi chat",async()=>{
-    const room=crypto.randomUUID(), requestId=crypto.randomUUID();
-    await db.query("insert into app_private.padi_rooms(id,institution_id,owner,area,description,price,intro,photos) values($1,$2,$3,'Test','Test',100,'{}','[1,2,3,4,5]')",[room,campus,sender]);
-    await db.query("insert into app_private.padi_requests(id,room_id,user_id,intro,status) values($1,$2,$3,'{}','declined')",[requestId,room,outsider]);
-    expect((await post(sender,"padi",{requestId})).status).toBe(404);
-    expect((await post(outsider,"padi",{roomId:room})).status).toBe(404);
-    await db.query("update app_private.padi_requests set status='pending' where id=$1",[requestId]);
-    expect((await post(recipient,"padi",{requestId})).status).toBe(404);
-    await db.query("insert into user_blocks(blocker_id,blocked_id) values($1,$2)",[outsider,sender]);
-    expect((await post(sender,"padi",{requestId})).status).toBe(404);
-    await db.query("delete from user_blocks where blocker_id=$1 and blocked_id=$2",[outsider,sender]);
-    const sent=await post(sender,"padi",{requestId});
-    expect(sent.status).toBe(201);
-    const {thread:{id:tid}}=await sent.json() as {thread:{id:string}};
-    const intro=await db.query<{id:string;body:string}>("select id,body from direct_messages where thread_id=$1",[tid]);
-    expect(intro.rows[0]!.body).toBe("Hi, I saw your request on Padi. Are you still looking for a room?");
-    expect((await post(outsider,tid+"/accept",{accept:true},"PUT")).status).toBe(200);
-    const source=crypto.randomUUID();
-    expect((await send(source,"Forward test")).status).toBe(201);
-    expect((await post(sender,thread+"/messages/"+source+"/forward",{targetThreadId:tid})).status).toBe(403);
-    await db.query("insert into app_private.direct_thread_hides(user_id,thread_id,institution_id,cleared_at) values($1,$2,$3,now())",[sender,tid,campus]);
-    const hidden=await app.request("/messages/threads/"+tid,{headers:{"X-Test-User":sender}},{} as Bindings);
-    expect(await hidden.json()).toMatchObject({thread:{padi_waiting:true},messages:[]});
+  it("asks an older app to update, because Padi messages have their own private threads now", async () => {
+    const response = await app.request("/messages/threads/padi", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Test-User": sender }, body: JSON.stringify({ roomId: crypto.randomUUID() }),
+    }, {} as Bindings);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "UPDATE_REQUIRED" } });
   });
 });
 

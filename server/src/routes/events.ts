@@ -149,7 +149,7 @@ function events(u: User, env: Bindings, detail = false) {
       select count(*)::int total,bool_or(l.user_id=${u.id}::uuid) liked
       from app_private.campus_event_likes l where l.event_id=e.id and l.institution_id=e.institution_id
     ) likes
-    where ${visible(u)}`;
+    where ${visible(u)} and (to_jsonb(e)->>'removed_at' is null or e.owner=${u.id}::uuid or mine.reference is not null)`;
 }
 
 eventRoutes.get("/", async (c) => {

@@ -1,3 +1,4 @@
+import {mp4} from './fixtures/video';
 import {readFileSync} from "node:fs";
 import {afterAll,afterEach,beforeAll,beforeEach,describe,expect,it,vi} from 'vitest';
 import {Hono,type Context,type Next} from 'hono';
@@ -77,7 +78,7 @@ describe('Followup HTTP boundaries',()=>{
   expect((await db.query<{parts:object}>('select parts from app_private.media_upload_sessions where id=$1',[upload])).rows[0]!.parts).toEqual({});
  });
  it('publishes metadata once after verified direct storage completion and signs the actual post bucket',async()=>{
-  const upload=crypto.randomUUID(),bytes=new Uint8Array(512);bytes.set(new TextEncoder().encode('ftypisom'),4);
+  const upload=crypto.randomUUID(),bytes=mp4(512);
   await json(await request('/media/message-uploads','POST',{uploadId:upload,name:'clip.mp4',type:'video/mp4',size:512,kind:'post'}),201);
   provider.parts.mockResolvedValue([{partNumber:1,size:512,etag:'a'.repeat(32)}]);bucket.get.mockResolvedValue({size:512,arrayBuffer:async()=>bytes.buffer});
   const finished=await json(await request('/media/message-uploads/'+upload+'/complete','POST'),201);expect(finished).toMatchObject({id:upload,kind:'post',private:false});

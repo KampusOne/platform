@@ -1,0 +1,141 @@
+import { sql } from "drizzle-orm";
+import { z } from "@kampusone/contracts";
+import type { AuthenticatedUser, Bindings } from "../types";
+import { resolveAdminScope } from "../lib/admin-access";
+import { recordAudit } from "../lib/audit";
+import { database, firstRow } from "../lib/database";
+import { AppError } from "../lib/errors";
+import { saveSetting, settingRecord, type SettingKey } from "../lib/platform-settings";
+import { newsletterSchools, publishNewsletter } from "../routes/newsletter";
+import { contentKinds, decideContent, type ContentKind } from "./moderation";
+import type { ActionCard } from "./slack";
+import { staffCall } from "./staff-call";
+import { count } from "./words";
+
+export type Preview = { lines: { label: string; value: string }[]; body?: string; warning?: string; people?: { id: string; name: string }[] };
+export type Prepared = { [K in keyof typeof payloads]: { kind: K; title: string; preview: Preview; payload: z.infer<(typeof payloads)[K]> } }[keyof typeof payloads];
+
+const uuid = z.string().uuid(), reason = z.string().trim().min(5).max(600), school = uuid.nullable();
+/** What each prepared change may contain. It is checked when prepared and again when confirmed. */
+export const payloads = {
+  news_post: z.object({ items: z.array(z.object({ title: z.string().min(1).max(180), body: z.string().min(1).max(3000), campuses: z.array(uuid).min(1).max(250) }).strict()).min(1).max(10) }).strict(),
+  email: z.object({ campaignId: uuid, revision: z.number().int().positive(), schoolId: school }).strict(),
+  notice: z.object({ userIds: z.array(uuid).max(200), schoolId: school, title: z.string().trim().min(3).max(100), body: z.string().trim().min(3).max(600), path: z.string().regex(/^\/[a-z0-9\-/?=&_]*$/i).max(200) }).strict(),
+  takedown: z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: uuid }).strict()).min(1).max(25), reason, schoolId: school }).strict(),
+  restore: z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: uuid }).strict()).min(1).max(25), reason, schoolId: school }).strict(),
+  staff_access: z.object({ userId: uuid, permissions: z.array(z.string().max(60)).max(50), universityIds: z.array(uuid).max(500), allUniversities: z.boolean(), status: z.enum(["ACTIVE", "SUSPENDED"]), reason: z.string().trim().min(10).max(1000) }).strict(),
+  restrict: z.object({ userId: uuid, kind: z.enum(["SUSPENDED", "BANNED"]), endsAt: z.string().datetime().nullable(), reason: z.string().trim().min(3).max(1000), schoolId: school }).strict(),
+  setting: z.object({ key: z.enum(["app_controls", "delivery_fee", "moderation", "kira"]), value: z.record(z.string(), z.unknown()), revision: z.number().int().min(0), reason }).strict(),
+} as const;
+const permissions: Record<keyof typeof payloads, string> = {
+  news_post: "content.manage", email: "broadcasts.send", notice: "notifications.manage", takedown: "content.manage", restore: "content.manage", staff_access: "staff.manage", restrict: "users.manage", setting: "system.view",
+};
+
+type Row = { id: string; kind: keyof typeof payloads; title: string; preview: Preview; payload: unknown; status: string; result: { message?: string } | null; error: string | null; created_at: string; decided_at: string | null; requested_by: string; expired: boolean; person?: string | null; decided_name?: string | null };
+export const card = (row: Row): ActionCard & { createdAt: string; decidedAt: string | null; person: string | null; decidedBy: string | null } => ({
+  id: row.id, kind: row.kind, title: row.title, preview: row.preview, status: row.status === "PENDING" && row.expired ? "EXPIRED" : row.status,
+  result: row.status === "DONE" ? row.result?.message ?? "Done." : row.status === "FAILED" ? row.error ?? "This did not work." : row.status === "CANCELLED" ? "Cancelled. Nothing was changed." : row.status === "RUNNING" ? "Working on it." : row.expired ? "This expired. Ask Noah to prepare it again." : null,
+  createdAt: row.created_at, decidedAt: row.decided_at, person: row.person ?? null, decidedBy: row.decided_name ?? null,
+});
+const columns = sql`a.id,a.kind,a.title,a.preview,a.payload,a.status,a.result,a.error,a.created_at::text,a.decided_at::text,a.requested_by,a.expires_at<now() expired`;
+
+export async function prepare(env: Bindings, staff: AuthenticatedUser, threadId: string | null, action: Prepared) {
+  await resolveAdminScope(env, staff, "schoolId" in action.payload ? action.payload.schoolId ?? undefined : undefined, permissions[action.kind]);
+  const payload = payloads[action.kind].parse(action.payload);
+  const row = firstRow(await database(env).execute<Row>(sql`insert into app_private.noah_actions as a(thread_id,requested_by,kind,title,preview,payload) values(${threadId}::uuid,${staff.id}::uuid,${action.kind},${action.title.slice(0, 200)},${JSON.stringify(action.preview)}::jsonb,${JSON.stringify(payload)}::jsonb) returning ${columns}`));
+  return card(row!);
+}
+export async function recentActions(env: Bindings, staff: AuthenticatedUser, limit = 40) {
+  const all = await resolveAdminScope(env, staff, undefined, "audit.view").then((scope) => scope === null).catch(() => false);
+  return (await database(env).execute<Row>(sql`select ${columns},p.display_name person,d.display_name decided_name from app_private.noah_actions a left join public.profiles p on p.user_id=a.requested_by left join public.profiles d on d.user_id=a.decided_by
+    where ${all} or a.requested_by=${staff.id}::uuid order by a.created_at desc limit ${limit}`)).rows.map(card);
+}
+
+export async function sendNotice(env: Bindings, staff: AuthenticatedUser, requestId: string, notice: { userIds: string[]; schoolId: string | null; title: string; body: string; path: string }) {
+  const scope = await resolveAdminScope(env, staff, notice.schoolId ?? undefined, "notifications.manage");
+  const sent = firstRow(await database(env).execute<{ people: number }>(sql`
+    with audience as (
+      select u.id user_id,p.university_id from public.users u join public.profiles p on p.user_id=u.id and p.deleted_at is null
+      where u.deleted_at is null and u.status::text='ACTIVE' and u.email_verified_at is not null and (${scope}::uuid is null or p.university_id=${scope}::uuid)
+        and (cardinality(${sql.param(notice.userIds)}::uuid[])=0 or u.id=any(${sql.param(notice.userIds)}::uuid[]))
+    ), notices as (
+      insert into public.in_app_notifications(user_id,institution_id,title,body,path,dedupe_key) select user_id,university_id,${notice.title},${notice.body},${notice.path},'notice:'||${requestId}::text||':'||user_id from audience
+      on conflict(dedupe_key) do nothing returning user_id,dedupe_key
+    ), queued as (
+      insert into app_private.notification_outbox(user_id,channel,subject,body,dedupe_key) select user_id,'PUSH',${notice.title},left(${notice.body},240),dedupe_key from notices on conflict(dedupe_key) do nothing returning 1
+    ) select (select count(*)::int from notices) people,(select count(*) from queued) queued`))?.people ?? 0;
+  await recordAudit(env, { actorUserId: staff.id, universityId: scope, action: "notice.sent", targetType: "notice", targetId: requestId, metadata: { title: notice.title, people: sent, chosen: notice.userIds.length } });
+  return sent;
+}
+
+const kindName = (kind: ContentKind, many: boolean) => ({ POST: ["post", "posts"], COMMENT: ["comment", "comments"], PRODUCT: ["product", "products"], STORE: ["store", "stores"], MATERIAL: ["study material", "study materials"], TUTORIAL: ["tutorial", "tutorials"], STORY: ["story", "stories"], EVENT: ["event", "events"], PRODUCT_REVIEW: ["review", "reviews"], PROFILE: ["profile text", "profile texts"] }[kind][many ? 1 : 0]!);
+export { kindName };
+
+async function run(env: Bindings, staff: AuthenticatedUser, id: string, kind: keyof typeof payloads, raw: unknown): Promise<string> {
+  if (kind === "news_post") {
+    const { items } = payloads.news_post.parse(raw), scope = await resolveAdminScope(env, staff, undefined, "content.manage"), { publisher, schools } = await newsletterSchools(env, scope);
+    const allowed = new Set(schools.map((entry) => entry.id));
+    if (items.some((item) => item.campuses.some((campus) => !allowed.has(campus)))) throw new AppError(403, "FORBIDDEN", "The newsletter account cannot post to one of those schools.");
+    const posted = await publishNewsletter(env, staff.id, publisher, scope, id, items);
+    return "Posted. " + count(posted.length, "post") + " went out through the newsletter account.";
+  }
+  if (kind === "email") {
+    const email = payloads.email.parse(raw);
+    const result = await staffCall(env, staff, "POST", "/v1/admin/broadcasts/" + email.campaignId + "/send-now" + (email.schoolId ? "?universityId=" + email.schoolId : ""), { revision: email.revision, confirm: "SEND_CAMPAIGN" });
+    return "Sending now to " + count(Number(result.recipientCount ?? 0), "person", "people") + ". Delivery shows in Email.";
+  }
+  if (kind === "notice") return "Sent to " + count(await sendNotice(env, staff, id, payloads.notice.parse(raw)), "person", "people") + ".";
+  if (kind === "takedown" || kind === "restore") {
+    const change = payloads[kind].parse(raw), scope = await resolveAdminScope(env, staff, change.schoolId ?? undefined, "content.manage");
+    let done = 0;
+    for (const item of change.items) if (await decideContent(env, staff.id, scope, item.kind, item.id, kind === "takedown" ? "REMOVE" : "RESTORE", change.reason)) done++;
+    if (!done) throw new AppError(409, "CONFLICT", "Nothing changed. The content was already dealt with or edited.");
+    const noun = kindName(change.items[0]!.kind, done !== 1), mixed = new Set(change.items.map((item) => item.kind)).size > 1;
+    return done + " " + (mixed ? (done === 1 ? "item" : "items") : noun) + (kind === "takedown" ? " taken down. " + (done === 1 ? "The person who posted it was" : "The people who posted them were") + " told why." : " put back.") + (done < change.items.length ? " " + (change.items.length - done) + " had already changed." : "");
+  }
+  if (kind === "staff_access") {
+    const { userId, ...access } = payloads.staff_access.parse(raw);
+    await staffCall(env, staff, "PUT", "/v1/admin/staff/" + userId, access);
+    return access.status === "ACTIVE" ? "Staff access is on." : "Staff access is off.";
+  }
+  if (kind === "restrict") {
+    const { userId, schoolId: _school, ...restriction } = payloads.restrict.parse(raw);
+    await staffCall(env, staff, "POST", "/v1/manage/users/" + userId + "/restrictions", restriction);
+    return restriction.kind === "BANNED" ? "The account is banned and the person was told why." : "The account is suspended and the person was told why.";
+  }
+  const change = payloads.setting.parse(raw);
+  if (!staff.operatorRoles.includes("PLATFORM_ADMIN")) throw new AppError(403, "FORBIDDEN", "Only a platform administrator can change this setting.");
+  const current = await settingRecord(env, change.key as SettingKey);
+  await saveSetting(env, staff.id, change.key as SettingKey, { ...(current.value as object), ...change.value }, change.revision, change.reason);
+  return "Saved. It reaches every phone within a minute.";
+}
+
+/** One confirmation runs once, even when two people press the button together. */
+export async function confirmAction(env: Bindings, staff: AuthenticatedUser, id: string) {
+  const db = database(env);
+  const claimed = firstRow(await db.execute<Row>(sql`update app_private.noah_actions a set status='RUNNING',decided_by=${staff.id}::uuid,decided_at=now() where a.id=${id}::uuid and a.status='PENDING' and a.expires_at>now() returning ${columns}`));
+  if (!claimed) {
+    const existing = firstRow(await db.execute<Row>(sql`select ${columns} from app_private.noah_actions a where a.id=${id}::uuid`));
+    if (!existing) throw new AppError(404, "NOT_FOUND", "Noah has no such change waiting.");
+    return card(existing);
+  }
+  try {
+    const message = await run(env, staff, id, claimed.kind, claimed.payload);
+    await recordAudit(env, { actorUserId: staff.id, action: "noah.action.confirmed", targetType: "noah_action", targetId: id, metadata: { kind: claimed.kind, title: claimed.title } });
+    return card(firstRow(await db.execute<Row>(sql`update app_private.noah_actions a set status='DONE',result=${JSON.stringify({ message })}::jsonb where a.id=${id}::uuid returning ${columns}`))!);
+  } catch (error) {
+    const message = error instanceof AppError ? error.message : "This did not finish. Check the page it belongs to before you try again.";
+    if (!(error instanceof AppError)) console.error(JSON.stringify({ level: "error", event: "noah.action_failed", kind: claimed.kind, name: error instanceof Error ? error.name : "unknown" }));
+    // A permission problem leaves the change waiting for someone who may confirm it.
+    const waiting = error instanceof AppError && error.status === 403;
+    const row = firstRow(await db.execute<Row>(sql`update app_private.noah_actions a set status=${waiting ? "PENDING" : "FAILED"},error=${message.slice(0, 600)},decided_by=case when ${waiting} then null else a.decided_by end,decided_at=case when ${waiting} then null else a.decided_at end where a.id=${id}::uuid returning ${columns}`))!;
+    if (waiting) throw error;
+    return card(row);
+  }
+}
+export async function cancelAction(env: Bindings, staff: AuthenticatedUser, id: string) {
+  const row = firstRow(await database(env).execute<Row>(sql`with changed as (update app_private.noah_actions set status='CANCELLED',decided_by=${staff.id}::uuid,decided_at=now() where id=${id}::uuid and status='PENDING' returning *) select ${columns} from changed a
+    union all select ${columns} from app_private.noah_actions a where a.id=${id}::uuid and not exists(select 1 from changed)`));
+  if (!row) throw new AppError(404, "NOT_FOUND", "Noah has no such change waiting.");
+  return card(row);
+}

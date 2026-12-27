@@ -26,6 +26,7 @@ import {
 import { adminAccess, assertPermission, permissionForAdminRoute, resolveAdminScope, type AdminUser } from "../lib/admin-access";
 import { orderOperationsRoutes } from "./order-operations";
 import { operationsRoutes } from "./operations";
+import { noahRoutes } from "./noah";
 import {adminExtensionRoutes}from'./admin-extensions';
 import { adminV2Routes } from "./admin-v2";
 import { academicAdminRoutes } from "./academic-admin";
@@ -147,6 +148,7 @@ adminRoutes.route('/',adminExtensionRoutes);
 adminRoutes.route('/',adminV2Routes);
 adminRoutes.route("/feed-control",feedControlRoutes);
 adminRoutes.route("/newsletter",newsletterRoutes);
+adminRoutes.route("/",noahRoutes);
 adminRoutes.route("/academic",academicAdminRoutes);
 adminRoutes.route("/broadcasts",broadcastRoutes);
 adminRoutes.route("/",applicationCheckRoutes);

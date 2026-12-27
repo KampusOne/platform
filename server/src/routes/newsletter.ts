@@ -5,6 +5,7 @@ import { resolveAdminScope } from "../lib/admin-access";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { input } from "../lib/input";
+import { setting } from "../lib/platform-settings";
 import { sha256 } from "../lib/security";
 import { currentUser } from "../middleware/auth";
 import type { Bindings, Variables } from "../types";
@@ -38,9 +39,9 @@ export function splitNews(text: string, schools: NewsletterSchool[]): Newsletter
 
 /** The managed publisher and the schools it may post to, within an operator's scope. */
 export async function newsletterSchools(env: Bindings, scope: string | null) {
-  const publisher = env.NEWSLETTER_AUTHOR_ID;
+  const publisher = (await setting(env, "newsletter")).publisherId ?? env.NEWSLETTER_AUTHOR_ID;
   if (!publisher || !z.string().uuid().safeParse(publisher).success)
-    throw new AppError(503, "PROVIDER_UNAVAILABLE", "Assign the official newsletter account to enable publishing.");
+    throw new AppError(503, "PROVIDER_UNAVAILABLE", "Choose the newsletter account in Settings, then publish.");
   const schools = await database(env).execute<NewsletterSchool>(sql`
     select u.id,u.name,u.slug,p.display_name author from public.universities u
     join app_private.managed_publishers m on m.active and m.user_id=${publisher}::uuid and (m.all_universities or m.institution_id=u.id)

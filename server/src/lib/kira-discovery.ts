@@ -98,7 +98,7 @@ export async function lookupCampusDiscovery(env: Bindings, user: AuthenticatedUs
         join public.profiles p on p.user_id=e.owner and p.university_id=e.institution_id and p.deleted_at is null
         join public.users a on a.id=e.owner and a.deleted_at is null and a.status::text='ACTIVE'
         where e.institution_id=${user.universityId}::uuid and ${unblockedAuthor(user.id, sql`e.owner`)}
-          and e.starts_at > now()
+          and e.starts_at > now() and to_jsonb(e)->>'removed_at' is null
           and (${start}::timestamptz is null or e.starts_at >= ${start}::timestamptz and e.starts_at < ${start}::timestamptz + interval '1 day')
           and ${match}
         order by e.starts_at,e.id limit 3`);

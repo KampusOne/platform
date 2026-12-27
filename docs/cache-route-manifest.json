@@ -8,7 +8,7 @@
       "sources": [
         {
           "file": "server/src/app.ts",
-          "line": 117
+          "line": 120
         }
       ],
       "classification": "private-operational",
@@ -26,7 +26,7 @@
       "sources": [
         {
           "file": "server/src/app.ts",
-          "line": 142
+          "line": 145
         }
       ],
       "classification": "public-reference",
@@ -44,7 +44,7 @@
       "sources": [
         {
           "file": "server/src/app.ts",
-          "line": 119
+          "line": 122
         }
       ],
       "classification": "public-reference",
@@ -62,7 +62,7 @@
       "sources": [
         {
           "file": "server/src/app.ts",
-          "line": 118
+          "line": 121
         }
       ],
       "classification": "public-reference",
@@ -80,7 +80,7 @@
       "sources": [
         {
           "file": "server/src/app.ts",
-          "line": 125
+          "line": 128
         }
       ],
       "classification": "public-reference",
@@ -750,7 +750,7 @@
         },
         {
           "file": "server/src/routes/admin.ts",
-          "line": 158
+          "line": 160
         }
       ],
       "classification": "security",
@@ -768,7 +768,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 338
+          "line": 340
         }
       ],
       "classification": "mutation",
@@ -822,7 +822,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 425
+          "line": 427
         }
       ],
       "classification": "mutation",
@@ -840,7 +840,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 369
+          "line": 371
         }
       ],
       "classification": "mutation",
@@ -894,7 +894,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 304
+          "line": 306
         }
       ],
       "classification": "security",
@@ -930,7 +930,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1014
+          "line": 1016
         }
       ],
       "classification": "security",
@@ -966,7 +966,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 74
+          "line": 75
         }
       ],
       "classification": "mutation",
@@ -1398,7 +1398,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 824
+          "line": 826
         }
       ],
       "classification": "security",
@@ -1416,7 +1416,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 976
+          "line": 978
         }
       ],
       "classification": "mutation",
@@ -1434,7 +1434,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 916
+          "line": 918
         }
       ],
       "classification": "mutation",
@@ -1452,7 +1452,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 888
+          "line": 890
         }
       ],
       "classification": "mutation",
@@ -1470,7 +1470,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 850
+          "line": 852
         }
       ],
       "classification": "mutation",
@@ -1488,7 +1488,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 172
+          "line": 174
         }
       ],
       "classification": "security",
@@ -2149,6 +2149,24 @@
       "portalFreshMs": 0
     },
     {
+      "method": "GET",
+      "path": "/v1/admin/insights",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 26
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
       "method": "PUT",
       "path": "/v1/admin/managed-publishers/:id",
       "sources": [
@@ -2186,11 +2204,65 @@
     },
     {
       "method": "POST",
+      "path": "/v1/admin/moderation/decide",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 83
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/moderation/scan",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 90
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/moderation",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 72
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
       "path": "/v1/admin/newsletter/preview",
       "sources": [
         {
           "file": "server/src/routes/newsletter.ts",
-          "line": 58
+          "line": 59
         }
       ],
       "classification": "mutation",
@@ -2208,7 +2280,331 @@
       "sources": [
         {
           "file": "server/src/routes/newsletter.ts",
+          "line": 68
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/noah/actions/:id/cancel",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 55
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/noah/actions/:id/confirm",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 54
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/noah/actions",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 53
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/noah/alerts/read",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
           "line": 67
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/noah/alerts",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 57
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/noah/chat",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 32
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/admin/noah/model",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 177
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/noah/settings",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 117
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/admin/noah/settings",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 128
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/admin/noah/slack/channel",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 153
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/noah/slack/code",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 166
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/admin/noah/slack/people/:id",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 171
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/admin/noah/slack",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 146
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/noah/slack",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 136
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/admin/noah/threads/:id",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 49
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/noah/threads/:id",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 41
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/noah/threads",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 37
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/notices",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 96
         }
       ],
       "classification": "mutation",
@@ -2226,7 +2622,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1235
+          "line": 1237
         }
       ],
       "classification": "mutation",
@@ -2244,7 +2640,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1511
+          "line": 1513
         }
       ],
       "classification": "mutation",
@@ -2316,7 +2712,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1158
+          "line": 1160
         }
       ],
       "classification": "mutation",
@@ -2424,7 +2820,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1583
+          "line": 1585
         }
       ],
       "classification": "mutation",
@@ -2478,7 +2874,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1362
+          "line": 1364
         }
       ],
       "classification": "mutation",
@@ -2496,7 +2892,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1661
+          "line": 1663
         }
       ],
       "classification": "mutation",
@@ -2514,7 +2910,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1274
+          "line": 1276
         }
       ],
       "classification": "mutation",
@@ -2532,7 +2928,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1450
+          "line": 1452
         }
       ],
       "classification": "mutation",
@@ -2550,7 +2946,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1031
+          "line": 1033
         }
       ],
       "classification": "security",
@@ -2604,7 +3000,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1718
+          "line": 1720
         }
       ],
       "classification": "security",
@@ -2761,6 +3157,42 @@
       "portalFreshMs": 0
     },
     {
+      "method": "GET",
+      "path": "/v1/admin/settings/:key",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 102
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/admin/settings/:key",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 108
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
       "method": "PUT",
       "path": "/v1/admin/staff/:id",
       "sources": [
@@ -2820,7 +3252,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 551
+          "line": 553
         }
       ],
       "classification": "mutation",
@@ -2838,7 +3270,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 543
+          "line": 545
         }
       ],
       "classification": "mutation",
@@ -2856,7 +3288,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 592
+          "line": 594
         }
       ],
       "classification": "mutation",
@@ -2874,7 +3306,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 728
+          "line": 730
         }
       ],
       "classification": "mutation",
@@ -2892,7 +3324,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 662
+          "line": 664
         }
       ],
       "classification": "mutation",
@@ -2910,7 +3342,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 786
+          "line": 788
         }
       ],
       "classification": "mutation",
@@ -2928,7 +3360,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 478
+          "line": 480
         }
       ],
       "classification": "security",
@@ -3000,7 +3432,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 279
+          "line": 281
         }
       ],
       "classification": "security",
@@ -6745,7 +7177,7 @@
       "sources": [
         {
           "file": "server/src/app.ts",
-          "line": 162
+          "line": 165
         }
       ],
       "classification": "public-reference",
@@ -9762,6 +10194,60 @@
       "classification": "private-operational",
       "backend": "fresh",
       "authorization": "Source-specific auth or capability; new routes default fresh",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/slack/commands",
+      "sources": [
+        {
+          "file": "server/src/routes/slack.ts",
+          "line": 85
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/slack/events",
+      "sources": [
+        {
+          "file": "server/src/routes/slack.ts",
+          "line": 70
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/slack/interactivity",
+      "sources": [
+        {
+          "file": "server/src/routes/slack.ts",
+          "line": 97
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
       "mobile": {
         "freshMs": 0,
         "retainMs": 0
