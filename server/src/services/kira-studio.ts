@@ -8,6 +8,7 @@ import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { inferenceEndpoint, inferenceRequest } from "../lib/kira-inference";
 import { sha256 } from "../lib/security";
+import { reserveVoice } from "./kira-voice";
 
 /** The managed voice is optional. Written lessons never depend on it. */
 export function voiceService(env: Bindings) {
@@ -48,8 +49,9 @@ export function parseFrames(bytes: Uint8Array) {
 }
 
 export async function cloudSpeech(env: Bindings, text: string, alternate: boolean): Promise<ReturnType<typeof parseFrames>> {
-  if (!voiceService(env) || !text.trim() || text.length > 800) throw Error("Speech unavailable");
-  if (text.length > 270) {
+  if (!voiceService(env) || !text.trim() || text.length > 3600) throw Error("Speech unavailable");
+  // A whole passage in one request keeps the rise and fall of real speech. Only very long ones are split.
+  if (text.length > 1800) {
     const middle = Math.floor(text.length / 2), space = text.lastIndexOf(" ", middle), split = space > middle / 2 ? space : middle;
     const [left, right] = await Promise.all([cloudSpeech(env, text.slice(0, split), alternate), cloudSpeech(env, text.slice(split).trim(), alternate)]);
     const joined = new Uint8Array(left.bytes.length + right.bytes.length);
@@ -57,7 +59,7 @@ export async function cloudSpeech(env: Bindings, text: string, alternate: boolea
     joined.set(right.bytes, left.bytes.length);
     return parseFrames(joined);
   }
-  const result = await env.AI!.run("@cf/deepgram/aura-2-en", { text, speaker: alternate ? "orion" : "luna", encoding: "mp3" }, { signal: AbortSignal.timeout(23500) });
+  const result = await env.AI!.run("@cf/deepgram/aura-2-en", { text, speaker: alternate ? "apollo" : "thalia", encoding: "mp3" }, { signal: AbortSignal.timeout(28000) });
   if (!(result instanceof ReadableStream || result instanceof ArrayBuffer || result instanceof Uint8Array)) throw Error("Voice unavailable");
   const bytes = new Uint8Array(await new Response(result instanceof Uint8Array ? new Uint8Array(result).buffer : result).arrayBuffer());
   if (bytes.length > 1_400_000) throw Error("Audio is too large");
@@ -111,7 +113,7 @@ export function scriptChunks(script: string, podcast: boolean): Chunk[] {
       for (const part of sentence.length > 240 ? sentence.split(/\s+/) : [sentence]) {
         if (part.length > 240) throw new Error("Oversize utterance");
         const last = chunks.at(-1);
-        if (last && last.alternate === alternate && last.text.length + 1 + part.length <= 240) last.text += " " + part;
+        if (last && last.alternate === alternate && last.text.length + 1 + part.length <= 420) last.text += " " + part;
         else chunks.push({ alternate, text: part });
       }
     }
@@ -126,7 +128,7 @@ type LessonAction = "start" | "retry" | "status" | "play" | "cancel";
 
 /** Generates in resumable parts. An etag on the state object stops two workers doing the same part. */
 export async function lessonJob(env: Bindings, context: Pick<ExecutionContext, "waitUntil">, scope: string, request: string, day: string, script: string, podcast: boolean, action: LessonAction) {
-  const bucket = env.PRIVATE_BUCKET!, folder = "studio63/" + day + "/" + scope + "/" + request + (podcast ? "/two-v2/" : "/one-v2/");
+  const bucket = env.PRIVATE_BUCKET!, folder = "studio63/" + day + "/" + scope + "/" + request + (podcast ? "/two-v3/" : "/one-v3/");
   const stateKey = folder + "state", audioKey = folder + "lesson.mp3", chunks = scriptChunks(script, podcast);
   const saved = await bucket.get(stateKey);
   let job: LessonState = saved ? await saved.json<LessonState>() : { state: "queued", done: 0, total: chunks.length, since: 0, attempts: 0 };
@@ -158,15 +160,19 @@ export async function lessonJob(env: Bindings, context: Pick<ExecutionContext, "
     return next ? ((etag = next.etag), true) : false;
   }
   async function work() {
+    // Four parts at a time. A request may stay busy for about 30 seconds after it has answered.
     const started = Date.now();
-    for (let index = job.done; index < chunks.length; index++) {
-      const chunk = chunks[index]!, key = folder + "part-" + index;
-      if (!(await bucket.head(key))) {
-        const part = await cloudSpeech(env, chunk.text, chunk.alternate);
-        await bucket.put(key, part.bytes, { httpMetadata: { contentType: "audio/mpeg" } });
-      }
-      if (!(await advance({ done: index + 1 }))) return;
-      if (Date.now() - started > 4200 && index + 1 < chunks.length) {
+    for (let index = job.done; index < chunks.length; index += 4) {
+      const group = chunks.slice(index, index + 4);
+      await Promise.all(group.map(async (chunk, offset) => {
+        const key = folder + "part-" + (index + offset);
+        if (await bucket.head(key)) return;
+        if (!(await reserveVoice(env, chunk.text.length))) throw Error("Voice limit");
+        await bucket.put(key, (await cloudSpeech(env, chunk.text, chunk.alternate)).bytes, { httpMetadata: { contentType: "audio/mpeg" } });
+      }));
+      const done = Math.min(chunks.length, index + 4);
+      if (!(await advance({ done }))) return;
+      if (Date.now() - started > 16_000 && done < chunks.length) {
         await advance({ state: "queued" });
         return;
       }
@@ -211,7 +217,7 @@ export async function expireLessons(env: Bindings) {
 export async function voiceReady(env: Bindings, context: Pick<ExecutionContext, "waitUntil">) {
   const bucket = env.PRIVATE_BUCKET;
   if (!bucket || !voiceService(env)) return false;
-  const key = "service-state/studio-aura-v1.json";
+  const key = "service-state/studio-aura-v2.json";
   try {
     const saved = await bucket.get(key), state = saved ? await saved.json<{ ok?: boolean; until: number }>() : null, now = Date.now();
     if (state && state.until > now) return state.ok === true;

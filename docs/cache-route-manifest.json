@@ -4513,7 +4513,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 328
+          "line": 342
         }
       ],
       "classification": "mutation",
@@ -4531,7 +4531,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 405
+          "line": 419
         }
       ],
       "classification": "mutation",
@@ -4549,7 +4549,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 456
+          "line": 470
         }
       ],
       "classification": "mutation",
@@ -4567,7 +4567,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 308
+          "line": 322
         }
       ],
       "classification": "mutation",
@@ -4585,7 +4585,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 420
+          "line": 434
         }
       ],
       "classification": "mutation",
@@ -4603,7 +4603,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 274
+          "line": 288
         }
       ],
       "classification": "volatile",
@@ -4621,7 +4621,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 242
+          "line": 256
         }
       ],
       "classification": "volatile",
@@ -4639,7 +4639,25 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 442
+          "line": 456
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/ai/memories/:id",
+      "sources": [
+        {
+          "file": "server/src/routes/ai.ts",
+          "line": 100
         }
       ],
       "classification": "mutation",
@@ -4653,11 +4671,29 @@
     },
     {
       "method": "GET",
+      "path": "/v1/ai/memories",
+      "sources": [
+        {
+          "file": "server/src/routes/ai.ts",
+          "line": 99
+        }
+      ],
+      "classification": "volatile",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
       "path": "/v1/ai/memory",
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 75
+          "line": 78
         }
       ],
       "classification": "volatile",
@@ -4675,7 +4711,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 82
+          "line": 85
         }
       ],
       "classification": "mutation",
@@ -4693,7 +4729,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 446
+          "line": 460
         }
       ],
       "classification": "mutation",
@@ -4711,7 +4747,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 233
+          "line": 247
         }
       ],
       "classification": "volatile",
@@ -4729,7 +4765,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 94
+          "line": 106
         }
       ],
       "classification": "volatile",
@@ -4747,7 +4783,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 145
+          "line": 158
         }
       ],
       "classification": "mutation",
@@ -4765,7 +4801,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 137
+          "line": 150
         }
       ],
       "classification": "mutation",
@@ -4783,7 +4819,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 141
+          "line": 154
         }
       ],
       "classification": "mutation",
@@ -4801,7 +4837,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 136
+          "line": 149
         }
       ],
       "classification": "financial",
@@ -4819,7 +4855,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 282
+          "line": 296
         }
       ],
       "classification": "volatile",
@@ -4837,7 +4873,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 149
+          "line": 162
         }
       ],
       "classification": "mutation",
@@ -4855,7 +4891,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 482
+          "line": 496
         }
       ],
       "classification": "mutation",

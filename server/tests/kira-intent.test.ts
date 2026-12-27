@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { campusAlarm, campusSearch } from "../src/lib/kira-intent";
+import { alarmSpeech, campusAlarm, campusSearch, meridiemReply, withMeridiem } from "../src/lib/kira-intent";
 import { aiCompletionBudget, aiSystemInstruction } from "../src/lib/ai-provider";
 
 describe("Kira campus intent", () => {
@@ -52,6 +52,22 @@ describe("local reminder times and shop requests", () => {
     expect(campusAlarm("remind me at 2:30 am",Date.parse("2026-03-08T05:00Z"),"America/New_York")?.question).toContain("clocks change");
     expect(campusSearch("I want to shop for clothes")).toEqual({kind:"products",query:"clothing"});
   });
+});
+it("understands how students say the time of day", () => {
+  const now = Date.parse("2026-12-28T09:30:00+01:00"), at = (text: string) => campusAlarm(alarmSpeech(text), now)?.alarm;
+  expect(at("Kira abeg set an alarm for me this night by 10 to call mum")).toMatchObject({ label: "Call mum", firesAt: "2026-12-28T22:00:00+01:00" });
+  expect(at("wake me up by 5 tomorrow morning")?.firesAt).toBe("2026-12-29T05:00:00+01:00");
+  expect(at("Remind me this evening around 7:15 to buy bread")).toMatchObject({ label: "Buy bread", time: "19:15" });
+  expect(at("set an alarm for 10pm tonight")?.time).toBe("22:00");
+  // Midnight or noon, and an hour that could be either, go to the question.
+  expect(at("set an alarm by 12 tonight")).toBeUndefined();
+  expect(at("wake me by 2 this night")).toBeUndefined();
+  expect(at("set an alarm for 3 friends at 8pm")).toBeUndefined();
+  expect(meridiemReply("PM brooo")).toBe("pm"); expect(meridiemReply("it's AM please")).toBe("am"); expect(meridiemReply("I am going")).toBeUndefined();
+  expect(withMeridiem("set an alarm for 10", "pm")).toBe("set an alarm for 10 pm");
+});
+it("names the product, not the marketplace, in a recommendation request", () => {
+  expect(campusSearch("I'm planning on buying a new laptop for work and school. What do you recommend from the marketplace?")).toEqual({ kind: "products", query: "laptop" });
 });
 it("separates laptop budgets, named shops and uploaded lessons from conversation text",()=>{
   expect(campusSearch("I am looking for a laptop with cheap and affordable pricing")).toEqual({kind:"products",query:"laptop",cheapest:true});

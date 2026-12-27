@@ -31,8 +31,6 @@ export function runtimeFlags(env: Bindings): Bindings {
     const value = values[name];
     if (env[name] === undefined && (value === "true" || value === "false")) next[name] = value;
   }
-  if (!env.KIRA_SOURCE_MODEL && values.KIRA_SOURCE_MODEL === "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
-    next.KIRA_SOURCE_MODEL = values.KIRA_SOURCE_MODEL;
   for (const name of ["GIPHY_ANDROID_PUBLIC_KEY", "GIPHY_ANDROID_STICKER_PUBLIC_KEY"] as const) {
     const value = values[name];
     if (!env[name] && typeof value === "string" && /^[A-Za-z0-9]{32}$/.test(value)) next[name] = value;

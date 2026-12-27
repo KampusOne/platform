@@ -10,7 +10,6 @@ export type Bindings = import("./lib/kira-inference").InferenceSettings & {
   KIRA_WORKERS_TRANSCRIBE?: string;
   KIRA_WORKERS_SPEECH?: string;
   KIRA_USAGE_METRICS?: string;
-  KIRA_SOURCE_MODEL?: string;
   FEED_DISCOVERY_V2?: string;
   FEED_SPOTLIGHT_ENABLED?: string;
   FEED_REVIEW_ENABLED?: string;

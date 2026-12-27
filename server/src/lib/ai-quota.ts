@@ -64,11 +64,13 @@ export function aiAllowance(quota: AIQuota, used: number, globalUsed: number, re
 }
 
 export type AcademicImportKind = "calendar" | "timetable" | "image" | "document";
-export function academicImportLimits(pro: boolean) {
-  return { limit: pro ? 30 : 5, calendarLimit: pro ? 30 : 3 };
+/** A plan's weekly number, or the two starting values. Calendars are longer to read, so smaller plans get fewer. */
+export function academicImportLimits(plan: boolean | number) {
+  const limit = typeof plan === "number" ? plan : plan ? 30 : 5;
+  return { limit, calendarLimit: limit >= 30 ? limit : Math.ceil(limit * 0.6) };
 }
-export async function academicImportUsage(env: Bindings, user: AuthenticatedUser, pro: boolean) {
-  const limits = academicImportLimits(pro);
+export async function academicImportUsage(env: Bindings, user: AuthenticatedUser, plan: boolean | number) {
+  const limits = academicImportLimits(plan);
   const row = firstRow(await database(env).execute<{ ready: boolean }>(sql`select to_regclass('app_private.academic_import_usage') is not null as ready`));
   if (!row?.ready) return { ...limits, available: false, used: 0, remaining: limits.limit, calendar: { limit: limits.calendarLimit, used: 0, remaining: limits.calendarLimit }, resetsAt: null };
   const usage = firstRow(await database(env).execute<{ used: number; calendar_used: number; resets_at: string }>(sql`
@@ -83,8 +85,8 @@ export async function academicImportUsage(env: Bindings, user: AuthenticatedUser
   return { ...limits, available: true, used, remaining: Math.max(0, limits.limit-used), calendar: { limit: limits.calendarLimit, used: calendarUsed, remaining: Math.max(0, limits.calendarLimit-calendarUsed) }, resetsAt: usage?.resets_at ?? null };
 }
 /** Call only after validation and an AI request idempotency claim, before provider I/O. */
-export async function consumeAcademicImportQuota(env: Bindings, user: AuthenticatedUser, kind: AcademicImportKind, requestId: string, pro: boolean) {
-  const limits = academicImportLimits(pro);
+export async function consumeAcademicImportQuota(env: Bindings, user: AuthenticatedUser, kind: AcademicImportKind, requestId: string, plan: boolean | number) {
+  const limits = academicImportLimits(plan);
   const ready = firstRow(await database(env).execute<{ ready: boolean }>(sql`select to_regprocedure('app_private.reserve_academic_import(uuid,uuid,uuid,text,integer,integer)') is not null as ready`));
   if (!ready?.ready) throw new AppError(503,"PROVIDER_UNAVAILABLE","Imports are being updated. You can still add your data manually.",{reason:"IMPORT_QUOTA_NOT_READY"});
   const client = sqlClient(env);
@@ -101,9 +103,9 @@ export async function consumeAcademicImportQuota(env: Bindings, user: Authentica
   ], {isolationLevel:'ReadCommitted'});
   const result = results[2]?.[0] as {status:string} | undefined;
   if (result?.status === "RESERVED" || result?.status === "REPLAY") return;
-  const usage = await academicImportUsage(env,user,pro);
+  const usage = await academicImportUsage(env,user,plan);
   throw new AppError(429,"RATE_LIMITED",result?.status === "CALENDAR_LIMIT"
     ? `You've used your ${limits.calendarLimit} calendar imports this week. Manual entries are still available.`
     : `You've used your ${limits.limit} imports this week. Manual entries and grades are still available.`,
-    {reason:result?.status === "CALENDAR_LIMIT"?"IMPORT_CALENDAR_LIMIT":"IMPORT_WEEK_LIMIT",resetsAt:usage.resetsAt,imports:usage,upgrade:!pro});
+    {reason:result?.status === "CALENDAR_LIMIT"?"IMPORT_CALENDAR_LIMIT":"IMPORT_WEEK_LIMIT",resetsAt:usage.resetsAt,imports:usage,upgrade:limits.limit<30});
 }

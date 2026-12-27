@@ -1,4 +1,4 @@
-import { campusAlarm, localClock, studentZone } from "../../../packages/contracts/src/reminder";
+import { campusAlarm, everydayClock, localClock, meridiemReply, studentZone, withMeridiem } from "../../../packages/contracts/src/reminder";
 import { parseBarChart, tableAt } from "./kira-blocks";
 import type { Book } from "./study-notebook";
 
@@ -8,7 +8,12 @@ export type AlarmIntent = { kind: "clarify"; question: string; original: string 
 const command = /\b(?:set|create|add) (?:me )?(?:an? |my )?(?:alarm|reminder)(?: for me)?\b|\bremind me\b|\b(?:set|put) (?:an? )?alarm for me\b/i;
 const concerning = /\b(?:don't|don’t|do not|no|not|never|avoid|cancel|delete|if|imagine|pretend|example|quote|explain|asked|said|told|says|how|why|whether|and also|or)\b/i;
 const timeOnly = /^(?:at |by |for )?(?:\d{1,2}(?::\d{2})?\s*(?:[ap]\.?\s*m\.?)?|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+(?:[ap]\.?\s*m\.?|o['’]?clock))?|in \d{1,3} (?:minutes?|mins?|hours?|hrs?))(?:\s+(?:today|tomorrow))?$/i;
-export function explicitAlarm(raw: string, now = Date.now(), zone?: string, pending?: string): AlarmIntent | undefined {
+export function explicitAlarm(input: string, now = Date.now(), zone?: string, pending?: string): AlarmIntent | undefined {
+  const raw = everydayClock(input);
+  // "PM brooo" answers the question Kira just asked about the same alarm.
+  const period = pending ? meridiemReply(raw) : undefined;
+  const settled = period ? withMeridiem(pending!, period) : undefined;
+  if (settled) return explicitAlarm(settled, now, zone);
   if (raw.length > 300 || /["“”\`]/.test(raw) || concerning.test(raw)) return;
   const value = raw.trim().replace(/[.!?]+$/, "").replace(/\s+/g, " ");
   const meridiem = pending && /^([ap])\.?\s*m\.?$/i.test(value)

@@ -1,4 +1,4 @@
-export { campusAlarm, localClock, studentZone } from "../../../packages/contracts/src/reminder";
+export { campusAlarm, everydayClock, localClock, meridiemReply, studentZone, withMeridiem } from "../../../packages/contracts/src/reminder";
 
 /** Everyday phrasing, normalised before the strict alarm reader decides anything. */
 export function alarmSpeech(value: string) {
@@ -34,6 +34,8 @@ export function campusSearch(prompt: string): CampusSearch | undefined {
     .map(term => term.trim().replace(/^(?:(?:a|an|some|the|me|new|cheap|affordable)\s+|[1-6]\s+)*/i, ""))
     .map(term => term.replace(/\s+please$/i, "").trim())
     .filter(term => /^[a-z][a-z0-9' -]{1,45}$/i.test(term) && !/\b(?:my|personal|private|address|phone number|record|account)\b/i.test(term)
+      // "What do you recommend from the marketplace?" names the place, not the product.
+      && !/^(?:from|in|on|at|for|to|with|inside|across)\b|\b(?:marketplace|campus store|kampus ?one|campus ?one)\b/i.test(term)
       && !/^(?:items?|products?|stuff|things?|options?|them|it|this|that)$/i.test(term));
   if (shopping && (productNames.length || requested?.length) && !explicitCourse && !/\b(?:no|not|never|don't)\b/i.test(prompt)) {
     const normalizeProduct = (term: string) => /^(?:clothes|clothing|outfits?|fashion|apparel)$/.test(term) ? "clothing"

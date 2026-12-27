@@ -9,11 +9,13 @@ describe('Workers AI recovery', () => {
     expect((await generateAI({AI_ASSISTANT_ENABLED:'true',AI:{run},HF_TOKEN:'synthetic',HF_CHAT_MODEL:'test/chat'},input,fetcher)).provider).toBe('workers-ai');
     expect(fetcher).not.toHaveBeenCalled();expect(run).toHaveBeenCalledTimes(1);
   });
-  it('serves both tiers without a Hugging Face token and preserves their model difference', async () => {
+  it('serves both tiers with the same strong model and gives Pro longer answers, without a Hugging Face token', async () => {
     const run = native(), fetcher = vi.fn();
     expect((await generateAI(env(run), input, fetcher)).provider).toBe('workers-ai');
     await generateAI(env(run), {...input, tier: 'pro'}, fetcher);
-    expect(run.mock.calls.map(call => call[0])).toEqual(['@cf/meta/llama-3.1-8b-instruct-fast', '@cf/meta/llama-3.3-70b-instruct-fp8-fast']);
+    expect(run.mock.calls.map(call => call[0])).toEqual(['@cf/openai/gpt-oss-120b', '@cf/openai/gpt-oss-120b']);
+    expect(run.mock.calls[0][1]).toMatchObject({reasoning_effort:'low',stream:false});
+    expect(run.mock.calls[1][1].max_tokens).toBeGreaterThan(run.mock.calls[0][1].max_tokens);
     expect(fetcher).not.toHaveBeenCalled();
     expect(run.mock.calls[0][2].signal).toBeInstanceOf(AbortSignal);
   });
@@ -33,12 +35,40 @@ describe('Workers AI recovery', () => {
   it('normalizes native tool calls and transports tool results without executing them', async () => {
     const run = native({tool_calls:[{name:'get_my_timetable',arguments:{}}]});
     const tools = [{type:'function' as const,function:{name:'get_my_timetable',description:'Read my schedule',parameters:{type:'object'}}}];
-    const first = await completeAI(env(run),input,aiMessages(input),tools);
+    const older = {...env(run),WORKERS_AI_CHAT_MODEL:'@cf/meta/llama-3.1-8b-instruct-fast'};
+    const first = await completeAI(older,input,aiMessages(input),tools);
     expect(first.calls).toEqual([{id:'call_cf_0',type:'function',function:{name:'get_my_timetable',arguments:'{}'}}]);
     run.mockResolvedValueOnce({response:'Your next class is at 10:00.'});
-    await completeAI(env(run),input,[...aiMessages(input),{role:'assistant',content:null,tool_calls:first.calls},{role:'tool',tool_call_id:first.calls[0].id,content:'{"time":"10:00"}'}]);
+    const answered = [...aiMessages(input),{role:'assistant' as const,content:null,tool_calls:first.calls},{role:'tool' as const,tool_call_id:first.calls[0].id,content:'{"time":"10:00"}'}];
+    await completeAI(older,input,answered);
     expect(run.mock.calls[1][1].messages.at(-2).content).toContain('get_my_timetable');
     expect(run.mock.calls[1][1].messages.at(-1)).toEqual({role:'tool',content:'{"time":"10:00"}'});
+    // The current model reads the OpenAI message format as it is.
+    run.mockResolvedValueOnce({response:'Your next class is at 10:00.'});
+    await completeAI(env(run),input,answered,tools);
+    expect(run.mock.calls[2][1].messages.at(-2).tool_calls).toEqual(first.calls);
+    expect(run.mock.calls[2][1].tools).toEqual(tools);
+  });
+  it('passes an answer on while it is written and still returns the whole of it', async () => {
+    const line = (delta: object, finish: string | null = null) => 'data: ' + JSON.stringify({id:'x',choices:[{index:0,delta,logprobs:null,finish_reason:finish}],usage:{prompt_tokens:1}}) + '\n\n';
+    const body = [line({role:'assistant',content:''}),line({reasoning:'thinking'}),line({content:'Voltage is '}),line({content:'the "push".\n'}),line({},'stop'),'data: {"response":"","usage":{"prompt_tokens":9,"completion_tokens":4}}\n\n','data: [DONE]\n\n'].join('');
+    // Split in the middle of a line, as a real connection does.
+    const bytes = new TextEncoder().encode(body), run = vi.fn().mockResolvedValue(new ReadableStream({start(controller){for(let at=0;at<bytes.length;at+=37)controller.enqueue(bytes.slice(at,at+37));controller.close();}}));
+    const heard: string[] = [], result = await completeAI(env(run),{...input,onText:text=>{heard.push(text);}},aiMessages(input));
+    expect(heard.join('')).toBe('Voltage is the "push".\n');expect(result).toMatchObject({text:'Voltage is the "push".',calls:[]});
+    expect(run.mock.calls[0][1].stream).toBe(true);
+  });
+  it('joins a tool request that arrives in pieces', async () => {
+    const line = (delta: object, finish: string | null = null) => 'data: ' + JSON.stringify({id:'x',choices:[{index:0,delta,logprobs:null,finish_reason:finish}]}) + '\n\n';
+    const body = line({tool_calls:[{index:0,id:'call_9',type:'function',function:{name:'find_events',arguments:''}}]})+line({tool_calls:[{index:0,function:{arguments:'{"topic":'}}]})+line({tool_calls:[{index:0,function:{arguments:'"tech"}'}}]},'tool_calls')+'data: [DONE]\n\n';
+    const run = vi.fn().mockResolvedValue(new Response(body).body);
+    expect((await completeAI(env(run),{...input,onText:()=>undefined},aiMessages(input))).calls).toEqual([{id:'call_9',type:'function',function:{name:'find_events',arguments:'{"topic":"tech"}'}}]);
+  });
+  it('continues an answer that reached the length limit instead of losing it', async () => {
+    const half='Photosynthesis stores light energy as sugar. '.repeat(12);
+    const run=vi.fn().mockResolvedValueOnce({choices:[{finish_reason:'length',message:{content:half}}]}).mockResolvedValueOnce({choices:[{finish_reason:'stop',message:{content:'That is the whole process.'}}]});
+    const result=await generateAI(env(run),{...input,mode:'explanation'});
+    expect(result.text).toBe(half.trim()+' That is the whole process.');expect(run.mock.calls[1][1].messages.at(-1).content).toContain('Continue exactly where you stopped');
   });
   it.each([['3036','AI_PROVIDER_QUOTA'],['3040','AI_PROVIDER_BUSY'],['3007','AI_TIMEOUT'],['5016','AI_MODEL_ACCESS'],['5018','AI_MODEL_ACCESS']])('classifies %s without exposing provider data', async(code,reason)=>{
     const run=vi.fn().mockRejectedValue(new Error(`${code}: PRIVATE_PROVIDER_BODY`));

@@ -9,6 +9,21 @@ const kobo = (maximum: number) => z.number().int().min(0).max(maximum);
 /** Riders are paid the whole fee, and the ledger keeps it in steps of ₦50. */
 const fifty = (minimum: number, maximum: number) => z.number().int().min(minimum).max(maximum).multipleOf(5_000, "Use steps of ₦50.");
 const word = z.string().trim().min(2).max(60);
+/** What one plan offers. The server enforces the numbers and the app shows the list. */
+const plan = (start: { name: string; benefits: string[]; messages: number; studySessions: number; studyMonthly: boolean; imports: number; voiceSeconds: number }) => {
+  const shape = z.object({
+  name: z.string().trim().min(2).max(40).default(start.name),
+  benefits: z.array(z.string().trim().min(3).max(90)).min(1).max(10).default(start.benefits),
+  /** Kira messages in any 15 minutes. */
+  messages: z.number().int().min(1).max(500).default(start.messages),
+  studySessions: z.number().int().min(0).max(5000).default(start.studySessions),
+  /** Off: the number is a one-time trial. On: it starts again every month. */
+  studyMonthly: z.boolean().default(start.studyMonthly),
+  imports: z.number().int().min(0).max(500).default(start.imports),
+  voiceSeconds: z.number().int().min(10).max(600).default(start.voiceSeconds),
+  }).strict();
+  return shape.default(() => shape.parse({}));
+};
 
 /** Every setting staff can change without a deployment, with its safe starting value. */
 export const settingSchemas = {
@@ -35,7 +50,21 @@ export const settingSchemas = {
     stories: z.boolean().default(true), voiceRooms: z.boolean().default(true), signups: z.boolean().default(true), payments: z.boolean().default(true),
     notice: z.string().trim().max(300).default(""),
   }).strict(),
+  /** Free, Standard and Pro are sold today. Squad and Premium are shown in the app and start when their checkout opens. */
+  plans: z.object({
+    free: plan({ name: "Free", messages: 15, studySessions: 5, studyMonthly: false, imports: 5, voiceSeconds: 60, benefits: ["Timetables, alarms and exam countdown", "Campus map, feed and communities", "Materials, marketplace and Padi", "Kira chat, notes and practice quizzes", "Two audio overviews every three days"] }),
+    squad: plan({ name: "Squad", messages: 25, studySessions: 20, studyMonthly: true, imports: 10, voiceSeconds: 120, benefits: ["Four students, each with a separate account", "Everything in Free", "Try Standard study tools with lower limits", "Turn notes into flashcards and audio lessons"] }),
+    standard: plan({ name: "Standard", messages: 30, studySessions: 40, studyMonthly: true, imports: 15, voiceSeconds: 180, benefits: ["Everything in Free", "More document imports and study sessions", "Audio lessons and flashcards from notes"] }),
+    pro: plan({ name: "Pro", messages: 60, studySessions: 100, studyMonthly: true, imports: 30, voiceSeconds: 300, benefits: ["Everything in Standard", "Longer conversations and larger sources", "In-depth practice quizzes and explanations", "Two-voice podcast overviews"] }),
+    premium: plan({ name: "Premium", messages: 120, studySessions: 300, studyMonthly: true, imports: 60, voiceSeconds: 300, benefits: ["Everything in Pro", "Higher audio and video limits", "Extended research across notebooks", "Priority help from the support team"] }),
+  }).strict(),
   kira: z.object({
+    /** Best answers use the larger open model. Faster answers use the smaller one and cost about half. */
+    answers: z.enum(["best", "faster"]).default("best"),
+    /** Expressive tries the most natural voice first and falls back to the standard one. */
+    voice: z.enum(["standard", "expressive"]).default("expressive"),
+    /** Characters the standard voice may read in one day, for everyone together. 0 means no limit. Raise it on a paid Cloudflare plan. */
+    voiceCharacters: z.number().int().min(0).max(5_000_000).default(2_500),
     studyNotice: z.string().trim().min(10).max(200).default("Study answers can take 1 to 5 minutes while Kira reads and checks your material."),
     assistantName: z.string().trim().min(2).max(30).default("Kira"),
     extraGuidance: z.string().trim().max(1500).default(""),
@@ -48,7 +77,6 @@ type Saved = { value: unknown; revision: number; updatedAt: string | null };
 // One isolate serves many requests. A change reaches every isolate within half a minute.
 const FRESH = 30_000;
 let cached: { at: number; rows: Map<string, Saved> } | null = null;
-let loading: Promise<Map<string, Saved>> | null = null;
 
 async function load(env: Bindings) {
   try {
@@ -57,15 +85,12 @@ async function load(env: Bindings) {
   } catch {
     // Before the migration, or during an outage, the safe starting values apply.
     cached = { at: Date.now() - FRESH + 5_000, rows: cached?.rows ?? new Map() };
-  } finally {
-    loading = null;
   }
   return cached!.rows;
 }
 async function rows(env: Bindings, fresh = false) {
-  if (!fresh && cached && Date.now() - cached.at < FRESH) return cached.rows;
-  if (!fresh && cached) { loading ??= load(env); void loading.catch(() => {}); return cached.rows; }
-  return (loading ??= load(env));
+  // Each request reads for itself: work started by one request must not be awaited by another.
+  return !fresh && cached && Date.now() - cached.at < FRESH ? cached.rows : load(env);
 }
 function parse<K extends SettingKey>(key: K, value: unknown): Setting<K> {
   const parsed = settingSchemas[key].safeParse(value ?? {});
