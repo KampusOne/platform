@@ -45,7 +45,9 @@ test("student posts support an ordered X-style slider with at most five images",
   assert.match(slider, /snapToInterval/);
   assert.match(route, /media: z\.array\(mediaInput\)\.max\(5\)/);
   assert.match(route, /audience->'media'/);
-  assert.match(route, /Multiple attachments can contain up to 5 images/);
+  // A post can mix up to five pictures and videos, all checked in one read.
+  assert.doesNotMatch(route, /Post one video by itself/);
+  assert.match(route, /owner_user_id=\$\{user\.id\}::uuid and institution_id=\$\{university\}::uuid/);
 });
 
 test("quote composition submits a reference, not copied original text", () => {

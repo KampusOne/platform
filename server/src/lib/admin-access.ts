@@ -20,25 +20,30 @@ const legacy: Record<string,readonly string[]> = {
 export type AdminUser = AuthenticatedUser & { adminPermission?: string };
 type Grant = {permissions:string[];university_id:string|null};
 export type AdminAccess={permissions:string[];universityIds:string[];allUniversities:boolean;grants:Grant[]};
-export async function adminAccess(env:Bindings,user:AuthenticatedUser):Promise<AdminAccess>{
- const db=database(env);
- const staffAccessReady=firstRow(await db.execute<{ready:boolean}>(sql`
-  select (
-   to_regclass('app_private.staff_access') is not null
-   and (select count(*)=4 from information_schema.columns
-        where table_schema='app_private' and table_name='staff_access'
-          and column_name in ('permissions','university_ids','all_universities','status'))
-  ) as ready
- `))?.ready??false;
- const custom=staffAccessReady
-  ? firstRow(await db.execute<{permissions:string[];university_ids:string[];all_universities:boolean;status:string}>(sql`select permissions,university_ids,all_universities,status from app_private.staff_access where user_id=${user.id}::uuid`))
-  : undefined;
+type AccessRow={custom:{permissions:string[];university_ids:string[];all_universities:boolean;status:string}|null;roles:{role:string;university_id:string|null}[]};
+// One request checks its permission in the router and again in the handler. The
+// signed-in user object belongs to that request alone, so its answer is shared.
+const known=new WeakMap<AuthenticatedUser,Promise<AdminAccess>>();
+export function adminAccess(env:Bindings,user:AuthenticatedUser):Promise<AdminAccess>{
+ const existing=known.get(user);
+ if(existing)return existing;
+ const pending=readAdminAccess(env,user).catch(error=>{known.delete(user);throw error;});
+ known.set(user,pending);
+ return pending;
+}
+async function readAdminAccess(env:Bindings,user:AuthenticatedUser):Promise<AdminAccess>{
+ const row=firstRow(await database(env).execute<AccessRow>(sql`select
+  (select jsonb_build_object('permissions',s.permissions,'university_ids',s.university_ids,'all_universities',s.all_universities,'status',s.status)
+   from app_private.staff_access s where s.user_id=${user.id}::uuid) as custom,
+  (select coalesce(jsonb_agg(jsonb_build_object('role',r.role,'university_id',r.university_id)),'[]'::jsonb)
+   from public.operator_roles r where r.user_id=${user.id}::uuid and (r.expires_at is null or r.expires_at>now())) as roles`));
+ const custom=row?.custom;
  let grants:Grant[]=[];
  if(custom){
+  // A staff record replaces the older roles, including when it is suspended.
   if(custom.status==='ACTIVE') grants=custom.all_universities?[{permissions:custom.permissions,university_id:null}]:custom.university_ids.map(university_id=>({permissions:custom.permissions,university_id}));
  } else {
-  const rows=await db.execute<{role:string;university_id:string|null}>(sql`select role,university_id from public.operator_roles where user_id=${user.id}::uuid and (expires_at is null or expires_at>now())`);
-  grants=rows.rows.filter(r=>r.university_id!==null||r.role==='PLATFORM_ADMIN').map(r=>({permissions:[...(legacy[r.role]??[])],university_id:r.university_id}));
+  grants=(row?.roles??[]).filter(r=>r.university_id!==null||r.role==='PLATFORM_ADMIN').map(r=>({permissions:[...(legacy[r.role]??[])],university_id:r.university_id}));
  }
  return {permissions:[...new Set(grants.flatMap(g=>g.permissions))],universityIds:[...new Set(grants.flatMap(g=>g.university_id?[g.university_id]:[]))],allUniversities:grants.some(g=>g.university_id===null),grants};
 }

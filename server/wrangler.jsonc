@@ -6,6 +6,12 @@
   "workers_dev": true,
   "preview_urls": false,
   "keep_vars": false, // remove obsolete dashboard text vars; Wrangler retains existing secrets
+  // Run next to the database (Neon, AWS Ohio). One long trip for the student
+  // replaces a long trip for every query.
+  "placement": { "region": "aws:us-east-2" },
+  // Public files are answered at the edge without running the Worker. Every
+  // other response is marked private by lib/edge-cache before it leaves.
+  "cache": { "enabled": true, "cross_version_cache": true },
   "ai": { "binding": "AI" },
   "observability": {
     "enabled": true,
