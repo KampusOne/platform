@@ -312,7 +312,7 @@ export async function prepareStoreQuote(
         throw new AppError(422,'BAD_REQUEST','Choose stores from the same campus for rider delivery.');
       // No route is claimed for a typed address. The usual trip length set by
       // staff prices it; the rider uses the saved pickup and address.
-      fare={...campusFare(rule.unknownMetres,load,rule),route:{notice:'Priced for a usual campus trip. Choose a place on the map for the exact distance.'},distanceBasis:'CAMPUS_ADDRESS',pickupLocationBasis:'SAVED_STOREFRONT_ADDRESS'};
+      fare={...campusFare(rule.unknownMetres,load,rule),routeMetres:0,route:{notice:'Priced for a usual campus trip. Choose a place on the map for the exact distance.'},distanceBasis:'CAMPUS_ADDRESS',pickupLocationBasis:'SAVED_STOREFRONT_ADDRESS'};
     } else {
     const [destination,position,pickup]=await Promise.all([mappedDeliveryPoint(env,user.universityId!,data.deliveryPlaceId),currentAgentPosition(env,data.vendorProfileId,user.universityId!),vendor.pickup_place_id?mappedDeliveryPoint(env,user.universityId!,vendor.pickup_place_id):Promise.resolve(null)]);
     if(zone.campus_id&&zone.campus_id!==destination.campus_id)throw new AppError(422,'BAD_REQUEST','Choose the delivery zone for your selected campus point.');

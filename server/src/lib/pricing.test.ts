@@ -79,7 +79,9 @@ describe("inclusive campus pricing", () => {
       paymentMethod: "IN_APP",
     });
     expect(price.customerPriceKobo).toBe(365500);
-    expect(quote.totalKobo).toBe(price.customerPriceKobo + 100000);
+    // 700 m is 200 m past the included distance.
+    expect(fare.fareKobo).toBe(85000);
+    expect(quote.totalKobo).toBe(price.customerPriceKobo + 85000);
     expect(quote.payableKobo).toBe(quote.totalKobo);
     expect(quote.projectedPlatformNetKobo).toBeGreaterThanOrEqual(0);
   });

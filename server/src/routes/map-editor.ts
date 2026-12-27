@@ -56,6 +56,13 @@ mapEditorRoutes.get("/campuses/:id", async (c) => {
   const last = firstRow(await database(c.env).execute(sql`select i.completed_at "at",i.request_key,i.diagnostics,p.display_name "by" from app_private.map_imports i left join public.profiles p on p.user_id=i.actor_user_id where i.campus_id=${campus.id}::uuid and i.source_provider='MAPKAP' and i.status='COMPLETE' order by i.completed_at desc limit 1`));
   return c.json({ campus: { id: campus.id, name: campus.name, school: campus.school, revision: campus.map_revision }, lastDeploy: last ?? null });
 });
+/** What the app shows now, so the team can bring it into Mapkap and carry on from there. */
+mapEditorRoutes.get("/campuses/:id/places", async (c) => {
+  const me = await editor(c), campus = await campusFor(c, me.may);
+  const places = await database(c.env).execute(sql`select id,name,category,description,search_aliases aliases,latitude::float8 lat,longitude::float8 lng,case when source_provider='OSM' then source_feature_id end "osmRef",verified_at is not null checked
+    from public.campus_places where campus_id=${campus.id}::uuid and university_id=${campus.institution_id}::uuid and status='PUBLISHED' and latitude is not null and longitude is not null order by name limit 3000`);
+  return c.json({ places: places.rows });
+});
 mapEditorRoutes.post("/campuses/:id/deploy", async (c) => {
   const me = await editor(c), campus = await campusFor(c, me.may), request = await input(c, syncInput);
   if (request.publish && !me.can_deploy) throw new AppError(403, "FORBIDDEN", "Your link can save changes. Ask the person who sent it to deploy them.");

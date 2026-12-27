@@ -22,7 +22,9 @@ const forget = tool("forget", "Remove remembered facts when the student asks.", 
 /** For a course question Kira only needs exact sums and the student's own memory. */
 export const studyTools: AITool[] = [calculator, remember, forget];
 
-export const campusTools: AITool[] = [
+let everything: AITool[] | undefined;
+/** Built on first use, because the older tools live in a module that also imports this one. */
+export const campusTools = (): AITool[] => (everything ??= [
   ...studentTools.filter((entry) => entry.function.name !== "search_products"),
   tool("search_products", "Find real in-stock products on this campus with price, description and rating, to compare and recommend from.", { query: text("One product, such as laptop"), maxNaira: { type: "number" }, cheapest: { type: "boolean" }, vendor: text("A shop name, only if they named one") }, ["query"]),
   tool("find_events", "Upcoming events on this campus, soonest first, with what each is about. Pick the ones that fit the student's interests.", { from: text("YYYY-MM-DD"), to: text("YYYY-MM-DD"), topic: text("One or two words, only to narrow a long list") }),
@@ -33,7 +35,7 @@ export const campusTools: AITool[] = [
   tool("my_orders", "The student's own recent marketplace orders and where each one has reached."),
   tool("my_plan", "The student's own Kira plan and credits: messages, study sessions and imports left, and when each starts again."),
   ...studyTools,
-];
+]);
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/), short = z.string().trim().max(60);
 const like = (value: string) => "%" + value.replace(/[%_\\]/g, "\\$&") + "%";

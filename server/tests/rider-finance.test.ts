@@ -1053,7 +1053,9 @@ describe("approved inclusive store checkout", () => {
         live.products.find((p: { id: string }) => p.id === product).price_kobo,
       ),
     ).toBe(365500);
-    expect(live.riderDeliveryKobo).toBe(100000);
+    // The fee depends on the route and the order, so the shop shows its range until checkout.
+    expect(live.riderDeliveryKobo).toBeNull();
+    expect(live.riderDeliveryRange).toEqual({ fromKobo: 80000, toKobo: 200000 });
     expect(Number(live.deliveryZones[0].base_fee_kobo)).toBe(100000);
     expect(live.deliveryZones[0].distance_basis).toBe("QUOTE_REQUIRED");
   });
@@ -1061,18 +1063,19 @@ describe("approved inclusive store checkout", () => {
     const input={...quoteInput(),deliveryPlaceId:null,deliveryZoneId:null,deliveryLocation:'Hall 2, Room B12, main gate'};
     const q=await json(await request('/student/order-quotes',buyer,'POST',input),201);
     expect(q.quote.fare).toMatchObject({distanceBasis:'CAMPUS_ADDRESS',pickupLocationBasis:'SAVED_STOREFRONT_ADDRESS',routeMetres:0});
-    expect(q.quote.fare.fareKobo).toBe(100000);
-    expect(q.quote.pricing.totalKobo).toBe(q.quote.pricing.listedItemsKobo + 100000 - q.quote.pricing.discountKobo);
+    // No map point: an ordinary campus trip of 1.5 km is assumed.
+    expect(q.quote.fare.fareKobo).toBe(110000);
+    expect(q.quote.pricing.totalKobo).toBe(q.quote.pricing.listedItemsKobo + 110000 - q.quote.pricing.discountKobo);
     expect((await json(await request('/student/order-quotes',buyer,'POST',input),201)).quote.id).toBe(q.quote.id);
     const payload={...input,quoteId:q.quote.id};
     const order=await json(await request('/student/orders',buyer,'POST',payload),201);
     expect((await json(await request('/student/orders',buyer,'POST',payload),201)).id).toBe(order.id);
     expect((await pg.query('select delivery_zone_id from orders where id=$1',[order.id])).rows[0]).toMatchObject({delivery_zone_id:zone});
     expect((await pg.query('select delivery_location,pickup_location from order_delivery_snapshots where order_id=$1',[order.id])).rows[0]).toMatchObject({delivery_location:input.deliveryLocation,pickup_location:'Approved campus pickup gate'});
-    expect((await pg.query('select status,zone_id,fare_kobo,rider_earning_kobo from delivery_jobs where order_id=$1',[order.id])).rows[0]).toMatchObject({status:'PAYMENT_PENDING',zone_id:zone,fare_kobo:100000,rider_earning_kobo:100000});
+    expect((await pg.query('select status,zone_id,fare_kobo,rider_earning_kobo from delivery_jobs where order_id=$1',[order.id])).rows[0]).toMatchObject({status:'PAYMENT_PENDING',zone_id:zone,fare_kobo:110000,rider_earning_kobo:110000});
     const summary=await json(await request('/payments/summary?resourceType=STORE_ORDER&resourceId='+order.id,buyer));
     expect(Number(summary.payment.buyer_fee_kobo)).toBe(0);
-    expect(Number(summary.payment.delivery_fee_kobo)).toBe(100000);
+    expect(Number(summary.payment.delivery_fee_kobo)).toBe(110000);
     expect(Number(summary.payment.amount_kobo)).toBe(q.quote.pricing.payableKobo);
     expect((await pg.query('select latitude,longitude from order_delivery_snapshots where order_id=$1',[order.id])).rows[0]).toEqual({latitude:null,longitude:null});
     expect((await request('/student/order-quotes',buyer,'POST',{...input,requestId:crypto.randomUUID(),deliveryLocation:''})).status).toBe(400);
@@ -1108,10 +1111,10 @@ describe("approved inclusive store checkout", () => {
     expect(first.quote.pricing).toMatchObject({
       listedItemsKobo: 365500,
       discountKobo: 0,
-      fareKobo: 100000,
-      payableKobo: 465500,
+      fareKobo: 85000,
+      payableKobo: 450500,
       cashDueKobo: 0,
-      totalKobo: 465500,
+      totalKobo: 450500,
     });
     for (const hidden of [
       "sellerNetKobo",
@@ -1153,8 +1156,8 @@ describe("approved inclusive store checkout", () => {
       ).status,
     ).toBe(409);
     expect(created).toMatchObject({
-      totalKobo: 465500,
-      payableKobo: 465500,
+      totalKobo: 450500,
+      payableKobo: 450500,
       cashDueKobo: 0,
     });
     expect(
@@ -1252,7 +1255,7 @@ describe("approved inclusive store checkout", () => {
       ),
     );
     expect(Number(summary.payment.amount_kobo)).toBe(365500);
-    expect(Number(summary.payment.cash_due_kobo)).toBe(100000);
+    expect(Number(summary.payment.cash_due_kobo)).toBe(85000);
     fetcher.mockImplementation(async () =>
       Response.json({
         status: true,

@@ -2208,7 +2208,7 @@
       "sources": [
         {
           "file": "server/src/routes/map-editor.ts",
-          "line": 99
+          "line": 106
         }
       ],
       "classification": "mutation",
@@ -2226,7 +2226,7 @@
       "sources": [
         {
           "file": "server/src/routes/map-editor.ts",
-          "line": 78
+          "line": 85
         }
       ],
       "classification": "security",
@@ -2244,7 +2244,7 @@
       "sources": [
         {
           "file": "server/src/routes/map-editor.ts",
-          "line": 88
+          "line": 95
         }
       ],
       "classification": "mutation",
@@ -8743,12 +8743,30 @@
       "sources": [
         {
           "file": "server/src/routes/map-editor.ts",
-          "line": 59
+          "line": 66
         }
       ],
       "classification": "mutation",
       "backend": "fresh",
       "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/map-editor/campuses/:id/places",
+      "sources": [
+        {
+          "file": "server/src/routes/map-editor.ts",
+          "line": 60
+        }
+      ],
+      "classification": "private-operational",
+      "backend": "fresh",
+      "authorization": "Source-specific auth or capability; new routes default fresh",
       "mobile": {
         "freshMs": 0,
         "retainMs": 0
@@ -8779,7 +8797,7 @@
       "sources": [
         {
           "file": "server/src/routes/map-editor.ts",
-          "line": 66
+          "line": 73
         }
       ],
       "classification": "mutation",

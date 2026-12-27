@@ -442,7 +442,7 @@ export async function runStudentAssistant(env: Bindings, user: AuthenticatedUser
   ].filter(Boolean).join("\n");
   const messages = aiMessages({ ...input, systemContext });
   // Facts already looked up are in the context. Otherwise Kira chooses what to look up, and can look again.
-  const tools = input.mode !== "study" || input.media || (prompt.length <= 24 && !input.history?.length && !needsCampusTools(input)) ? undefined : (search && discovery?.some((group) => group.cards.length)) || scoped || isCourseQuestion(input) ? studyTools : campusTools;
+  const tools = input.mode !== "study" || input.media || (prompt.length <= 24 && !input.history?.length && !needsCampusTools(input)) ? undefined : (search && discovery?.some((group) => group.cards.length)) || scoped || isCourseQuestion(input) ? studyTools : campusTools();
   // Campus data and tool-backed answers stay on the configured app API. Ollama
   // is an optional text assistant, never a fallback source of campus facts.
   const routedInput = search || intent || video ? {...input,localAssist:false} : input;
@@ -471,8 +471,8 @@ export async function runStudentAssistant(env: Bindings, user: AuthenticatedUser
     let reply: Awaited<ReturnType<typeof completeWhole>>;
     try { reply = await completeWhole(env, asked, messages, offered); }
     catch (error) {
-      // The service is out for the moment. A plain course question can be answered elsewhere, without anything about the student.
-      if (!(error instanceof AIProviderError) || error.status < 500 || round || needsCampusTools(input) || search || intent || input.history?.length || (input.deadline ?? Infinity) - Date.now() < 8000) throw error;
+      // The service is full or out for the day. A plain course question can be answered elsewhere, without anything about the student.
+      if (!(error instanceof AIProviderError) || !["AI_PROVIDER_QUOTA", "AI_PROVIDER_BUSY"].includes(error.reason) || round || needsCampusTools(input) || search || intent || input.history?.length || (input.deadline ?? Infinity) - Date.now() < 8000) throw error;
       const { systemContext: _context, history: _history, onText: _live, ...question } = input;
       return finish(await completeWhole(env, { ...question, localAssist: false }, aiMessages(question)));
     }
