@@ -1,5 +1,5 @@
 import { publicBrandList } from "./featured-brands";
-import { STORE_DELIVERY_KOBO } from "../lib/pricing";
+import { setting } from "../lib/platform-settings";
 import { cataloguePage, cataloguePageInfo } from '../lib/catalogue-pagination';
 import { learningSearchTerms, learningTypeLabels } from '../../../packages/contracts/src/learning-search';
 import { ageOn } from "../lib/platform-policy";
@@ -1663,6 +1663,7 @@ studentRoutes.get("/store", async (context) => {
     inclusiveListings(context.env, user.universityId, 'STORE', all),
     riderPickupAvailability(context.env, universityId, [...new Set(all.map(product => String(product.vendor_profile_id)))])
   ]);
+  const deliveryRule = await setting(context.env, "delivery_fee");
   const priced = inclusive.items.map(product => ({ ...product, rider_pickup_ready: pickupAvailability.get(String(product.vendor_profile_id)) === true }));
   return context.json({
     products: priced.slice(0, products.rows.length), includedProducts: priced.slice(products.rows.length),
@@ -1670,10 +1671,11 @@ studentRoutes.get("/store", async (context) => {
     sellers: [], catalogueMode: "LIVE" as const,
     checkoutEnabled: !!inclusive.policy && featureEnabled(context.env, 'PAYMENTS_ENABLED'), inclusivePricing: !!inclusive.policy,
     riderDeliveryEnabled: featureEnabled(context.env, "LOGISTICS_ENABLED"),
-    riderDeliveryKobo: STORE_DELIVERY_KOBO,
+    // The fee depends on distance and quantity, so an older app shows "Review for price".
+    riderDeliveryKobo: null, riderDeliveryRange: { fromKobo: deliveryRule.minimumKobo, toKobo: deliveryRule.maximumKobo },
     deliveryZones: await inclusiveStoreReady(context.env) ? (await database(context.env).execute<{id:string;name:string;route_distance_metres:number}>(sql`
       select id,name,route_distance_metres from public.delivery_zones where university_id=${user.universityId}::uuid and active
-    `)).rows.map(zone => ({ ...zone, base_fee_kobo: STORE_DELIVERY_KOBO, distance_basis: 'QUOTE_REQUIRED' })) : zones.rows,
+    `)).rows.map(zone => ({ ...zone, base_fee_kobo: deliveryRule.minimumKobo, distance_basis: 'QUOTE_REQUIRED' })) : zones.rows,
   });
 });
 

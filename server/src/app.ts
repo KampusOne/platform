@@ -20,6 +20,7 @@ import { voiceRoutes } from "./routes/voice";
 import { messageRoutes } from "./routes/messages";
 import { giphyRoutes } from "./routes/giphy";
 import { slackRoutes } from "./routes/slack";
+import { mapEditorRoutes, mapRegistryRoutes } from "./routes/map-editor";
 import { publicBadgeAdminRoutes, publicBadgeProfileRoutes } from "./routes/public-badges";
 import { sql } from "drizzle-orm";
 import { Hono } from "hono";
@@ -85,7 +86,8 @@ app.use("/v1/*", async (c, next) => {
   const isScanPage = c.req.method === "POST" && /^\/v1\/ai\/document-pages\/?$/.test(c.req.path);
   // A reviewed campus file can hold 40,000 vertices.
   const isCampusDataset = c.req.method === "POST" && /^\/v1\/maps\/admin\/campuses\/[0-9a-f-]{36}\/dataset\/?$/i.test(c.req.path);
-  const maxSize = isCampusDataset ? 2 * 1024 * 1024 : isScanPage ? 2_500_000 + 4096 : isWritingDraft ? 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/learning/grade-plans/scan" ? 3 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/writing-review/extract" ? 5 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/campus/rooms" ? 800 * 1024 : isMessagePart ? 5 * 1024 * 1024 : rawPostVideoUpload
+  const isMapDeploy = c.req.method === "POST" && /^\/v1\/map-editor\/campuses\/[0-9a-f-]{36}\/deploy\/?$/i.test(c.req.path);
+  const maxSize = isMapDeploy ? 4 * 1024 * 1024 : isCampusDataset ? 2 * 1024 * 1024 : isScanPage ? 2_500_000 + 4096 : isWritingDraft ? 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/learning/grade-plans/scan" ? 3 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/writing-review/extract" ? 5 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/campus/rooms" ? 800 * 1024 : isMessagePart ? 5 * 1024 * 1024 : rawPostVideoUpload
     ? 50 * 1024 * 1024 + 4096
     : isMediaUpload
       ? 10 * 1024 * 1024 + 4096
@@ -179,6 +181,8 @@ app.route("/v1/stories", storyRoutes);
 app.route("/v1/analytics", analyticsRoutes);
 app.route('/v1/maps',mapRoutes);
 app.route('/v1/map-capture',mapCaptureRoutes);
+app.route('/v1/map-registry',mapRegistryRoutes);
+app.route('/v1/map-editor',mapEditorRoutes);
 app.route('/v1/discounts',discountRoutes);
 app.route("/v1/notifications", notificationRoutes);
 app.route("/v1/purchase-review-reminders", purchaseReviewRoutes);

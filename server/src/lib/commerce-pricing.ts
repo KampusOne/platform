@@ -1,4 +1,5 @@
-import {mappedDeliveryPoint,currentAgentPosition,campusDeliveryRoute} from './delivery-routing';
+import {mappedDeliveryPoint,currentAgentPosition,campusDeliveryRoute,estimatedRoute} from './delivery-routing';
+import {setting} from './platform-settings';
 import {discountError} from "./discount-error";
 import { isoTimestamp } from './wire-timestamps';
 import { sql } from "drizzle-orm";
@@ -124,7 +125,7 @@ function responseQuote(q: {
           fareKobo: f.fareKobo,
           routeMetres: f.routeMetres,
           distanceBasis: f.distanceBasis??'CAMPUS_ZONE',
-          route:f.route??null,routeAccessNotice:(f.route as {notice?:string}|null)?.notice??null,pickupLocationBasis:f.pickupLocationBasis??null,
+          breakdown:(f as {breakdown?:unknown}).breakdown??null,route:f.route??null,routeAccessNotice:(f.route as {notice?:string}|null)?.notice??null,pickupLocationBasis:f.pickupLocationBasis??null,
         }
       : null,
     expiresAt: isoTimestamp(q.expires_at),
@@ -294,6 +295,7 @@ export async function prepareStoreQuote(
       `));
       data={...data,deliveryZoneId:coverage?.id??null};
     }
+    const rule=await setting(env,'delivery_fee');
     const zone=firstRow(await database(env).execute<{id:string;campus_id:string|null}>(sql`select id,to_jsonb(delivery_zones)->>'campus_id' as campus_id from public.delivery_zones where id=${data.deliveryZoneId??null}::uuid and university_id=${user.universityId}::uuid and active`));
     if(!zone)throw new AppError(409,'CONFLICT','Choose an active delivery coverage zone.');
     const load={pickupStops:1,quantity:data.items.reduce((sum,i)=>sum+i.quantity,0),weightGrams:data.items.reduce((sum,i)=>sum+Number(products.rows.find(p=>p.id===i.productId)?.package_weight_grams??300)*i.quantity,0),volumeCm3:data.items.reduce((sum,i)=>{const p=products.rows.find(p=>p.id===i.productId);return sum+Number(p?.package_length_cm??0)*Number(p?.package_width_cm??0)*Number(p?.package_height_cm??0)*i.quantity;},0)};
@@ -308,18 +310,18 @@ export async function prepareStoreQuote(
         throw new AppError(409,'CONFLICT','The vendor needs to save a pickup address before a rider can collect this order.',{reason:'PICKUP_POINT_UNAVAILABLE'});
       if(new Set(pickups.map(s=>s.campus_id).filter(Boolean)).size>1||pickups.some(s=>zone.campus_id&&s.campus_id&&zone.campus_id!==s.campus_id))
         throw new AppError(422,'BAD_REQUEST','Choose stores from the same campus for rider delivery.');
-      // No route or coordinates are claimed for a typed address. Quote the
-      // same flat fare; the rider uses the saved pickup and address.
-      fare={...campusFare(0,load),route:{notice:'Campus address delivery. Confirm the exact entrance with your rider.'},distanceBasis:'CAMPUS_ADDRESS',pickupLocationBasis:'SAVED_STOREFRONT_ADDRESS'};
+      // No route is claimed for a typed address. The usual trip length set by
+      // staff prices it; the rider uses the saved pickup and address.
+      fare={...campusFare(rule.unknownMetres,load,rule),route:{notice:'Priced for a usual campus trip. Choose a place on the map for the exact distance.'},distanceBasis:'CAMPUS_ADDRESS',pickupLocationBasis:'SAVED_STOREFRONT_ADDRESS'};
     } else {
     const [destination,position,pickup]=await Promise.all([mappedDeliveryPoint(env,user.universityId!,data.deliveryPlaceId),currentAgentPosition(env,data.vendorProfileId,user.universityId!),vendor.pickup_place_id?mappedDeliveryPoint(env,user.universityId!,vendor.pickup_place_id):Promise.resolve(null)]);
     if(zone.campus_id&&zone.campus_id!==destination.campus_id)throw new AppError(422,'BAD_REQUEST','Choose the delivery zone for your selected campus point.');
     if(pickup&&pickup.campus_id!==destination.campus_id)throw new AppError(422,'BAD_REQUEST','Cross-campus delivery is unavailable. Choose pickup.');
     if(!position&&!pickup)throw new AppError(409,'CONFLICT','Rider delivery is unavailable for this seller. Choose pickup instead.',{reason:'PICKUP_POINT_UNAVAILABLE'});
     const origin:[number,number]=position?[position.longitude,position.latitude]:[pickup!.longitude,pickup!.latitude];
-    const route=await campusDeliveryRoute(env,user.universityId!,destination.campus_id,origin,[destination.longitude,destination.latitude]);
+    const route=await campusDeliveryRoute(env,user.universityId!,destination.campus_id,origin,[destination.longitude,destination.latitude]).catch((error)=>estimatedRoute(error,origin,[destination.longitude,destination.latitude]));
     if(!route.notice&&(destination.entrance_verified===false||pickup?.entrance_verified===false))route.notice='Confirm the exact pickup and delivery entrance with the rider.';
-    fare={...campusFare(route.distanceMetres,load),route,distanceBasis:'OSM_BICYCLE_NETWORK',pickupLocationBasis:position?'CURRENT_VENDOR_POSITION':'APPROVED_STOREFRONT_PICKUP'};
+    fare={...campusFare(route.distanceMetres,load,rule),route,distanceBasis:'estimated' in route?'MAP_ESTIMATE':'OSM_BICYCLE_NETWORK',pickupLocationBasis:position?'CURRENT_VENDOR_POSITION':'APPROVED_STOREFRONT_PICKUP'};
     }
   }
   let pricing;

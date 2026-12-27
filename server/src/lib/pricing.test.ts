@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   campusFare,
+  standardDelivery,
   checkoutPrice,
   collectionFeeKobo,
   fixedSubscriptionPrice,
@@ -119,7 +120,7 @@ describe("inclusive campus pricing", () => {
   });
   it("separates cash fare from the amount sent to Paystack; cash never creates rider digital earnings", () => {
     const price = listingPrice(350000, policy),
-      fare = campusFare(1000);
+      fare = campusFare(1000, { quantity: 3 });
     const quote = checkoutPrice([{ baseKobo: 350000, quantity: 1 }], policy, {
       ...fare,
       paymentMethod: "CASH",
@@ -129,10 +130,29 @@ describe("inclusive campus pricing", () => {
     expect(quote.totalKobo).toBe(quote.payableKobo + 100000);
     expect(fare).toMatchObject({ commissionKobo: 0, riderNetKobo: 100000 });
   });
-  it.each([0, 700, 1000, 1001, 3001, 5000, 99000])("charges exactly ₦1,000 once at %i metres, independent of load", metres => {
-    const bulk = campusFare(metres, { quantity: 99, weightGrams: 99000, volumeCm3: 999999, pickupStops: 3 });
-    expect(bulk).toMatchObject({ fareKobo: 100000, riderNetKobo: 100000, commissionKobo: 0, routeMetres: metres, quantity: 99, pickupStops: 3 });
-    expect(campusFare(metres).fareKobo).toBe(bulk.fareKobo);
+  it("charges more for a longer trip, more items and a heavier bag, always between the two limits", () => {
+    expect(campusFare(0).fareKobo).toBe(80000);
+    expect(campusFare(500, { quantity: 2, weightGrams: 900 }).fareKobo).toBe(80000);
+    expect(campusFare(1500).fareKobo).toBe(110000);
+    expect(campusFare(1500, { quantity: 6 }).fareKobo).toBe(130000);
+    expect(campusFare(300, { quantity: 6 }).fareKobo).toBeGreaterThan(campusFare(300).fareKobo);
+    expect(campusFare(300, { weightGrams: 12000 }).fareKobo).toBe(115000);
+    expect(campusFare(300, { volumeCm3: 60000 }).fareKobo).toBe(115000);
+    expect(campusFare(99000, { quantity: 99, weightGrams: 99000 })).toMatchObject({ fareKobo: 200000, riderNetKobo: 200000, breakdown: { limited: true } });
+  });
+  it("keeps every fee in steps the ledger accepts and never drops as distance grows", () => {
+    let last = 0;
+    for (let metres = 0; metres <= 8000; metres += 137) {
+      const { fareKobo } = campusFare(metres, { quantity: 1 + (metres % 7) * 0 });
+      expect(fareKobo % 5000).toBe(0);
+      expect(fareKobo).toBeGreaterThanOrEqual(last);
+      last = fareKobo;
+    }
+  });
+  it("uses the limits staff set", () => {
+    const rule = { ...standardDelivery, minimumKobo: 100000, maximumKobo: 150000, perKilometreKobo: 50000 };
+    expect(campusFare(0, {}, rule).fareKobo).toBe(100000);
+    expect(campusFare(9000, {}, rule).fareKobo).toBe(150000);
   });
   it("keeps route and load validation and excludes delivery for pickup", () => {
     expect(() => campusFare(-1)).toThrow();
@@ -143,7 +163,7 @@ describe("inclusive campus pricing", () => {
     const delivered = checkoutPrice(items, policy, { ...fare, paymentMethod: "IN_APP" });
     expect(pickup.fareKobo).toBe(0);
     expect(delivered.listedItemsKobo).toBe(pickup.listedItemsKobo);
-    expect(delivered.totalKobo + delivered.discountKobo).toBe(pickup.listedItemsKobo + 100000);
+    expect(delivered.totalKobo + delivered.discountKobo).toBe(pickup.listedItemsKobo + 200000);
   });
   it("keeps Kira Pro fixed at ₦6,000; local published processing leaves an estimated ₦5,810", () => {
     expect(fixedSubscriptionPrice(policy.collection)).toMatchObject({

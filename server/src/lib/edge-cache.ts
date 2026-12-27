@@ -7,7 +7,8 @@ const mediaPath = /^\/v1\/media\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/
 
 export function publicFileTag(path: string) {
   const id = mediaPath.exec(path)?.[1];
-  return id ? "media:" + id.toLowerCase() : null;
+  // The list of schools and campuses is the same for everyone and holds public facts only.
+  return id ? "media:" + id.toLowerCase() : path === "/v1/map-registry" ? "map-registry" : null;
 }
 
 export function edgeSafe(request: Request, response: Response): Response {

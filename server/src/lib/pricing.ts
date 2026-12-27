@@ -199,27 +199,43 @@ export function listingPrice(baseKobo: number, policy: CommerceFees) {
     ruleId: policy.id,
   };
 }
-export const STORE_DELIVERY_KOBO = 100_000;
+/** Staff set these in the dashboard. Money is in kobo and distance in metres. */
+export type DeliveryRule = {
+  minimumKobo: number; maximumKobo: number; includedMetres: number; perKilometreKobo: number; includedItems: number; perExtraItemKobo: number;
+  heavyGrams: number; perExtraKilogramKobo: number; roundToKobo: number; unknownMetres: number;
+};
+/** ₦800 for a short trip with one or two light items, up to ₦2,000 for a long or heavy one. */
+export const standardDelivery: DeliveryRule = {
+  minimumKobo: 80_000, maximumKobo: 200_000, includedMetres: 500, perKilometreKobo: 30_000, includedItems: 2, perExtraItemKobo: 5_000,
+  heavyGrams: 5_000, perExtraKilogramKobo: 5_000, roundToKobo: 5_000, unknownMetres: 1_500,
+};
 
-export function campusFare(routeMetres: number, load: {quantity?:number;weightGrams?:number;volumeCm3?:number;pickupStops?:number} = {}) {
+export function campusFare(routeMetres: number, load: {quantity?:number;weightGrams?:number;volumeCm3?:number;pickupStops?:number} = {}, rule: DeliveryRule = standardDelivery) {
   if (!Number.isFinite(routeMetres) || routeMetres < 0 || routeMetres > 100_000)
     throw new RangeError("A usable campus route is required.");
   const quantity = load.quantity ?? 1, weight = load.weightGrams ?? 0, volume = load.volumeCm3 ?? 0, stops = load.pickupStops ?? 1;
   if (![quantity,weight,volume,stops].every(Number.isFinite) || quantity < 1 || weight < 0 || volume < 0 || stops < 1) throw new RangeError('A usable package size is required.');
-  // Route and package information still determine delivery eligibility
-  // and stay on the rider snapshot. Charge once for the whole order.
-  const fareKobo = STORE_DELIVERY_KOBO;
+  // A large light box fills the bag like a heavy one, so the greater of the two counts.
+  const chargeableKg = Math.max(weight / 1000, volume / 5000);
+  const parts = {
+    distanceKobo: Math.max(0, routeMetres - rule.includedMetres) / 1000 * rule.perKilometreKobo,
+    itemsKobo: Math.max(0, quantity - rule.includedItems) * rule.perExtraItemKobo,
+    weightKobo: Math.max(0, chargeableKg - rule.heavyGrams / 1000) * rule.perExtraKilogramKobo,
+  };
+  const raw = rule.minimumKobo + parts.distanceKobo + parts.itemsKobo + parts.weightKobo;
+  const fareKobo = Math.min(rule.maximumKobo, Math.max(rule.minimumKobo, Math.round(raw / rule.roundToKobo) * rule.roundToKobo));
   const commissionKobo = 0; // Agent commission is charged on a reviewed withdrawal.
   return {
     fareKobo,
     commissionKobo,
     riderNetKobo: fareKobo - commissionKobo,
     routeMetres: Math.ceil(routeMetres),
-    // V3 identifies the saved-quote settlement contract in Postgres. The
-    // tariff rule distinguishes new flat quotes from historical bands.
+    // V3 names the settlement contract in Postgres. The tariff rule says how the
+    // amount was reached, so an old quote can always be explained.
     tariffVersion: "campus-distance-load-500-1500-v3",
-    tariffRule: "flat-1000",
-    quantity, chargeableKg: Math.max(weight/1000,volume/5000), pickupStops:stops,
+    tariffRule: "distance-quantity-v1",
+    quantity, chargeableKg, pickupStops:stops,
+    breakdown: { startKobo: rule.minimumKobo, distanceKobo: Math.round(parts.distanceKobo), itemsKobo: Math.round(parts.itemsKobo), weightKobo: Math.round(parts.weightKobo), limited: raw > rule.maximumKobo },
   };
 }
 export function checkoutPrice(

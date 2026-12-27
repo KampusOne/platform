@@ -117,7 +117,8 @@ type CatalogResponse = {
   catalogueMode?: CatalogueMode;
   checkoutEnabled?: boolean;
   riderDeliveryEnabled?: boolean;
-  riderDeliveryKobo?: number;
+  riderDeliveryKobo?: number | null;
+  riderDeliveryRange?: { fromKobo: number; toKobo: number };
 };
 
 // During a staged rollout the previous server returns individual products.
@@ -195,6 +196,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   const [loadedCataloguePath, setLoadedCataloguePath] = useState(shelf?firstShelfPath:'');
   const [zones, setZones] = useState<Zone[]>([]);
   const [riderDeliveryKobo, setRiderDeliveryKobo] = useState<number | null>(null);
+  const [riderRange, setRiderRange] = useState<{ fromKobo: number; toKobo: number } | null>(null);
   const [riderDeliveryEnabled, setRiderDeliveryEnabled] = useState(false);
   const [fulfilmentMode, setFulfilmentMode] = useState<
     "RIDER" | "PICKUP" | "VENDOR_DELIVERY"
@@ -320,6 +322,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
       );
       setRiderDeliveryEnabled(data.riderDeliveryEnabled === true);
       setRiderDeliveryKobo(data.riderDeliveryKobo ?? null);
+      setRiderRange(data.riderDeliveryRange ?? null);
       setCatalogueMode(mode);
       setCheckoutEnabled(data.checkoutEnabled ?? mode === "LIVE");
       setLoading(false);
@@ -758,7 +761,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                         </View>
                         <Text style={styles.zoneName}>{mode==="RIDER"?"Rider delivery":"Store pickup"}</Text>
                         <Text style={styles.totalLabel}>{mode==="RIDER"
-                          ? riderDeliveryKobo == null ? "Review for price" : naira(riderDeliveryKobo) + " flat rate"
+                          ? riderRange ? naira(riderRange.fromKobo) + " to " + naira(riderRange.toKobo) : riderDeliveryKobo == null ? "Review for price" : naira(riderDeliveryKobo) + " flat rate"
                           : "Free"}</Text>
                       </Pressable>;
                     })}

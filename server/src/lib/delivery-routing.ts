@@ -39,3 +39,12 @@ export async function campusDeliveryRoute(env:Bindings,universityId:string,campu
  if(!route)throw new AppError(422,'BAD_REQUEST','A mapped rider route is unavailable between these points. Choose pickup or another mapped delivery point.');
  return {distanceMetres:route.networkDistanceMetres,geometry:route.geometry,originSnapMetres:route.originSnapMetres,destinationSnapMetres:route.destinationSnapMetres,notice:route.originSnapMetres>10||route.destinationSnapMetres>10?'Road-to-door access still needs verification. The reviewed distance covers the mapped road route.':null,source:'OSM_BICYCLE_NETWORK' as const};
 }
+
+/** Where the paths between two mapped places are not drawn yet, the straight line plus a usual detour prices the trip. */
+export function estimatedRoute(error:unknown,origin:Coordinate,destination:Coordinate){
+ if(!(error instanceof AppError)||error.status!==422)throw error;
+ const radians=Math.PI/180,[x1,y1]=origin,[x2,y2]=destination,a=Math.sin((y2-y1)*radians/2)**2+Math.cos(y1*radians)*Math.cos(y2*radians)*Math.sin((x2-x1)*radians/2)**2;
+ const straight=2*6371008.8*Math.asin(Math.sqrt(a));
+ if(!Number.isFinite(straight)||straight>12000)throw error;
+ return {distanceMetres:Math.round(straight*1.35),geometry:null,originSnapMetres:0,destinationSnapMetres:0,estimated:true,notice:'The paths here are not mapped fully yet, so the distance is an estimate. Confirm the way with your rider.'};
+}

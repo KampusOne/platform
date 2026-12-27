@@ -4,6 +4,7 @@ import { z } from "@kampusone/contracts";
 import { currentUser } from "../middleware/auth";
 import { resolveAdminScope } from "../lib/admin-access";
 import { recordAudit } from "../lib/audit";
+import { setting } from '../lib/platform-settings';
 import { database } from "../lib/database";
 import { input } from "../lib/input";
 import { AppError } from "../lib/errors";
@@ -336,7 +337,7 @@ financePolicyRoutes.put("/delivery-zones/:id/distance", async (c) => {
   const zoneId = z.string().uuid().safeParse(c.req.param("id"));
   if (!zoneId.success)
     throw new AppError(400, "BAD_REQUEST", "Choose a valid delivery zone.");
-  const fare = campusFare(data.distanceMetres);
+  const fare = campusFare(data.distanceMetres, {}, await setting(c.env, 'delivery_fee'));
   const updated = await database(c.env)
     .execute(sql`update public.delivery_zones set route_distance_metres=${data.distanceMetres},base_fee_kobo=${fare.fareKobo},
     rider_earning_kobo=${fare.riderNetKobo},earning_formula_version=${fare.tariffVersion},updated_at=now()

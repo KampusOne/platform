@@ -3,23 +3,26 @@ import { z } from "@kampusone/contracts";
 import type { Bindings } from "../types";
 import { database, firstRow } from "./database";
 import { AppError } from "./errors";
+import { standardDelivery } from "./pricing";
 
 const kobo = (maximum: number) => z.number().int().min(0).max(maximum);
+/** Riders are paid the whole fee, and the ledger keeps it in steps of ₦50. */
+const fifty = (minimum: number, maximum: number) => z.number().int().min(minimum).max(maximum).multipleOf(5_000, "Use steps of ₦50.");
 const word = z.string().trim().min(2).max(60);
 
 /** Every setting staff can change without a deployment, with its safe starting value. */
 export const settingSchemas = {
   delivery_fee: z.object({
-    minimumKobo: kobo(10_000_000).default(80_000),
-    maximumKobo: kobo(10_000_000).default(200_000),
-    includedMetres: z.number().int().min(0).max(50_000).default(500),
-    perKilometreKobo: kobo(1_000_000).default(30_000),
-    includedItems: z.number().int().min(1).max(100).default(2),
-    perExtraItemKobo: kobo(1_000_000).default(5_000),
-    heavyGrams: z.number().int().min(100).max(200_000).default(5_000),
-    perExtraKilogramKobo: kobo(1_000_000).default(5_000),
-    roundToKobo: z.number().int().min(100).max(100_000).default(5_000),
-    riderShareBasisPoints: z.number().int().min(0).max(10_000).default(8_500),
+    minimumKobo: fifty(50_000, 500_000).default(standardDelivery.minimumKobo),
+    maximumKobo: fifty(50_000, 500_000).default(standardDelivery.maximumKobo),
+    includedMetres: z.number().int().min(0).max(20_000).default(standardDelivery.includedMetres),
+    perKilometreKobo: kobo(500_000).default(standardDelivery.perKilometreKobo),
+    includedItems: z.number().int().min(1).max(100).default(standardDelivery.includedItems),
+    perExtraItemKobo: kobo(200_000).default(standardDelivery.perExtraItemKobo),
+    heavyGrams: z.number().int().min(100).max(200_000).default(standardDelivery.heavyGrams),
+    perExtraKilogramKobo: kobo(200_000).default(standardDelivery.perExtraKilogramKobo),
+    roundToKobo: fifty(5_000, 50_000).default(standardDelivery.roundToKobo),
+    unknownMetres: z.number().int().min(0).max(20_000).default(standardDelivery.unknownMetres),
   }).strict().refine((value) => value.maximumKobo >= value.minimumKobo, "The highest fee must not be below the lowest."),
   newsletter: z.object({ publisherId: z.string().uuid().nullable().default(null) }).strict(),
   moderation: z.object({

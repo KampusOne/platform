@@ -74,6 +74,8 @@ export function permissionForAdminRoute(path:string,method:string):string|null{
  if(path==='/noah'||path.startsWith('/noah/'))return 'overview.view';
  if(path==='/moderation'||path.startsWith('/moderation/'))return 'content.manage';
  if(path==='/notices')return 'notifications.manage';
+ if(path==='/map-editors'||path.startsWith('/map-editors/'))return read?'universities.view':'universities.manage';
+ if(path==='/songs'||path.startsWith('/songs/'))return read?'content.view':'content.manage';
  if(path.startsWith('/settings/'))return 'system.view';
  // Publishing and restoring the official calendar are separate from preparing a draft.
  if(path==='/calendar'||path.startsWith('/calendar/'))return read?'calendar.view':/\/(publish|restore)$/.test(path)?'calendar.publish':'calendar.manage';
