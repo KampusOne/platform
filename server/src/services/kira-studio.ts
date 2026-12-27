@@ -125,7 +125,7 @@ type LessonState = { state: string; done: number; total: number; since: number; 
 type LessonAction = "start" | "retry" | "status" | "play" | "cancel";
 
 /** Generates in resumable parts. An etag on the state object stops two workers doing the same part. */
-export async function lessonJob(env: Bindings, context: ExecutionContext, scope: string, request: string, day: string, script: string, podcast: boolean, action: LessonAction) {
+export async function lessonJob(env: Bindings, context: Pick<ExecutionContext, "waitUntil">, scope: string, request: string, day: string, script: string, podcast: boolean, action: LessonAction) {
   const bucket = env.PRIVATE_BUCKET!, folder = "studio63/" + day + "/" + scope + "/" + request + (podcast ? "/two-v2/" : "/one-v2/");
   const stateKey = folder + "state", audioKey = folder + "lesson.mp3", chunks = scriptChunks(script, podcast);
   const saved = await bucket.get(stateKey);
@@ -208,7 +208,7 @@ export async function expireLessons(env: Bindings) {
 }
 
 /** A cached, shared probe. Students see the narration control only after a real voice reply. */
-export async function voiceReady(env: Bindings, context: ExecutionContext) {
+export async function voiceReady(env: Bindings, context: Pick<ExecutionContext, "waitUntil">) {
   const bucket = env.PRIVATE_BUCKET;
   if (!bucket || !voiceService(env)) return false;
   const key = "service-state/studio-aura-v1.json";
@@ -240,7 +240,7 @@ export function lessonEnabled(env: Bindings) {
   return env.KIRA_LESSON_JOBS === "true" && (!!inferenceEndpoint(env, "lesson") || (!!env.PRIVATE_BUCKET && voiceService(env)));
 }
 
-export async function studioLesson(env: Bindings, user: AuthenticatedUser, request: z.infer<typeof lessonInput>, context: ExecutionContext) {
+export async function studioLesson(env: Bindings, user: AuthenticatedUser, request: z.infer<typeof lessonInput>, context: Pick<ExecutionContext, "waitUntil">) {
   const unavailable = () => new AppError(503, "PROVIDER_UNAVAILABLE", "Studio could not reach the voice service. Your written lesson is safe.");
   if (!lessonEnabled(env)) throw unavailable();
   const db = database(env);
