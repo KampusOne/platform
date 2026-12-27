@@ -56,15 +56,15 @@ vi.mock("../src/lib/bachs", async (importOriginal) => ({
     charge: { payment_id: "p_" + id },
     currency: "NGN",
     reference: id.slice(3),
-    amount: "1500.00",
+    amount: "1515.00",
     status: mock.paid ? "completed" : "pending",
   }),
   getBachsPayment: async (_: unknown, pid: string) => ({
     payment_id: pid,
     checkout_id: pid.slice(2),
     reference: pid.slice(5),
-    amount: "1500.00",
-    amount_paid: mock.bad ? "20.00" : "1500.00",
+    amount: "1515.00",
+    amount_paid: mock.bad ? "20.00" : "1515.00",
     payment_method: mock.badMethod ? "CARD" : "NGN_BANK_TRANSFER",
     currency: "NGN",
     fees: { currency: "NGN", amount: "10.00" },
@@ -258,7 +258,9 @@ it("only numbers verified transfers, even with concurrent callbacks", async () =
     requestId: uid(),
   };
   const f = "/collections/" + (await send(0, "/collections", form, 201)).id;
-  const pay = { price: 1500, answers: ["Emeka", "200", "2026-12-17"] };
+  // A 1% service fee is shown and paid on top of a class contribution.
+  const pay = { price: 1500, totalKobo: 151500, answers: ["Emeka", "200", "2026-12-17"] };
+  await send(1, f + "/pay", { price: 1500, answers: pay.answers }, 409);
   await send(2, f, null, 404);
   await send(1, f + "/pay", { ...pay, price: 100 }, 400);
   await send(1, f + "/pay", { ...pay, answers: ["Ada", "400", "2026-12-17"] }, 400);
