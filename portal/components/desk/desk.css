@@ -110,12 +110,13 @@ select.d-input--small { padding-right: 32px; }
 .d-with--end .d-input { padding-left: 12px; padding-right: 58px; }
 .d-with--end > i { left: auto; right: 12px; }
 .d-search { width: 260px; }
+:not(.d-row) > .d-search:has(+ div) { margin-bottom: 12px; }
 .d-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .d-row > select.d-input, .d-head__do > select.d-input, .d-block__side > select.d-input { width: auto; max-width: 100%; }
 .d-row--apart { justify-content: space-between; }
 .d-grid2 { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
 .d-grid3 { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
-.d-segs { display: inline-flex; padding: 3px; gap: 2px; border-radius: 9px; background: var(--wall); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.d-segs { display: inline-flex; width: fit-content; padding: 3px; gap: 2px; border-radius: 9px; background: var(--wall); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .d-segs button { text-align: center; min-height: 32px; padding: 0 13px; border-radius: 7px; font-weight: 500; font-size: 13.5px; color: var(--ink-2); white-space: nowrap; }
 .d-segs button:hover { color: var(--ink); }
 .d-segs button[aria-pressed=true] { background: var(--paper); color: var(--ink); font-weight: 600; box-shadow: 0 0 0 1px var(--rule-2); }

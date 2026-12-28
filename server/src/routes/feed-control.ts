@@ -41,7 +41,7 @@ feedControlRoutes.get("/", async (c) => {
           and ((r.state in ('APPEALED','REMOVED') and p.updated_at=r.held_at)
             or (r.state='FLAGGED' and p.status in ('PUBLISHED','CORRECTED')))
         union all
-        select p.id,'REPORTED',count(*)||' open reports',min(r.created_at),left(p.title,90)
+        select p.id,'REPORTED',count(*)||case when count(*)=1 then ' open report' else ' open reports' end,min(r.created_at),left(p.title,90)
         from public.feed_reports r join public.feed_posts p on p.id=r.post_id and p.university_id=r.institution_id
         where r.status='OPEN' and p.status in ('PUBLISHED','CORRECTED') and (${scope}::uuid is null or r.institution_id=${scope}::uuid)
           and not exists(select 1 from app_private.feed_cases f where f.post_id=p.id and f.state='FLAGGED')

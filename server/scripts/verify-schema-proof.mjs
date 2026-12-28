@@ -10,6 +10,22 @@ const compatiblePrerequisites = new Set([
 const manifest = JSON.parse(readFileSync(new URL("../../database/verification/2026-09-30-migration-manifest.json", import.meta.url), "utf8"));
 
 export const groups = {
+  noahRelease: [
+    "20261228090000_job_health",
+    "20261228100000_platform_settings",
+    "20261228101000_content_moderation",
+    "20261228102000_noah_operations",
+    "20261228103000_website_visits",
+    "20261228104000_article_search_fields",
+    "20261228105000_delivery_fee_by_distance",
+    "20261228106000_song_library",
+    "20261228107000_map_editors_and_sync",
+    "20261228108000_kira_memories",
+    "20261228109000_plan_gifts",
+    "20261228110000_copy_school_prices",
+    "20261228111000_content_files",
+    "20261228112000_email_batches",
+  ],
   communityExperience: ["20261017183000_alumni_public_badges"],
   campusRelease: ["20261017120000_campus_release","20261017121000_multi_vendor_checkout"],
   exclusiveRoles: ["20261015110000_exclusive_agent_roles"],
@@ -190,7 +206,7 @@ export function verifySchemaProof(proof, group, loadMigration) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const root = new URL("../../", import.meta.url);
   try {
-    const proofFile = process.argv[2] === "communityExperience" ? "production-20261017-community-experience.json" : process.argv[2] === "campusRelease" ? "production-20261017-campus-release.json" : process.argv[2] === "exclusiveRoles" ? "production-20261015-exclusive-agent-roles.json" : process.argv[2] === "commerceNotifications" ? "production-20261014-commerce-notifications.json" : process.argv[2] === "paymentRecovery" ? "production-20261014-payment-recovery.json" : process.argv[2] === "campusLandmarks" ? "production-20261013-field-records.json" : process.argv[2] === "agentBanks" ? "production-20261013-agent-banks.json" : process.argv[2] === "screenFixes" ? "production-20261010-screen-fixes.json" : process.argv[2] === "cache" ? "production-20261010-cache.json" : process.argv[2] === "current" ? "production-20261009-current.json" : process.argv[2] === "followup" ? "production-20261006-followup.json" : process.argv[2] === "october6" ? "production-20261006-release.json" : process.argv[2] === "october4" ? "production-20261004-corrections.json" : process.argv[2] === "experience" ? "production-20261003-experience.json" : process.argv[2] === "october" ? "production-20261001-october.json" : process.argv[2] === "platform" ? "production-20261001-platform.json" : process.argv[2] === "corrections" ? "production-20260921-corrections.json" : "production-20260920.json";
+    const proofFile = process.argv[2] === "noahRelease" ? "production-20261228-noah-release.json" : process.argv[2] === "communityExperience" ? "production-20261017-community-experience.json" : process.argv[2] === "campusRelease" ? "production-20261017-campus-release.json" : process.argv[2] === "exclusiveRoles" ? "production-20261015-exclusive-agent-roles.json" : process.argv[2] === "commerceNotifications" ? "production-20261014-commerce-notifications.json" : process.argv[2] === "paymentRecovery" ? "production-20261014-payment-recovery.json" : process.argv[2] === "campusLandmarks" ? "production-20261013-field-records.json" : process.argv[2] === "agentBanks" ? "production-20261013-agent-banks.json" : process.argv[2] === "screenFixes" ? "production-20261010-screen-fixes.json" : process.argv[2] === "cache" ? "production-20261010-cache.json" : process.argv[2] === "current" ? "production-20261009-current.json" : process.argv[2] === "followup" ? "production-20261006-followup.json" : process.argv[2] === "october6" ? "production-20261006-release.json" : process.argv[2] === "october4" ? "production-20261004-corrections.json" : process.argv[2] === "experience" ? "production-20261003-experience.json" : process.argv[2] === "october" ? "production-20261001-october.json" : process.argv[2] === "platform" ? "production-20261001-platform.json" : process.argv[2] === "corrections" ? "production-20260921-corrections.json" : "production-20260920.json";
     const proof = JSON.parse(readFileSync(new URL(`database/verification/${proofFile}`, root), "utf8"));
     const count = verifySchemaProof(proof, process.argv[2], (version) =>
       readFileSync(new URL(`database/neon/migrations/${version}.sql`, root)));

@@ -1,5 +1,4 @@
 -- One row for each background job, so staff can see a failing job without reading logs.
-begin;
 create table if not exists app_private.job_health (
   job text primary key check (char_length(job) between 1 and 80),
   job_group text not null,
@@ -12,4 +11,3 @@ create table if not exists app_private.job_health (
 );
 alter table app_private.job_health enable row level security;
 revoke all on app_private.job_health from public;
-commit;
