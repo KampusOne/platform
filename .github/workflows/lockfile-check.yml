@@ -1,0 +1,32 @@
+# Temporary, only on this branch: reads npm's list of known problems and writes the reports back here.
+name: Lock file check
+on:
+  push:
+    branches: ["claude/lockfiles-*"]
+permissions:
+  contents: write
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          mkdir -p reports
+          for d in packages/contracts packages/design-tokens server portal; do
+            [ -f "$d/package-lock.json" ] || continue
+            n=$(basename $d)
+            (cd $d && npm audit --json > $GITHUB_WORKSPACE/reports/$n-before.json || true)
+            (cd $d && npm audit fix --package-lock-only --ignore-scripts > $GITHUB_WORKSPACE/reports/$n-fix.txt 2>&1 || true)
+            (cd $d && npm audit --json > $GITHUB_WORKSPACE/reports/$n-after.json || true)
+            (cd $d && npm audit --omit=dev --json > $GITHUB_WORKSPACE/reports/$n-live.json || true)
+          done
+          for p in next hono wrangler vitest eslint eslint-config-next drizzle-orm sharp jose fast-png unpdf @neondatabase/serverless; do echo "$p $(npm view $p version)" >> reports/latest.txt; done
+          npm view next versions --json | tail -40 > reports/next.json
+          npm view hono versions --json | tail -12 > reports/hono.json
+      - run: |
+          git config user.name "Claude"; git config user.email "noreply@anthropic.com"
+          git add -A; git commit -m "Lock file reports [skip ci]"; git push
