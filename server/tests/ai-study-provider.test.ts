@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
-import { createTestDatabase, testDatabaseAdapter, testSqlClient } from "./helpers/database";
+import { createTestDatabase, planTables, testDatabaseAdapter, testSqlClient } from "./helpers/database";
 import { createSession } from "../src/services/sessions";
 import { sha256 } from "../src/lib/security";
 import { app } from "../src/app";
@@ -36,6 +36,7 @@ async function count() {
 }
 beforeAll(async () => {
   db = await createTestDatabase();
+  await db.exec(planTables);
   for (const [i, id] of [owner, other].entries()) {
     const identity: AuthenticatedUser = { id, email: id === owner ? ownerEmail : "hf-other@example.invalid", roles: ["STUDENT"], operatorRoles: [], universityId: null };
     await db.query("insert into public.users(id,email,password_hash,updated_at) values($1,$2,'test-only',now())", [id, identity.email]);
