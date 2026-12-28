@@ -202,7 +202,7 @@ test("tutorial transport accepts rapid seeks, controls, and scrubs in inline and
      "@/src/lib/foreground-usage":{reportPlayingLesson:()=>undefined},
      "@/src/lib/appearance":{useAppearance:()=>({theme:{font:{}}})},
      "./lesson-gestures":{LessonGestures:"TouchPlane"},"./lesson-surface":{LessonSurface:"Video"},
-     "./video-timeline":{VideoTimeline:"Timeline"}
+     "./video-timeline":{VideoTimeline:"Timeline"},"./skeleton":{InlineLoading:"Loading"}
    },{setTimeout:clock.schedule,clearTimeout:clock.cancel});
    const props={url:'https://invalid.example/private',kind:'file',mode,label:'Lecture',setMode:()=>{}};
    const render=()=>flatten(host.render(()=>TutorialPlayer(props)));
@@ -242,7 +242,7 @@ test("metadata stalls preserve play, recover once and renew expired access witho
      "@/src/lib/foreground-usage":{reportPlayingLesson:()=>undefined},
      "@/src/lib/appearance":{useAppearance:()=>({theme:{font:{}}})},
      "./lesson-gestures":{LessonGestures:"TouchPlane"},"./lesson-surface":{LessonSurface:"Video"},
-     "./video-timeline":{VideoTimeline:"Timeline"}
+     "./video-timeline":{VideoTimeline:"Timeline"},"./skeleton":{InlineLoading:"Loading"}
    },{setTimeout:clock.schedule,clearTimeout:clock.cancel,AbortController,Date:{now:()=>now}});
    const props={url:'https://invalid.example/private',kind:'file',mode,label:'Lecture',setMode:()=>{}};
    const render=()=>flatten(host.render(()=>TutorialPlayer(props)));
@@ -287,7 +287,7 @@ test('quality switch uses an actual authorized variant, preserves playhead, and 
     'expo-router':{Stack:{Screen:'Screen'},useFocusEffect:fn=>host.react.useEffect(fn,[fn])},
     '@expo/vector-icons':{Ionicons:'Icon'},'@/src/lib/learning-playback':play,'@/src/lib/learning-capture':{useLearningCapture:()=>"ready"},
     '@/src/lib/foreground-usage':{reportPlayingLesson:()=>undefined},'@/src/lib/appearance':{useAppearance:()=>({theme:{font:{}}})},
-    './lesson-gestures':{LessonGestures:'TouchPlane'},'./lesson-surface':{LessonSurface:'Video'},'./video-timeline':{VideoTimeline:'Timeline'}
+    './lesson-gestures':{LessonGestures:'TouchPlane'},'./lesson-surface':{LessonSurface:'Video'},'./video-timeline':{VideoTimeline:'Timeline'},'./skeleton':{InlineLoading:'Loading'}
  },{setTimeout:clock.schedule,clearTimeout:clock.cancel,AbortController});
  const props={url:'https://private.invalid/original',kind:'file',mode:'inline',label:'Lecture',setMode(){},onRetry(){},qualities:[480,720],onQualifiedView:()=>views++,selectQuality:async q=>{grants.push(q);return 'https://private.invalid/'+q}};
  const render=()=>flatten(host.render(()=>TutorialPlayer(props))),source=()=>render().find(n=>n.type==='Video').props;

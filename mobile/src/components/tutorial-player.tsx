@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } from "react-native";
+import { BackHandler, Pressable, StyleSheet, Text, View } from "react-native";
 import { Stack, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import {
@@ -15,6 +15,7 @@ import { reportPlayingLesson } from "@/src/lib/foreground-usage";
 import { LessonGestures } from "./lesson-gestures";
 import { LessonSurface } from "./lesson-surface";
 import { VideoTimeline } from "./video-timeline";
+import { InlineLoading } from "./skeleton";
 
 export type Transport = {
   play: () => void;
@@ -364,7 +365,7 @@ export function TutorialPlayer({
           >
           {status === "loading" && requested && (
             <View pointerEvents="none" accessibilityLabel="Video loading" style={{ position: "absolute", left: 14, top: full ? 72 : 12 }}>
-              <ActivityIndicator size="small" color="white" />
+              <InlineLoading size="small" color="white" />
             </View>
           )}
           {controls ? (
@@ -447,7 +448,7 @@ export function TutorialPlayer({
           )}
           {qualityMenu && kind === "file" && <View style={{position:"absolute",right:10,top:full?78:50,zIndex:5,backgroundColor:"#171717",borderRadius:12,padding:8,minWidth:140}}>
             {(["original", ...choices] as const).map(q=><Pressable key={q} disabled={qualityBusy} accessibilityRole="button" accessibilityLabel={q === "original" ? "Original quality" : `${q}p quality`} accessibilityState={{selected:q===selectedQuality,disabled:qualityBusy}} onPress={()=>void changeQuality(q)} style={{minHeight:40,justifyContent:"center",paddingHorizontal:10}}><Text style={styles.text}>{q === "original" ? "Original" : `${q}p`}{q===selectedQuality ? " ✓" : ""}</Text></Pressable>)}
-            {qualityBusy && <ActivityIndicator color="white" />}{!!qualityError && <Text accessibilityRole="alert" style={styles.text}>{qualityError}</Text>}
+            {qualityBusy && <InlineLoading color="white" />}{!!qualityError && <Text accessibilityRole="alert" style={styles.text}>{qualityError}</Text>}
           </View>}
           </LessonGestures>
         </>
