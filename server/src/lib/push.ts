@@ -100,72 +100,81 @@ export async function sendTestPush(env: Bindings, token: string, attemptId: stri
   return { status: 'FAILED', errorCode: safeCode(result.data?.details?.error) };
  } catch { return { status: 'UNKNOWN', errorCode: 'PUSH_NETWORK_UNCERTAIN' }; }
 }
-export async function fetchPushReceipt(env: Bindings, ticketId: string): Promise<{status:'RECEIPT_OK'|'FAILED'|'PENDING';errorCode?:string}> {
- try {
-  const response=await fetch('https://exp.host/--/api/v2/push/getReceipts', {method:'POST',headers:headers(env),signal:AbortSignal.timeout(8000),body:JSON.stringify({ids:[ticketId]})});
-  if(!response.ok)return {status:'PENDING',errorCode:`RECEIPT_HTTP_${response.status}`};
-  const result=await response.json() as {data?:Record<string,{status?:string;details?:{error?:string}}>};
-  const receipt=result.data?.[ticketId];
-  if(!receipt)return {status:'PENDING'};
-  return receipt.status==='ok'?{status:'RECEIPT_OK'}:{status:'FAILED',errorCode:safeCode(receipt.details?.error)};
- }catch{return {status:'PENDING',errorCode:'RECEIPT_NETWORK_UNAVAILABLE'};}
-}
-export async function sendCampusPush(
- env:Bindings,
- token:string,
- message:{
-  title:string;
-  body:string;
-  path:string;
-  id:string;
-  actorUserId?:string;actorName?:string;actorImageUrl?:string;notificationId?:string;createdAt?:string;
-  messageId?:string;
-  preferenceCategory:string;
- }
-):Promise<PushResult>{
- if(!expoTokenPattern.test(token))return{status:'FAILED',errorCode:'INVALID_TOKEN'};
- const presentation=presentationFor(message.preferenceCategory);
+export type PushReceipt={status:'RECEIPT_OK'|'FAILED'|'PENDING';errorCode?:string};
+/** One request answers for up to 1,000 tickets. A ticket without an answer is still on its way. */
+export async function fetchPushReceipts(env:Bindings,ticketIds:string[]):Promise<Map<string,PushReceipt>>{
+ const all=(receipt:PushReceipt)=>new Map(ticketIds.map(id=>[id,receipt]));
  try{
-  const response=await fetch('https://exp.host/--/api/v2/push/send',{
-   method:'POST',
-   headers:headers(env),
-   signal:AbortSignal.timeout(8000),
-   body:JSON.stringify({
-    to:token,
-    title:message.title.slice(0,140),
-    body:message.body.slice(0,1500),
-    sound:'default',
-    priority:'high',
-    ttl:message.preferenceCategory==='newsletter'?86400:message.preferenceCategory==='classReminders'?900:3600,
-    channelId:presentation.channelId,
-    categoryId:presentation.categoryId,
-    data:{
-     kind:'kampusone-notification',
-     path:message.path,
-     deliveryId:message.id,
-     ...(message.notificationId?{notificationId:message.notificationId}:{}),
-     ...(message.createdAt?{createdAt:message.createdAt}:{}),
-     ...(message.messageId?{messageId:message.messageId}:{}),
-     preferenceCategory:message.preferenceCategory,
-     ...(message.actorUserId?{actorUserId:message.actorUserId,actorName:message.actorName??"KampusOne user",actorImageUrl:message.actorImageUrl??""}:{}),
-    }
-   })
-  });
-  if(!response.ok)return{status:response.status>=500?'UNKNOWN':'FAILED',errorCode:`PUSH_HTTP_${response.status}`};
-  const payload=await response.json() as{data?:{status?:string;id?:string;details?:{error?:string}}};
-  return payload.data?.status==='ok'&&payload.data.id?{status:'ACCEPTED',ticketId:payload.data.id}:{status:'FAILED',errorCode:safeCode(payload.data?.details?.error)};
- }catch{return{status:'UNKNOWN',errorCode:'PUSH_NETWORK_UNCERTAIN'};}
+  const response=await fetch('https://exp.host/--/api/v2/push/getReceipts',{method:'POST',headers:headers(env),signal:AbortSignal.timeout(8000),body:JSON.stringify({ids:ticketIds})});
+  if(!response.ok)return all({status:'PENDING',errorCode:`RECEIPT_HTTP_${response.status}`});
+  const result=await response.json() as {data?:Record<string,{status?:string;details?:{error?:string}}>};
+  return new Map(ticketIds.map(id=>{const receipt=result.data?.[id];return [id,!receipt?{status:'PENDING'}:receipt.status==='ok'?{status:'RECEIPT_OK'}:{status:'FAILED',errorCode:safeCode(receipt.details?.error)}];}));
+ }catch{return all({status:'PENDING',errorCode:'RECEIPT_NETWORK_UNAVAILABLE'});}
 }
-
-export async function sendDevicePush(
- env:Bindings,
- device:PushDeviceTarget,
- message:{title:string;body:string;path:string;id:string;actorUserId?:string;actorName?:string;actorImageUrl?:string;notificationId?:string;createdAt?:string;messageId?:string;preferenceCategory:string}
-):Promise<PushResult>{
- if(device.platform==='android'&&device.nativeToken&&env.FCM_SERVICE_ACCOUNT_JSON)
-  return sendFcmPush(env,device.nativeToken,message);
- if(device.expoToken.startsWith('fcm:'))return{status:'FAILED',errorCode:'NativeCredentialsMissing'};
- return sendCampusPush(env,device.expoToken,message);
+export const fetchPushReceipt=async(env:Bindings,ticketId:string):Promise<PushReceipt>=>(await fetchPushReceipts(env,[ticketId])).get(ticketId)!;
+export type PushMessage={title:string;body:string;path:string;id:string;actorUserId?:string;actorName?:string;actorImageUrl?:string;notificationId?:string;createdAt?:string;messageId?:string;preferenceCategory:string};
+function expoMessage(token:string,message:PushMessage){
+ const presentation=presentationFor(message.preferenceCategory);
+ return {
+  to:token,
+  title:message.title.slice(0,140),
+  body:message.body.slice(0,1500),
+  sound:'default',
+  priority:'high',
+  ttl:message.preferenceCategory==='newsletter'?86400:message.preferenceCategory==='classReminders'?900:3600,
+  channelId:presentation.channelId,
+  categoryId:presentation.categoryId,
+  data:{
+   kind:'kampusone-notification',
+   path:message.path,
+   deliveryId:message.id,
+   ...(message.notificationId?{notificationId:message.notificationId}:{}),
+   ...(message.createdAt?{createdAt:message.createdAt}:{}),
+   ...(message.messageId?{messageId:message.messageId}:{}),
+   preferenceCategory:message.preferenceCategory,
+   ...(message.actorUserId?{actorUserId:message.actorUserId,actorName:message.actorName??"KampusOne user",actorImageUrl:message.actorImageUrl??""}:{}),
+  }
+ };
+}
+type ExpoTicket={status?:string;id?:string;details?:{error?:string}};
+const ticketResult=(ticket:ExpoTicket|undefined):PushResult=>ticket?.status==='ok'&&ticket.id?{status:'ACCEPTED',ticketId:ticket.id}:{status:'FAILED',errorCode:safeCode(ticket?.details?.error)};
+/** Expo takes a hundred pushes in one request and answers in the same order. */
+async function sendExpo(env:Bindings,items:{token:string;message:PushMessage}[]):Promise<PushResult[]>{
+ const same=(result:PushResult)=>items.map(()=>result);
+ try{
+  const bodies=items.map(({token,message})=>expoMessage(token,message));
+  const response=await fetch('https://exp.host/--/api/v2/push/send',{method:'POST',headers:headers(env),signal:AbortSignal.timeout(8000),body:JSON.stringify(bodies.length===1?bodies[0]:bodies)});
+  // One message Expo cannot read makes it refuse the whole request, and none was sent. Halve it until that one stands alone.
+  if(response.status===400&&items.length>1){const half=Math.ceil(items.length/2);return (await Promise.all([sendExpo(env,items.slice(0,half)),sendExpo(env,items.slice(half))])).flat();}
+  if(!response.ok)return same({status:response.status>=500?'UNKNOWN':'FAILED',errorCode:`PUSH_HTTP_${response.status}`});
+  const payload=await response.json() as{data?:ExpoTicket|ExpoTicket[]},tickets=Array.isArray(payload.data)?payload.data:[payload.data];
+  return items.map((_,index)=>ticketResult(tickets[index]));
+ }catch{return same({status:'UNKNOWN',errorCode:'PUSH_NETWORK_UNCERTAIN'});}
+}
+export async function sendCampusPush(env:Bindings,token:string,message:PushMessage):Promise<PushResult>{
+ return expoTokenPattern.test(token)?(await sendExpo(env,[{token,message}]))[0]!:{status:'FAILED',errorCode:'INVALID_TOKEN'};
+}
+/** Google has no bulk address, so an Android phone needs a request of its own. */
+export const needsOwnRequest=(env:Bindings,device:PushDeviceTarget)=>device.platform==='android'&&Boolean(device.nativeToken)&&Boolean(env.FCM_SERVICE_ACCOUNT_JSON);
+export async function sendDevicePush(env:Bindings,device:PushDeviceTarget,message:PushMessage):Promise<PushResult>{
+ return (await sendDevicePushes(env,[{device,message}]))[0]!;
+}
+export async function sendDevicePushes(env:Bindings,sends:{device:PushDeviceTarget;message:PushMessage}[]):Promise<PushResult[]>{
+ const results=new Array<PushResult>(sends.length),expo:{index:number;token:string;message:PushMessage}[]=[],own:number[]=[];
+ sends.forEach(({device,message},index)=>{
+  if(needsOwnRequest(env,device))own.push(index);
+  else if(device.expoToken.startsWith('fcm:'))results[index]={status:'FAILED',errorCode:'NativeCredentialsMissing'};
+  else if(!expoTokenPattern.test(device.expoToken))results[index]={status:'FAILED',errorCode:'INVALID_TOKEN'};
+  else expo.push({index,token:device.expoToken,message});
+ });
+ // One sign-in to Google serves every phone in this run.
+ if(own.length)await fcmAccessToken(env);
+ const groups=Array.from({length:Math.ceil(expo.length/100)},(_,index)=>expo.slice(index*100,index*100+100));
+ await Promise.all([
+  ...own.map(async index=>{results[index]=await sendFcmPush(env,sends[index]!.device.nativeToken!,sends[index]!.message);}),
+  ...groups.map(async group=>{(await sendExpo(env,group)).forEach((result,place)=>{results[group[place]!.index]=result;});}),
+ ]);
+ return results;
 }
 
 /** Data-only delivery is required for Android's native CallStyle receiver. */

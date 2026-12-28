@@ -1,12 +1,12 @@
 import{afterAll,afterEach,beforeAll,describe,expect,it,vi}from'vitest';
 import type{PGlite}from'@electric-sql/pglite';
-import{createTestDatabase,testDatabaseAdapter}from'./helpers/database';
+import{createTestDatabase,testDatabaseAdapter,testSqlClient}from'./helpers/database';
 import{createSession}from'../src/services/sessions';
 import{deliverCommunityPush,checkCommunityPushReceipts,preferenceCategoryFor}from'../src/services/community-push';
 import{deliverQueuedNotifications}from'../src/services/notification-outbox';
 import type{Bindings}from'../src/types';
 let db:PGlite;
-vi.mock('../src/lib/database',()=>({database:()=>testDatabaseAdapter(db),firstRow:(r:{rows:unknown[]})=>r.rows[0]}));
+vi.mock('../src/lib/database',()=>({database:()=>testDatabaseAdapter(db),sqlClient:()=>testSqlClient(db),firstRow:(r:{rows:unknown[]})=>r.rows[0]}));
 const user='68000000-0000-4000-8000-000000000001',campus='68000000-0000-4000-8000-000000000002';
 const env={ENVIRONMENT:'local',UNIFIED_SCHEMA_READY:'true',JWT_SECRET:'test-only-push-session-secret-12345678901234'}as Bindings;
 let family:string;

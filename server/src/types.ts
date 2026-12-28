@@ -16,6 +16,7 @@ export type Bindings = import("./lib/kira-inference").InferenceSettings & {
   FEED_AI_REVIEW_ENABLED?: string;
   CONTRIBUTE_NEW_ORDERS_PAUSED?: string;
   GIPHY_ANDROID_ENABLED?: string;
+  WORKERS_PAID?: string;
   GIPHY_ANDROID_PUBLIC_KEY?: string;
   GIPHY_ANDROID_STICKER_PUBLIC_KEY?: string;
   /** Account ID of the managed newsletter publisher. */

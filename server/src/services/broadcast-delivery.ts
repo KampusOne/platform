@@ -1,5 +1,5 @@
 import { sql, type SQL } from 'drizzle-orm';
-import { database, firstRow } from '../lib/database';
+import { database } from '../lib/database';
 import { AppError } from '../lib/errors';
 import { escapeEmailHtml as escapeTemplateHtml, renderBroadcastEmail } from '../lib/email-template';
 import { resolveAdminScope } from '../lib/admin-access';
@@ -45,13 +45,11 @@ export function composeBroadcastPayload(content:EmailContent,email:string,token:
 }
 
 /** Tenant membership includes assigned staff who do not hold a student profile at that campus. */
-export function emailUniversityMembership(universityId:string|null):SQL {
- if(!universityId)return sql`true`;
- return sql`(exists(select 1 from public.profiles p where p.user_id=u.id and p.deleted_at is null and p.university_id=${universityId}::uuid)
- or exists(select 1 from public.agent_profiles a where a.user_id=u.id and a.university_id=${universityId}::uuid)
- or exists(select 1 from app_private.staff_access st where st.user_id=u.id and st.status='ACTIVE' and(st.all_universities or ${universityId}::uuid=any(st.university_ids)))
- or(not exists(select 1 from app_private.staff_access st where st.user_id=u.id) and exists(select 1 from public.operator_roles o where o.user_id=u.id and(o.expires_at is null or o.expires_at>now()) and(o.university_id=${universityId}::uuid or o.role='PLATFORM_ADMIN'))))`;
-}
+const campusMember=(campus:SQL):SQL=>sql`(exists(select 1 from public.profiles p where p.user_id=u.id and p.deleted_at is null and p.university_id=${campus})
+ or exists(select 1 from public.agent_profiles a where a.user_id=u.id and a.university_id=${campus})
+ or exists(select 1 from app_private.staff_access st where st.user_id=u.id and st.status='ACTIVE' and(st.all_universities or ${campus}=any(st.university_ids)))
+ or(not exists(select 1 from app_private.staff_access st where st.user_id=u.id) and exists(select 1 from public.operator_roles o where o.user_id=u.id and(o.expires_at is null or o.expires_at>now()) and(o.university_id=${campus} or o.role='PLATFORM_ADMIN'))))`;
+export const emailUniversityMembership=(universityId:string|null):SQL=>universityId?campusMember(sql`${universityId}::uuid`):sql`true`;
 
 export async function audienceForCampaign(env:Bindings,c:Campaign):Promise<AudienceMember[]> {
  const scope=c.institution_id;const s=c.segment;let role:SQL=sql`true`;
@@ -88,50 +86,97 @@ export async function verifyResendSignature(raw:string,headers:Headers,secret:st
  }catch{return false;}return false;
 }
 
-export async function reconcileEmailEvents(env:Bindings,providerId:string) {
+export async function reconcileEmailEvents(env:Bindings,provider:string|string[]) {
  await database(env).execute(sql`update app_private.email_recipients r set status=case
  when exists(select 1 from app_private.email_delivery_events e where e.provider_email_id=r.provider_email_id and e.event_type='email.complained') then 'COMPLAINED'
  when exists(select 1 from app_private.email_delivery_events e where e.provider_email_id=r.provider_email_id and e.event_type='email.bounced') then 'BOUNCED'
  when exists(select 1 from app_private.email_delivery_events e where e.provider_email_id=r.provider_email_id and e.event_type in('email.failed','email.suppressed')) then 'FAILED'
  when exists(select 1 from app_private.email_delivery_events e where e.provider_email_id=r.provider_email_id and e.event_type='email.delivered') then 'DELIVERED' else r.status end,
  delivered_at=coalesce(r.delivered_at,(select min(e.occurred_at) from app_private.email_delivery_events e where e.provider_email_id=r.provider_email_id and e.event_type='email.delivered'))
- where r.provider_email_id=${providerId}`);
+ where r.provider_email_id=any(${sql.param([provider].flat())}::text[])`);
 }
+
+type Claimed={id:string;user_id:string;requested_by:string;institution_id:string|null;campaign_id:string;email:string;kind:string;payload:EmailPayload;attempts:number;is_test:boolean;batch_id:string};
+type Answer={id?:string;name?:string;data?:{id?:string}[]}|null;
+/** One request can carry a hundred emails. A refused batch is sent one by one, at most this many in a run. */
+const singles=15;
+async function provider(env:EmailBindings,path:string,key:string,body:unknown){
+ const response=await fetch('https://api.resend.com'+path,{method:'POST',headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,'Content-Type':'application/json','Idempotency-Key':key},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+ return {status:response.status,ok:response.ok,answer:await response.json().catch(()=>null) as Answer};
+}
+const passing=(status:number,answer:Answer)=>status===429||status>=500||(status===409&&answer?.name==='concurrent_idempotent_requests');
 
 export async function deliverQueuedBroadcasts(env:EmailBindings) {
  if(env.UNIFIED_SCHEMA_READY!=='true'||!env.RESEND_API_KEY||!env.RESEND_FROM_EMAIL||!env.PUBLIC_API_ORIGIN)return {accepted:0,skipped:0};
- const db=database(env);const claimed=await db.execute<{id:string;user_id:string;requested_by:string;institution_id:string|null;campaign_id:string;email:string;kind:string;payload:EmailPayload;attempts:number;is_test:boolean}>(sql`select * from app_private.claim_broadcast_deliveries()`);
+ const db=database(env),claimed=(await db.execute<Claimed>(sql`select * from app_private.claim_broadcast_batch(100)`)).rows.sort((a,b)=>a.id<b.id?-1:1);
  let accepted=0,skipped=0;
- for(const row of claimed.rows){
-  let senderAllowed=false;
-  const sender=firstRow(await db.execute<{id:string;email:string}>(sql`select id,email from public.users where id=${row.requested_by}::uuid and status::text='ACTIVE' and deleted_at is null`));
-  if(sender)try{
-   const allowedScope=await resolveAdminScope(env,{...sender,roles:[],operatorRoles:[],universityId:null},row.institution_id??undefined,'broadcasts.send');
-   senderAllowed=row.institution_id!==null||allowedScope===null;
-  }catch(error){if(!(error instanceof AppError)||error.status!==403)throw error;/* Revoked staff authority stops future email. */}
+ const mark=(rows:{id:string}[],change:SQL)=>rows.length?db.execute(sql`update app_private.email_recipients r set lease_until=null,${change} where r.id=any(${sql.param(rows.map(row=>row.id))}::uuid[]) and r.status='PROCESSING'`):undefined;
+ if(claimed.length){
   // Recheck mutable eligibility at the final boundary, not only at audience review.
-  const eligible=firstRow(await db.execute<{allowed:boolean;enabled:boolean}>(sql`select controls.enabled,(u.deleted_at is null and u.status::text='ACTIVE' and u.email_verified_at is not null and lower(u.email)=${row.email}
-   and ${emailUniversityMembership(row.institution_id)}
-   and not exists(select 1 from app_private.email_suppressions s where s.email=${row.email})
-   and(${row.kind}='OPERATIONAL' or not exists(select 1 from app_private.email_preferences p where p.user_id=u.id and not p.marketing_opt_in))
-   and c.status<>'CANCELLED') as allowed
-   from public.users u cross join app_private.email_campaigns c cross join app_private.email_delivery_controls controls where u.id=${row.user_id}::uuid and c.id=${row.campaign_id}::uuid`));
-  if(eligible&&!eligible.enabled){await db.execute(sql`update app_private.email_recipients set status='PENDING',lease_until=null,next_attempt_at=now()+interval '1 minute' where id=${row.id}::uuid and status='PROCESSING'`);continue;}
-  if(!eligible?.allowed||!senderAllowed){await db.execute(sql`update app_private.email_recipients set status='SKIPPED',last_error_code=${senderAllowed?'PREFERENCE_OR_ACCOUNT_CHANGED':'SENDER_ACCESS_REVOKED'},lease_until=null where id=${row.id}::uuid and status='PROCESSING'`);skipped++;continue;}
-  try{
-   const response=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,'Content-Type':'application/json','Idempotency-Key':`kampusone-broadcast/${row.id}`},body:JSON.stringify(row.payload),signal:AbortSignal.timeout(8000)});
-   const payload=await response.json().catch(()=>null) as {id?:string;name?:string}|null;
-   if(!response.ok){
-    const retry=response.status===429||response.status>=500||(response.status===409&&payload?.name==='concurrent_idempotent_requests');
-    const state=retry&&row.attempts<6?'PENDING':response.status===409?'UNKNOWN':'FAILED';
-    await db.execute(sql`update app_private.email_recipients set status=${state},last_error_code=${'PROVIDER_HTTP_'+response.status},lease_until=null,next_attempt_at=now()+make_interval(mins=>least(120,power(2,attempts)::int)) where id=${row.id}::uuid and status='PROCESSING'`);continue;
+  const checks=new Map((await db.execute<{id:string;enabled:boolean;allowed:boolean;sender:string|null}>(sql`select r.id,controls.enabled,sender.email sender,
+   coalesce(u.deleted_at is null and u.status::text='ACTIVE' and u.email_verified_at is not null and lower(u.email)=r.email
+   and (r.institution_id is null or ${campusMember(sql`r.institution_id`)})
+   and not exists(select 1 from app_private.email_suppressions s where s.email=r.email)
+   and (r.kind='OPERATIONAL' or not exists(select 1 from app_private.email_preferences p where p.user_id=u.id and not p.marketing_opt_in))
+   and c.status<>'CANCELLED',false) allowed
+   from app_private.email_recipients r join app_private.email_campaigns c on c.id=r.campaign_id cross join app_private.email_delivery_controls controls left join public.users u on u.id=r.user_id
+   left join public.users sender on sender.id=r.requested_by and sender.status::text='ACTIVE' and sender.deleted_at is null
+   where r.id=any(${sql.param(claimed.map(row=>row.id))}::uuid[])`)).rows.map(row=>[row.id,row]));
+  // One person usually sends the whole batch. Revoked staff authority stops future email.
+  const senders=new Map<string,Promise<boolean>>();
+  const senderAllowed=(row:Claimed)=>{
+   const key=row.requested_by+'|'+(row.institution_id??''),email=checks.get(row.id)?.sender;
+   if(!senders.has(key))senders.set(key,!email?Promise.resolve(false):resolveAdminScope(env,{id:row.requested_by,email,roles:[],operatorRoles:[],universityId:null},row.institution_id??undefined,'broadcasts.send')
+    .then(scope=>row.institution_id!==null||scope===null,error=>{if(!(error instanceof AppError)||error.status!==403)throw error;return false;}));
+   return senders.get(key)!;
+  };
+  const repeated=claimed[0]!.attempts>1;
+  if(claimed.some(row=>checks.get(row.id)?.enabled===false)){
+   await mark(claimed,sql`status='PENDING',next_attempt_at=now()+interval '1 minute',batch_id=${repeated?sql`r.batch_id`:sql`null`}`);
+   return {accepted,skipped};
+  }
+  const allowed:Claimed[]=[],changed:Claimed[]=[],revoked:Claimed[]=[];
+  for(const row of claimed)(!await senderAllowed(row)?revoked:checks.get(row.id)?.allowed?allowed:changed).push(row);
+  await mark(revoked,sql`status='SKIPPED',last_error_code='SENDER_ACCESS_REVOKED',batch_id=null`);
+  await mark(changed,sql`status='SKIPPED',last_error_code='PREFERENCE_OR_ACCOUNT_CHANGED',batch_id=null`);
+  skipped=revoked.length+changed.length;
+  const receive=async(rows:{id:string;receipt:string}[])=>{
+   if(!rows.length)return;
+   await db.execute(sql`update app_private.email_recipients r set status='ACCEPTED',provider_email_id=x.receipt,accepted_at=now(),lease_until=null,last_error_code=null,batch_id=null
+    from jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) x(id uuid,receipt text) where r.id=x.id and r.status='PROCESSING'`);
+   if(env.RESEND_WEBHOOK_SECRET)await reconcileEmailEvents(env,rows.map(row=>row.receipt));
+   accepted+=rows.length;
+  };
+  const later=sql`next_attempt_at=now()+make_interval(mins=>least(120,power(2,r.attempts)::int))`;
+  if(allowed.length&&repeated&&skipped){
+   // Someone left a batch whose answer never came. Asking again without them could send the others a second copy.
+   await mark(allowed,sql`status='UNKNOWN',last_error_code='RECONCILIATION_REQUIRED'`);
+  }else if(allowed.length)try{
+   const {status,ok,answer}=await provider(env,'/emails/batch','kampusone-broadcast-batch/'+allowed[0]!.batch_id,allowed.map(row=>row.payload));
+   if(ok){
+    const receipts=answer?.data??[];
+    if(receipts.length!==allowed.length||receipts.some(item=>!item?.id))throw new Error('MISSING_PROVIDER_RECEIPT');
+    await receive(allowed.map((row,index)=>({id:row.id,receipt:receipts[index]!.id!})));
+   }else if(passing(status,answer))await mark(allowed,sql`status=case when r.attempts<6 then 'PENDING' else 'FAILED' end,last_error_code=${'PROVIDER_HTTP_'+status},${later}`);
+   else if(status===409)await mark(allowed,sql`status='UNKNOWN',last_error_code='PROVIDER_HTTP_409'`);
+   else if(allowed.length===1)await mark(allowed,sql`status='FAILED',last_error_code=${'PROVIDER_HTTP_'+status},batch_id=null`);
+   else{
+    // One wrong address makes the provider refuse all of them, and none was sent. Find it one by one.
+    const now=allowed.slice(0,singles),good:{id:string;receipt:string}[]=[],bad:Claimed[]=[],again:Claimed[]=[],unsure:Claimed[]=[];
+    await mark(allowed.slice(singles),sql`status='PENDING',last_error_code='BATCH_REFUSED',next_attempt_at=now()+interval '1 minute',batch_id=null`);
+    for(const row of now)try{
+     const one=await provider(env,'/emails','kampusone-broadcast/'+row.id,row.payload);
+     if(one.ok&&one.answer?.id)good.push({id:row.id,receipt:one.answer.id});
+     else(one.ok?unsure:passing(one.status,one.answer)?again:bad).push(row);
+    }catch{unsure.push(row);}
+    await receive(good);
+    await mark(bad,sql`status='FAILED',last_error_code=${'PROVIDER_HTTP_'+status},batch_id=null`);
+    await mark(again,sql`status='PENDING',last_error_code='PROVIDER_BUSY',batch_id=null,${later}`);
+    await mark(unsure,sql`status='UNKNOWN',last_error_code='DELIVERY_UNCONFIRMED',batch_id=null`);
    }
-   if(!payload?.id)throw new Error('MISSING_PROVIDER_RECEIPT');
-   await db.execute(sql`update app_private.email_recipients set status='ACCEPTED',provider_email_id=${payload.id},accepted_at=now(),lease_until=null,last_error_code=null where id=${row.id}::uuid and status='PROCESSING'`);
-   await reconcileEmailEvents(env,payload.id);accepted++;
   }catch{
-   // A timeout can hide an accepted send. Preserve the exact payload/key and stop before 24 hours.
-   await db.execute(sql`update app_private.email_recipients set status=case when attempts>=6 then 'UNKNOWN' else 'PENDING' end,last_error_code='DELIVERY_UNCONFIRMED',lease_until=null,next_attempt_at=now()+make_interval(mins=>least(120,power(2,attempts)::int)) where id=${row.id}::uuid and status='PROCESSING'`);
+   // A timeout can hide an accepted send. Preserve the exact people, payload and key.
+   await mark(allowed,sql`status=case when r.attempts>=6 then 'UNKNOWN' else 'PENDING' end,last_error_code='DELIVERY_UNCONFIRMED',${later}`);
   }
  }
  await db.execute(sql`update app_private.email_campaigns c set status=case when exists(select 1 from app_private.email_recipients r where r.campaign_id=c.id and not r.is_test and r.status in('PENDING','PROCESSING')) then 'SENDING' else 'COMPLETED' end,updated_at=now() where c.status in('QUEUED','SENDING') and(c.scheduled_at is null or c.scheduled_at<=now())`);
