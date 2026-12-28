@@ -645,7 +645,7 @@ export default function Alarms() {
       const rest = await keepRemoval(ids);
       setItems(rest);
       await syncAlarms(rest).catch(() => false);
-      toast("Removed from this phone. Your account is updated when you are back online.", "success");
+      toast("Removed here. Your account is updated when you are back online.", "success");
       return;
     }
     // Once the delete succeeds, a failed refresh must not leave those alerts scheduled.
@@ -743,7 +743,7 @@ export default function Alarms() {
           setItems(list);
           const set = await syncAlarms(list, true).catch(() => false);
           if (closeForm) setForm(false);
-          toast(set ? "Saved on this phone. It works without a network, and your account is updated later." : "Saved on this phone. Allow notifications and alarms in device settings so it can ring.", "success");
+          toast(Platform.OS === "web" ? "Saved. Keep this page open for it to ring. Your account is updated when you are back online." : set ? "Saved on this phone. It works without a network, and your account is updated later." : "Saved on this phone. Allow notifications and alarms in device settings so it can ring.", "success");
           return;
         } catch { /* The message below says what went wrong. */ }
       }
