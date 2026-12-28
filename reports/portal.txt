@@ -1,0 +1,11 @@
+
+up to date in 2s
+
+up to date in 1s
+
+up to date, audited 488 packages in 33s
+
+197 packages are looking for funding
+  run `npm fund` for details
+
+found 0 vulnerabilities

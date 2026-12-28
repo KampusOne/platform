@@ -1,0 +1,3 @@
+npm warn deprecated eslint@9.39.2: This version is no longer supported. Please see https://eslint.org/version-support for other options.
+
+added 402 packages in 7s
