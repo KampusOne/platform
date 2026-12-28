@@ -93,7 +93,11 @@ describe("post detail and author deletion", () => {
     expect(query.sql).toContain("university_id = $3::uuid");
     expect(query.sql).toContain("status = 'ARCHIVED'");
     expect(query.sql).toContain("delete from public.feed_bookmarks");
-    expect(mocks.execute).toHaveBeenCalledTimes(1);
+    // The pictures of a deleted post stop opening too, after the answer has been sent.
+    const pictures = dialect.sqlToQuery(mocks.execute.mock.calls[1]![0]);
+    expect(pictures.sql).toContain("hide_content_files");
+    expect(pictures.params).toEqual(["POST", id, true]);
+    expect(mocks.execute).toHaveBeenCalledTimes(2);
   });
   it("does not report success when the author or campus does not match", async () => {
     mocks.execute.mockResolvedValue({ rows: [] });
@@ -107,7 +111,7 @@ describe("post detail and author deletion", () => {
       const response = await app.request(`/v1/student/feed/${id}`, { method: "DELETE", headers }, env);
       expect(response.status).toBe(200);
     }
-    expect(dialect.sqlToQuery(mocks.execute.mock.calls[1]![0]).sql).toContain("case when status = 'ARCHIVED' then updated_at else now() end");
+    expect(dialect.sqlToQuery(mocks.execute.mock.calls[2]![0]).sql).toContain("case when status = 'ARCHIVED' then updated_at else now() end");
   });
   it("returns an error instead of false success when storage fails", async () => {
     mocks.execute.mockRejectedValue(new Error("database unavailable"));

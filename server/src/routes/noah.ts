@@ -131,7 +131,7 @@ noahRoutes.get("/noah/settings", async (c) => {
   const channels = settings.token ? await slack(settings.token, "conversations.list", { types: "public_channel", exclude_archived: true, limit: 200 }).catch(() => null) : null;
   return c.json({
     settings: publicNoahSettings(settings), people: linked.rows, me: linked.rows.some((row) => row.user_id === currentUser(c).id), install: slackManifest(apiOrigin(c)).url, publishers: publishers.rows,
-    channels: channels?.ok ? (channels.channels as { id: string; name: string }[]).map(({ id: channel, name }) => ({ id: channel, name })) : [],
+    channels: channels?.ok ? ((channels.channels ?? []) as { id: string; name: string }[]).map(({ id: channel, name }) => ({ id: channel, name })) : [],
   });
 });
 noahRoutes.put("/noah/settings", async (c) => {

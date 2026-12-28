@@ -119,6 +119,9 @@ begin
     if p_kind = 'POST' then
       select f.revision into version from app_private.feed_cases f where f.post_id = p_id;
       if app_private.feed_decide(p_actor, p_scope, p_id, 'REMOVE', coalesce(version, 0), p_reason) is null then return null; end if;
+      -- Say why in the notice itself, not only on the page behind it.
+      update public.in_app_notifications set body = left(p_reason || ' You can ask for another look in Feed decisions.', 1000) where user_id = item.author_id and dedupe_key like 'feed-review:' || p_id || ':%' and created_at = now();
+      update app_private.notification_outbox set body = left(p_reason, 400) where user_id = item.author_id and dedupe_key like 'feed-review:' || p_id || ':%' and created_at = now();
       before := jsonb_build_object('status', item.status); touched := 1;
     elsif p_kind = 'COMMENT' then
       update public.feed_comments set deleted_at = now() where id = p_id and deleted_at is null; get diagnostics touched = row_count; before := '{}';

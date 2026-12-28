@@ -13,13 +13,14 @@ type Label = (typeof contentLabels)[number];
 type Item = { kind: ContentKind; id: string; content: string; changed_at: string };
 export type Finding = { kind: ContentKind; id: string; label: Label; severity: number; reason: string; source: "WORDS" | "AI" };
 
-// Whole words only, so "Scunthorpe", "assignment" and "cocktail" are never matched.
+// Whole words only, so "Scunthorpe", "assignment" and "cocktail" are never matched. Words that
+// students need for anatomy and nursing, the surname Shitta, and "I have seen shege" stay out.
 const rules: { label: Label; severity: number; reason: string; words: string }[] = [
-  { label: "SEXUAL", severity: 3, reason: "Sexual content or solicitation", words: "nudes?|porn\\w*|xxx|onlyfans|sex ?tapes?|blow ?jobs?|hand ?jobs?|escort service|hook ?up girls?|runs girls?|send (?:me )?(?:your )?nudes?|horny|dick pics?|pussy|clitoris|boobs?|tits|orgasms?|masturbat\\w+" },
-  { label: "PROFANITY", severity: 2, reason: "Strong swearing", words: "f+u+c+k+\\w*|fck|fvck|f\\*+ck|wtf|motherf\\w+|shit\\w*|bullshit|assholes?|arseholes?|bitch\\w*|bastards?|cunts?|dickheads?|dickhead|pricks?|wankers?|cock ?sucker" },
-  { label: "HARASSMENT", severity: 2, reason: "Insulting or degrading words", words: "whores?|sluts?|ashawo|ashewo|olosho|oloshi|werey|wèrè|weyrey|oloriburuku|ọmọ ?ale|omo ?ale|shege|dan iska|ewu gambia|useless (?:girl|boy|man|woman|people)|kill yourself|go and die|you go die|thunder fire you" },
+  { label: "SEXUAL", severity: 3, reason: "Sexual content or solicitation", words: "nudes?|porn\\w*|xxx|onlyfans|sex ?tapes?|blow ?jobs?|hand ?jobs?|escort service|hook ?up girls?|runs girls?|send (?:me )?(?:your )?nudes?|horny|dick pics?|pussy|boobs?|tits|masturbat\\w+" },
+  { label: "PROFANITY", severity: 2, reason: "Strong swearing", words: "f+u+c+k+\\w*|fck|fvck|f\\*+ck|wtf|motherf\\w+|shits?|shitt?y|shitting|shit(?:head|hole|face)s?|bullshit|assholes?|arseholes?|bitch\\w*|bastards?|cunts?|dickheads?|wankers?|cock ?sucker" },
+  { label: "HARASSMENT", severity: 2, reason: "Insulting or degrading words", words: "whores?|sluts?|ashawo|ashewo|olosho|oloshi|oloriburuku|ọmọ ?ale|omo ?ale|dan iska|ewu gambia|useless (?:girl|boy|man|woman|people)|kill yourself|go and die|you go die|thunder fire you" },
   { label: "SCAM", severity: 3, reason: "Possible scam or exam malpractice offer", words: "double your money|guaranteed returns?|send (?:your )?(?:otp|bvn|atm pin|card pin)|buy (?:exam|waec|neco|jamb) (?:answers?|expo|runz)|upgrade your (?:result|score|cgpa)|leaked (?:exam|questions?)" },
-  { label: "HARASSMENT", severity: 1, reason: "Mild insult", words: "idiots?|idiotic|stupid (?:girl|boy|man|woman|lecturer|people|fool)|foolish (?:girl|boy|man|woman|people)|mumu|mugu|imbeciles?|morons?|goat like you" },
+  { label: "HARASSMENT", severity: 1, reason: "Mild insult", words: "idiots?|idiotic|stupid (?:girl|boy|man|woman|lecturer|people|fool)|foolish (?:girl|boy|man|woman|people)|mumu|mugu|werey|wèrè|weyrey|imbeciles?|morons?|goat like you" },
 ];
 const compiled = rules.map((rule) => ({ ...rule, pattern: new RegExp("(?<![\\p{L}\\p{N}])(?:" + rule.words + ")(?![\\p{L}\\p{N}])", "iu") }));
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
