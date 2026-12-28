@@ -4,6 +4,7 @@ import { z } from "@kampusone/contracts";
 import { sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { SignJWT, jwtVerify } from "jose";
+import { hideFilesLater } from "../lib/content-files";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { id, input } from "../lib/input";
@@ -194,6 +195,7 @@ storyRoutes.delete("/:id", requireAuth, async (c) => {
   `),
   );
   if (!saved) throw unavailable();
+  hideFilesLater(c, "STORY", String(saved.id));
   return c.json({ deleted: true });
 });
 

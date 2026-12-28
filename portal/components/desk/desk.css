@@ -179,6 +179,15 @@ button.d-line { width: 100%; }
 .d-face--big { width: 60px; height: 60px; font-size: 20px; }
 .d-shot { width: 52px; height: 52px; border-radius: 6px; object-fit: cover; background: var(--wall-2); flex: none; }
 .d-shot--big { width: 100%; height: auto; max-height: 340px; object-fit: contain; }
+.d-seen { gap: 10px; margin: 8px 0; align-items: flex-start; }
+.d-seen button { position: relative; width: 148px; height: 112px; padding: 0; border: 0; border-radius: 8px; overflow: hidden; background: var(--wall-2); cursor: pointer; }
+.d-seen button[aria-pressed="true"] { width: min(100%, 420px); height: auto; }
+.d-seen img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.d-seen button[aria-pressed="true"] img { height: auto; max-height: 480px; object-fit: contain; }
+.d-seen button[aria-pressed="false"] img { filter: blur(16px); transform: scale(1.2); }
+.d-seen button span { position: absolute; left: 8px; bottom: 8px; padding: 4px 9px; border-radius: 6px; background: var(--paper); color: var(--ink); font-size: 13px; font-weight: 600; }
+.d-seen button:focus-visible { outline: 3px solid var(--clay); outline-offset: 2px; }
+.d-seen video { width: min(100%, 420px); max-height: 480px; border-radius: 8px; background: #000; }
 .d-facts { display: grid; grid-template-columns: minmax(120px, 34%) 1fr; font-size: 14px; }
 .d-facts dt { padding: 9px 12px 9px 0; border-bottom: 1px solid var(--rule); color: var(--ink-3); }
 .d-facts dd { padding: 9px 0; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }

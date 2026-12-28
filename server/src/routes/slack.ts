@@ -19,6 +19,7 @@ async function verified(c: AppContext) {
   if (!settings.token || !settings.signing || !(await signedBySlack(settings.signing, c.req.raw.headers, body))) throw new AppError(401, "UNAUTHENTICATED", "This request is not from the connected Slack app.");
   return { body, settings };
 }
+type Shared = Parameters<typeof confirmAction>[3];
 const later = (c: AppContext, work: Promise<unknown>) => c.executionCtx.waitUntil(work.catch((error) => console.error(JSON.stringify({ level: "error", event: "noah.slack_failed", name: error instanceof Error ? error.name : "unknown" }))));
 const toSlack = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\*\*([^*\n]+)\*\*/g, "*$1*").replace(/^#{1,4}\s+(.+)$/gm, "*$1*").replace(/^\s*[-*]\s+/gm, "• ").replace(/\[([^\]\n]+)\]\((https:\/\/[^)\s]+)\)/g, "<$2|$1>");
 
@@ -107,7 +108,7 @@ slackRoutes.post("/interactivity", async (c) => {
     const all = payload.message?.blocks ?? [], mine = (block: Block) => block.block_id === "noah:" + pressed!.value;
     await swap(all.map((block) => (mine(block) ? { type: "context", elements: [{ type: "mrkdwn", text: "Working on it…" }] } : block)));
     try {
-      const done = action === "noah_confirm" ? await confirmAction(c.env, staff, pressed!.value!) : await cancelAction(c.env, staff, pressed!.value!);
+      const done = action === "noah_confirm" ? await confirmAction(c.env, staff, pressed!.value!, c.executionCtx as Shared) : await cancelAction(c.env, staff, pressed!.value!);
       await swap(all.map((block) => (mine(block) ? { type: "context", elements: [{ type: "mrkdwn", text: (done.status === "DONE" ? ":white_check_mark: " : done.status === "FAILED" ? ":x: " : "") + (done.result ?? done.status) }] } : block)));
     } catch (error) {
       await swap(all);

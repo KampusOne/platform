@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "@kampusone/contracts";
+import { hideFilesLater } from "../lib/content-files";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { currentUser, requireAuth } from "../middleware/auth";
@@ -86,5 +87,6 @@ feedPostRoutes.delete("/:id", requireAuth, async (context) => {
     select id from removed
   `);
   if (!firstRow(result)) throw new AppError(404, "NOT_FOUND", "This post is unavailable or you do not have permission to delete it.");
+  hideFilesLater(context, "POST", id);
   return context.json({ id, deleted: true });
 });

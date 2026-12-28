@@ -6,6 +6,7 @@ import { feedExperienceReady } from "../lib/feed-experience";
 import { sql, type SQL } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { z } from "@kampusone/contracts";
+import { hideFilesLater } from "../lib/content-files";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { input } from "../lib/input";
@@ -500,6 +501,7 @@ feedSocialRoutes.delete("/:id", requireAuth, async (c, next) => {
     select id from removed
   `);
   if (!firstRow(result)) throw new AppError(404, "NOT_FOUND", "This post is unavailable or you do not have permission to delete it.");
+  hideFilesLater(c, "POST", postId);
   return c.json({ id: postId, deleted: true });
 });
 
@@ -634,6 +636,7 @@ feedSocialRoutes.delete("/:id/comments/:commentId", requireAuth, async (c) => {
         and (replies.deleted_at is null or exists(select 1 from public.feed_comments child where child.post_id = replies.post_id and child.parent_comment_id = replies.id
           and ${unblockedAuthor(user.id, sql`child.author_user_id`)}))) as reply_count
   `));
+  hideFilesLater(c, "COMMENT", commentId);
   return c.json({ id: commentId, deleted: true, retained: thread?.retained ?? false, reply_count: thread?.reply_count ?? 0 });
 });
 

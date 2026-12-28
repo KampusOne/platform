@@ -71,7 +71,7 @@ export async function sendNotice(env: Bindings, staff: AuthenticatedUser, reques
 const kindName = (kind: ContentKind, many: boolean) => ({ POST: ["post", "posts"], COMMENT: ["comment", "comments"], PRODUCT: ["product", "products"], STORE: ["store", "stores"], MATERIAL: ["study material", "study materials"], TUTORIAL: ["tutorial", "tutorials"], STORY: ["story", "stories"], EVENT: ["event", "events"], PRODUCT_REVIEW: ["review", "reviews"], PROFILE: ["profile text", "profile texts"] }[kind][many ? 1 : 0]!);
 export { kindName };
 
-async function run(env: Bindings, staff: AuthenticatedUser, id: string, kind: keyof typeof payloads, raw: unknown): Promise<string> {
+async function run(env: Bindings, staff: AuthenticatedUser, id: string, kind: keyof typeof payloads, raw: unknown, shared?: Parameters<typeof decideContent>[7]): Promise<string> {
   if (kind === "news_post") {
     const { items } = payloads.news_post.parse(raw), scope = await resolveAdminScope(env, staff, undefined, "content.manage"), { publisher, schools } = await newsletterSchools(env, scope);
     const allowed = new Set(schools.map((entry) => entry.id));
@@ -88,7 +88,7 @@ async function run(env: Bindings, staff: AuthenticatedUser, id: string, kind: ke
   if (kind === "takedown" || kind === "restore") {
     const change = payloads[kind].parse(raw), scope = await resolveAdminScope(env, staff, change.schoolId ?? undefined, "content.manage");
     let done = 0;
-    for (const item of change.items) if (await decideContent(env, staff.id, scope, item.kind, item.id, kind === "takedown" ? "REMOVE" : "RESTORE", change.reason)) done++;
+    for (const item of change.items) if (await decideContent(env, staff.id, scope, item.kind, item.id, kind === "takedown" ? "REMOVE" : "RESTORE", change.reason, shared)) done++;
     if (!done) throw new AppError(409, "CONFLICT", "Nothing changed. The content was already dealt with or edited.");
     const noun = kindName(change.items[0]!.kind, done !== 1), mixed = new Set(change.items.map((item) => item.kind)).size > 1;
     return done + " " + (mixed ? (done === 1 ? "item" : "items") : noun) + (kind === "takedown" ? " taken down. " + (done === 1 ? "The person who posted it was" : "The people who posted them were") + " told why." : " put back.") + (done < change.items.length ? " " + (change.items.length - done) + " had already changed." : "");
@@ -111,7 +111,7 @@ async function run(env: Bindings, staff: AuthenticatedUser, id: string, kind: ke
 }
 
 /** One confirmation runs once, even when two people press the button together. */
-export async function confirmAction(env: Bindings, staff: AuthenticatedUser, id: string) {
+export async function confirmAction(env: Bindings, staff: AuthenticatedUser, id: string, shared?: Parameters<typeof decideContent>[7]) {
   const db = database(env);
   const claimed = firstRow(await db.execute<Row>(sql`update app_private.noah_actions a set status='RUNNING',decided_by=${staff.id}::uuid,decided_at=now() where a.id=${id}::uuid and a.status='PENDING' and a.expires_at>now() returning ${columns}`));
   if (!claimed) {
@@ -120,7 +120,7 @@ export async function confirmAction(env: Bindings, staff: AuthenticatedUser, id:
     return card(existing);
   }
   try {
-    const message = await run(env, staff, id, claimed.kind, claimed.payload);
+    const message = await run(env, staff, id, claimed.kind, claimed.payload, shared);
     await recordAudit(env, { actorUserId: staff.id, action: "noah.action.confirmed", targetType: "noah_action", targetId: id, metadata: { kind: claimed.kind, title: claimed.title } });
     return card(firstRow(await db.execute<Row>(sql`update app_private.noah_actions a set status='DONE',result=${JSON.stringify({ message })}::jsonb where a.id=${id}::uuid returning ${columns}`))!);
   } catch (error) {

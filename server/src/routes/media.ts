@@ -5,6 +5,7 @@ import {verifyPostVideo} from '../lib/video-duration';
 import { Hono } from "hono";
 import { decodeAIText } from "../lib/ai-document";
 import { sql } from "drizzle-orm";
+import { mayReviewFile } from "../lib/content-files";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { byteRange } from "../lib/http-range";
@@ -133,7 +134,7 @@ const standardUploadLimit = 10 * 1024 * 1024;
 const postVideoUploadLimit = 50 * 1024 * 1024;
 /** Licensed songs for stories. Only staff who manage every school may add them. */
 const songUploadLimit = 25 * 1024 * 1024;
-type StreamableMedia = Media & { size_bytes: number };
+type StreamableMedia = Media & { size_bytes: number; hidden?: boolean };
 const publicRangeMetadata = new Map<string, { expires: number; media: StreamableMedia }>();
 const publicRangeMetadataTtl = 5 * 60_000;
 function readPublicRangeMetadata(mediaId: string): StreamableMedia | undefined {
@@ -605,12 +606,19 @@ mediaRoutes.get("/:id", async (c) => {
   const mediaId = id(c.req.param("id"));
   const range = c.req.header("Range");
   let media = range ? readPublicRangeMetadata(mediaId) : undefined;
+  let withdrawn = false;
   if (!media) {
     const result = await database(c.env).execute<StreamableMedia>(
-      sql`select id,owner_user_id,institution_id,kind,object_key,content_type,size_bytes from public.media_objects where id=${mediaId}::uuid and deleted_at is null`,
+      // Read through JSON, so a database without the newer column still answers.
+      sql`select id,owner_user_id,institution_id,kind,object_key,content_type,size_bytes,to_jsonb(m)->>'hidden_at' is not null hidden from public.media_objects m where id=${mediaId}::uuid and deleted_at is null`,
     );
     media = firstRow(result);
-    if (media && range && !privateKinds.has(media.kind)) rememberPublicRangeMetadata(media);
+    // Its post was deleted or taken down. Staff who review it carry a short link of their own.
+    if (media?.hidden && !privateKinds.has(media.kind)) {
+      if (!await mayReviewFile(c.env, mediaId, c.req.query("access"))) throw new AppError(404, "NOT_FOUND", "File not found.");
+      withdrawn = true;
+    }
+    if (media && range && !withdrawn && !privateKinds.has(media.kind)) rememberPublicRangeMetadata(media);
   }
   if (!media) throw new AppError(404, "NOT_FOUND", "File not found.");
   if (privateKinds.has(media.kind)) {
@@ -674,7 +682,7 @@ mediaRoutes.get("/:id", async (c) => {
   c.header("Referrer-Policy", "no-referrer");
   c.header(
     "Cache-Control",
-    privateKinds.has(media.kind)
+    withdrawn || privateKinds.has(media.kind)
       ? "private, no-store"
       : "public, max-age=86400, immutable",
   );

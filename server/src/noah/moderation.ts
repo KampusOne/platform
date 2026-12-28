@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
 import type { Bindings } from "../types";
+import { hideFiles } from "../lib/content-files";
 import { database, firstRow } from "../lib/database";
 import { phraseSignal } from "../lib/feed-moderation";
 import { setting } from "../lib/platform-settings";
@@ -112,7 +113,10 @@ export async function reviewQueue(env: Bindings, scope: string | null, state: st
     order by case when r.state='OPEN' then 0 else 1 end,case when r.state='OPEN' then r.severity end desc nulls last,coalesce(r.decided_at,r.created_at) desc limit ${limit}`)).rows;
 }
 
-export async function decideContent(env: Bindings, actor: string, scope: string | null, kind: ContentKind, contentId: string, action: "REMOVE" | "KEEP" | "RESTORE", reason: string) {
-  return firstRow(await database(env).execute<{ review: { id: string; kind: ContentKind; contentId: string; state: string; title: string; notified: boolean } | null }>(
+export async function decideContent(env: Bindings, actor: string, scope: string | null, kind: ContentKind, contentId: string, action: "REMOVE" | "KEEP" | "RESTORE", reason: string, shared?: Parameters<typeof hideFiles>[4]) {
+  const review = firstRow(await database(env).execute<{ review: { id: string; kind: ContentKind; contentId: string; state: string; title: string; notified: boolean } | null }>(
     sql`select app_private.decide_content(${actor}::uuid,${scope}::uuid,${kind},${contentId}::uuid,${action},${reason}) review`))?.review ?? null;
+  // The pictures go with it, and come back with it.
+  if (review && action !== "KEEP") await hideFiles(env, kind, contentId, action === "REMOVE", shared).catch(() => console.warn(JSON.stringify({ level: "warn", event: "content.files_not_changed", kind, id: contentId })));
+  return review;
 }

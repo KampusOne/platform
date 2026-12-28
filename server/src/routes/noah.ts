@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
 import { resolveAdminScope } from "../lib/admin-access";
 import { recordAudit } from "../lib/audit";
+import { reviewFiles } from "../lib/content-files";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { id, input } from "../lib/input";
@@ -21,6 +22,7 @@ type AppContext = Context<{ Bindings: Bindings; Variables: Variables }>;
 /** Mounted under /v1/admin, which signs the person in and checks the permission for each path. */
 export const noahRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 const owner = (user: AuthenticatedUser) => { if (!user.operatorRoles.includes("PLATFORM_ADMIN")) throw new AppError(403, "FORBIDDEN", "Only a platform administrator can change this."); };
+const sharedCache = (c: AppContext) => { try { return c.executionCtx as Parameters<typeof confirmAction>[3]; } catch { return undefined; } };
 const may = (c: AppContext, permission: string, scope: string | null) => resolveAdminScope(c.env, currentUser(c), scope ?? undefined, permission).then((found) => found === scope).catch(() => false);
 
 noahRoutes.get("/insights", async (c) => {
@@ -57,7 +59,7 @@ noahRoutes.delete("/noah/threads/:id", async (c) => {
   return c.json({ deleted: true });
 });
 noahRoutes.get("/noah/actions", async (c) => c.json({ actions: await recentActions(c.env, currentUser(c)) }));
-noahRoutes.post("/noah/actions/:id/confirm", async (c) => c.json({ action: await confirmAction(c.env, currentUser(c), id(c.req.param("id"))) }));
+noahRoutes.post("/noah/actions/:id/confirm", async (c) => c.json({ action: await confirmAction(c.env, currentUser(c), id(c.req.param("id")), sharedCache(c)) }));
 noahRoutes.post("/noah/actions/:id/cancel", async (c) => c.json({ action: await cancelAction(c.env, currentUser(c), id(c.req.param("id"))) }));
 
 noahRoutes.get("/noah/alerts", async (c) => {
@@ -84,12 +86,13 @@ noahRoutes.get("/moderation", async (c) => {
     database(c.env).execute(sql`select r.post_id id,p.title,left(p.body,300) excerpt,count(*)::int reports,array_agg(distinct left(r.reason,200)) reasons,min(r.created_at) first_at,u.name school,coalesce(a.display_name,a.username) author from public.feed_reports r join public.feed_posts p on p.id=r.post_id left join public.universities u on u.id=p.university_id left join public.profiles a on a.user_id=p.author_user_id
       where r.status='OPEN' and p.status in ('PUBLISHED','CORRECTED') and (${scope}::uuid is null or p.university_id=${scope}::uuid) group by r.post_id,p.title,p.body,u.name,a.display_name,a.username order by 4 desc limit 40`),
   ]);
-  return c.json({ items, totals: totals.rows, reports: reports.rows });
+  const files = await reviewFiles(c.env, apiOrigin(c), [...items.map((item) => ({ kind: item.kind as string, id: item.content_id })), ...reports.rows.map((report) => ({ kind: "POST", id: String(report.id) }))]).catch(() => new Map<string, never>());
+  return c.json({ items: items.map((item) => ({ ...item, files: files.get(item.content_id) ?? [] })), totals: totals.rows, reports: reports.rows.map((report) => ({ ...report, files: files.get(String(report.id)) ?? [] })) });
 });
 noahRoutes.post("/moderation/decide", async (c) => {
   const user = currentUser(c), scope = await resolveAdminScope(c.env, user, c.req.query("universityId"), "content.manage");
   const change = await input(c, z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: z.string().uuid() }).strict()).min(1).max(30), action: z.enum(["REMOVE", "KEEP", "RESTORE"]), reason: z.string().trim().min(5).max(600) }).strict());
-  const done = (await Promise.all(change.items.map((item) => decideContent(c.env, user.id, scope, item.kind, item.id, change.action, change.reason)))).filter(Boolean);
+  const done = (await Promise.all(change.items.map((item) => decideContent(c.env, user.id, scope, item.kind, item.id, change.action, change.reason, sharedCache(c))))).filter(Boolean);
   if (!done.length) throw new AppError(409, "CONFLICT", "Someone already dealt with this, or it changed. Reload the list.");
   return c.json({ changed: done.length, skipped: change.items.length - done.length, items: done });
 });
