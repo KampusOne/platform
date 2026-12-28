@@ -44,7 +44,36 @@ export function notebookStore(userId: string, campus: string | null) {
     return { path, key };
   }
   const aad = (id: string) => ({ additionalData: enc.encode(scope + id) });
+  // Rendered audio lives beside the encrypted notebook, outside the book
+  // JSON, so library listings don't load megabytes of audio into JS.
+  function recordingKey(bookId: string, chapter: string) {
+    if (![bookId, chapter].every(id => /^[0-9a-f-]{36}$/i.test(id))) throw Error("Invalid lesson.");
+    return bookId + "." + chapter + ".lesson";
+  }
   return {
+    recording: (bookId: string, chapter: string, payload?: string) =>
+      serial(async () => {
+        check();
+        if (Platform.OS === "web") return undefined;
+        const name = recordingKey(bookId, chapter);
+        const { path, key } = await storage();
+        if (!path.list().some(file => file.name.startsWith(bookId + ".") && file.name.endsWith(".book"))) {
+          throw Error("This notebook was removed.");
+        }
+        const file = new File(path, name);
+        if (payload !== undefined) {
+          const sealed = await Crypto.aesEncryptAsync(enc.encode(payload), key, aad(name));
+          const bytes = await sealed.combined("bytes");
+          check();
+          file.create({overwrite:true});
+          try { file.write(bytes); } catch(error) { if(file.exists) file.delete(); throw error; }
+          return;
+        }
+        if (!file.exists) return;
+        const decoded = await Crypto.aesDecryptAsync(Crypto.AESSealedData.fromCombined(await file.bytes()), key, aad(name));
+        check();
+        return new TextDecoder().decode(decoded);
+      }),
     list: () =>
       serial(async () => {
         check();
@@ -71,14 +100,24 @@ export function notebookStore(userId: string, campus: string | null) {
         check();
         return books.sort((a, b) => b.updated - a.updated);
       }),
-    save: (book: Book) =>
+    save: (book: Book, maximum=Infinity) =>
       serial(async () => {
         check();
+        // Check inside the serialized write, including simultaneous editors
+        // and downgrades. Existing notebooks always remain editable.
+        const checkLimit=(ids:string[])=>{
+          const unique=new Set(ids);
+          if(!unique.has(book.id) && unique.size>=maximum)
+            throw Error("Your plan includes "+maximum+" notebooks. Remove a notebook or upgrade to create another.");
+        };
         if (Platform.OS === "web") {
+          checkLimit((web.get(scope)??[]).map(b=>b.id));
           web.set(scope, [book, ...(web.get(scope) ?? []).filter((b) => b.id !== book.id)]);
           return;
         }
         const { path, key } = await storage();
+        if(Number.isFinite(maximum))
+          checkLimit(path.list().filter(f=>f.name.endsWith(".book")).map(f=>f.name.split(".")[0]!));
         const raw = JSON.stringify(book);
         const bytes = await (
           await Crypto.aesEncryptAsync(enc.encode(raw), key, aad(book.id))
@@ -99,6 +138,11 @@ export function notebookStore(userId: string, campus: string | null) {
         check();
         temp.move(new File(path, book.id + "." + version + ".book"));
         for (const f of old) if (f instanceof File) f.delete();
+        const chapters = new Set(book.outputs.flatMap(o => o.chapterKeys ?? []));
+        for (const f of path.list()) {
+          if (f instanceof File && f.name.startsWith(book.id+".") && f.name.endsWith(".lesson") &&
+              !chapters.has(f.name.split(".")[1]!)) f.delete();
+        }
       }),
     remove: (id: string) =>
       serial(async () => {

@@ -1,0 +1,48 @@
+name: Tutorial playback and study workspace
+on:
+  pull_request:
+    paths:
+      - 'mobile/**'
+      - 'server/**'
+      - 'tests/learning-*'
+      - 'tests/tutorial-*'
+      - 'database/neon/migrations/20261228130000_tutorial_engagement.sql'
+      - '.github/workflows/tutorial-playback.yml'
+permissions:
+  contents: read
+jobs:
+  tutorial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            mobile/package-lock.json
+            server/package-lock.json
+            packages/contracts/package-lock.json
+      - run: npm ci --prefix packages/contracts
+      - run: npm ci --prefix server
+      - run: npm ci --prefix mobile
+      - run: npm run check --prefix mobile && npm run check --prefix server
+      - run: node --test tests/learning-playback.test.mjs tests/tutorial-bridge65.test.mjs tests/learning-document-recovery.test.mjs tests/tutorial-renditions.test.mjs tests/discovery-sharing.test.mjs tests/learning-library-items.test.mjs tests/payment-return.test.mjs tests/tutorial-study-workspace.test.mjs
+      - run: npm test --prefix server -- --maxWorkers=2 tests/tutorial-engagement.test.ts
+      - run: npm run export:web --prefix mobile
+        env:
+          EXPO_PUBLIC_KAMPUSONE_API_URL: http://localhost:8787
+      - run: |
+          npm install --prefix "$RUNNER_TEMP/tutorial-browser" --no-save --ignore-scripts playwright@1.62.1
+          "$RUNNER_TEMP/tutorial-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - run: node tests/tutorial-playback-browser.mjs
+        env:
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/tutorial-browser/node_modules/playwright/index.mjs
+          UI_EVIDENCE_DIR: ${{ runner.temp }}/tutorial-playback-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tutorial-playback-evidence
+          path: ${{ runner.temp }}/tutorial-playback-evidence
+          if-no-files-found: warn

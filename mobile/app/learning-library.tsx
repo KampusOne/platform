@@ -1,7 +1,10 @@
+import { Ionicons } from "@expo/vector-icons";
+import { LinearGradient } from "expo-linear-gradient";
+import { ListSkeleton } from "@/src/components/skeleton";
 import {openHostedPayment} from '@/src/lib/hosted-payment';
 import {isPlayDistribution} from "@/src/lib/digital-billing-policy";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Linking, Platform, Text, View } from "react-native";
+import { Pressable, Platform, Text, View } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import { randomUUID } from "expo-crypto";
 import { ToolPage, ToolButton, ToolField } from "@/src/components/toolkit";
@@ -58,11 +61,11 @@ function normalizePurchases(value: unknown): Purchase[] {
 }
 export default function LearningLibrary() {
   const { user } = useAuth();
-  return <AccountLibrary key={user?.id} />;
+  return <AccountLibrary key={user?.id+"."+user?.universityId} />;
 }
 function AccountLibrary() {
   const {user}=useAuth();
-  const { theme } = useAppearance(),
+  const { theme, isDark } = useAppearance(),
     [items, setItems] = useState<Purchase[]>([]),
     [next, setNext] = useState<string | null>(null),
     [error, setError] = useState(""),
@@ -85,6 +88,8 @@ function AccountLibrary() {
   }, []);
   const load = useCallback(async (before?: string) => {
     const turn = ++generation.current;
+    setLoading(true);
+    setError("");
     try {
       const result = await api<{
         ready: boolean;
@@ -211,63 +216,89 @@ function AccountLibrary() {
       style: "currency",
       currency: "NGN",
     }).format(Number(value) / 100);
+  const row={flexDirection:"row" as const,alignItems:"center" as const,gap:12};
+  const note={color:theme.textMuted,fontFamily:theme.font.body,fontSize:13,lineHeight:20};
+  const heading={color:theme.text,fontFamily:theme.font.displayStrong,fontSize:21,lineHeight:26};
+  const locked=Boolean(busy)||loading;
   return (
-    <ToolPage title="My learning purchases">
-      <ToolButton
-        secondary
-        label={loading ? "Loading purchases…" : "Refresh purchases"}
-        disabled={Boolean(busy) || loading}
-        onPress={() => void load()}
-      />
-      <ToolButton
-        secondary
-        label="My booked tutorial sessions"
-        disabled={Boolean(busy)}
-        onPress={() => router.push("/purchases")}
-      />
-      {error ? (
-        <Text accessibilityRole="alert" style={{ color: theme.error }}>
-          {error}
-        </Text>
-      ) : null}
-      {notice ? <Text style={{ color: theme.text }}>{notice}</Text> : null}
-      {!loading && !ready ? (
-        <Text style={{ color: theme.textMuted }}>
-          Material purchases will be available after the scheduled payment
-          update.
-        </Text>
-      ) : null}
-      {!loading && ready && !error && !items.length ? (
-        <Text style={{ color: theme.textMuted }}>
-          Materials you purchase will appear here with their payment and access
-          status.
-        </Text>
-      ) : null}
+    <ToolPage title="My learning" refreshing={loading && !!items.length}
+      {...(!busy ? {onRefresh:()=>void load()}:{})}
+      action={<Pressable accessibilityRole="button" accessibilityLabel="Refresh purchases" disabled={locked}
+        onPress={()=>void load()} style={{width:44,height:44,alignItems:"center",justifyContent:"center",opacity:locked?.55:1}}>
+        <Ionicons name="refresh" size={20} color={theme.text}/>
+      </Pressable>}>
+      <Pressable accessibilityRole="button" accessibilityLabel="My booked tutorial sessions"
+        disabled={Boolean(busy)} onPress={()=>router.push("/purchases")} style={({pressed})=>({opacity:pressed?.7:1})}>
+        <LinearGradient colors={isDark?["#34241F","#241A17"]:["#F9E4D3","#FFFAF6"]}
+          start={{x:0,y:0}} end={{x:1,y:1}}
+          style={{...row,borderRadius:20,padding:17,borderWidth:1,borderColor:theme.border}}>
+          <View style={{backgroundColor:theme.surface,borderRadius:15,padding:12}}>
+            <Ionicons name="calendar-outline" size={22} color={theme.accentText}/>
+          </View>
+          <View style={{flex:1,gap:4}}>
+            <Text style={{...heading,fontSize:17,lineHeight:21}}>Booked sessions</Text>
+            <Text style={note}>Tutorial dates and tutors</Text>
+          </View>
+          <Ionicons name="arrow-forward" color={theme.accentText} size={19}/>
+        </LinearGradient>
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Open learning library"
+        onPress={()=>router.push("/saved-learning")}
+        style={({pressed})=>[row,{paddingVertical:16,marginTop:12,borderBottomWidth:1,borderColor:theme.border,opacity:pressed?0.72:1}]}>
+        <Ionicons name="library-outline" color={theme.accentText} size={25}/>
+        <View style={{flex:1,gap:4}}>
+          <Text style={{fontFamily:theme.font.semibold,fontSize:16,color:theme.text}}>Learning library</Text>
+          <Text style={note}>Purchased materials, bookmarks and Kira Studio</Text>
+        </View>
+        <Ionicons name="chevron-forward" color={theme.textMuted} size={18}/>
+      </Pressable>
+      <Text accessibilityRole="header" style={{...heading,marginTop:25,marginBottom:14}}>Material purchases</Text>
+      {error ? <View style={{gap:10,marginBottom:16}}>
+        <Text accessibilityRole="alert" style={{...note,color:theme.error}}>{error}</Text>
+        <ToolButton secondary disabled={locked} label="Refresh purchases" onPress={()=>void load()}/>
+      </View> : null}
+      {!!notice && <Text accessibilityLiveRegion="polite" style={{...note,marginBottom:12,color:theme.text}}>{notice}</Text>}
+      {loading && !items.length && <ListSkeleton count={4}/>}
+      {!loading && !ready && !error &&
+        <Text style={note}>Material purchases are temporarily unavailable. Try refreshing later.</Text>}
+      {!loading && ready && !error && !items.length &&
+        <View style={{gap:12,alignItems:"center",paddingHorizontal:14,paddingVertical:34}}>
+          <View style={{height:85,width:96,justifyContent:"center",alignItems:"center",marginBottom:6}}>
+            <View style={{position:"absolute",width:70,height:73,borderRadius:22,
+              transform:[{rotate:"-14deg"}],backgroundColor:theme.surfaceTint}}/>
+            <View style={{width:66,height:71,borderRadius:20,transform:[{rotate:"7deg"}],
+              backgroundColor:theme.surface,borderWidth:1,borderColor:theme.border,justifyContent:"center",alignItems:"center"}}>
+              <Ionicons name="library-outline" size={34} color={theme.accentText}/>
+            </View>
+          </View>
+          <Text style={{...heading,textAlign:"center"}}>No purchases yet</Text>
+          <Text style={{...note,textAlign:"center",maxWidth:265}}>Your purchased videos, books and documents will appear here.</Text>
+          <Pressable accessibilityRole="button" onPress={()=>router.push("/tutorials")}
+            style={({pressed})=>({...row,minHeight:48,marginTop:8,paddingHorizontal:19,
+              borderRadius:14,backgroundColor:theme.deepBrand,opacity:pressed?.75:1})}>
+            <Text style={{...note,color:"#fff",fontFamily:theme.font.semibold}}>Browse materials</Text>
+            <Ionicons name="arrow-forward" color="#fff" size={16}/>
+          </Pressable>
+        </View>}
       {items.map((p) => (
-        <View
-          key={p.id}
-          style={{
-            paddingVertical: 20,
-            gap: 11,
-            borderBottomWidth: 1,
-            borderColor: theme.border,
-          }}
-        >
-          <Text
-            style={{
-              color: theme.text,
-              fontSize: 22,
-              fontFamily: theme.font.display,
-            }}
-          >
-            {p.title}
-          </Text>
-          <Text style={{ color: theme.textMuted }}>
-            {p.tutor_name} · {p.access_status.replaceAll("_", " ")}
-          </Text>
-          <Text style={{ color: theme.text, fontFamily: theme.font.bold }}>
-            Total · {money(p.amount_kobo)}
-          </Text>
+        <View key={p.id} style={{padding:16,marginBottom:14,borderRadius:20,gap:12,
+          backgroundColor:theme.surface,borderWidth:1,borderColor:theme.border}}>
+          <View style={row}>
+            <View style={{padding:12,borderRadius:14,backgroundColor:theme.surfaceTint}}>
+              <Ionicons name={p.resource_type==="VIDEO"?"play-circle-outline":p.resource_type==="AUDIOBOOK"?"headset-outline":"document-text-outline"}
+                size={24} color={theme.accentText}/>
+            </View>
+            <View style={{flex:1,gap:3}}>
+              <Text style={{...heading,fontSize:18,lineHeight:22}}>{p.title}</Text>
+              <Text style={note}>{p.tutor_name}</Text>
+            </View>
+          </View>
+          <View style={{...row,paddingVertical:9,borderTopWidth:1,borderColor:theme.border}}>
+            <Text style={{...note,flex:1,color:p.can_access_resource?theme.success:theme.textMuted}}>
+              {p.can_access_resource?"Available":p.status==="PENDING_PAYMENT"?"Payment pending":p.access_status.replaceAll("_"," ").toLowerCase()}
+            </Text>
+            <Text style={{color:theme.text,fontFamily:theme.font.bold}}>{money(p.amount_kobo)}</Text>
+          </View>
           {Number(p.price_kobo) > Number(p.amount_kobo) ? (
             <Text style={{ color: theme.brand }}>
               You saved {money(Number(p.price_kobo) - Number(p.amount_kobo))} at
@@ -375,7 +406,7 @@ function AccountLibrary() {
       {next ? (
         <ToolButton
           secondary
-          disabled={Boolean(busy)}
+          disabled={locked}
           label="Load earlier purchases"
           onPress={() => void load(next)}
         />

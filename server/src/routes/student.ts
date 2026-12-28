@@ -43,6 +43,7 @@ import { fulfilmentSchemaReady } from "../lib/fulfilment";
 import { inclusiveStoreReady,inclusiveListings,storeQuoteSchema,prepareStoreQuote,requireSingleStore } from '../lib/commerce-pricing';
 import { pricedTutorialReady,createPricedTutorial } from '../lib/tutorial-pricing';
 import { materialCommerceReady } from '../lib/material-commerce';
+import { tutorialEngagementRoutes } from "./tutorial-engagement";
 import { publishingRoutes } from "./publishing";
 import { currentUser, requireAuth } from "../middleware/auth";
 import { requireUnblocked, unblockedAuthor } from "../lib/profile-safety";
@@ -227,6 +228,7 @@ studentRoutes.get("/catalog", async (context) => {
 });
 
 studentRoutes.use("/*", requireAuth);
+studentRoutes.route("/tutorial-engagement",tutorialEngagementRoutes);
 studentRoutes.route("/",publishingRoutes);
 
 studentRoutes.get('/feed/mentions',async context=>{

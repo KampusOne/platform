@@ -100,6 +100,7 @@ export type Bindings = import("./lib/kira-inference").InferenceSettings & {
   INITIAL_ADMIN_EMAIL?: string;
   UNIFIED_SCHEMA_READY?: string;
   R2_DIRECT_UPLOADS_ENABLED?: string;
+  R2_TUTORIAL_RENDITIONS_ENABLED?: string;
   R2_ACCOUNT_ID?: string;
   R2_ACCESS_KEY_ID?: string;
   R2_SECRET_ACCESS_KEY?: string;

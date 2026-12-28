@@ -7,6 +7,8 @@ import {input,id} from '../lib/input';
 import {AppError} from '../lib/errors';
 import {bunnyConfigured,bunnyRequest,bunnyUploadAuthorization,bunnyPlayback,reserveTutorialVideo,type TutorialAsset} from '../lib/tutorial-storage';
 import {canReadMedia} from './media';
+import {availableTutorialRenditions,parseTutorialQuality,tutorialRenditionsEnabled} from '../lib/tutorial-renditions';
+import {signedPlayback} from '../lib/direct-storage';
 import {resolveAdminScope} from '../lib/admin-access';
 import {recordAudit} from '../lib/audit';
 import type {Bindings,Variables} from '../types';
@@ -59,10 +61,21 @@ tutorialStorageRoutes.post('/playback/:id',async c=>{
  const media=firstRow(await database(c.env).execute<{id:string;owner_user_id:string;institution_id:string;kind:string;object_key:string;content_type:string}>(sql`select id,owner_user_id,institution_id,kind,object_key,content_type from public.media_objects where id=${id(c.req.param('id'))}::uuid and kind='resource' and content_type in('video/mp4','video/webm') and deleted_at is null`));
  if(!media)throw new AppError(404,'NOT_FOUND','This tutorial video is unavailable.');await canReadMedia(c.env,currentUser(c),media);
  const asset=firstRow(await database(c.env).execute<TutorialAsset>(sql`select * from app_private.tutorial_video_assets where media_id=${media.id}::uuid`));
+ const requested=c.req.query('quality'),quality=parseTutorialQuality(requested);
+ if(requested!==undefined&&!quality)throw new AppError(400,'BAD_REQUEST','Choose 480p, 720p or 1080p.');
  if(asset?.provider==='BUNNY'){
+  if(quality)throw new AppError(400,'BAD_REQUEST','Choose quality in the protected video player.');
   const video=await bunnyRequest(c.env,asset.provider_library_id!,'/'+asset.provider_video_id);
   if(Number(video.encodeProgress)!==100)throw new AppError(409,'CONFLICT','This video is still being processed. Try again shortly.');
   return c.json(await bunnyPlayback(c.env,asset));
  }
- return c.json({kind:'file',mediaId:media.id});
+ // Existing entitlement check above applies before discovering or signing
+ // any rendition. Never accept a client-supplied storage key or media ID.
+ const variants=tutorialRenditionsEnabled(c.env)?await availableTutorialRenditions(c.env.PRIVATE_BUCKET,media).catch(()=>[]):[];
+ const qualities=variants.map(v=>v.quality);
+ if(!quality)return c.json({kind:'file',mediaId:media.id,qualities});
+ const selected=variants.find(v=>v.quality===quality);
+ if(!selected)throw new AppError(404,'NOT_FOUND','That picture quality is not ready. Choose another quality.');
+ const access=await signedPlayback(c.env,{object_key:selected.objectKey,content_type:'video/mp4',private:true});
+ return c.json({kind:'file',mediaId:media.id,qualities,quality,...access});
 });

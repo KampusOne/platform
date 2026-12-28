@@ -369,7 +369,7 @@ function Library({ owner, campus, entry }: { owner: string; campus: string | nul
         selected: true,
       };
       const sources = source
-        ? book.sources.map((s) => (s.id === source.id ? { ...item, selected: s.selected } : s))
+        ? book.sources.map((s) => (s.id === source.id ? { ...item, selected: s.selected, ...(s.tutorialLesson ? {tutorialLesson:s.tutorialLesson} : {}) } : s))
         : [item, ...book.sources];
       await save({ ...book, sources });
       collapse((old) => ({ ...old, Notes: false }));

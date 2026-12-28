@@ -81,6 +81,9 @@ export type SubscriptionAccess = {
   currentPeriodEnd?: string | null;
 };
 
+// Existing device notebook limits from the 0.3.65 candidate; subscription remains server-authoritative.
+export const notebookLimits: Readonly<Record<PlanId,number>> = { free:100,squad:180,standard:250,pro:500,premium:Infinity };
+
 // Standard is also the model used by free accounts. Only a paid period
 // or complimentary access identifies an upgraded account.
 export function currentPlan(access: SubscriptionAccess, now: number) {
