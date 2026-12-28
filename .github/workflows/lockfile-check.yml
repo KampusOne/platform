@@ -1,4 +1,4 @@
-# Temporary, only on this branch: reads npm's list of known problems and writes the reports back here.
+# Temporary, only on this branch: updates the lock files and writes npm's reports back here.
 name: Lock file check
 on:
   push:
@@ -8,25 +8,20 @@ permissions:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: |
-          mkdir -p reports
-          for d in packages/contracts packages/design-tokens server portal; do
-            [ -f "$d/package-lock.json" ] || continue
-            n=$(basename $d)
-            (cd $d && npm audit --json > $GITHUB_WORKSPACE/reports/$n-before.json || true)
-            (cd $d && npm audit fix --package-lock-only --ignore-scripts > $GITHUB_WORKSPACE/reports/$n-fix.txt 2>&1 || true)
-            (cd $d && npm audit --json > $GITHUB_WORKSPACE/reports/$n-after.json || true)
-            (cd $d && npm audit --omit=dev --json > $GITHUB_WORKSPACE/reports/$n-live.json || true)
-          done
-          for p in next hono wrangler vitest eslint eslint-config-next drizzle-orm sharp jose fast-png unpdf @neondatabase/serverless; do echo "$p $(npm view $p version)" >> reports/latest.txt; done
-          npm view next versions --json | tail -40 > reports/next.json
-          npm view hono versions --json | tail -12 > reports/hono.json
+          mkdir -p reports; R=$GITHUB_WORKSPACE/reports; F="--package-lock-only --ignore-scripts --no-audit --no-fund"
+          (cd packages/contracts && npm install $F --save-exact zod@4.6.7 && npm install $F --save-exact --save-dev vitest@5.1.2) > $R/contracts.txt 2>&1 || echo FAILED >> $R/contracts.txt
+          (cd server && npm install $F --save-exact hono@4.13.28 && npm install $F --save-exact --save-dev vitest@5.1.2) > $R/server.txt 2>&1 || echo FAILED >> $R/server.txt
+          (cd portal && npm install $F --save-exact next@16.5.3 && npm install $F --save-exact --save-dev eslint-config-next@16.5.3 && (npm audit fix --package-lock-only --ignore-scripts || true)) > $R/portal.txt 2>&1 || echo FAILED >> $R/portal.txt
+          (cd other/landing && npm install $F --save-exact next@16.5.3 && npm install $F --save-exact --save-dev eslint-config-next@16.5.3 && (npm audit fix --package-lock-only --ignore-scripts || true)) > $R/landing.txt 2>&1 || echo FAILED >> $R/landing.txt
+          for d in packages/contracts server portal other/landing; do n=$(basename $d); (cd $d && npm audit --json > $R/$n-after.json || true); (cd $d && npm audit --omit=dev --json > $R/$n-live.json || true); (cd $d && npm ci --ignore-scripts --no-audit --no-fund > $R/$n-ci.txt 2>&1 || echo "npm ci FAILED" >> $R/$n-ci.txt); done
       - run: |
           git config user.name "Claude"; git config user.email "noreply@anthropic.com"
-          git add -A; git commit -m "Lock file reports [skip ci]"; git push
+          git add -A reports packages/contracts/package.json packages/contracts/package-lock.json server/package.json server/package-lock.json portal/package.json portal/package-lock.json other
+          git commit -m "Update lock files [skip ci]"; git push
