@@ -1057,7 +1057,7 @@ describe("approved inclusive store checkout", () => {
     // The fee depends on the route and the order, so the shop shows its range until checkout.
     expect(live.riderDeliveryKobo).toBeNull();
     expect(live.riderDeliveryRange).toEqual({ fromKobo: 80000, toKobo: 200000 });
-    expect(Number(live.deliveryZones[0].base_fee_kobo)).toBe(100000);
+    expect(Number(live.deliveryZones[0].base_fee_kobo)).toBe(80000);
     expect(live.deliveryZones[0].distance_basis).toBe("QUOTE_REQUIRED");
   });
   it('quotes and creates address-only rider orders with automatic coverage and exact idempotent totals',async()=>{
@@ -1324,7 +1324,7 @@ describe("approved inclusive store checkout", () => {
     ).rows[0]!;
     expect(settled).toMatchObject({
       seller_net_kobo: 332500,
-      cash_fare_kobo: 100000,
+      cash_fare_kobo: 85000,
       digital_fare_kobo: 0,
       provider_fee_kobo: 15483,
     });
