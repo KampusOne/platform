@@ -586,8 +586,8 @@ mediaRoutes.post("/:id/access", requireAuth, async (c) => {
   });
 });
 mediaRoutes.post('/:id/playback',requireAuth,async c=>{
- const media=firstRow(await database(c.env).execute<Media>(sql`select id,owner_user_id,institution_id,kind,object_key,content_type from public.media_objects where id=${id(c.req.param('id'))}::uuid and deleted_at is null`));
- if(!media)throw new AppError(404,'NOT_FOUND','This file is unavailable.');
+ const media=firstRow(await database(c.env).execute<Media&{hidden?:boolean}>(sql`select id,owner_user_id,institution_id,kind,object_key,content_type,to_jsonb(m)->>'hidden_at' is not null hidden from public.media_objects m where id=${id(c.req.param('id'))}::uuid and deleted_at is null`));
+ if(!media||(media.hidden&&!privateKinds.has(media.kind)))throw new AppError(404,'NOT_FOUND','This file is unavailable.');
  if(privateKinds.has(media.kind))await canReadMedia(c.env,currentUser(c),media);
  if(media.object_key.startsWith('bunny:'))throw new AppError(409,'CONFLICT','Open this video through its tutorial player.');
  c.header('Cache-Control','private, no-store');
