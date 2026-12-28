@@ -3,6 +3,7 @@ import { VoiceCalls } from "@/src/components/voice-calls";
 import { PaymentRecovery } from "@/src/components/payment-recovery";
 import { LiveUpdates } from "@/src/components/live-updates";
 import { AlarmSync } from "@/src/components/alarm-sync";
+import { StaffNotice } from "@/src/components/staff-notice";
 import { checkBuildVersion } from "@/src/lib/build-version";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { SplashScreen, Stack, router, usePathname } from "expo-router";
@@ -118,7 +119,7 @@ export default function RootLayout() {
         <AppFeatureBoundary feature="download_tray"><DownloadTray /></AppFeatureBoundary>
         <AppFeatureBoundary feature="purchase_review"><PurchaseReviewPrompt /></AppFeatureBoundary>
         <AppFeatureBoundary feature="share_sheet"><ShareSheetHost /></AppFeatureBoundary>
-        <AppFeatureBoundary feature="offline_recovery"><OfflineRecovery /></AppFeatureBoundary>
+        <AppFeatureBoundary feature="offline_recovery"><StaffNotice /><OfflineRecovery /></AppFeatureBoundary>
         <BrandIntro fontsReady={fontsLoaded || Boolean(fontError)} appearanceReady={appearanceReady} />
       </VoiceCalls></ToastProvider></StartupProvider>
     </AuthProvider>

@@ -1,8 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useAudioPlayer } from "expo-audio";
-import { useEffect, useState } from "react";
-import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useAppearance } from "@/src/lib/appearance";
+import { api } from "@/src/lib/api";
+import { KeyboardModal as Modal, KeyboardScrollView } from "./keyboard-viewport";
 
 import { LinearGradient } from "expo-linear-gradient";
 import { faces, inks, palettes, type Palette, type Presentation } from "@/src/lib/story-appearance";
@@ -17,14 +20,40 @@ const tracks = {
   drift: { label: "After class", source: require("@/assets/story/drift.mp3") },
 };
 export type Soundtrack = keyof typeof tracks;
+/** A licensed song that staff added for stories. The link works for two hours. */
+export type StorySong = { id: string; title: string; artist: string; url: string; startMs?: number; durationMs?: number; mood?: string };
 
-export function StoryMusic({ track, paused }: { track: Soundtrack; paused: boolean }) {
-  const player = useAudioPlayer(tracks[track]?.source ?? null);
+export function StoryMusic({ track, song, paused }: { track?: Soundtrack | null | undefined; song?: StorySong | null | undefined; paused: boolean }) {
+  return song ? <SongPlayer key={song.id + ":" + (song.startMs ?? 0)} song={song} paused={paused} /> : track ? <TrackPlayer key={track} track={track} paused={paused} /> : null;
+}
+function useForeground() {
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   useEffect(() => {
-    const listener = AppState.addEventListener("change", state => setForeground(state === "active"));
+    const listener = AppState.addEventListener("change", (state) => setForeground(state === "active"));
     return () => listener.remove();
   }, []);
+  return foreground;
+}
+function SongPlayer({ song, paused }: { song: StorySong; paused: boolean }) {
+  const player = useAudioPlayer({ uri: song.url });
+  const foreground = useForeground();
+  const placed = useRef(false);
+  useEffect(() => {
+    player.loop = true;
+    player.volume = 0.8;
+    if (paused || !foreground) { player.pause(); return; }
+    const begin = async () => {
+      if (!placed.current && song.startMs) await player.seekTo(song.startMs / 1000).catch(() => undefined);
+      placed.current = true;
+      player.play();
+    };
+    void begin();
+  }, [player, paused, foreground, song.startMs]);
+  return null;
+}
+function TrackPlayer({ track, paused }: { track: Soundtrack; paused: boolean }) {
+  const player = useAudioPlayer(tracks[track]?.source ?? null);
+  const foreground = useForeground();
   useEffect(() => {
     player.loop = true;
     player.volume = 0.68;
@@ -34,20 +63,98 @@ export function StoryMusic({ track, paused }: { track: Soundtrack; paused: boole
   return null;
 }
 
+const clock = (ms: number) => Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0");
+/** Search, listen and choose. The song plays while the sheet is open. */
+function SongSheet({ chosen, close, choose }: { chosen: StorySong | null; close: () => void; choose: (song: StorySong | null) => void }) {
+  const { theme: t } = useAppearance();
+  const [songs, setSongs] = useState<StorySong[]>();
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState("");
+  const [trying, setTrying] = useState<StorySong | null>(chosen);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(() => {
+      setError("");
+      void api<{ songs: StorySong[] }>("/v1/stories/songs?q=" + encodeURIComponent(query.trim()), { cache: "no-store" })
+        .then((result) => { if (active) setSongs(Array.isArray(result?.songs) ? result.songs : []); })
+        .catch((caught) => { if (active) setError(caught instanceof Error ? caught.message : "Songs could not load."); });
+    }, query ? 300 : 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [query, attempt]);
+  const start = trying?.startMs ?? 0, last = Math.max(0, (trying?.durationMs ?? 0) - 10_000);
+  const move = (by: number) => { if (trying) setTrying({ ...trying, startMs: Math.max(0, Math.min(last, start + by)) }); };
+  const small = { fontFamily: t.font.body, fontSize: 13, lineHeight: 19, color: t.textMuted };
+  const action = (label: string, press: () => void, solid: boolean) => (
+    <Pressable accessibilityRole="button" onPress={press} style={{ minHeight: 46, paddingHorizontal: 18, borderRadius: 14, justifyContent: "center", alignItems: "center", backgroundColor: solid ? t.deepBrand : t.surfaceMuted }}>
+      <Text style={{ fontFamily: t.font.semibold, fontSize: 15, color: solid ? "white" : t.text }}>{label}</Text>
+    </Pressable>
+  );
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={close}>
+      <View style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.4)" }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close songs" onPress={close} style={{ flex: 1 }} />
+        <SafeAreaView edges={["bottom"]} style={{ backgroundColor: t.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, maxHeight: "78%", width: "100%", maxWidth: 620, alignSelf: "center", padding: 18, gap: 12 }}>
+          <Text accessibilityRole="header" style={{ fontFamily: t.font.displayStrong, fontSize: 21, color: t.text }}>Choose a song</Text>
+          <TextInput accessibilityLabel="Search songs" value={query} onChangeText={setQuery} maxLength={60} placeholder="Song, artist or mood" placeholderTextColor={t.textMuted}
+            style={{ minHeight: 46, borderRadius: 13, borderWidth: 1, borderColor: t.border, paddingHorizontal: 14, fontFamily: t.font.body, fontSize: 16, color: t.text }} />
+          <KeyboardScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0 }}>
+            {!songs && !error ? <ActivityIndicator color={t.accentText} style={{ marginVertical: 24 }} /> : null}
+            {error ? <View style={{ gap: 10, paddingVertical: 12 }}><Text accessibilityRole="alert" style={small}>{error}</Text>{action("Try again", () => setAttempt((n) => n + 1), false)}</View> : null}
+            {songs && !songs.length && !error ? <Text style={{ ...small, paddingVertical: 18 }}>{query.trim() ? "No song matches. Try another word." : "No songs have been added yet. The three campus tracks still work."}</Text> : null}
+            {songs?.map((song) => {
+              const on = trying?.id === song.id;
+              return (
+                <Pressable key={song.id} accessibilityRole="button" accessibilityState={{ selected: on }} accessibilityLabel={`${on ? "Stop" : "Play"} ${song.title} by ${song.artist}`} onPress={() => setTrying(on ? null : song)}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 58, paddingHorizontal: 10, borderRadius: 14, backgroundColor: on ? t.surfaceMuted : "transparent" }}>
+                  <Ionicons name={on ? "pause-circle" : "play-circle-outline"} size={30} color={on ? t.accentText : t.textMuted} />
+                  <View style={{ flex: 1 }}>
+                    <Text numberOfLines={1} style={{ fontFamily: t.font.semibold, fontSize: 15, color: t.text }}>{song.title}</Text>
+                    <Text numberOfLines={1} style={small}>{song.artist}</Text>
+                  </View>
+                  {song.durationMs ? <Text style={{ ...small, fontVariant: ["tabular-nums"] }}>{clock(song.durationMs)}</Text> : null}
+                </Pressable>
+              );
+            })}
+          </KeyboardScrollView>
+          {trying && last > 0 ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+              <Text style={{ ...small, flex: 1, color: t.text }}>Starts at {clock(start)}</Text>
+              {([["Start 5 seconds earlier", "remove", -5000], ["Start 5 seconds later", "add", 5000]] as const).map(([label, icon, by]) => (
+                <Pressable key={label} accessibilityRole="button" accessibilityLabel={label} onPress={() => move(by)} style={{ width: 44, height: 44, borderRadius: 13, alignItems: "center", justifyContent: "center", backgroundColor: t.surfaceMuted }}>
+                  <Ionicons name={icon} size={20} color={t.text} />
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+          <View style={{ flexDirection: "row", gap: 10, justifyContent: "flex-end" }}>
+            {chosen ? action("Remove song", () => { choose(null); close(); }, false) : null}
+            {action(trying ? "Use this song" : "Close", () => { if (trying) choose(trying); close(); }, true)}
+          </View>
+          <StoryMusic song={trying} paused={false} />
+        </SafeAreaView>
+      </View>
+    </Modal>
+  );
+}
+
 const panels = [
   ["background","Background","color-palette-outline"],["type","Text","text-outline"],
   ["ink","Colour","color-fill-outline"],["track","Music","musical-notes-outline"],
 ] as const;
 type Panel = typeof panels[number][0];
-export function StoryStylePicker({ value, track, disabled, onChange, onTrack }: {
+export function StoryStylePicker({ value, track, song, disabled, onChange, onTrack, onSong }: {
   value: Presentation;
   track: Soundtrack | null;
+  song: StorySong | null;
   disabled: boolean;
+  onSong: (song: StorySong | null) => void;
   onTrack: (key: Soundtrack | null) => void;
   onChange: (value: Presentation) => void;
 }) {
   const { theme:t } = useAppearance();
   const [panel,setPanel] = useState<Panel>("background");
+  const [browsing,browse] = useState(false);
   const update = (changes: Partial<Presentation>) => onChange({...value,...changes});
   const pill = (label:string, selected:boolean, select:()=>void, font:string=t.font.semibold) => (
     <Pressable key={label} accessibilityRole="button" accessibilityState={{selected}} onPress={select}
@@ -84,8 +191,9 @@ export function StoryStylePicker({ value, track, disabled, onChange, onTrack }: 
         })}
       </>}
       {panel==="track" && <>
-        {pill("Off",!track,()=>onTrack(null))}
-        {(Object.keys(tracks) as Soundtrack[]).map(key=>pill(tracks[key].label,key===track,()=>onTrack(track===key?null:key)))}
+        {pill(song?song.title:"Songs",Boolean(song),()=>browse(true))}
+        {pill("Off",!track&&!song,()=>{onTrack(null);onSong(null);})}
+        {(Object.keys(tracks) as Soundtrack[]).map(key=>pill(tracks[key].label,key===track,()=>{onSong(null);onTrack(track===key?null:key);}))}
       </>}
     </ScrollView>
     <View style={{flexDirection:"row",alignItems:"center",paddingHorizontal:6}}>
@@ -97,6 +205,7 @@ export function StoryStylePicker({ value, track, disabled, onChange, onTrack }: 
         </Pressable>
       ))}
     </View>
-    {track && <StoryMusic key={track} track={track} paused={disabled}/>}
+    <StoryMusic track={track} song={song} paused={disabled||browsing}/>
+    {browsing && <SongSheet chosen={song} close={()=>browse(false)} choose={next=>{onTrack(null);onSong(next);}}/>}
   </View>;
 }

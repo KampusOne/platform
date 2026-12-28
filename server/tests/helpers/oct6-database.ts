@@ -32,6 +32,8 @@ export async function october6Database() {
       '20261006191000_direct_storage_uploads',
       '20261009120000_class_alarm_daily_mute',
       '20261012210000_website_waitlist_academic_context',
+      '20261228108000_kira_memories',
+      '20261228109000_plan_gifts',
     ]){
       try{await db.exec(await readFile(new URL('../../../database/neon/migrations/'+name+'.sql',import.meta.url),'utf8'));}
       catch(error){throw new Error('Migration '+name+': '+(error as Error).message);}

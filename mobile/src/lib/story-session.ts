@@ -16,6 +16,7 @@ export type StoryDetail = {
   presentation?: import("./story-appearance").Presentation | null;
   replies?: boolean;
   soundtrack?: "dawn" | "walk" | "drift" | null;
+  song?: import("@/src/components/story-style").StorySong | null;
 };
 
 export function expiresLocally(detail: StoryDetail, fallback: string) {
