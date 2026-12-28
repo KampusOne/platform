@@ -1,17 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Platform, Pressable, Text, View, NativeModules, NativeEventEmitter, ScrollView } from 'react-native';
+import { AppState, Platform, Pressable, Text, View, ScrollView } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { AudioModule, RecordingPresets, setAudioModeAsync, type AudioRecorder, type RecorderState } from 'expo-audio';
 import { File } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
 import { api, ApiError } from '@/src/lib/api';
 import { useAppearance } from '@/src/lib/appearance';
+import { joinSpeech, liveSpeechAvailable, recordsAlongside, restLiveSpeech, startLiveSpeech, type LiveSpeech } from '@/src/lib/live-speech';
 import { createNativeMediaLifetime } from '@/src/lib/native-media-lifetime';
 import { nativeKiraVoiceBody, MAX_KIRA_VOICE_BYTES } from '@/src/lib/kira-voice-upload';
 
 const WAVE_BARS = 30;
-const dictation = Platform.OS==="android" ? NativeModules.KiraDictation : null;
-type DictationEvent = {id:string;kind:"level"|"text"|"done"|"error";level:number;text?:string};
 const VOICE_RECORDING_OPTIONS = {
   ...RecordingPresets.HIGH_QUALITY,
   numberOfChannels: 1,
@@ -43,7 +42,9 @@ function barHeight(value: number | undefined) {
   return 5 + Math.round(Math.max(0, Math.min(1, (value + 60) / 60)) * 22);
 }
 
-/** Stop transcribes into an editable draft; the arrow transcribes and sends without an extra tap. */
+/** Stop puts the words into an editable draft; the arrow sends them without an extra tap.
+ * The words show while the student talks when live speech works. When it does not, the same
+ * bar simply records and the server writes the words down. Nobody is asked to choose. */
 export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sendBusy=false,onAttach,onInfo,onSend,onTranscript,onSendTranscript,onActiveChange,onRecordingChange}:Props){
   const {theme}=useAppearance();
   // Allocate native recording only after a mic tap. Opening Kira, attaching a
@@ -55,58 +56,75 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
   const [uri,setUri]=useState<string>(),[savedDuration,setSavedDuration]=useState(0),[working,setWorking]=useState(false),[error,setError]=useState('');
   const [meters,setMeters]=useState<number[]>(()=>Array(WAVE_BARS).fill(-60));
   const id=useRef(randomUUID()),alive=useRef(true),locked=useRef(false),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),durationRef=useRef(0);
-  const live=useRef<{id:string;started:number;finish?:"send"|"draft"}|null>(null);
-  const liveFailed=useRef(false);
+  const live=useRef<{speech?:LiveSpeech;finish?:"send"|"draft"}|null>(null);
   const latestSpeech=useRef("");
+  // Words heard before live speech stopped by itself. The recording that follows holds the rest.
+  const kept=useRef("");
+  const elapsed=useRef(0),startedAt=useRef(0);
   const [listening,listen]=useState(false),[interim,showInterim]=useState("");
   const transcriptView=useRef<ScrollView>(null);
+  const following=useRef(true);
   const transcriptHandlers=useRef({onTranscript,onSendTranscript});
   transcriptHandlers.current={onTranscript,onSendTranscript};
-  const canSpeak=enabled||Boolean(dictation&&!liveFailed.current);
+  const canSpeak=enabled||liveSpeechAvailable();
   const active=state.isRecording||Boolean(uri)||working||listening;
-  useEffect(()=>{
-    if (!dictation)return;
-    const sub=new NativeEventEmitter(dictation).addListener("kiraDictation",(event:DictationEvent)=>{
-      const session=live.current;
-      if (!alive.current || !session || session.id!==event.id) return;
-      if (event.kind==="level") {
-        setState(v=>({...v,durationMillis:Date.now()-session.started,metering:Math.min(0,event.level*4-54)}));
-        return;
-      }
-      if (event.kind==="text"){latestSpeech.current=event.text??"";showInterim(latestSpeech.current);return;}
-      if(timer.current)clearTimeout(timer.current);
-      live.current=null; listen(false);setWorking(false);showInterim("");
-      setState(v=>({...v,isRecording:false,durationMillis:0}));
-      if(event.kind==="error"||!event.text){
-        liveFailed.current=true;
-        setError(event.text?"Dictation stopped. Review your draft.":"Live dictation is unavailable. Tap the mic again to record for transcription.");
-      }
-      const transcript = event.text || latestSpeech.current;
-      if(transcript) {
-        if(event.text && session.finish==="send"&&event.kind==="done") void transcriptHandlers.current.onSendTranscript(event.text);
-        else transcriptHandlers.current.onTranscript(transcript);
-      }
-    });
-    return ()=>{sub.remove();if(live.current)dictation.finish(live.current.id,true);live.current=null;};
-  },[]);
+  function deliver(text:string,intent:"send"|"draft") {
+    kept.current="";latestSpeech.current="";showInterim("");
+    if(intent==="send")return transcriptHandlers.current.onSendTranscript(text);
+    transcriptHandlers.current.onTranscript(text);
+  }
+  function quietRecording(){
+    const session=recorder.current;
+    if(!session)return;
+    recorder.current=undefined;session.lifetime.dispose();setRecorderEpoch(epoch=>epoch+1);
+    void session.value.stop().catch(()=>undefined).finally(()=>{try{session.value.release();}catch{/* Already released. */}});
+    void setAudioModeAsync({allowsRecording:false}).catch(()=>undefined);
+  }
+  function resetBar(){
+    if(timer.current){clearTimeout(timer.current);timer.current=undefined;}
+    elapsed.current=0;listen(false);setWorking(false);
+    setState(v=>({...v,isRecording:false,durationMillis:0}));
+  }
+  /** Resolves true once words can appear, and false when the voice should be recorded instead. Nothing after a cancel. */
+  async function startLive():Promise<boolean|undefined>{
+    const session:NonNullable<typeof live.current>={};
+    latestSpeech.current="";live.current=session;startedAt.current=Date.now();
+    const mine=()=>alive.current&&live.current===session;
+    const speech=await startLiveSpeech({
+      onText(text){if(!mine())return;latestSpeech.current=text;showInterim(text);if(!recorder.current)setState(v=>({...v,isRecording:true,durationMillis:Date.now()-startedAt.current,metering:-16}));},
+      onLevel(level){if(mine()&&!recorder.current)setState(v=>({...v,durationMillis:Date.now()-startedAt.current,metering:level}));},
+      onDone(text){
+        if(!mine())return;
+        live.current=null;
+        const words=joinSpeech(kept.current,text||latestSpeech.current),intent=session.finish??"draft";
+        if(words){quietRecording();resetBar();void deliver(words,intent);return;}
+        listen(false);setWorking(false);
+        if(recorder.current){void finishVoice(intent);return;}
+        resetBar();setError("I couldn't hear that. Please try again.");
+      },
+      onFail(){
+        if(!mine())return;
+        live.current=null;restLiveSpeech();listen(false);
+        if(recorder.current){latestSpeech.current="";showInterim("");return;}
+        kept.current=joinSpeech(kept.current,latestSpeech.current);latestSpeech.current="";showInterim(kept.current);
+        elapsed.current=Date.now()-startedAt.current;
+        const intent=session.finish;
+        if(intent||!enabled){resetBar();if(kept.current)void deliver(kept.current,intent??"draft");return;}
+        void record().catch(()=>{if(!alive.current)return;resetBar();if(kept.current)void deliver(kept.current,"draft");});
+      },
+    }).catch(()=>null);
+    if(!mine()){speech?.cancel();return undefined;}
+    if(!speech){live.current=null;return false;}
+    session.speech=speech;following.current=true;listen(true);
+    return true;
+  }
   function finishLive(intent:"draft"|"send") {
     const session=live.current;
-    if(!session||session.finish)return;
+    if(!session?.speech||session.finish)return;
     if(timer.current)clearTimeout(timer.current);
     session.finish=intent;
     setWorking(true);
-    // Some Android speech packs never send a terminal result after stop.
-    // Recover partial text as an editable draft without auto-sending it.
-    timer.current=setTimeout(()=>{
-      if (!alive.current || live.current!==session) return;
-      live.current=null;
-      dictation.finish(session.id,true);
-      setWorking(false);listen(false);showInterim("");
-      setState(v=>({...v,isRecording:false,durationMillis:0}));
-      if(latestSpeech.current)transcriptHandlers.current.onTranscript(latestSpeech.current);
-      setError(latestSpeech.current?"Review your transcript before sending.":"I couldn't hear that. Please try again.");
-    },5000);
-    dictation.finish(session.id,false);
+    session.speech.stop();
   }
   const recordingLimit=Math.max(1000,maxRecordingMs);
 
@@ -123,13 +141,14 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
     alive.current=true;
     return()=>{
       alive.current=false;if(timer.current)clearTimeout(timer.current);
+      live.current?.speech?.cancel();live.current=null;
       const session=recorder.current;recorder.current=undefined;
       if(session){session.lifetime.dispose();try{void session.value.stop().catch(()=>undefined).finally(()=>{try{session.value.release();}catch{}});}catch{try{session.value.release();}catch{}}}
       void setAudioModeAsync({allowsRecording:false}).catch(()=>undefined);
     };
   },[]);
   useEffect(()=>{
-    const sub=AppState.addEventListener('change',value=>{if(value!=='active'&&alive.current){if(live.current)finishLive('draft'); else if(stateRef.current.isRecording)void stopAndKeep();}});
+    const sub=AppState.addEventListener('change',value=>{if(value!=='active'&&alive.current){if(live.current?.speech)finishLive('draft'); else if(stateRef.current.isRecording)void stopAndKeep();}});
     return()=>sub.remove();
   },[]);
   useEffect(()=>{
@@ -142,41 +161,46 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
     return()=>clearInterval(poll);
   },[recorderEpoch]);
 
+  useEffect(()=>{
+    // A browser reports no loudness. The clock keeps running and the bars settle between words.
+    if(Platform.OS!=='web'||!listening||recorder.current)return;
+    const poll=setInterval(()=>{if(alive.current&&live.current&&!recorder.current)setState(v=>({...v,durationMillis:Date.now()-startedAt.current,metering:-54}));},150);
+    return()=>clearInterval(poll);
+  },[listening]);
+
+  async function record(){
+    await setAudioModeAsync({allowsRecording:true,playsInSilentMode:true});
+    if(!alive.current)return;
+    const {android,ios,web,...common}=VOICE_RECORDING_OPTIONS;
+    const value=new AudioModule.AudioRecorder({...common,...(Platform.OS==='android'?android:Platform.OS==='ios'?ios:web)});
+    const session={value,lifetime:createNativeMediaLifetime()};recorder.current=session;setRecorderEpoch(epoch=>epoch+1);
+    try{
+      await value.prepareToRecordAsync();
+      if(!alive.current||!session.lifetime.isActive()||recorder.current!==session)return;
+      value.record();setState(value.getStatus());onRecordingChange?.(true);
+    }catch(e){releaseRecording(session);throw e;}
+    durationRef.current=0;setUri(undefined);setSavedDuration(0);id.current=randomUUID();
+  }
   async function start(){
     if(locked.current||disabled||live.current||recorder.current?.lifetime.isActive())return;
     if(!canSpeak){setError('Voice input is temporarily unavailable.');return;}
-    locked.current=true;setError('');
+    locked.current=true;setError('');kept.current="";elapsed.current=0;showInterim("");setMeters(Array(WAVE_BARS).fill(-60));
     try{
       const permission=await AudioModule.requestRecordingPermissionsAsync();
       if(!alive.current)return;
       if(!permission.granted)throw new Error('Allow microphone access in your phone settings to record a question.');
-      if(dictation&&!liveFailed.current){
-        const key=randomUUID();
-        latestSpeech.current="";showInterim("");
-        live.current={id:key,started:Date.now()};
-        const started=await dictation.start(key).catch(()=>false);
-        if(!alive.current){dictation.finish(key,true);return;}
-        if(started){
-          if(live.current?.id!==key)return;
-          listen(true);
-          setMeters(Array(WAVE_BARS).fill(-60));
-          setState(v=>({...v,isRecording:true,durationMillis:0,metering:-60}));
-          timer.current=setTimeout(()=>finishLive("draft"),recordingLimit);
-          return;
-        }
-        live.current=null;
+      if(enabled&&(recordsAlongside()||!liveSpeechAvailable())){
+        await record();
+        // The bar is already recording. Words join it when they can.
+        if(alive.current&&recorder.current&&recordsAlongside())void startLive();
+      }else{
+        setState(v=>({...v,isRecording:true,durationMillis:0,metering:-60}));
+        const words=await startLive();
+        if(!alive.current||words===undefined)return;
+        if(!words&&!enabled)throw new Error('Voice input is temporarily unavailable. You can type your message.');
+        if(!words)await record();
       }
-      if(!enabled)throw new Error('Live dictation requires the English speech pack. You can also type your message.');
-      await setAudioModeAsync({allowsRecording:true,playsInSilentMode:true});
-      if(!alive.current)return;
-      const {android,ios,web,...common}=VOICE_RECORDING_OPTIONS;
-      const value=new AudioModule.AudioRecorder({...common,...(Platform.OS==='android'?android:Platform.OS==='ios'?ios:web)});
-      const session={value,lifetime:createNativeMediaLifetime()};recorder.current=session;setRecorderEpoch(epoch=>epoch+1);
-      await value.prepareToRecordAsync();
-      if(!alive.current||!session.lifetime.isActive()||recorder.current!==session)return;
-      value.record();setState(value.getStatus());onRecordingChange?.(true);
-      durationRef.current=0;setUri(undefined);setSavedDuration(0);setMeters(Array(WAVE_BARS).fill(-60));id.current=randomUUID();
-      timer.current=setTimeout(()=>{void finishVoice('draft');},recordingLimit);
+      if(alive.current)timer.current=setTimeout(()=>{void finishVoice('draft');},recordingLimit);
     }catch(e){const session=recorder.current;if(session)releaseRecording(session);if(alive.current){setState(current=>({...current,isRecording:false}));setError(e instanceof Error?e.message:'Recording could not start.');}}
     finally{locked.current=false;}
   }
@@ -200,13 +224,10 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
     finally{locked.current=false;}
   }
   async function cancel(){
-    if(working||locked.current)return;
+    // Live words may still be starting. A tap on the cross stops that too.
+    if(working||(locked.current&&(!live.current||live.current.speech)))return;
     locked.current=true;if(timer.current){clearTimeout(timer.current);timer.current=undefined;}onRecordingChange?.(false);
-    if (live.current) {
-      dictation.finish(live.current.id,true);live.current=null;
-      listen(false);showInterim("");setState(v=>({...v,isRecording:false,durationMillis:0}));
-      locked.current=false;return;
-    }
+    live.current?.speech?.cancel();live.current=null;kept.current="";latestSpeech.current="";elapsed.current=0;listen(false);showInterim("");
     const session=recorder.current;
     try{if(session&&session.lifetime.isActive())await session.value.stop();await setAudioModeAsync({allowsRecording:false});}catch{}
     finally{if(session&&session.lifetime.isActive())releaseRecording(session);durationRef.current=0;if(alive.current){setState(current=>({...current,isRecording:false,durationMillis:0}));setUri(undefined);setSavedDuration(0);setMeters(Array(WAVE_BARS).fill(-60));setError('');}id.current=randomUUID();locked.current=false;}
@@ -261,19 +282,20 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
     }finally{locked.current=false;if(alive.current)setWorking(false);}
   }
   async function finishVoice(intent:'draft'|'send'){
-    if(working||disabled)return;
-    if(live.current){finishLive(intent);return;}
-    const saved=stateRef.current.isRecording?await stopAndKeep():uri;
+    if(disabled)return;
+    if(live.current?.speech){finishLive(intent);return;}
+    live.current=null;
+    const saved=stateRef.current.isRecording||recorder.current?await stopAndKeep():uri;
     if(!saved)return;
     const transcript=await transcribe(saved);
     if(!transcript||!alive.current)return;
-    clearRecording();
-    if(intent==='send')await onSendTranscript(transcript);
-    else onTranscript(transcript);
+    const words=joinSpeech(kept.current,transcript);
+    clearRecording();elapsed.current=0;
+    await deliver(words,intent);
   }
 
   const waveform=useMemo(()=>meters.map((value,index)=><View key={index} style={{flex:1,maxWidth:4,height:barHeight(value),borderRadius:2,backgroundColor:theme.accentText,opacity:0.4+0.6*index/meters.length}}/>),[meters,theme.textMuted]);
-  const duration=state.isRecording?state.durationMillis:savedDuration;
+  const duration=state.isRecording?state.durationMillis+(recorder.current?elapsed.current:0):savedDuration;
   if(!active)return <View>
     <View style={{flexDirection:'row',alignItems:'center'}}>
       <Pressable accessibilityRole="button" accessibilityLabel="Attach image or document" disabled={disabled} onPress={onAttach} style={{width:44,height:44,alignItems:'center',justifyContent:'center',opacity:disabled?0.42:1}}><Ionicons name="add" size={26} color={theme.text}/></Pressable>
@@ -286,9 +308,10 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
   </View>;
 
   return <View>
-    {listening&&<ScrollView ref={transcriptView} style={{maxHeight:156,marginHorizontal:9,marginTop:8}}
-      onContentSizeChange={()=>transcriptView.current?.scrollToEnd({animated:false})}>
-      <Text style={{color:interim?theme.text:theme.textMuted,fontFamily:theme.font.body,fontSize:16,lineHeight:24}}>{interim||"Listening…"}</Text>
+    {(listening||Boolean(interim))&&<ScrollView ref={transcriptView} accessibilityLabel="Your words" style={{maxHeight:156,marginHorizontal:9,marginTop:8}} scrollEventThrottle={64}
+      onScroll={({nativeEvent:{contentOffset,contentSize,layoutMeasurement}})=>{following.current=contentOffset.y+layoutMeasurement.height>=contentSize.height-28;}}
+      onContentSizeChange={()=>{if(following.current)transcriptView.current?.scrollToEnd({animated:false});}}>
+      <Text selectable style={{color:interim?theme.text:theme.textMuted,fontFamily:theme.font.body,fontSize:16,lineHeight:24}}>{interim||"Listening…"}</Text>
     </ScrollView>}
     <View accessibilityLiveRegion="polite" accessibilityLabel={working?'Transcribing voice message':state.isRecording?'Recording voice message':'Voice recording saved'} style={{minHeight:64,flexDirection:'row',alignItems:'center',gap:9}}>
       <Pressable accessibilityRole="button" accessibilityLabel="Cancel voice recording" disabled={working} onPress={()=>void cancel()} style={{width:44,height:44,alignItems:'center',justifyContent:'center',opacity:working?0.4:1}}><Ionicons name="close" size={28} color={theme.text}/></Pressable>

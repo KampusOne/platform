@@ -16,6 +16,8 @@ import { ScreenSkeleton } from "@/src/components/skeleton";
 import { useToast } from "@/src/components/toast";
 import { api } from "@/src/lib/api";
 import { normalizeAlarms, syncAlarms, type Alarm } from "@/src/lib/alarms";
+import { alarmsForPhone, alarmsOnPhone, isConnectionProblem, keepAlarm, keepRemoval, sendWaitingAlarms, type AlarmFields } from "@/src/lib/offline-alarms";
+import { useOffline } from "@/src/lib/network-state";
 import {campusDateKey, getAlarmDate, earliestAlarm} from "@/src/lib/alarm-followup";
 import { useAppearance, type Theme } from "@/src/lib/appearance";
 import { selectionAsync } from "@/src/lib/haptics";
@@ -578,6 +580,7 @@ export default function Alarms() {
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState("");
+  const offline = useOffline();
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
@@ -590,9 +593,19 @@ export default function Alarms() {
   const latestSchedule=useRef<ScheduleRow[]|undefined>(undefined);
   const load = useCallback(async () => {
     setLoadError("");
-    const response = await api<{ alarms: Alarm[] }>("/v1/learning/alarms",{cache:"no-store"});
-    if(!Array.isArray(response?.alarms))throw Error("Alarm data unavailable. Please try again.");
-    const all = normalizeAlarms(response.alarms);
+    let all: Alarm[];
+    try {
+      await sendWaitingAlarms().catch(() => false);
+      const response = await api<{ alarms: Alarm[] }>("/v1/learning/alarms",{cache:"no-store"});
+      if(!Array.isArray(response?.alarms))throw Error("Alarm data unavailable. Please try again.");
+      all = await alarmsForPhone(normalizeAlarms(response.alarms));
+    } catch (error) {
+      if (!isConnectionProblem(error)) throw error;
+      // Without a network the phone's own list is the right one. It is also what rings.
+      const saved = await alarmsOnPhone();
+      setItems(saved); setReady(true);
+      return saved;
+    }
     const rows=all.some(a=>a.timetable_entry_id&&!a.enabled)?await readSchedule().catch(()=>undefined):undefined;
     latestSchedule.current=rows;
     const safeAlarms=rows?retainedAlarms(all,rows.filter(r=>r.reminder_enabled!==false).map(r=>r.id)):all;
@@ -626,7 +639,15 @@ export default function Alarms() {
   );
 
   async function deleteAlarms(ids: string[]) {
-    await api("/v1/learning/alarms/bulk-delete", { method: "POST", body: JSON.stringify({ ids }) });
+    try { await api("/v1/learning/alarms/bulk-delete", { method: "POST", body: JSON.stringify({ ids }) }); }
+    catch (error) {
+      if (!isConnectionProblem(error)) throw error;
+      const rest = await keepRemoval(ids);
+      setItems(rest);
+      await syncAlarms(rest).catch(() => false);
+      toast("Removed from this phone. Your account is updated when you are back online.", "success");
+      return;
+    }
     // Once the delete succeeds, a failed refresh must not leave those alerts scheduled.
     const next = await load().catch(() => {
       const removed = new Set(ids);
@@ -715,6 +736,17 @@ export default function Alarms() {
         "success",
       );
     } catch (error) {
+      const place = /^\/v1\/learning\/alarms(?:\/([0-9a-f-]{36}))?$/i.exec(path);
+      if (place && isConnectionProblem(error)) {
+        try {
+          const list = method === "DELETE" ? await keepRemoval([place[1]!]) : (await keepAlarm(body as AlarmFields, place[1])).alarms;
+          setItems(list);
+          const set = await syncAlarms(list, true).catch(() => false);
+          if (closeForm) setForm(false);
+          toast(set ? "Saved on this phone. It works without a network, and your account is updated later." : "Saved on this phone. Allow notifications and alarms in device settings so it can ring.", "success");
+          return;
+        } catch { /* The message below says what went wrong. */ }
+      }
       toast(
         error instanceof Error ? error.message : "Could not save alarm",
         "error",
@@ -838,6 +870,11 @@ export default function Alarms() {
 
           {!ready ? <ScreenSkeleton variant="list" compact /> : null}
 
+          {offline ? (
+            <Text accessibilityLiveRegion="polite" style={[styles.nextAlarmDetail, { textAlign: "center", marginBottom: 12 }]}>
+              You are offline. {Platform.OS === "web" ? "Keep this page open for your alarms to ring." : "Your alarms still ring on this phone, and you can add new ones."}
+            </Text>
+          ) : null}
           {loadError ? (
             <View style={styles.errorCard}>
               <Text accessibilityRole="alert" style={styles.errorText}>

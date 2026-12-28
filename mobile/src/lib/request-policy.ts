@@ -25,6 +25,9 @@ export function invalidationTargets(path: string): string[] | null {
   if (/^\/v1\/media\/[^/]+\/access$/.test(resource) || resource === "/v1/agents/location") return [];
   if (resource === "/v1/notifications/read-social") return ["/v1/notifications/inbox"];
   if (resource === "/v1/stories" || resource.startsWith("/v1/stories/")) return ["/v1/stories"];
+  // A question to Kira changes nothing else. Only a confirmed card touches the student's own schedule.
+  if (resource.startsWith("/v1/ai/actions")) return ["/v1/ai", "/v1/student/timetable", "/v1/student/home", "/v1/learning/alarms", "/v1/calendar", "/v1/exams"];
+  if (resource === "/v1/ai" || /^\/v1\/ai\/(?:requests|feedback|memor|history|narrate|transcribe)/.test(resource)) return ["/v1/ai"];
   if (resource.startsWith("/v1/account/streak")) return ["/v1/account/streak", "/v1/student/home"];
   if (resource.startsWith("/v1/student/feed") || resource.startsWith("/v1/student/publishing"))
     return ["/v1/student/feed", "/v1/student/publishing", "/v1/student/home", "/v1/people", "/v1/discovery", "/v1/communities", "/v1/notifications"];

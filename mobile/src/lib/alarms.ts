@@ -4,6 +4,7 @@ import { Platform } from "react-native";
 import { isAlarmCategory, notificationBehavior } from "./notification-routing";
 import { router } from "expo-router";
 import { nativeAlarms } from "./native-alarms";
+import { alarmsForPhone } from "./offline-alarms";
 import {alarmFollowupKind,campusDateKey,prepareClassAlarms,classSoundAt} from "./alarm-followup";
 
 import * as Notifications from "expo-notifications";
@@ -105,7 +106,8 @@ export async function syncAlarms(
   requiredExactAlarmId?: string,
   current: () => boolean = () => true,
 ): Promise<boolean> {
-  alarms = prepareClassAlarms(normalizeAlarms(alarms));
+  // Alarms that were added without a network ring too, whoever asks for this sync.
+  alarms = prepareClassAlarms(await alarmsForPhone(normalizeAlarms(alarms)));
   try{const runtime=await api<{policy:{alarms_enabled:boolean}}>("/v1/notifications/runtime");if(runtime?.policy?.alarms_enabled===false)alarms=alarms.map(alarm=>({...alarm,enabled:false}));}catch{/* Keep the last known local schedule available offline. */}
   if (!current()) return false;
   const exactTarget = requiredExactAlarmId ? alarms.find(alarm=>alarm.id===requiredExactAlarmId &&

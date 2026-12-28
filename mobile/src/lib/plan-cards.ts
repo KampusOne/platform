@@ -60,6 +60,16 @@ export const plans = [
     ],
   },
 ] as const;
+export type PlanCard = { id: (typeof plans)[number]["id"]; name: string; price: number; discount: number; features: readonly string[] };
+/** Names and benefits are edited in the staff dashboard. The ones above show until they arrive. */
+export function planCards(server?: unknown): PlanCard[] {
+  const saved = server && typeof server === "object" ? (server as Record<string, unknown>) : {};
+  return plans.map((plan) => {
+    const own = saved[plan.id] as { name?: unknown; benefits?: unknown } | null | undefined;
+    const benefits = Array.isArray(own?.benefits) ? own.benefits.filter((line): line is string => typeof line === "string" && line.trim().length > 0).slice(0, 10) : [];
+    return { ...plan, name: typeof own?.name === "string" && own.name.trim() ? own.name.trim() : plan.name, features: benefits.length ? benefits : plan.features };
+  });
+}
 export function planTotal(p: { price: number; discount: number }, annual: boolean) {
   return annual ? Math.round((p.price * 12 * (100 - p.discount)) / 100) : p.price;
 }
@@ -117,6 +127,6 @@ export function monthlyCheckoutTier(...args: Parameters<typeof checkoutTier>) {
   return args[1] ? undefined : checkoutTier(...args);
 }
 
-export function currentAndHigherPlans(current: PlanId | null) {
-  return plans.slice(current ? Math.max(0, plans.findIndex(plan=>plan.id===current)) : 0);
+export function currentAndHigherPlans(current: PlanId | null, server?: unknown) {
+  return planCards(server).slice(current ? Math.max(0, plans.findIndex(plan=>plan.id===current)) : 0);
 }

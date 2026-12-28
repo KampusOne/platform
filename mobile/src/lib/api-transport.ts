@@ -30,7 +30,9 @@ export type Session = {
   user: SessionUser;
 };
 
-export type ApiRequestInit = RequestInit & { timeoutMs?: number; onUploadProgress?:(ratio:number)=>void };
+/** Takes over reading a special kind of response, such as an answer that arrives in pieces. */
+export type ResponseReader = { type: string; read(response: Response, signal: AbortSignal): Promise<unknown> };
+export type ApiRequestInit = RequestInit & { timeoutMs?: number; onUploadProgress?:(ratio:number)=>void; reader?: ResponseReader };
 
 export class ApiError extends Error {
   constructor(
@@ -484,7 +486,7 @@ async function request<T>(
   canRefresh = true,
   deadlineAt?: number,
 ): Promise<T> {
-  const { timeoutMs, signal: parentSignal, onUploadProgress, ...requestInit } = init;
+  const { timeoutMs, signal: parentSignal, onUploadProgress, reader, ...requestInit } = init;
   const epochAtStart = sessionEpoch;
   const guarded = !path.startsWith("/v1/auth/");
   if (isOffline()) throw new ApiError(0, 'NETWORK_UNAVAILABLE', 'Your network is disconnected. Saved content is available; reconnect to make changes.');
@@ -502,8 +504,10 @@ async function request<T>(
     headers.set("Content-Type", "application/json");
   const sentWithToken = accessToken;
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
-  // Expo SDK 57 uses the standard Blob/FormData model for file uploads.
-  const send = Platform.OS !== "web" && init.body instanceof FormData
+  if (reader) headers.set("Accept", reader.type);
+  // Expo SDK 57 uses the standard Blob/FormData model for file uploads. On a
+  // phone it is also the one that can read a response while it is written.
+  const send = Platform.OS !== "web" && (reader || init.body instanceof FormData)
     ? (await import("expo/fetch")).fetch
     : fetch;
   const method = (requestInit.method ?? "GET").toUpperCase();
@@ -527,6 +531,8 @@ async function request<T>(
       markApiOriginHealthy(baseUrl);
       if (response.status === 401 && canRefresh && path !== "/v1/auth/refresh")
         return { response };
+      if (reader && response.ok && response.headers.get("Content-Type")?.includes(reader.type))
+        return { response, value: await reader.read(response, signal) as T };
       return { response, value: await parse<T>(response) };
     }, budgetMs, parentSignal);
 

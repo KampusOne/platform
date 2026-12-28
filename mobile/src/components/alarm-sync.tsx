@@ -5,6 +5,8 @@ import {router} from 'expo-router';
 import {useAuth} from '@/src/auth/auth-context';
 import {api} from '@/src/lib/api';
 import {normalizeAlarms,syncAlarms,type Alarm} from '@/src/lib/alarms';
+import {sendWaitingAlarms} from '@/src/lib/offline-alarms';
+import {isOffline,subscribeNetwork} from '@/src/lib/network-state';
 import {getAlarmEvents,getRingingAlarm,nativeAlarms,subscribeAlarmChanges} from '@/src/lib/native-alarms';
 export function AlarmSync(){
  const {user}=useAuth();
@@ -20,7 +22,7 @@ export function AlarmSync(){
   }
   async function restore(){
    if(syncing)return;syncing=true;
-   try{const result=await api<{alarms:Alarm[]}>('/v1/learning/alarms');if(!active)return;
+   try{await sendWaitingAlarms().catch(()=>false);const result=await api<{alarms:Alarm[]}>('/v1/learning/alarms');if(!active)return;
     const alarms=normalizeAlarms(result?.alarms);
     const hasEnabledAlarm=alarms.some(alarm=>alarm.enabled);
     const requestExact=Boolean(hasEnabledAlarm&&Platform.OS==='android'&&nativeAlarms&&!(await nativeAlarms.status()));
@@ -44,9 +46,11 @@ export function AlarmSync(){
   const timer=nativeAlarms&&!alarmListener?setInterval(()=>void observe(),10000):null;
   void observe();
   const sub=AppState.addEventListener('change',state=>{if(state==='active'){void restore();void observe();}});
+  // Alarms added without a network reach the account as soon as there is one again.
+  const online=subscribeNetwork(()=>{if(!isOffline())void restore();});
   const ring=(event:Event)=>{const detail=(event as CustomEvent<{label:string;alarmId:string;timetableEntryId?:string;examId?:string;courseCode?:string;classTitle?:string;classStartsAt?:string}>).detail;router.push({pathname:'/alarm-ring',params:{...detail}});};
   if(Platform.OS==='web')window.addEventListener('k1-alarm',ring);
-  return()=>{active=false;clearTimeout(initialRestore);sub.remove();if(timer)clearInterval(timer);alarmListener?.();if(Platform.OS==='web')window.removeEventListener('k1-alarm',ring);};
+  return()=>{active=false;clearTimeout(initialRestore);sub.remove();online();if(timer)clearInterval(timer);alarmListener?.();if(Platform.OS==='web')window.removeEventListener('k1-alarm',ring);};
  },[user?.id]);
  return null;
 }

@@ -153,11 +153,13 @@ export function noteFromAnswer(id: string, answer: string, time = Date.now(), ti
   return text.length<=50_000 ? { id, title, updated: time, sources:[{id,name:title,kind:"note",text,selected:true}], chat:[], outputs:[] } : undefined;
 }
 
-export function alarmReceipt(exact: boolean, record: {label:string;fires_at?:string|null}|undefined, platform:string, timeZone:string) {
+export function alarmReceipt(exact: boolean, record: {label:string;fires_at?:string|null}|undefined, platform:string, timeZone:string, offline = false) {
   if (exact && record?.fires_at && Number.isFinite(Date.parse(record.fires_at))) {
     const time = new Intl.DateTimeFormat("en-NG", { timeZone, hour:"numeric", minute:"2-digit", day:"numeric", month:"short" }).format(new Date(record.fires_at));
-    return record.label + " alarm set for " + time + ".";
+    return record.label + " alarm set for " + time + "." + (offline ? " It rings even without a network." : "");
   }
+  if (offline) return platform==="web" ? "You are offline, so I kept this alarm in the page. Keep KampusOne open for it to ring." :
+    "You are offline, so I saved this alarm on your phone. Open Alarms to check that your phone allows it to ring.";
   return platform==="web" ? "Your alarm was saved. Browser reminders only work while KampusOne stays open." :
     "Your alarm was saved, but I couldn't verify an exact alarm on this phone. Open Alarms to check its status and permissions.";
 }

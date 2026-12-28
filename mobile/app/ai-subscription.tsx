@@ -1,6 +1,6 @@
 import { KiraMark } from "@/src/components/kira-mark";
 import { useReducedMotionPreference } from "@/src/components/visual-system";
-import { plans, planTotal, currentPlan, currentAndHigherPlans, checkoutTier, type PlanId } from "@/src/lib/plan-cards";
+import { planCards, planTotal, currentPlan, currentAndHigherPlans, checkoutTier, type PlanId } from "@/src/lib/plan-cards";
 import { Tabs, Action, Hint, row } from "@/src/components/campus-ui";
 import { LinearGradient } from "expo-linear-gradient";
 import { openHostedPayment } from "@/src/lib/hosted-payment";
@@ -90,6 +90,7 @@ type StatusResponse = {
   benefits: Benefits;
   proBenefits: Benefits;
   standardBenefits?: Benefits;
+  plans?: unknown;
   capabilities?: {
     text?: boolean;
     images?: boolean;
@@ -104,6 +105,7 @@ type CachedKiraView = {
   benefits: Benefits;
   proBenefits: Benefits;
   standardBenefits?: Benefits;
+  plans?: unknown;
   capabilities?: StatusResponse["capabilities"];
   imports?: StatusResponse["imports"];
 };
@@ -199,6 +201,7 @@ async function writeKiraCache(userId: string, result: StatusResponse) {
     ...(result.standardBenefits ? { standardBenefits: result.standardBenefits } : {}),
     ...(result.capabilities ? { capabilities: result.capabilities } : {}),
     ...(result.imports ? { imports: result.imports } : {}),
+    ...(result.plans ? { plans: result.plans } : {}),
   };
   try {
     await writeCache("kira-plans." + userId, cached, 60_000);
@@ -226,7 +229,7 @@ export default function KiraSubscription() {
   );
 }
 
-function ManagePlan({plan,live,reload}:{plan:Plan;live:boolean;reload:()=>Promise<void>}) {
+function ManagePlan({plan,plans,live,reload}:{plan:Plan;plans?:unknown;live:boolean;reload:()=>Promise<void>}) {
   const {theme}=useAppearance();
   const [expanded,setExpanded]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const paidUntil=plan.currentPeriodEnd && Date.parse(plan.currentPeriodEnd)>Date.now() ?
@@ -243,7 +246,7 @@ function ManagePlan({plan,live,reload}:{plan:Plan;live:boolean;reload:()=>Promis
     finally{setBusy(false);}
   };
   const copy={fontFamily:theme.font.body,color:theme.textMuted,fontSize:13,lineHeight:20};
-  const current=plans.find(item=>item.id===currentPlan(plan,Date.now()));
+  const current=planCards(plans).find(item=>item.id===currentPlan(plan,Date.now()));
   return <View style={{paddingHorizontal:15,borderWidth:1,borderColor:theme.border,borderRadius:17,backgroundColor:theme.surface}}>
     <Pressable accessibilityRole="button" accessibilityLabel="Manage subscription" accessibilityState={{expanded}}
       onPress={()=>setExpanded(!expanded)} style={{...row,minHeight:56}}>
@@ -298,7 +301,7 @@ function PlayPlanAccess() {
     }, [load]),
   );
   const plan = status
-    ? plans.find(
+    ? planCards(status.plans).find(
         (item) => item.id === currentPlan({ ...status.subscription, currentTier: status.tier }, Date.now()),
       )
     : null;
@@ -321,7 +324,7 @@ function PlayPlanAccess() {
             {error}
           </Text>
         ) : null}
-        {status && <ManagePlan plan={status.subscription} live={!loading && !error} reload={load}/>}
+        {status && <ManagePlan plan={status.subscription} plans={status.plans} live={!loading && !error} reload={load}/>}
         <ToolButton label="Open Kira" onPress={() => router.push("/ai")} />
         {error ? (
           <RetryIconButton label="Refresh Kira plan" busy={loading} onPress={() => void load()} />
@@ -348,6 +351,7 @@ function AccountSubscription() {
   const { width, fontScale, height } = useWindowDimensions();
   const compact = height < 660;
   const [plan, setPlan] = useState<Plan>(() => planSeed());
+  const [saved, setSaved] = useState<unknown>();
   const [planSource, setPlanSource] = useState<"seed" | "cache" | "server">("seed");
 
   const [selectedTier, setSelectedTier] = useState<Tier>("pro");
@@ -423,6 +427,7 @@ function AccountSubscription() {
         void readKiraCache(user.id).then((cached) => {
           if (!cached || !alive.current || turn !== request.current || planSourceRef.current === "server")
             return;
+          if (cached.plans) setSaved(cached.plans);
           applySubscription(cached.subscription, cached.tier, "cache");
         });
       }
@@ -446,6 +451,7 @@ function AccountSubscription() {
         const result = await api<StatusResponse>("/v1/ai/status", { cache: "reload", timeoutMs: 8000 });
         if (!alive.current || turn !== request.current) return true;
         fullPlanApplied = true;
+        if (result.plans) setSaved(result.plans);
         applySubscription(result.subscription, result.tier, "server");
         if (user?.id) void writeKiraCache(user.id, result);
         return true;
@@ -668,7 +674,7 @@ function AccountSubscription() {
             >
               <Ionicons name="checkmark-circle" size={18} color={theme.brand} />
               <Text style={{ color: theme.text, fontFamily: theme.font.semibold }}>
-                Current plan · {plans.find((p) => p.id === currentPlan(plan, now))?.name}
+                Current plan · {planCards(saved).find((p) => p.id === currentPlan(plan, now))?.name}
               </Text>
             </View>
           ) : null}
@@ -877,7 +883,7 @@ function AccountSubscription() {
   }
 
   const current = planSource === "seed" ? null : currentPlan(plan, now);
-  const visible = currentAndHigherPlans(current);
+  const visible = currentAndHigherPlans(current, saved);
   const p = visible.find(item=>item.id===chosen) ?? visible[0]!;
   const tier = checkoutTier(
     p.id,
@@ -1014,7 +1020,7 @@ function AccountSubscription() {
           </View>
           <View style={{ height: 1, backgroundColor: hero ? "#ffffff36" : theme.border }} />
           <View style={{ gap: compact ? 6 : 11 }}>
-            {(freeStandard ? ["Ask Kira","Standard study tools","Academic imports"] : p.features).map((v) => (
+            {(freeStandard && !saved ? ["Ask Kira","Standard study tools","Academic imports"] : p.features).map((v) => (
               <View style={{ ...row, alignItems: "flex-start", gap: 8 }} key={v}>
                 <Ionicons name="checkmark" color={accent} size={17} />
                 <Text style={{ ...text, fontSize: 13, lineHeight: 19, flex: 1, color: tone }}>{v}</Text>
@@ -1063,7 +1069,7 @@ function AccountSubscription() {
         </LinearGradient>
         </Animated.View>
         {notice && <Text accessibilityLiveRegion="polite" style={muted}>{notice}</Text>}
-        {current && <ManagePlan plan={plan} live={planSource==="server" && !busy} reload={load}/>}
+        {current && <ManagePlan plan={plan} plans={saved} live={planSource==="server" && !busy} reload={load}/>}
       </View>
     </ToolPage>
   );

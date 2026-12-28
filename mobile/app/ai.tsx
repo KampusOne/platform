@@ -1,16 +1,19 @@
 import {useReducedMotionPreference} from "@/src/components/visual-system";
 import {markTimetableChanged} from "@/src/lib/alarm-refresh";
-import {TypingBubble,KiraSwitch,Bloom,Welcome,Reveal,useInk,WorkStatus,HistoryCover} from '@/src/components/kira-design';
+import {KiraSwitch,Bloom,Welcome,Reveal,useInk,WorkStatus,HistoryCover} from '@/src/components/kira-design';
 import { useActiveScreen } from "@/src/lib/use-active-screen";
 import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
 import { KeyboardModal as Modal } from '@/src/components/keyboard-viewport';
 import { reachedLimit, resetLabel, usageSummary, type KiraUsage } from "@/src/lib/kira-allowances";
-import { currentPlan, plans, type SubscriptionAccess } from "@/src/lib/plan-cards";
+import { currentPlan, planCards, type SubscriptionAccess } from "@/src/lib/plan-cards";
 import {sharedLink} from '@/src/lib/shared-links';
 import {shareContent} from '@/src/lib/share-content';
 import * as Clipboard from "expo-clipboard";
 import { Narration } from "@/src/components/kira-narration";
 import { KiraVoiceInput } from "@/src/components/kira-voice-input";
+import { KiraLiveAnswer } from "@/src/components/kira-live-answer";
+import { KiraMemory } from "@/src/components/kira-memory";
+import { createLiveFeed } from "@/src/lib/live-answer";
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
 import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import { Image, KeyboardAvoidingView, Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
@@ -35,6 +38,7 @@ import { AIEdgeGlow } from "@/src/components/ai-edge-glow";
 import { SkeletonBlock } from "@/src/components/skeleton";
 import { useToast } from "@/src/components/toast";
 import { syncAlarms, type Alarm } from "@/src/lib/alarms";
+import { isConnectionProblem, keepAlarm } from "@/src/lib/offline-alarms";
 import { quickReminder, isAlarmConfirmation, saveReminder, type QuickReminder } from "@/src/lib/kira-reminder";
 import { issueKiraPlayback, kiraPlayIntent } from "@/src/lib/kira-play-intent";
 import { alarmReceipt, explicitAlarm, currentClass, isCurrentClassRequest, noteFromAnswer, noteRequest, noteSource } from "@/src/lib/kira-personal-actions";
@@ -49,9 +53,10 @@ type Action=
   | (ActionState&{type:"timetable";entry:{title:string;courseCode?:string;venue?:string;dayOfWeek:number;date?:string;startsAt:string;endsAt:string};operation?:"update";entryId?:string})
   | (ActionState&{type:"alarm";alarm:{label:string;time:string;days:number[];firesAt?:string|null;sound:"default"|"silent";vibration:boolean;snoozeMinutes:number}})
   | (ActionState&{type:"calendar";event:{title:string;startsOn:string;endsOn:string;semester?:string}});
-type Turn={personal?:"alarm"|"note"|"class"; notebookId?:string; quick?:QuickReminder;existingAlarm?:boolean;feedback?:{rating:"like"|"dislike"}|null;requestId:string;text:string;prompt?:string;fileName?:string;fileType?:string;mediaId?:string;file?:StagedAttachment;mode?:Mode;cards?:Card[];actions?:Action[]};
+type Turn={/** Read while it was written, so it does not move again. */live?:boolean;personal?:"alarm"|"note"|"class"; notebookId?:string; quick?:QuickReminder;existingAlarm?:boolean;feedback?:{rating:"like"|"dislike"}|null;requestId:string;text:string;prompt?:string;fileName?:string;fileType?:string;mediaId?:string;file?:StagedAttachment;mode?:Mode;cards?:Card[];actions?:Action[]};
 type Draft={prompt:string;mode:Mode;tier:Tier;attachment?:StagedAttachment;replyTo?:string;pending?:boolean;key:string};
 type Status=KiraUsage & {
+  /** Names and benefits as edited by staff. */plans?:unknown;studyNotice?:string;
   contextVersion?:number;narrationEnabled?:boolean;voiceEnabled?:boolean;enabled:boolean;
   capabilities:{text:boolean;images:boolean;documents:boolean};
   voice?:{maxSeconds:number;standardMaxSeconds?:number;proMaxSeconds?:number;longFormReady?:boolean};
@@ -89,6 +94,8 @@ function normalizeStatus(value: unknown): Status | undefined {
     voiceEnabled: raw.voiceEnabled === true,
     contextVersion: typeof raw.contextVersion==="number"?raw.contextVersion:1,
     narrationEnabled:raw.narrationEnabled===true,
+    ...(raw.plans?{plans:raw.plans}:{}),
+    ...(typeof raw.studyNotice==="string"&&raw.studyNotice.trim()?{studyNotice:raw.studyNotice.trim()}:{}),
     capabilities: {
       text: capabilities?.text === true,
       images: capabilities?.images === true,
@@ -300,15 +307,19 @@ function AccountAI() {
   const [now,setNow]=useState(Date.now());
   const statusRequest=useRef(0);
   const [statusMisses,setStatusMisses]=useState(0);
-  const [sheet,setSheet]=useState<"history"|"plans"|"info"|null>(null);const [history,setHistory]=useState<SavedWork[]>([]);
+  const [sheet,setSheet]=useState<"history"|"plans"|"info"|"memory"|null>(null);const [history,setHistory]=useState<SavedWork[]>([]);
   const [historyBusy,setHistoryBusy]=useState(false);const [historyError,setHistoryError]=useState("");const [search,setSearch]=useState("");
   const [nextOffset,setNextOffset]=useState<number|null>(null);const [historyQuery,setHistoryQuery]=useState("");
   const [deleteId,setDeleteId]=useState<string>();const [confirming,setConfirming]=useState<string>();
   const [preview,setPreview]=useState<{uri:string;name:string}>();
+  const [personalWait,setPersonalWait]=useState(false);
   const tierChosen=useRef(false);
   const confirmationLock = useRef(false);
   const alarmAttempts = useRef(new Set<string>());
   const followChat=useRef(true), reducedMotion=useReducedMotionPreference();
+  // Where the newest question starts. A long answer is read from there, not from its last line.
+  const questionTop=useRef<number|undefined>(undefined);
+  const [feed]=useState(()=>createLiveFeed());
   const key=useRef(randomUUID()),lock=useRef(false),scroll=useRef<ScrollView>(null);
   const alarmClarification=useRef<{prompt:string;expires:number}|undefined>(undefined);
   const owner=useRef(user?.id);owner.current=user?.id;
@@ -365,7 +376,7 @@ function AccountAI() {
     const safeTurns=(Array.isArray(result?.turns)?result.turns:[])
       .map(turn=>normalizeTurn(turn))
       .filter((turn):turn is Turn=>Boolean(turn));
-    if(valid() && version===generation.current){followChat.current=true;setTurns(safeTurns);}
+    if(valid() && version===generation.current){followChat.current=true;questionTop.current=undefined;setTurns(safeTurns);}
     return {turns:safeTurns};
   },[]);
   useEffect(()=>{
@@ -429,7 +440,8 @@ function AccountAI() {
     (!!turns.at(-1)?.actions?.some(a => a.type==="alarm" && !a.undone && !a.confirmed) && isAlarmConfirmation(prompt))
   );
   const reset=reached?.resetsAt??relevantLimit?.resetsAt;
-  const planName=status?plans.find(p=>p.id===currentPlan(status.subscription,now))?.name:undefined;
+  const studyNotice=status?.studyNotice??"Study answers can take 1 to 5 minutes while Kira reads and checks your material.";
+  const planName=status?planCards(status.plans).find(p=>p.id===currentPlan(status.subscription,now))?.name:undefined;
   useEffect(()=>{
     if(!activeScreen)return;
     const deadline=Date.parse(reset||"");
@@ -465,7 +477,7 @@ function AccountAI() {
       void writeCache(storageKey,null).catch(()=>undefined);
       setDocumentStage(null);setDocumentName(undefined);
     };
-    lock.current=true;setBusy(true);setWaitingStarted(Date.now());
+    lock.current=true;setBusy(true);setWaitingStarted(Date.now());setRequestStage('waiting');setPersonalWait(true);
     setPending({prompt:outgoing});
     try {
       if(alarm?.kind==="clarify"){
@@ -474,10 +486,23 @@ function AccountAI() {
       } else if(alarm?.kind==="save"){
         await draftSave.persist(currentDraft(outgoing,undefined,requestId));
         if(!current())return true;
-        const saved=await api<{id:string}>("/v1/learning/alarms",{
-          method:"POST",timeoutMs:15000,
-          body:JSON.stringify({...alarm.alarm,enabled:true,sound:"default",vibration:true,snoozeMinutes:5,clientRequestId:requestId})
-        });
+        const fields={...alarm.alarm,days:[],enabled:true,sound:"default" as const,vibration:true,snoozeMinutes:5};
+        let saved:{id:string};
+        try{
+          saved=await api<{id:string}>("/v1/learning/alarms",{
+            method:"POST",timeoutMs:15000,
+            body:JSON.stringify({...alarm.alarm,enabled:true,sound:"default",vibration:true,snoozeMinutes:5,clientRequestId:requestId})
+          });
+        }catch(e){
+          if(!isConnectionProblem(e)||!current())throw e;
+          // The phone keeps the alarm and rings by itself. The account hears about it later, under the same request id.
+          const kept=await keepAlarm(fields,requestId);
+          const exact=await syncAlarms(kept.alarms,true,kept.id,current).catch(()=>false);
+          if(!current())return true;
+          alarmClarification.current=undefined;
+          finish("alarm",alarmReceipt(exact,kept.alarms.find(a=>a.id===kept.id),Platform.OS,alarm.timeZone,true));
+          return true;
+        }
         if(!current())return true;
         alarmClarification.current=undefined;
         if(typeof saved?.id!=="string" || !saved.id)throw Error("I couldn't verify whether your alarm was saved. Check Alarms before trying again.");
@@ -513,14 +538,14 @@ function AccountAI() {
         alarm ? "I couldn't confirm your alarm. Check Alarms, or retry the same message to recover it." :
         e instanceof Error ? e.message : "I couldn't complete that action.");
     } finally{
-      if(current()){lock.current=false;setBusy(false);setPending(undefined);}
+      if(current()){lock.current=false;setBusy(false);setPending(undefined);setPersonalWait(false);}
     }
     return true;
   }
   async function send(promptOverride?:string){
     const outgoing=(promptOverride??prompt).trim();
     if(lock.current||!loaded||confirming||(!outgoing&&!attachment))return;
-    followChat.current=true;
+    followChat.current=true;questionTop.current=undefined;feed.clear();
     if (!attachment && !retrying) {
       const play = kiraPlayIntent(outgoing, turns.at(-1)?.cards ?? []);
       if (play?.kind === "choose") {
@@ -581,7 +606,11 @@ function AccountAI() {
       await draftSave.persist(currentDraft(question,file,requestId));
       if(!valid()||version!==generation.current)return;
       const result=normalizeTurn(await requestKiraResult<Turn>({
-        submit:()=>api<Turn>("/v1/ai",{method:"POST",signal:controller.signal,timeoutMs:240000,onAIProgress:next=>{if(file&&valid()&&version===generation.current)setDocumentStage(next);},body:JSON.stringify({...((status?.contextVersion??1)>=2?{timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}:{}),mode,prompt:question,mediaId:file?.mediaId,extractedText:file?.sourceText,replyTo,tier,idempotencyKey:requestId,consent:true})}),
+        submit:()=>api<Turn>("/v1/ai",{method:"POST",signal:controller.signal,timeoutMs:310000,onLive:event=>{
+          if(!valid()||version!==generation.current||transfer.current!==controller)return;
+          if(file&&event.t!=="wait")setDocumentStage(event.t==="note"&&/^Reading/.test(event.v)?"reading":event.t==="text"?"finishing":"analysing");
+          feed.push(event);
+        },body:JSON.stringify({...((status?.contextVersion??1)>=2?{timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}:{}),mode,prompt:question,mediaId:file?.mediaId,extractedText:file?.sourceText,replyTo,tier,idempotencyKey:requestId,consent:true})}),
         check:()=>api<Turn&{status?:string}>(`/v1/ai/requests/${requestId}`,{cache:"no-store",signal:controller.signal,timeoutMs:12000}),
         isCurrent:()=>!controller.signal.aborted&&valid()&&version===generation.current,
         onRecovering:()=>{if(valid()&&version===generation.current)setRequestStage("recovering");},
@@ -590,7 +619,8 @@ function AccountAI() {
       if(!result)throw new Error("Kira returned an incomplete response. Your draft is kept.");
       if(!valid()||version!==generation.current)return;
       if(file)setDocumentStage("completed");
-      setTurns(current=>[...current.filter(t=>t.requestId!==result.requestId),{...result,prompt:question,...(file?{file}:{})}]);setReplyTo(result.requestId);key.current=randomUUID();
+      const live=Boolean(feed.get().text);
+      setTurns(current=>[...current.filter(t=>t.requestId!==result.requestId),{...result,prompt:question,...(live?{live}:{}),...(file?{file}:{})}]);setReplyTo(result.requestId);key.current=randomUUID();
       pendingIntent.current=null;draftSave.discard();await writeCache(storageKey,null);
       if(!valid()||version!==generation.current)return;
       void loadStatus();
@@ -612,7 +642,7 @@ function AccountAI() {
         }
       }
       void loadStatus();
-    }finally{if(transfer.current===controller)transfer.current=null;if(valid()&&version===generation.current){lock.current=false;setBusy(false);setUploading(false);setPending(undefined);}}
+    }finally{if(transfer.current===controller)transfer.current=null;if(valid()&&version===generation.current){lock.current=false;setBusy(false);setUploading(false);setPending(undefined);feed.clear();}}
   }
   async function loadHistory(query=search,offset=0){const version=generation.current;setHistoryBusy(true);setHistoryError("");try{const data=await api<{sessions:SavedWork[];nextOffset:number|null}>(`/v1/ai/history?q=${encodeURIComponent(query)}&offset=${offset}`);if(!valid()||version!==generation.current)return;const sessions=normalizeSavedWork(data?.sessions);setHistory(current=>offset?[...current,...sessions.filter(s=>!current.some(c=>c.id===s.id))]:sessions);setNextOffset(Number.isInteger(data?.nextOffset)&&Number(data.nextOffset)>offset?Number(data.nextOffset):null);setHistoryQuery(query);}catch(e){if(valid()&&version===generation.current)setHistoryError(e instanceof Error?e.message:"History could not load.");}finally{if(valid()&&version===generation.current)setHistoryBusy(false);}}
   async function openHistory(item:SavedWork){if(lock.current||!loaded)return;alarmClarification.current=undefined;lock.current=true;const version=generation.current;setHistoryBusy(true);try{await draftSave.persist(currentDraft());if(!valid()||version!==generation.current)return;const data=await restoreThread(item.id,version);if(!valid()||version!==generation.current)return;const last=data.turns.at(-1);if(!last)throw new Error("This conversation is no longer available.");
@@ -680,6 +710,17 @@ function AccountAI() {
       if (current()) toast(success,"success");
       return current();
     } catch(e) {
+      const draft=action.type==='alarm'&&!undo&&isConnectionProblem(e)?action.alarm:undefined;
+      if(draft&&current()&&(draft.days.length||draft.firesAt)){
+        try{
+          const kept=await keepAlarm({label:draft.label,time:draft.time,days:draft.days,firesAt:draft.firesAt??null,enabled:true,sound:draft.sound,vibration:draft.vibration,snoozeMinutes:draft.snoozeMinutes},action.id);
+          const set=await syncAlarms(kept.alarms,true).catch(()=>false);
+          if(!current())return;
+          setTurns(rows=>rows.map(row=>row.requestId===turn.requestId?{...row,actions:row.actions?.map(a=>a.id===action.id?{...a,confirmed:true}:a)??[]}:row));
+          toast(set?'Saved on this phone. It rings without a network.':'Saved on this phone. Open Alarms to check notification permissions.','success');
+          return true;
+        }catch{/* The message below explains the network problem. */}
+      }
       if(current())toast(e instanceof Error?e.message:'The change was not saved.','error');
     } finally {
       if (current()) { confirmationLock.current=false; setConfirming(undefined); }
@@ -775,10 +816,10 @@ function AccountAI() {
         {iconButton('create-outline','New conversation',newConversation,busy||!loaded)}
       </View>
       {loaded&&!turns.length&&!pending?<KiraSwitch study={workspace==='study'} disabled={busy} choose={value=>void switchWorkspace(value)}/>:null}
-      <ScrollView ref={scroll} style={{flex:1}} contentContainerStyle={{flexGrow:1,paddingHorizontal:20,paddingBottom:13}} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" onScrollEndDrag={({nativeEvent:e})=>{followChat.current=e.contentSize.height-e.contentOffset.y-e.layoutMeasurement.height<85;}}
-        onMomentumScrollEnd={({nativeEvent:e})=>{followChat.current=e.contentSize.height-e.contentOffset.y-e.layoutMeasurement.height<85;}}
-        onContentSizeChange={()=>{if(followChat.current&&(pending||turns.length))scroll.current?.scrollToEnd({animated:!reducedMotion&&Boolean(pending||busy)});}}
-        onLayout={()=>{if(followChat.current && turns.length)scroll.current?.scrollToEnd({animated:false});}}>
+      <ScrollView ref={scroll} style={{flex:1}} contentContainerStyle={{flexGrow:1,paddingHorizontal:20,paddingBottom:13}} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" onScrollBeginDrag={()=>{questionTop.current=undefined;}} onScrollEndDrag={({nativeEvent:e})=>{followChat.current=e.contentSize.height-e.contentOffset.y-e.layoutMeasurement.height<85;}}
+        onMomentumScrollEnd={({nativeEvent:e})=>{if(questionTop.current===undefined)followChat.current=e.contentSize.height-e.contentOffset.y-e.layoutMeasurement.height<85;}}
+        onContentSizeChange={()=>{if(!followChat.current||!(pending||turns.length))return;const animated=!reducedMotion&&Boolean(pending||busy);if(questionTop.current!==undefined)scroll.current?.scrollTo({y:Math.max(0,questionTop.current-6),animated});else scroll.current?.scrollToEnd({animated});}}
+        onLayout={()=>{if(followChat.current && turns.length && questionTop.current===undefined)scroll.current?.scrollToEnd({animated:false});}}>
         {(!loaded||draftOwner.current!==user?.id)&&!restored.error?<View accessibilityLabel="Opening Kira" accessibilityState={{busy:true}}
           style={{flex:1,justifyContent:"center",alignItems:"center",gap:14}}>
           <SkeletonBlock width="45%" height={22}/>
@@ -790,7 +831,7 @@ function AccountAI() {
         {loaded&&draftOwner.current===user?.id&&!turns.length&&!pending?<Welcome name={profile?.first_name || 'there'} study={workspace==='study'} open={()=>router.push('/notebooks')} suggest={value=>{if(workspace==='study')setMode(value.startsWith('Teach')?'explanation':'summary');changePrompt(value);editor.current?.focus()}}/>:null}
         {loaded&&draftOwner.current===user?.id?turns.map(turn=>{
           const file=turn.file ?? (turn.fileName?{name:turn.fileName,type:turn.fileType??(/\.(png|jpe?g|webp)$/i.test(turn.fileName)?'image/jpeg':/\.txt$/i.test(turn.fileName)?'text/plain':'application/pdf'),...(turn.mediaId?{mediaId:turn.mediaId}:{})}:undefined);
-          return <Reveal key={turn.requestId}>{renderUser(turn.prompt??'',file)}<View style={{width:7,height:7,borderRadius:4,marginVertical:9,backgroundColor:clay}}/><StudyAnswer value={turn.text}/>
+          return <Reveal key={turn.requestId} still={turn.live===true}>{renderUser(turn.prompt??'',file)}<View style={{width:7,height:7,borderRadius:4,marginVertical:9,backgroundColor:clay}}/><StudyAnswer value={turn.text}/>
             {turn.cards?.map(recommendation)}
              {turn.actions?.map(action=>renderAction(turn,action))}
             {turn.personal==="alarm" && smallButton("View alarms",()=>router.push("/alarms"))}
@@ -800,7 +841,10 @@ function AccountAI() {
             {reading===turn.requestId&&<Narration text={turn.text} available={!!status?.narrationEnabled}/>}
           </Reveal>;
         }):null}
-        {pending?<View>{renderUser(pending.prompt,pending.file,true)}{!pending.file && <TypingBubble/>}{!pending.file && waitingSeconds > 25 && <Text accessibilityLiveRegion="polite" style={muted}>{requestStage==='recovering'?'Checking your saved answer…':'Still working on your answer…'}</Text>}</View>:null}
+        {pending?<View onLayout={({nativeEvent})=>{questionTop.current??=nativeEvent.layout.y;}}>{renderUser(pending.prompt,pending.file,true)}
+          <KiraLiveAnswer feed={feed} notice={!personalWait&&(workspace==='study'||pending.file)?studyNotice:undefined}
+            status={requestStage==='recovering'?'Checking your saved answer':waitingSeconds>25&&!pending.file?'Still working on your answer':undefined}/>
+        </View>:null}
       </ScrollView>
       {documentStage&&documentName?<View style={{paddingHorizontal:16}}><ImportProgress failureStage={documentFailureStage} stage={documentStage} fileReceived={Boolean(pending?.file?.mediaId||attachment?.mediaId)} filename={documentName} subject="document" uploadFraction={uploadFraction} onCancel={pending?()=>transfer.current?.abort():undefined} error={documentStage==="failed"?error:undefined}/></View>:null}
       <View style={{paddingHorizontal:16,paddingTop:8,paddingBottom:6}}>
@@ -826,7 +870,7 @@ function AccountAI() {
     <Modal visible={sheet!==null} transparent animationType="fade" onRequestClose={()=>setSheet(null)}>
       <View style={{flex:1,justifyContent:'flex-end',backgroundColor:'rgba(0,0,0,0.35)'}}><Pressable accessibilityLabel="Close panel" accessibilityRole="button" onPress={()=>setSheet(null)} style={{flex:1}}/>
         <SafeAreaView edges={['bottom']} style={{backgroundColor:theme.canvas,borderTopLeftRadius:24,borderTopRightRadius:24,width:'100%',maxWidth:760,alignSelf:'center',maxHeight:'82%',padding:22}}>
-          <View style={{flexDirection:'row',alignItems:'center',marginBottom:12}}><Text style={{color:theme.text,fontFamily:theme.font.display,fontSize:25,flex:1}}>{sheet==='history'?'History':sheet==='plans'?'Kira mode':'About Kira'}</Text>{iconButton('close','Close panel',()=>setSheet(null))}</View>
+          <View style={{flexDirection:'row',alignItems:'center',marginBottom:12}}><Text style={{color:theme.text,fontFamily:theme.font.display,fontSize:25,flex:1}}>{sheet==='history'?'History':sheet==='plans'?'Kira mode':sheet==='memory'?'Memory':'About Kira'}</Text>{iconButton('close','Close panel',()=>setSheet(null))}</View>
           <ScrollView keyboardShouldPersistTaps="handled">
             {sheet==='plans'?<View>
               {(['standard','pro'] as const).map(option=>{
@@ -847,7 +891,8 @@ function AccountAI() {
               </View>:null}
               {statusMisses>0?<Text style={muted}>Couldn’t refresh your limits. Kira will retry automatically.</Text>:null}
             </View>:null}
-            {sheet==='info'?<View style={{gap:15}}><Text style={text}>Your chats are scoped to your account and saved for 90 days. When you rate an answer, authorised support staff can review that question and answer to improve Kira. You can remove saved answers from History.</Text><Text style={text}>Questions and attachments are processed by external AI services. Do not include passwords, payment details or other people's confidential information.</Text><Text style={text}>Kira can read your timetable and find published campus services. Timetable changes require you to review a schedule card and confirm it. You can edit the saved entry or undo a change within 24 hours if the entry has not changed again. It cannot manage accounts or perform admin actions.</Text><Text style={text}>Attach one PDF or text file up to 100 MB, or one image up to 8 MB. Larger documents are read on your device and relevant excerpts are selected for the answer. Kira identifies excerpted sources. Short scanned PDFs can be read too. For a larger scan, attach the relevant pages as photos. Compress files larger than 100 MB.</Text></View>:null}
+            {sheet==='memory'?<KiraMemory/>:null}
+            {sheet==='info'?<View style={{gap:15}}>{smallButton('Memory: see what Kira remembers',()=>setSheet('memory'))}<Text style={text}>Your chats are scoped to your account and saved for 90 days. When you rate an answer, authorised support staff can review that question and answer to improve Kira. You can remove saved answers from History.</Text><Text style={text}>Questions and attachments are processed by external AI services. Do not include passwords, payment details or other people's confidential information.</Text><Text style={text}>Kira can read your timetable and find published campus services. Timetable changes require you to review a schedule card and confirm it. You can edit the saved entry or undo a change within 24 hours if the entry has not changed again. It cannot manage accounts or perform admin actions.</Text><Text style={text}>Attach one PDF or text file up to 100 MB, or one image up to 8 MB. Larger documents are read on your device and relevant excerpts are selected for the answer. Kira identifies excerpted sources. Short scanned PDFs can be read too. For a larger scan, attach the relevant pages as photos. Compress files larger than 100 MB.</Text></View>:null}
             {sheet==='history'?<View>
               <View style={{flexDirection:'row',alignItems:'center',marginBottom:10,borderWidth:1,borderColor:theme.border,borderRadius:12,paddingLeft:12}}><TextInput accessibilityLabel="Search conversations" value={search} onChangeText={setSearch} placeholder="Search saved work" placeholderTextColor={theme.textMuted} style={{...text,flex:1,paddingVertical:11}} onSubmitEditing={()=>void loadHistory(search,0)}/>{smallButton('Search',()=>void loadHistory(search,0),historyBusy)}</View>
               {historyError?<Text accessibilityRole="alert" style={muted}>{historyError}</Text>:null}{historyBusy?<WorkStatus label="Opening saved work…"/>:null}

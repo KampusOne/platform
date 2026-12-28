@@ -23,13 +23,16 @@ export function useInk() {
 export function Reveal({
   children,
   delay = 0,
+  still = false,
   style,
 }: {
   children: ReactNode;
   delay?: number;
+  /** Already on the screen, for example an answer that was read while it was written. */
+  still?: boolean;
   style?: ViewStyle;
 }) {
-  const reduced = useReducedMotionPreference();
+  const reduced = useReducedMotionPreference() || still;
   const v = useRef(new Animated.Value(reduced ? 1 : 0)).current;
   useEffect(() => {
     if (reduced) {
