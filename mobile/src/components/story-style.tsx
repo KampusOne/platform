@@ -1,11 +1,12 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useAudioPlayer } from "expo-audio";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAppearance } from "@/src/lib/appearance";
 import { api } from "@/src/lib/api";
 import { KeyboardModal as Modal, KeyboardScrollView } from "./keyboard-viewport";
+import { SkeletonBlock } from "./skeleton";
 
 import { LinearGradient } from "expo-linear-gradient";
 import { faces, inks, palettes, type Palette, type Presentation } from "@/src/lib/story-appearance";
@@ -99,7 +100,7 @@ function SongSheet({ chosen, close, choose }: { chosen: StorySong | null; close:
           <TextInput accessibilityLabel="Search songs" value={query} onChangeText={setQuery} maxLength={60} placeholder="Song, artist or mood" placeholderTextColor={t.textMuted}
             style={{ minHeight: 46, borderRadius: 13, borderWidth: 1, borderColor: t.border, paddingHorizontal: 14, fontFamily: t.font.body, fontSize: 16, color: t.text }} />
           <KeyboardScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0 }}>
-            {!songs && !error ? <ActivityIndicator color={t.accentText} style={{ marginVertical: 24 }} /> : null}
+            {!songs && !error ? <View accessibilityLabel="Opening songs" accessibilityState={{ busy: true }} style={{ gap: 12, paddingVertical: 6 }}>{[0, 1, 2].map((n) => <SkeletonBlock key={n} width="100%" height={46} radius={14} />)}</View> : null}
             {error ? <View style={{ gap: 10, paddingVertical: 12 }}><Text accessibilityRole="alert" style={small}>{error}</Text>{action("Try again", () => setAttempt((n) => n + 1), false)}</View> : null}
             {songs && !songs.length && !error ? <Text style={{ ...small, paddingVertical: 18 }}>{query.trim() ? "No song matches. Try another word." : "No songs have been added yet. The three campus tracks still work."}</Text> : null}
             {songs?.map((song) => {
