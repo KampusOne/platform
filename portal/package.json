@@ -16,7 +16,7 @@
     "fast-png": "6.4.0",
     "jose": "6.2.12",
     "jpeg-js": "0.4.4",
-    "next": "16.3.4",
+    "next": "16.5.3",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "sharp": "0.35.5"
@@ -26,7 +26,7 @@
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",
     "eslint": "9.39.2",
-    "eslint-config-next": "16.3.4",
+    "eslint-config-next": "16.5.3",
     "maplibre-gl": "^6.11.2",
     "typescript": "6.0.3"
   }
