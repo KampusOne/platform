@@ -68,8 +68,14 @@ export async function resolveAdminScope(env:Bindings,user:AdminUser,requested?:s
 export function permissionForAdminRoute(path:string,method:string):string|null{
  const read=method==='GET'||method==='HEAD';
  if(path==='/access')return 'access';
- if(path.startsWith('/newsletter/')||path==='/feed-control'||path.startsWith('/feed-control/'))return 'content.manage';
- if(path==='/attention'||path==='/insights')return 'overview.view';
+ if(path==='/newsletter'||path.startsWith('/newsletter/')||path==='/feed-control'||path.startsWith('/feed-control/'))return 'content.manage';
+ if(path==='/attention'||path==='/insights'||path==='/queues')return 'overview.view';
+ if(path.startsWith('/desk/people'))return read?'users.view':'users.manage';
+ if(/^\/desk\/(products|stores|categories)$/.test(path))return 'marketplace.view';
+ if(/^\/desk\/(disputes|payments|payment-events|subscribers)$/.test(path))return 'finance.view';
+ if(path==='/desk/audit')return 'audit.view';
+ if(path==='/desk/system')return 'overview.view';
+ if(path==='/desk/kira'||path==='/desk/kira/sample')return 'ai.view';
  // Noah answers inside the person's own permissions. Each lookup and change checks its own.
  if(path==='/noah'||path.startsWith('/noah/'))return 'overview.view';
  if(path==='/moderation'||path.startsWith('/moderation/'))return 'content.manage';

@@ -5,9 +5,10 @@ import { currentUser } from "../middleware/auth";
 import { resolveAdminScope } from "../lib/admin-access";
 import { recordAudit } from "../lib/audit";
 import { setting } from '../lib/platform-settings';
-import { database } from "../lib/database";
+import { database, firstRow } from "../lib/database";
 import { input } from "../lib/input";
 import { AppError } from "../lib/errors";
+import { bachsCollectionsEnabled } from "../lib/collection-provider";
 import { inclusiveStoreReady } from "../lib/commerce-pricing";
 import { pricedTutorialReady } from "../lib/tutorial-pricing";
 import { kiraBillingReady, resolveKiraPlanPrice } from "../lib/kira-billing";
@@ -451,6 +452,52 @@ financePolicyRoutes.post("/fee-policies", async (c) => {
     },
   });
   return c.json({ id: policyId, active: true }, 201);
+});
+/** Prices set up at one school, given to others. Each school still gets its own versions. */
+financePolicyRoutes.get("/schools-with-prices", async (c) => {
+  await resolveAdminScope(c.env, currentUser(c), c.req.query("universityId"), "finance.view");
+  // A school can take a payment only when its own provider rules are approved. Bachs needs a second one.
+  const rows = await database(c.env).execute(sql`with s as (
+    select u.id,u.name,(select p.listed_amount_kobo from app_private.active_kira_price_plans a join app_private.kira_price_plans p on p.id=a.plan_id where a.university_id=u.id and a.tier='pro' and p.available and p.active_status) pro,
+      (select p.buyer_basis_points from app_private.active_commerce_fee_policies a join app_private.commerce_fee_policies p on p.id=a.policy_id where a.university_id=u.id and a.kind='STORE') charge,
+      exists(select 1 from app_private.payment_fee_profiles f where f.university_id=u.id and f.transaction_class='LOCAL_COLLECTION' and f.status='APPROVED' and f.effective_from<=now() and (f.effective_to is null or f.effective_to>now()))
+        and (${!bachsCollectionsEnabled(c.env)} or exists(select 1 from app_private.bachs_fee_profiles f where f.university_id=u.id and f.context='CHECKOUT_BANK_TRANSFER' and f.status='APPROVED' and f.effective_from<=now() and (f.effective_to is null or f.effective_to>now()))) payable,
+      exists(select 1 from app_private.active_payout_cost_policies a join app_private.payout_cost_policies p on p.id=a.policy_id where a.university_id=u.id and p.provider=${bachsCollectionsEnabled(c.env) ? "BACHS" : "PAYSTACK"}) withdraw,
+      exists(select 1 from public.delivery_zones z where z.university_id=u.id and z.active) delivery
+    from public.universities u where u.deleted_at is null
+  ) select * from s where pro is not null or charge is not null or payable or withdraw or delivery order by name`);
+  return c.json({ schools: rows.rows });
+});
+financePolicyRoutes.post("/copy-prices", async (c) => {
+  const user = currentUser(c), data = await input(c, z.object({
+    from: z.string().uuid(), to: z.union([z.literal("ALL"), z.array(z.string().uuid()).min(1).max(400)]),
+    plans: z.boolean(), serviceCharge: z.boolean(), withdrawals: z.boolean().default(false), delivery: z.boolean().default(false), reason: z.string().trim().min(10).max(1000),
+  }).strict() as z.ZodType<{ from: string; to: "ALL" | string[]; plans: boolean; serviceCharge: boolean; withdrawals: boolean; delivery: boolean; reason: string }>);
+  if (!user.operatorRoles.includes("PLATFORM_ADMIN")) throw new AppError(403, "FORBIDDEN", "Only a platform administrator can copy prices to other schools.");
+  if (!data.plans && !data.serviceCharge && !data.withdrawals && !data.delivery) throw new AppError(400, "BAD_REQUEST", "Choose what to copy.");
+  // The school being copied must be able to take a payment itself.
+  await resolveProviderCollection(c.env, data.from);
+  const targets = data.to === "ALL" ? null : data.to;
+  const done = (await database(c.env).execute(sql`select * from app_private.copy_school_prices(${user.id}::uuid,${data.from}::uuid,${targets ? sql.param(targets) : null}::uuid[],${data.plans},${data.serviceCharge},${data.withdrawals},${data.delivery},${data.reason})`)).rows[0] as { schools: number; provider_rules: number; plans: number; policies: number; withdrawals: number; zones: number } | undefined;
+  await recordAudit(c.env, { actorUserId: user.id, universityId: data.from, action: "finance.prices_copied", targetType: "university", targetId: data.from, requestId: c.get("requestId"), metadata: { ...data, to: data.to === "ALL" ? "ALL" : data.to.length, ...done } });
+  return c.json({ schools: done?.schools ?? 0, plans: done?.plans ?? 0, policies: done?.policies ?? 0, withdrawals: done?.withdrawals ?? 0, zones: done?.zones ?? 0 });
+});
+/** Rider delivery at one school. The fee itself comes from the distance on the map. */
+financePolicyRoutes.get("/delivery-areas", async (c) => {
+  const scope = await resolveAdminScope(c.env, currentUser(c), c.req.query("universityId"), "finance.view");
+  const rows = await database(c.env).execute(sql`select z.id,z.university_id "schoolId",u.name school,z.name,z.active,z.max_package_weight_grams "maxGrams",k.name campus,z.updated_at "updatedAt",(select count(*)::int from public.delivery_jobs j where j.zone_id=z.id) trips
+    from public.delivery_zones z join public.universities u on u.id=z.university_id left join public.institution_campuses k on k.id=z.campus_id where (${scope}::uuid is null or z.university_id=${scope}::uuid) order by z.active desc,u.name,z.name limit 400`);
+  return c.json({ areas: rows.rows });
+});
+financePolicyRoutes.put("/delivery-areas", async (c) => {
+  const user = currentUser(c), data = await input(c, z.object({ id: z.string().uuid().nullable(), schoolId: z.string().uuid(), name: z.string().trim().min(2).max(100), active: z.boolean(), maxGrams: z.number().int().min(100).max(50_000).nullable() }).strict());
+  await resolveAdminScope(c.env, user, data.schoolId, "finance.review");
+  const saved = firstRow(await database(c.env).execute<{ id: string }>(data.id
+    ? sql`update public.delivery_zones set name=${data.name},active=${data.active},max_package_weight_grams=${data.maxGrams},updated_at=now() where id=${data.id}::uuid and university_id=${data.schoolId}::uuid returning id`
+    : sql`insert into public.delivery_zones(id,university_id,name,base_fee_kobo,active,max_package_weight_grams,earning_formula_version) values(gen_random_uuid(),${data.schoolId}::uuid,${data.name},80000,${data.active},${data.maxGrams},'DISTANCE_V2') on conflict(university_id,name) do update set active=excluded.active,max_package_weight_grams=excluded.max_package_weight_grams,updated_at=now() returning id`));
+  if (!saved) throw new AppError(404, "NOT_FOUND", "That delivery area no longer exists.");
+  await recordAudit(c.env, { actorUserId: user.id, universityId: data.schoolId, action: "delivery.area.saved", targetType: "delivery_zone", targetId: saved.id, requestId: c.get("requestId"), metadata: { name: data.name, active: data.active, maxGrams: data.maxGrams } });
+  return c.json(saved);
 });
 financePolicyRoutes.post("/check-published-fees", async (c) => {
   const data = await input(c, z.object({ universityId: z.string().uuid() })),

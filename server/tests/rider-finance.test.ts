@@ -286,6 +286,7 @@ beforeAll(async () => {
     "20261003081000_verified_failed_payout_release.sql",
     "20261003120000_configurable_kira_pricing.sql",
     "20261003122000_kira_plan_catalogue.sql",
+    "20261228109000_plan_gifts.sql",
     "20261003123000_payment_pricing_profiles.sql",
     "20261003124000_payout_fee_components.sql",
     "20261003125000_verified_refund_accounting.sql",

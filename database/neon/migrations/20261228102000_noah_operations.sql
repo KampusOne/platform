@@ -135,7 +135,7 @@ language sql set search_path = pg_catalog, public, app_private as $$
     select 'PAYOUT', r.university_id, 'Payout request: ₦' || to_char(r.amount_kobo / 100.0, 'FM999,999,990.##'), 'From ' || a.display_name || '. It waits for your approval.', '/admin/finance', jsonb_build_object('payoutId', r.id), 'payout:' || r.id, r.requested_at
     from public.payout_requests r cross join opts join public.agent_profiles a on a.id = r.agent_profile_id where r.requested_at >= opts.since
     union all
-    select 'SYSTEM', null, 'A background job keeps failing: ' || j.job, coalesce(j.last_error, 'No detail recorded.'), '/admin/system', jsonb_build_object('job', j.job, 'failures', j.failures), 'job:' || j.job || ':' || to_char(now() at time zone 'Africa/Lagos', 'YYYY-MM-DD'), now()
+    select 'SYSTEM', null, 'A background job keeps failing: ' || j.job, coalesce(j.last_error, 'No detail recorded.'), '/admin/controls/system', jsonb_build_object('job', j.job, 'failures', j.failures), 'job:' || j.job || ':' || to_char(now() at time zone 'Africa/Lagos', 'YYYY-MM-DD'), now()
     from app_private.job_health j where j.failures >= 5
   ), saved as (
     insert into app_private.noah_alerts(kind, institution_id, title, body, path, data, dedupe_key, created_at)

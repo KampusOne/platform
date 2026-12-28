@@ -52,6 +52,21 @@ export const saleKinds: Record<string, string> = { STORE: "Marketplace", COLLECT
 export const change = (now: number, before: number) => (before ? Math.round(((now - before) / before) * 1000) / 10 : null);
 
 /** Everything the dashboard and Noah say about the business, from one round trip to the database. */
+/** Everything that waits for a person, counted in one query. */
+export type Waiting = Record<"reviews" | "reports" | "applications" | "products" | "materials" | "support" | "payouts" | "disputes" | "jobs", number>;
+export function waitingWork(scope: string | null) {
+  const mine = (column: string) => sql`(${scope}::uuid is null or ${sql.raw(column)}=${scope}::uuid)`;
+  return sql`select (select count(*)::int from app_private.content_reviews where state='OPEN' and ${mine("institution_id")}) reviews,
+        (select count(distinct post_id)::int from public.feed_reports where status='OPEN' and ${mine("institution_id")}) reports,
+        (select count(*)::int from public.agent_applications where status in ('SUBMITTED','IN_REVIEW') and ${mine("university_id")}) applications,
+        (select count(*)::int from public.vendor_products where status='SUBMITTED' and ${mine("university_id")}) products,
+        (select count(*)::int from public.tutorial_resources where status='SUBMITTED' and deleted_at is null and ${mine("university_id")}) materials,
+        (select count(*)::int from public.support_requests where status<>'RESOLVED' and awaiting='STAFF' and ${mine("institution_id")}) support,
+        (select count(*)::int from public.payout_requests where status in ('REQUESTED','IN_REVIEW','APPROVED','OTP_REQUIRED','REQUIRES_REVIEW') and ${mine("university_id")}) payouts,
+        (select count(*)::int from public.disputes where status not in ('RESOLVED','CLOSED') and ${mine("university_id")}) disputes,
+        (select count(*)::int from app_private.job_health where failures>=5) jobs`;
+}
+
 export async function insights(env: Bindings, scope: string | null, period: Period, include: { money: boolean; activity: boolean }) {
   const { start, end, previousStart } = period, until = previousEnd(period);
   const mine = (column: string) => sql`(${scope}::uuid is null or ${sql.raw(column)}=${scope}::uuid)`;
@@ -60,7 +75,7 @@ export async function insights(env: Bindings, scope: string | null, period: Peri
   const before = (column: string) => sql`${sql.raw(column)}>=${previousStart}::timestamptz and ${sql.raw(column)}<${until}::timestamptz`;
   const joined = sql.raw("(u.created_at at time zone 'UTC')");
   const none = sql`select 1 where false`;
-  const [kinds = [], money = [], leaders = [], people = [], growth = [], usage = [], screens = [], platforms = [], kira = [], queues = [], web = []] = await batch<Record<string, unknown>[][]>(env, [
+  const [kinds = [], money = [], leaders = [], people = [], growth = [], usage = [], screens = [], platforms = [], kira = [], queues = [], web = [], campuses = []] = await batch<Record<string, unknown>[][]>(env, [
     include.money ? sql`select kind,count(*) filter(where ${current("paid_at")})::int sales,coalesce(sum(gross_kobo) filter(where ${current("paid_at")}),0)::float8 gross,
         coalesce(sum(service_kobo) filter(where ${current("paid_at")}),0)::float8 service,coalesce(sum(delivery_kobo) filter(where ${current("paid_at")}),0)::float8 delivery,
         count(*) filter(where ${before("paid_at")})::int "previousSales",coalesce(sum(gross_kobo) filter(where ${before("paid_at")}),0)::float8 "previousGross",coalesce(sum(service_kobo) filter(where ${before("paid_at")}),0)::float8 "previousService"
@@ -92,20 +107,14 @@ export async function insights(env: Bindings, scope: string | null, period: Peri
     sql`select r.mode,count(*)::int requests,count(distinct r.user_id)::int people,count(*) filter(where r.status='FAILED')::int failed,
         count(*) filter(where r.result#>>'{feedback,rating}'='like')::int likes,count(*) filter(where r.result#>>'{feedback,rating}'='dislike')::int dislikes
       from app_private.ai_requests r left join public.profiles p on p.user_id=r.user_id where ${current("r.created_at")} and ${mine("p.university_id")} group by 1 order by 2 desc`,
-    sql`select (select count(*)::int from app_private.content_reviews where state='OPEN' and ${mine("institution_id")}) reviews,
-        (select count(distinct post_id)::int from public.feed_reports where status='OPEN' and ${mine("institution_id")}) reports,
-        (select count(*)::int from public.agent_applications where status in ('SUBMITTED','IN_REVIEW') and ${mine("university_id")}) applications,
-        (select count(*)::int from public.vendor_products where status='SUBMITTED' and ${mine("university_id")}) products,
-        (select count(*)::int from public.tutorial_resources where status='SUBMITTED' and deleted_at is null and ${mine("university_id")}) materials,
-        (select count(*)::int from public.support_requests where status<>'RESOLVED' and awaiting='STAFF' and ${mine("institution_id")}) support,
-        (select count(*)::int from public.payout_requests where status in ('REQUESTED','IN_REVIEW','APPROVED','OTP_REQUIRED','REQUIRES_REVIEW') and ${mine("university_id")}) payouts,
-        (select count(*)::int from public.disputes where status not in ('RESOLVED','CLOSED') and ${mine("university_id")}) disputes,
-        (select count(*)::int from app_private.job_health where failures>=5) jobs`,
+    waitingWork(scope),
     include.activity && scope === null ? sql`select 'total' part,null at,null name,count(*)::int views,count(distinct visitor)::int people,0 previous from app_private.website_visits where ${current("created_at")}
       union all select 'before',null,null,count(*)::int,count(distinct visitor)::int,0 from app_private.website_visits where ${before("created_at")}
       union all select 'slot',${slot("created_at")},null,count(*)::int,count(distinct visitor)::int,0 from app_private.website_visits where ${current("created_at")} group by 2
       union all select * from (select 'page',null,path,count(*)::int,count(distinct visitor)::int,0 from app_private.website_visits where ${current("created_at")} group by path order by 4 desc limit 10) p
       union all select * from (select 'source',null,source,count(*)::int,count(distinct visitor)::int,0 from app_private.website_visits where ${current("created_at")} group by source order by 4 desc limit 10) s` : none,
+    sql`select s.name,count(*)::int total,count(*) filter(where ${joined}>=${start}::timestamptz and ${joined}<${end}::timestamptz)::int joined
+      from public.users u join public.profiles p on p.user_id=u.id join public.universities s on s.id=p.university_id where u.deleted_at is null and u.email_verified_at is not null and ${mine("p.university_id")} group by s.id,s.name order by 2 desc,1 limit 15`,
   ]);
   const byKind = kinds as unknown as Kind[], sum = (key: keyof Omit<Kind, "kind">) => byKind.reduce((total, row) => total + Number(row[key]), 0);
   const person = people[0] as { total: number; joined: number; joinedBefore: number; sellers: number } | undefined;
@@ -121,7 +130,7 @@ export async function insights(env: Bindings, scope: string | null, period: Peri
       kinds: byKind.filter((row) => row.sales || row.previousSales).map((row) => ({ ...row, name: saleKinds[row.kind] ?? row.kind })).sort((a, b) => b.gross - a.gross),
       timeline: money as Point[], schools: list("school"), topSellers: list("seller"), topBuyers: list("buyer"), topItems: list("item"),
     } : null,
-    people: { total: person?.total ?? 0, joined: person?.joined ?? 0, joinedBefore: person?.joinedBefore ?? 0, sellers: person?.sellers ?? 0, timeline: growth as Point[] },
+    people: { total: person?.total ?? 0, joined: person?.joined ?? 0, joinedBefore: person?.joinedBefore ?? 0, sellers: person?.sellers ?? 0, timeline: growth as Point[], schools: campuses as { name: string; total: number; joined: number }[] },
     activity: include.activity ? {
       sessions: total?.sessions ?? 0, sessionsBefore: total?.sessionsBefore ?? 0, minutes: Math.round((total?.seconds ?? 0) / 60), views: total?.views ?? 0, viewsBefore: total?.viewsBefore ?? 0,
       active: total?.active ?? 0, activeBefore: total?.activeBefore ?? 0, timeline: usage.filter((row) => row.part === "slot").map(({ at, sessions, views, active }) => ({ at, sessions, views, active })) as Point[],
@@ -135,6 +144,6 @@ export async function insights(env: Bindings, scope: string | null, period: Peri
     kira: {
       requests: modes.reduce((n, row) => n + row.requests, 0), failed: modes.reduce((n, row) => n + row.failed, 0), likes: modes.reduce((n, row) => n + row.likes, 0), dislikes: modes.reduce((n, row) => n + row.dislikes, 0), modes,
     },
-    queues: (queues[0] ?? {}) as Record<"reviews" | "reports" | "applications" | "products" | "materials" | "support" | "payouts" | "disputes" | "jobs", number>,
+    queues: (queues[0] ?? {}) as Waiting,
   };
 }

@@ -206,7 +206,7 @@ export const tools: Tool[] = [
     z.object({ stories: z.array(z.object({ title: z.string().trim().min(3).max(180), body: z.string().trim().min(20).max(2800), schools: z.array(z.string().max(160)).min(1).max(60) })).min(1).max(10) }), async (turn, value) => {
       const scope = await resolveAdminScope(turn.env, turn.staff, undefined, "content.manage"), { schools } = await newsletterSchools(turn.env, scope), open = new Map(schools.map((entry) => [entry.id, entry.name]));
       const items = await Promise.all(value.stories.map(async (story) => {
-        const campuses = story.schools.some((name) => /^all\b/i.test(name)) ? [...open.keys()].slice(0, 250) : [...new Set((await Promise.all(story.schools.map((name) => findSchool(turn, name)))).flatMap((entry) => (entry ? [entry.id] : [])))];
+        const campuses = story.schools.some((name) => /^all\b/i.test(name)) ? [...open.keys()] : [...new Set((await Promise.all(story.schools.map((name) => findSchool(turn, name)))).flatMap((entry) => (entry ? [entry.id] : [])))];
         const blocked = campuses.filter((id) => !open.has(id));
         if (blocked.length) throw new AppError(403, "FORBIDDEN", "The newsletter account cannot post to one of those schools yet.");
         return { title: story.title, body: story.body, campuses };

@@ -750,7 +750,7 @@
         },
         {
           "file": "server/src/routes/admin.ts",
-          "line": 164
+          "line": 166
         }
       ],
       "classification": "security",
@@ -768,7 +768,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 344
+          "line": 346
         }
       ],
       "classification": "mutation",
@@ -822,7 +822,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 431
+          "line": 433
         }
       ],
       "classification": "mutation",
@@ -840,7 +840,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 375
+          "line": 377
         }
       ],
       "classification": "mutation",
@@ -894,7 +894,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 310
+          "line": 312
         }
       ],
       "classification": "security",
@@ -930,7 +930,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1020
+          "line": 1022
         }
       ],
       "classification": "security",
@@ -966,7 +966,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 77
+          "line": 78
         }
       ],
       "classification": "mutation",
@@ -1398,7 +1398,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 830
+          "line": 832
         }
       ],
       "classification": "security",
@@ -1416,7 +1416,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 982
+          "line": 984
         }
       ],
       "classification": "mutation",
@@ -1434,7 +1434,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 922
+          "line": 924
         }
       ],
       "classification": "mutation",
@@ -1452,7 +1452,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 894
+          "line": 896
         }
       ],
       "classification": "mutation",
@@ -1470,7 +1470,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 856
+          "line": 858
         }
       ],
       "classification": "mutation",
@@ -1488,7 +1488,277 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 178
+          "line": 180
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/desk/audit",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 161
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/desk/categories",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 126
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/desk/disputes",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 132
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/desk/kira/sample",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 196
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/desk/kira",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 180
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/desk/payment-events",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 148
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/desk/payments",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 140
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/desk/people/:id/plan",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 99
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/desk/people/:id",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 54
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/admin/desk/people/:id",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 84
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/desk/people",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 38
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/desk/products",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 112
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/desk/stores",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 119
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/desk/subscribers",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 154
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/desk/system",
+      "sources": [
+        {
+          "file": "server/src/routes/desk.ts",
+          "line": 167
         }
       ],
       "classification": "security",
@@ -1614,7 +1884,61 @@
       "sources": [
         {
           "file": "server/src/routes/finance-policies.ts",
-          "line": 455
+          "line": 502
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/finance/copy-prices",
+      "sources": [
+        {
+          "file": "server/src/routes/finance-policies.ts",
+          "line": 471
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/finance/delivery-areas",
+      "sources": [
+        {
+          "file": "server/src/routes/finance-policies.ts",
+          "line": 486
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/admin/finance/delivery-areas",
+      "sources": [
+        {
+          "file": "server/src/routes/finance-policies.ts",
+          "line": 492
         }
       ],
       "classification": "mutation",
@@ -1632,7 +1956,7 @@
       "sources": [
         {
           "file": "server/src/routes/finance-policies.ts",
-          "line": 325
+          "line": 326
         }
       ],
       "classification": "mutation",
@@ -1650,7 +1974,7 @@
       "sources": [
         {
           "file": "server/src/routes/finance-policies.ts",
-          "line": 311
+          "line": 312
         }
       ],
       "classification": "security",
@@ -1668,7 +1992,7 @@
       "sources": [
         {
           "file": "server/src/routes/finance-policies.ts",
-          "line": 264
+          "line": 265
         }
       ],
       "classification": "security",
@@ -1686,7 +2010,7 @@
       "sources": [
         {
           "file": "server/src/routes/finance-policies.ts",
-          "line": 396
+          "line": 397
         }
       ],
       "classification": "mutation",
@@ -1704,7 +2028,7 @@
       "sources": [
         {
           "file": "server/src/routes/finance-policies.ts",
-          "line": 362
+          "line": 363
         }
       ],
       "classification": "mutation",
@@ -1722,7 +2046,7 @@
       "sources": [
         {
           "file": "server/src/routes/finance-policies.ts",
-          "line": 196
+          "line": 197
         }
       ],
       "classification": "mutation",
@@ -1740,7 +2064,7 @@
       "sources": [
         {
           "file": "server/src/routes/finance-policies.ts",
-          "line": 197
+          "line": 198
         }
       ],
       "classification": "security",
@@ -1758,7 +2082,7 @@
       "sources": [
         {
           "file": "server/src/routes/finance-policies.ts",
-          "line": 216
+          "line": 217
         }
       ],
       "classification": "mutation",
@@ -1956,7 +2280,7 @@
       "sources": [
         {
           "file": "server/src/routes/finance-policies.ts",
-          "line": 287
+          "line": 288
         }
       ],
       "classification": "security",
@@ -2114,11 +2438,29 @@
     },
     {
       "method": "GET",
+      "path": "/v1/admin/finance/schools-with-prices",
+      "sources": [
+        {
+          "file": "server/src/routes/finance-policies.ts",
+          "line": 457
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
       "path": "/v1/admin/finance/transfer-policies",
       "sources": [
         {
           "file": "server/src/routes/finance-policies.ts",
-          "line": 32
+          "line": 33
         }
       ],
       "classification": "security",
@@ -2136,7 +2478,7 @@
       "sources": [
         {
           "file": "server/src/routes/finance-policies.ts",
-          "line": 46
+          "line": 47
         }
       ],
       "classification": "mutation",
@@ -2262,7 +2604,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 83
+          "line": 89
         }
       ],
       "classification": "mutation",
@@ -2280,7 +2622,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 90
+          "line": 96
         }
       ],
       "classification": "mutation",
@@ -2298,7 +2640,25 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 72
+          "line": 78
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/newsletter/news",
+      "sources": [
+        {
+          "file": "server/src/routes/newsletter.ts",
+          "line": 94
         }
       ],
       "classification": "security",
@@ -2316,7 +2676,7 @@
       "sources": [
         {
           "file": "server/src/routes/newsletter.ts",
-          "line": 59
+          "line": 60
         }
       ],
       "classification": "mutation",
@@ -2334,7 +2694,7 @@
       "sources": [
         {
           "file": "server/src/routes/newsletter.ts",
-          "line": 68
+          "line": 69
         }
       ],
       "classification": "mutation",
@@ -2347,12 +2707,30 @@
       "portalFreshMs": 0
     },
     {
+      "method": "GET",
+      "path": "/v1/admin/newsletter",
+      "sources": [
+        {
+          "file": "server/src/routes/newsletter.ts",
+          "line": 83
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
       "method": "POST",
       "path": "/v1/admin/noah/actions/:id/cancel",
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 55
+          "line": 61
         }
       ],
       "classification": "mutation",
@@ -2370,7 +2748,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 54
+          "line": 60
         }
       ],
       "classification": "mutation",
@@ -2388,7 +2766,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 53
+          "line": 59
         }
       ],
       "classification": "security",
@@ -2406,7 +2784,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 67
+          "line": 73
         }
       ],
       "classification": "mutation",
@@ -2424,7 +2802,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 57
+          "line": 63
         }
       ],
       "classification": "security",
@@ -2442,7 +2820,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 32
+          "line": 38
         }
       ],
       "classification": "mutation",
@@ -2460,7 +2838,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 177
+          "line": 183
         }
       ],
       "classification": "mutation",
@@ -2478,7 +2856,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 117
+          "line": 123
         }
       ],
       "classification": "security",
@@ -2496,7 +2874,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 128
+          "line": 134
         }
       ],
       "classification": "mutation",
@@ -2514,7 +2892,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 153
+          "line": 159
         }
       ],
       "classification": "mutation",
@@ -2532,7 +2910,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 166
+          "line": 172
         }
       ],
       "classification": "mutation",
@@ -2550,7 +2928,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 171
+          "line": 177
         }
       ],
       "classification": "mutation",
@@ -2568,7 +2946,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 146
+          "line": 152
         }
       ],
       "classification": "mutation",
@@ -2586,7 +2964,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 136
+          "line": 142
         }
       ],
       "classification": "mutation",
@@ -2604,7 +2982,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 49
+          "line": 55
         }
       ],
       "classification": "mutation",
@@ -2622,7 +3000,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 41
+          "line": 47
         }
       ],
       "classification": "security",
@@ -2640,7 +3018,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 37
+          "line": 43
         }
       ],
       "classification": "security",
@@ -2658,7 +3036,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 96
+          "line": 102
         }
       ],
       "classification": "mutation",
@@ -2676,7 +3054,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1241
+          "line": 1243
         }
       ],
       "classification": "mutation",
@@ -2694,7 +3072,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1517
+          "line": 1519
         }
       ],
       "classification": "mutation",
@@ -2766,7 +3144,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1164
+          "line": 1166
         }
       ],
       "classification": "mutation",
@@ -2874,7 +3252,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1589
+          "line": 1591
         }
       ],
       "classification": "mutation",
@@ -2928,7 +3306,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1368
+          "line": 1370
         }
       ],
       "classification": "mutation",
@@ -2946,7 +3324,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1667
+          "line": 1669
         }
       ],
       "classification": "mutation",
@@ -2964,7 +3342,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1280
+          "line": 1282
         }
       ],
       "classification": "mutation",
@@ -2982,7 +3360,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1456
+          "line": 1458
         }
       ],
       "classification": "mutation",
@@ -3000,7 +3378,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1037
+          "line": 1039
         }
       ],
       "classification": "security",
@@ -3050,11 +3428,29 @@
     },
     {
       "method": "GET",
+      "path": "/v1/admin/queues",
+      "sources": [
+        {
+          "file": "server/src/routes/noah.ts",
+          "line": 33
+        }
+      ],
+      "classification": "security",
+      "backend": "fresh",
+      "authorization": "Fresh session, tenant, role and object checks in source router",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
       "path": "/v1/admin/release-phases",
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 1724
+          "line": 1726
         }
       ],
       "classification": "security",
@@ -3216,7 +3612,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 102
+          "line": 108
         }
       ],
       "classification": "security",
@@ -3234,7 +3630,7 @@
       "sources": [
         {
           "file": "server/src/routes/noah.ts",
-          "line": 108
+          "line": 114
         }
       ],
       "classification": "mutation",
@@ -3360,7 +3756,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 557
+          "line": 559
         }
       ],
       "classification": "mutation",
@@ -3378,7 +3774,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 549
+          "line": 551
         }
       ],
       "classification": "mutation",
@@ -3396,7 +3792,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 598
+          "line": 600
         }
       ],
       "classification": "mutation",
@@ -3414,7 +3810,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 734
+          "line": 736
         }
       ],
       "classification": "mutation",
@@ -3432,7 +3828,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 668
+          "line": 670
         }
       ],
       "classification": "mutation",
@@ -3450,7 +3846,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 792
+          "line": 794
         }
       ],
       "classification": "mutation",
@@ -3468,7 +3864,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 484
+          "line": 486
         }
       ],
       "classification": "security",
@@ -3540,7 +3936,7 @@
       "sources": [
         {
           "file": "server/src/routes/admin.ts",
-          "line": 285
+          "line": 287
         }
       ],
       "classification": "security",
@@ -9035,7 +9431,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 546
+          "line": 554
         }
       ],
       "classification": "mutation",
@@ -9053,7 +9449,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 579
+          "line": 587
         }
       ],
       "classification": "mutation",
@@ -9071,7 +9467,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 596
+          "line": 604
         }
       ],
       "classification": "volatile",
@@ -9089,7 +9485,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 324
+          "line": 326
         }
       ],
       "classification": "mutation",
@@ -9107,7 +9503,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 302
+          "line": 304
         }
       ],
       "classification": "mutation",
@@ -9125,7 +9521,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 296
+          "line": 298
         }
       ],
       "classification": "mutation",
@@ -9143,7 +9539,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 311
+          "line": 313
         }
       ],
       "classification": "mutation",
@@ -9161,7 +9557,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 347
+          "line": 349
         }
       ],
       "classification": "mutation",
@@ -9179,7 +9575,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 268
+          "line": 270
         }
       ],
       "classification": "mutation",
@@ -9197,7 +9593,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 376
+          "line": 378
         }
       ],
       "classification": "mutation",

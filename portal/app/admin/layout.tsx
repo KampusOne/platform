@@ -1,22 +1,10 @@
-import localFont from "next/font/local";
-import { AccessGate } from "@/components/access-gate";
-import { AdminProvider } from "@/components/admin-context";
+import type { Metadata, Viewport } from "next";
+import { DeskGate } from "@/components/desk/gate";
+import "@/components/desk/desk.css";
 
-const heading = localFont({
-  src: [
-    { path: "../fonts/manrope-600.ttf", weight: "600" },
-    { path: "../fonts/manrope-800.ttf", weight: "800" },
-  ],
-  display: "swap",
-  variable: "--font-operations",
-});
-
-export const viewport = { themeColor: "#ffffff" };
+export const metadata: Metadata = { title: { default: "Campus One dashboard", template: "%s | Campus One dashboard" } };
+export const viewport: Viewport = { colorScheme: "light", themeColor: "#edf1ec" };
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
-  return (
-    <div className={`admin-console ${heading.variable}`}>
-      <AccessGate surface="admin"><AdminProvider>{children}</AdminProvider></AccessGate>
-    </div>
-  );
+  return <div className="desk"><DeskGate>{children}</DeskGate></div>;
 }

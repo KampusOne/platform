@@ -108,7 +108,7 @@ export type SyncCampus = { id: string; institution_id: string; name: string; sta
 const moved = () => new AppError(409, "CONFLICT", "This campus changed while you were working. Check again, then deploy.");
 
 /** Without a stamp it only checks. With the stamp from that check it publishes exactly what was checked. */
-export async function syncCampus(env: Bindings, campus: SyncCampus, actor: string, request: z.infer<typeof syncInput>) {
+export async function syncCampus(env: Bindings, campus: SyncCampus, actor: string, request: z.infer<typeof syncInput>, editor?: string) {
   if (campus.status !== "PUBLISHED") throw new AppError(422, "BAD_REQUEST", "Turn this campus on in the dashboard first.");
   const db = database(env), { rows, boundary, left } = readMapkap(request.dataset.features);
   const [existing, places] = await Promise.all([
@@ -139,7 +139,7 @@ export async function syncCampus(env: Bindings, campus: SyncCampus, actor: strin
   if (request.publish.stamp !== stamp) throw moved();
   if (!ready.length && !boundary && !removing.length) throw new AppError(422, "BAD_REQUEST", "There is nothing to deploy yet.");
   const payload = ready.map(({ osmRef: _ref, ...row }) => row);
-  const done = firstRow(await db.execute<{ result: { repeated: boolean; removedPlaces?: number; removedPaths?: number; revision: number } | null }>(sql`select app_private.sync_campus_map(${actor}::uuid,${campus.id}::uuid,${campus.map_revision},${"mapkap:" + stamp},${JSON.stringify(payload)}::jsonb,${boundary ? JSON.stringify(boundary) : null}::jsonb,${JSON.stringify(summary)}::jsonb) result`))?.result;
+  const done = firstRow(await db.execute<{ result: { repeated: boolean; removedPlaces?: number; removedPaths?: number; revision: number } | null }>(sql`select app_private.sync_campus_map(${actor}::uuid,${campus.id}::uuid,${campus.map_revision},${"mapkap:" + stamp},${JSON.stringify(payload)}::jsonb,${boundary ? JSON.stringify(boundary) : null}::jsonb,${JSON.stringify(editor ? { ...summary, editor } : summary)}::jsonb) result`))?.result;
   if (!done) throw moved();
   return { published: true as const, ...summary, removing: done.removedPlaces ?? 0, leftOut: left.slice(0, 200), revision: done.revision };
 }

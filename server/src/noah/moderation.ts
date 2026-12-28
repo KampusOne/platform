@@ -91,12 +91,13 @@ export async function sweepContent(env: Bindings) {
 }
 
 /** A full look on request, for chosen kinds, days and one school or all. */
-export async function scanContent(env: Bindings, options: { scope: string | null; days: number; kinds?: ContentKind[] | undefined }) {
+export async function scanContent(env: Bindings, options: { scope: string | null; days: number; kinds?: ContentKind[] | undefined; before?: string | undefined }) {
   const kinds = options.kinds?.length ? options.kinds : [...contentKinds];
   const items = await database(env).execute<Item>(sql`select kind,id,content,changed_at::text from app_private.public_content where visible and kind=any(${sql.param(kinds)}::text[])
-    and changed_at>now()-make_interval(days=>${options.days}) and (${options.scope}::uuid is null or institution_id=${options.scope}::uuid) order by changed_at desc limit 400`);
+    and changed_at>now()-make_interval(days=>${options.days}) and (${options.scope}::uuid is null or institution_id=${options.scope}::uuid) and (${options.before ?? null}::timestamptz is null or changed_at<${options.before ?? null}::timestamptz) order by changed_at desc limit 400`);
   const flagged = await flag(env, await findProblems(env, items.rows));
-  return { checked: items.rows.length, flagged };
+  // Newest first, 400 at a time. `next` is where the following look starts.
+  return { checked: items.rows.length, flagged, next: items.rows.length === 400 ? items.rows.at(-1)!.changed_at : null };
 }
 
 export type ReviewRow = {

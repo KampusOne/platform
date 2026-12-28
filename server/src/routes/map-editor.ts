@@ -68,7 +68,7 @@ mapEditorRoutes.post("/campuses/:id/deploy", async (c) => {
   if (request.publish && !me.can_deploy) throw new AppError(403, "FORBIDDEN", "Your link can save changes. Ask the person who sent it to deploy them.");
   const rate = firstRow(await database(c.env).execute<{ allowed: boolean }>(sql`select app_private.consume_request_rate_limit('MAP_DEPLOY',${me.id},120,3600,3600) allowed`));
   if (!rate?.allowed) throw new AppError(429, "RATE_LIMITED", "Wait a little before you deploy again.");
-  return c.json(await syncCampus(c.env, campus, me.user_id, request));
+  return c.json(await syncCampus(c.env, campus, me.user_id, request, me.label));
 });
 mapEditorRoutes.post("/campuses", async (c) => {
   const me = await editor(c);

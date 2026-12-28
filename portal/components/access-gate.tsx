@@ -12,7 +12,7 @@ export function AccessGate({
   surface,
   children,
 }: {
-  surface: "admin" | "agents" | "engineering";
+  surface: "agents" | "engineering";
   children: ReactNode;
 }) {
   const { status, start, user, signOut, restoreError, retryRestore } =
@@ -82,10 +82,7 @@ export function AccessGate({
   if (status === "authenticated") {
     const allowed =
       surface === "agents" ||
-      (surface === "engineering" &&
-        user?.operatorRoles.includes("PLATFORM_ADMIN")) ||
-      // AdminProvider checks /v1/admin/access before rendering any workspace.
-      surface === "admin";
+      user?.operatorRoles.includes("PLATFORM_ADMIN");
     if (allowed) return children;
     return (
       <main className="agent-login-page">

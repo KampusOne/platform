@@ -6,7 +6,7 @@ import { recordAudit } from "../lib/audit";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { id, input } from "../lib/input";
-import { insightPeriod, insights } from "../lib/insights";
+import { insightPeriod, insights, waitingWork, type Waiting } from "../lib/insights";
 import { saveSetting, settingRecord, settingSchemas, type SettingKey } from "../lib/platform-settings";
 import { sha256 } from "../lib/security";
 import { currentUser } from "../middleware/auth";
@@ -27,6 +27,12 @@ noahRoutes.get("/insights", async (c) => {
   const scope = await resolveAdminScope(c.env, currentUser(c), c.req.query("universityId"), "overview.view");
   const [money, activity] = await Promise.all([may(c, "finance.view", scope), may(c, "analytics.view", scope)]);
   return c.json(await insights(c.env, scope, insightPeriod(c.req.query("period")), { money, activity }));
+});
+
+/** The numbers beside the dashboard's menu. */
+noahRoutes.get("/queues", async (c) => {
+  const scope = await resolveAdminScope(c.env, currentUser(c), c.req.query("universityId"), "overview.view");
+  return c.json({ queues: firstRow(await database(c.env).execute<Waiting>(waitingWork(scope))) ?? {} });
 });
 
 noahRoutes.post("/noah/chat", async (c) => {
@@ -89,8 +95,8 @@ noahRoutes.post("/moderation/decide", async (c) => {
 });
 noahRoutes.post("/moderation/scan", async (c) => {
   const scope = await resolveAdminScope(c.env, currentUser(c), c.req.query("universityId"), "content.manage");
-  const options = await input(c, z.object({ days: z.number().int().min(1).max(365), kinds: z.array(z.enum(contentKinds)).max(10).optional() }).strict());
-  return c.json(await scanContent(c.env, { scope, days: options.days, kinds: options.kinds }));
+  const options = await input(c, z.object({ days: z.number().int().min(1).max(365), kinds: z.array(z.enum(contentKinds)).max(10).optional(), before: z.string().datetime({ offset: true, local: true }).or(z.string().regex(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?[+-]\d\d(?::?\d\d)?$/)).optional() }).strict());
+  return c.json(await scanContent(c.env, { scope, days: options.days, kinds: options.kinds, before: options.before }));
 });
 
 noahRoutes.post("/notices", async (c) => {

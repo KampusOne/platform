@@ -18,7 +18,7 @@ export type Prepared = { [K in keyof typeof payloads]: { kind: K; title: string;
 const uuid = z.string().uuid(), reason = z.string().trim().min(5).max(600), school = uuid.nullable();
 /** What each prepared change may contain. It is checked when prepared and again when confirmed. */
 export const payloads = {
-  news_post: z.object({ items: z.array(z.object({ title: z.string().min(1).max(180), body: z.string().min(1).max(3000), campuses: z.array(uuid).min(1).max(250) }).strict()).min(1).max(10) }).strict(),
+  news_post: z.object({ items: z.array(z.object({ title: z.string().min(1).max(180), body: z.string().min(1).max(3000), campuses: z.array(uuid).min(1).max(400) }).strict()).min(1).max(10) }).strict(),
   email: z.object({ campaignId: uuid, revision: z.number().int().positive(), schoolId: school }).strict(),
   notice: z.object({ userIds: z.array(uuid).max(200), schoolId: school, title: z.string().trim().min(3).max(100), body: z.string().trim().min(3).max(600), path: z.string().regex(/^\/[a-z0-9\-/?=&_]*$/i).max(200) }).strict(),
   takedown: z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: uuid }).strict()).min(1).max(25), reason, schoolId: school }).strict(),

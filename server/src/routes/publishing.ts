@@ -70,7 +70,7 @@ publishingRoutes.post("/publishing/posts", async c => {
       set image_url=${mediaUrl},
           audience=jsonb_set(
             jsonb_set(coalesce(audience,'{}'::jsonb),'{mediaType}',to_jsonb(${media.content_type}::text),true),
-            '{media}',jsonb_build_array(jsonb_build_object('url',${mediaUrl},'type',${media.content_type}::text)),true
+            '{media}',jsonb_build_array(jsonb_build_object('url',${mediaUrl}::text,'type',${media.content_type}::text)),true
           ),
           updated_at=case when image_url is distinct from ${mediaUrl} then now() else updated_at end
       where id=${saved!.id}::uuid and author_user_id=${currentUser(c).id}::uuid

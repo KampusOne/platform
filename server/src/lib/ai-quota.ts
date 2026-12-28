@@ -8,24 +8,19 @@ import { AppError } from "./errors";
 export type AIQuota = { user: number; global: number; unlimited: boolean };
 export type AITier = "standard" | "pro";
 
-/** Read paid entitlements from the period currently in force, not a future renewal. */
+/**
+ * The plan in force now: the paid period that covers today (never a future renewal), a subscription
+ * from before periods were kept, or a free plan given by staff. The higher one counts (min, because "pro" sorts before "standard").
+ */
 export async function activePaidAITier(env: Bindings, user: AuthenticatedUser): Promise<AITier | null> {
   if (env.UNIFIED_SCHEMA_READY !== "true") return null;
-  const ready = firstRow(await database(env).execute<{ ready: boolean; catalogue: boolean }>(sql`
-    select to_regclass('app_private.ai_subscriptions') is not null as ready,
-    exists(select 1 from information_schema.columns where table_schema='app_private' and table_name='ai_subscriptions' and column_name='tier') as catalogue
-  `));
-  if (!ready?.ready) return null;
-  if (!ready.catalogue) return firstRow(await database(env).execute<{ active: boolean }>(sql`select exists(select 1 from app_private.ai_subscriptions where user_id=${user.id}::uuid and status='ACTIVE' and current_period_end>now()) as active`))?.active ? "pro" : null;
-  const paid = firstRow(await database(env).execute<{ tier: AITier }>(sql`
-    select p.tier from app_private.kira_billing_periods p join app_private.ai_subscriptions s on s.user_id=p.user_id and s.status='ACTIVE' and s.current_period_end>now()
-    where p.user_id=${user.id}::uuid and p.starts_at<=now() and p.ends_at>now() order by p.starts_at desc limit 1
-  `));
-  if (paid) return paid.tier;
-  // Preserve existing trusted subscriptions with no receipt-backed period.
-  return firstRow(await database(env).execute<{ tier: AITier }>(sql`
-    select tier from app_private.ai_subscriptions where user_id=${user.id}::uuid and status='ACTIVE' and current_period_end>now()
-    and not exists(select 1 from app_private.kira_billing_periods where user_id=${user.id}::uuid)
+  return firstRow(await database(env).execute<{ tier: AITier | null }>(sql`
+    with live as (select tier,current_period_end>now() running from app_private.ai_subscriptions where user_id=${user.id}::uuid and status='ACTIVE'),
+      periods as (select tier,starts_at<=now() and ends_at>now() now from app_private.kira_billing_periods where user_id=${user.id}::uuid)
+    select min(tier) tier from (
+      select tier from periods where now and exists(select 1 from live where running)
+      union all select tier from live where running and not exists(select 1 from periods)
+      union all select tier from app_private.plan_gifts where user_id=${user.id}::uuid and ended_at is null and starts_at<=now() and ends_at>now()) found
   `))?.tier ?? null;
 }
 

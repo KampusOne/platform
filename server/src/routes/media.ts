@@ -131,6 +131,8 @@ const privateKinds = new Set(["kyc", "support", "resource", "message","operation
 const uploadKinds = new Set(["avatar", "cover", "product", "post", "resource", "kyc", "support", "notification-sound", "message","operations-document","map-capture"]);
 const standardUploadLimit = 10 * 1024 * 1024;
 const postVideoUploadLimit = 50 * 1024 * 1024;
+/** Licensed songs for stories. Only staff who manage every school may add them. */
+const songUploadLimit = 25 * 1024 * 1024;
 type StreamableMedia = Media & { size_bytes: number };
 const publicRangeMetadata = new Map<string, { expires: number; media: StreamableMedia }>();
 const publicRangeMetadataTtl = 5 * 60_000;
@@ -380,9 +382,12 @@ mediaRoutes.post("/", requireAuth, async (c) => {
   const rawLargeVideoUpload =
     ["post", "message"].includes(String(c.req.query("kind") ?? "")) &&
     requestMime.startsWith("video/");
+  const song = c.req.query("kind") === "resource" && c.req.query("use") === "song";
+  if (song && (await resolveAdminScope(c.env, user, undefined, "content.manage")) !== null)
+    throw new AppError(403, "FORBIDDEN", "Songs are shared by every school, so they need all-school access.");
   const requestLimit = rawLargeVideoUpload
     ? postVideoUploadLimit
-    : standardUploadLimit;
+    : song ? songUploadLimit : standardUploadLimit;
   if (Number(c.req.header("Content-Length") ?? 0) > requestLimit + 4096)
     throw new AppError(
       413,
@@ -485,17 +490,20 @@ mediaRoutes.post("/", requireAuth, async (c) => {
     mime = mime === "video/webm" ? "audio/webm" : "audio/mp4";
   }
   if(kind==='map-capture'&&!mime?.startsWith('image/'))throw new AppError(400,'BAD_REQUEST','Capture a JPG, PNG or WebP campus photo.');
+  if (song && !["audio/mpeg", "audio/wav", "audio/mp4"].includes(mime ?? ""))
+    throw new AppError(400, "BAD_REQUEST", "Choose an MP3, M4A or WAV file.");
   const finalLimit =
     ["post", "message"].includes(kind) && mime?.startsWith("video/")
       ? postVideoUploadLimit
-      : standardUploadLimit;
+      // The database keeps M4A files at the ordinary limit.
+      : song && mime !== "audio/mp4" ? songUploadLimit : standardUploadLimit;
   if (bytes.byteLength > finalLimit)
     throw new AppError(
       413,
       "BAD_REQUEST",
       uploadTooLargeMessage(kind, mime ?? declaredMime),
     );
-  if (!mime || (kind === "notification-sound" ? !["audio/mpeg", "audio/wav"].includes(mime) : (mime.startsWith("audio/") && kind !== "message") || (["video/mp4", "video/webm"].includes(mime) ? !["post", "message"].includes(kind) : !privateKinds.has(kind) && !mime.startsWith("image/"))))
+  if (!mime || (kind === "notification-sound" ? !["audio/mpeg", "audio/wav"].includes(mime) : (mime.startsWith("audio/") && kind !== "message" && !song) || (["video/mp4", "video/webm"].includes(mime) ? !["post", "message"].includes(kind) : !privateKinds.has(kind) && !mime.startsWith("image/"))))
     throw new AppError(
       400,
       "BAD_REQUEST",
