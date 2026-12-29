@@ -30,9 +30,9 @@ export function wavHeader(bytes: number, rate = RATE) {
 }
 
 /** Google says why it refuses: a blocked key, a service that is off, or an empty allowance. A key never gets into these words. */
-export async function googleReason(response: Response) {
+export async function googleReason(response: Response, key: string) {
   const fault = ((await response.json().catch(() => null)) as { error?: { status?: string; message?: string; details?: { reason?: string }[] } } | null)?.error;
-  return [fault?.details?.find((entry) => entry.reason)?.reason ?? fault?.status, fault?.message?.replace(/AIza[\w-]+|\bkey[=:]\s*\S+/gi, "[key]").replace(/\s+/g, " ").slice(0, 200)].filter(Boolean).join(": ");
+  return [fault?.details?.find((entry) => entry.reason)?.reason ?? fault?.status, fault?.message?.replaceAll(key, "[key]").replace(/AIza[\w-]+|\bkey[=:]\s*\S+/gi, "[key]").replace(/\s+/g, " ").slice(0, 200)].filter(Boolean).join(": ");
 }
 export class VoiceRefused extends Error {
   constructor(readonly status: number, readonly reason: string) { super("Google refused the expressive voice (" + status + ")" + (reason ? ". " + reason : "")); }
@@ -49,7 +49,7 @@ export async function expressiveVoice(env: Bindings, text: string, voice: VoiceN
     method: "POST", redirect: "manual", signal: AbortSignal.timeout(timeoutMs), headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
     body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: words, speech_metadata: { style } }] }], generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } }, responseFormat: { audio: { mimeType: "AUDIO_MULAW", sampleRate: RATE } } } }),
   });
-  if (!response.ok) throw new VoiceRefused(response.status, await googleReason(response));
+  if (!response.ok) throw new VoiceRefused(response.status, await googleReason(response, env.GEMINI_API_KEY));
   const part = (await response.json<{ candidates?: { content?: { parts?: { inlineData?: { mimeType?: string; data?: string } }[] } }[] }>()).candidates?.[0]?.content?.parts?.find((entry) => entry.inlineData?.data)?.inlineData;
   const data = part?.data ?? "", kind = (part?.mimeType ?? "").toLowerCase();
   if (data.length < 4_000 || data.length > 6_000_000) throw new Error("Expressive voice sent no usable audio");
