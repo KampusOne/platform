@@ -15,7 +15,6 @@ import { sha256 } from "../lib/security";
 import { AppError } from "../lib/errors";
 import { requireAuth, currentUser } from "../middleware/auth";
 import { aiDay, AI_AUDIO_MIME_TYPES, AI_HISTORY_DAYS, AI_MIME_TYPES, MAX_AI_MEDIA_BYTES, MAX_AI_DOCUMENT_BYTES, MAX_AI_INLINE_DOCUMENT_BYTES, MAX_AI_TRANSCRIPTION_BYTES, AIProviderError, assertAIConfiguration, generateAI, parseTimetableJSON, providerConfiguration, selectAIProvider, transcribeAI, transcriptionConfiguration, type AIMedia, type AITurn, studentSafeText, type AIInput } from "../lib/ai-provider";
-import { KIRA_FAST_MODEL } from "../lib/ai-workers";
 import { watchForAttacks } from "../kira/guard";
 import { memories } from "../kira/tools";
 import { lessonsFor } from "../noah/lessons";
@@ -34,7 +33,8 @@ import { formatPassages, indexStudySource, retrieve, studyTeaching, type StudyIn
 import { looksLikeResult } from "../lib/academic-result";
 import { asksAboutResult, lookAt, readResultPicture, readResultSource, resultFacts, schoolScale } from "../services/read-result";
 import { asksAboutTimetable, readTimetablePicture, readTimetableText, timetableFacts } from "../services/read-timetable";
-import { lessonEnabled, lessonInput, studioLesson, voiceReady, voiceService, workerPage } from "../services/kira-studio";
+import { KIRA_FAST_MODEL } from "../lib/ai-workers";
+import { lessonEnabled, lessonInput, studioLesson, voiceReady, workerPage } from "../services/kira-studio";
 import type { Bindings, Variables } from "../types";
 
 export const aiRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -122,7 +122,7 @@ aiRoutes.get("/status", async c => {
   const enabled = c.env.AI_ASSISTANT_ENABLED === "true" && ready;
   const [imports, voice] = await Promise.all([
     ready ? academicImportUsage(c.env,user,quota.imports ?? quota.pro) : null,
-    enabled && voiceService(c.env) ? voiceReady(c.env, c.executionCtx) : false,
+    enabled ? voiceReady(c.env) : false,
   ]);
   // Provider credentials, model IDs and shared/global limits never leave the Worker.
   const plans = await setting(c.env, "plans"), monthly = quota.studyMonthly ?? quota.pro, askLimit = quota.chat;

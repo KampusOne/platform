@@ -221,6 +221,12 @@ describe("Noah answers his boss", () => {
     expect(asked).toHaveLength(0);
   });
 
+  it("takes a correction and a wish to be told without a model", async () => {
+    expect((await say("It KampusOne not campus one okay")).text).toMatch(/KampusOne/);
+    expect((await say("Lemme know when you're done")).text).toMatch(/done|finished|send it/i);
+    expect(asked).toHaveLength(0);
+  });
+
   it("tells a due reminder also when nothing can think", async () => {
     // As the clock starts it: the task stands behind the words of the reminder.
     expect((await say("Your reminder is due. Do this now and give me the result: call the printer")).text).toBe("You asked me to remind you: call the printer.");

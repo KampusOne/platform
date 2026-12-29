@@ -13,14 +13,15 @@ const critical = [
   /\b(?:deadline|closing date|last day|closes? (?:on|when)|late registration|registration (?:ends|closes)|post-?utme|jamb|cut-?off mark|carry ?over|spill ?over|probation|withdrawn from|graduat(?:e|ion) requirement)\b/i,
 ];
 export const isCritical = (question: string) => critical.some((topic) => topic.test(question));
-const PER_DAY = 40;
+// One look costs about as much as three answers of Kira, and the free allowance of the day is shared.
+const PER_DAY = 15;
 type Model = { run(model: string, input: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<unknown> };
 
 /** Returns the corrected answer, or null when Kira's own answer is good, or when there is no time or allowance to look. */
 export async function secondLook(env: Bindings, question: string, answer: string, facts: string, deadline: number): Promise<string | null> {
   if (!env.AI || !isCritical(question) || answer.length < 60 || answer.length > 7000 || deadline - Date.now() < 22_000) return null;
   try {
-    const most = env.WORKERS_PAID === "true" ? PER_DAY * 25 : PER_DAY;
+    const most = env.WORKERS_PAID === "true" ? 1000 : PER_DAY;
     const room = firstRow(await database(env).execute(sql`insert into app_private.ai_daily_usage(scope,scope_key,day,used) values('GLOBAL','REVIEW',(now() at time zone 'Africa/Lagos')::date,1) on conflict(scope,scope_key,day) do update set used=ai_daily_usage.used+1 where ai_daily_usage.used<${most} returning used`));
     if (!room) return null;
     const reply = await (env.AI as unknown as Model).run("@cf/openai/gpt-oss-120b", {

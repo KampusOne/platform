@@ -42,3 +42,9 @@
 ## Checks
 
 `server/tests/noah-answers.test.ts` (his real messages while every model refuses), `noah-desk.test.ts` (the queue, waiting, alerts by direct message), `noah-operations.test.ts` (tags, list, old chats, songs through the API), `src/noah/when.test.ts`, `src/lib/sound-file.test.ts`.
+
+## Afterwards, the same evening
+
+- **Reading aloud** was offered only while Cloudflare's voice worked, and the server spoke a test sentence every half hour to find out. The button vanished with the allowance, although the natural voice does not need it. Now real use decides: after every voice failed the button hides for twenty minutes, and nothing is spoken just to look.
+- Noah's check of delicate answers (`second-look.ts`) is limited to 15 a day on the free plan, because one look costs about as much as three answers.
+- "Lemme know when you're done" and "It's KampusOne, not Campus One" are answered without a model.
