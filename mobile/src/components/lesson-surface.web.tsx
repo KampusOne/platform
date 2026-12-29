@@ -18,7 +18,9 @@ export function LessonSurface({ url, kind, label, transport, report }: SurfacePr
         shape: videoShape(video.videoWidth, video.videoHeight),
         position: video.currentTime,
         duration: Number.isFinite(video.duration) ? video.duration : 0,
-        status: video.error ? "error" : video.readyState >= 1 ? "ready" : "loading",
+        buffered: video.buffered.length ? video.buffered.end(video.buffered.length - 1) : 0,
+        quality: video.videoHeight && video.videoWidth ? Math.min(video.videoWidth, video.videoHeight) : undefined,
+        status: video.error ? "error" : video.readyState >= 3 ? "ready" : "loading",
       });
     const events = [
       "timeupdate",
@@ -29,6 +31,9 @@ export function LessonSurface({ url, kind, label, transport, report }: SurfacePr
       "pause",
       "seeked",
       "loadedmetadata",
+      "progress",
+      "waiting",
+      "canplay",
       "error",
       "ended",
     ];
@@ -55,8 +60,8 @@ export function LessonSurface({ url, kind, label, transport, report }: SurfacePr
       <iframe
         title={label}
         src={url}
-        allow="fullscreen; encrypted-media"
-        referrerPolicy="no-referrer"
+        allow="autoplay; encrypted-media"
+        referrerPolicy="strict-origin-when-cross-origin"
         style={{ border: 0, width: "100%", height: "100%" }}
       />
     ) : null;
@@ -65,6 +70,7 @@ export function LessonSurface({ url, kind, label, transport, report }: SurfacePr
       ref={ref}
       aria-label={label}
       src={url}
+      preload="auto"
       playsInline
       controlsList="nodownload noremoteplayback"
       disablePictureInPicture

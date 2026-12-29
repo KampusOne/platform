@@ -16,3 +16,25 @@ export class ForegroundUsageSampler{
   private capture(){const end=this.now(),elapsed=end-this.started;this.started=end;if(!Number.isFinite(end)||!Number.isFinite(elapsed)||Math.abs(end)>8640000000000000){this.invalidClock();return;}if(!this.foreground||elapsed<500)return;const seconds=Math.min(elapsed/1000,60);this.sample(end-seconds*1000,end,seconds);}
   private plan(){if(this.timer!==undefined)this.cancel(this.timer);this.timer=undefined;if(!this.foreground||this.stopped)return;this.timer=this.schedule(()=>{this.timer=undefined;this.capture();this.plan();},30000);}
 }
+
+// A playback transition splits the current sample instead of adding a second
+// timer. The aggregate contains no signed URL, resource ID or document text.
+const lessonWatchers = new Set<() => void>();
+const playingLessons = new Set<symbol>();
+export function reportPlayingLesson() {
+  const token = Symbol();
+  playingLessons.add(token);
+  if (playingLessons.size === 1) for (const change of lessonWatchers) change();
+  return () => {
+    if (playingLessons.delete(token) && !playingLessons.size)
+      for (const change of lessonWatchers) change();
+  };
+}
+export function usageScreen(route: string) {
+  return (route === "learning-viewer" || route === "tutorial-watch") && playingLessons.size
+    ? "lesson-playing" : route;
+}
+export function watchLessonState(change: () => void) {
+  lessonWatchers.add(change);
+  return () => { lessonWatchers.delete(change); };
+}

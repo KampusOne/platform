@@ -61,7 +61,10 @@ export function resultPrompt(row: number | null) {
       ? "Read an individual result only. If multiple students are shown return an empty list."
       : "Find exactly the visible serial number " +
         row +
-        " in the S/N column and read only that student's row using the column headers. Return the observed serial, never a counted position. Return an empty list if missing or ambiguous.",
+        " in the S/N column and read only that student's row using the column headers. Return the observed serial, never a counted position. Return an empty list if missing or ambiguous. On both-semester broadsheets read vertical course headings bottom-to-top. Parenthesized numbers are units only where the printed layout confirms that convention. Follow the ruled column from each header to the requested row. Never shift grades across blanks or read totals, earned credits, absences or carry-overs as courses.",
+    "Locate labels first, then match their cells by position. Course headings may be horizontal, rotated or stacked. A course can occupy a column or a row.",
+    "Credit units can be in a Units, CU, Credit hours, Hours or CH column, in a separate labelled row, or beside each code in brackets. Check the pattern across headings. Never substitute contact hours, grade points, marks, totals or a neighbouring course. Leave conflicting values null.",
+    "Keep absent, blank or unreadable grades null. Include those courses, without sliding later grades over the gap.",
     'Return exactly one JSON object with keys "row" and "courses". The row is the visible serial number as an integer for a class list or null for an individual result.',
     'The courses array holds one object per course with keys "code" (string), "units" (number or null) and "grade" (letter or null).',
     "Read every clearly visible course code once. Unknown units and grades must be null. Do not infer grades from scores, guess credits, calculate GPA or include personal identifiers.",
@@ -72,7 +75,7 @@ export function readResults(text: string, row: number | null) {
     400,
     "BAD_REQUEST",
     row === null
-      ? "Couldn’t read an individual result. Try a clearer crop or specify your row."
+      ? "For a class list, enter your printed serial number. Otherwise, include the full course table."
       : "Couldn’t verify row " + row + ". Include the row number and course headings in a sharper crop.",
   );
   let data: unknown;

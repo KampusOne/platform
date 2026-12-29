@@ -1,9 +1,12 @@
 import { rankFeedPage } from "../lib/feed-rank";
+import { discoveryCursor, discoveryPage, discoverySQL } from "../lib/feed-discovery";
+import { queueFeedReview } from "../lib/feed-moderation";
 import {opportunityTypes} from '../../../packages/contracts/src/opportunities';
 import { feedExperienceReady } from "../lib/feed-experience";
 import { sql, type SQL } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { z } from "@kampusone/contracts";
+import { hideFilesLater } from "../lib/content-files";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { input } from "../lib/input";
@@ -193,7 +196,7 @@ async function readPost(c: Context<Env>, postId: string) {
     publishingFeedReady(c.env),
   ]);
   const result = await database(c.env).execute(sql`
-    select ${projection(user, withViews, withPublishing)} from public.feed_posts posts ${joins(user, quotedAuthorVisible)}
+    select ${c.env.FEED_REVIEW_ENABLED === "true"}::boolean as review_enabled, ${projection(user, withViews, withPublishing)} from public.feed_posts posts ${joins(user, quotedAuthorVisible)}
     where posts.id = ${postId}::uuid and ${visiblePost(campus(user))} and ${postAuthorVisible} limit 1
   `);
   const post = firstRow(result);
@@ -206,7 +209,7 @@ feedSocialRoutes.get("/", requireAuth, async (c, next) => {
   c.header("Cache-Control", "private, no-store");
   const user = currentUser(c);
   const university = campus(user);
-  const cursor = parseFeedCursor(c.req.query("cursor"));
+  const { cursor, skip } = discoveryCursor(c.req.query("cursor"));
   const author = c.req.query("author") ? id(c.req.query("author")!) : null;
   const repostedBy = c.req.query("repostedBy") ? id(c.req.query("repostedBy")!) : null;
   if (author && repostedBy) throw new AppError(400, "BAD_REQUEST", "Choose either posts or reposts for a profile.");
@@ -270,15 +273,19 @@ feedSocialRoutes.get("/", requireAuth, async (c, next) => {
   }
 
   const ranked = c.req.query("order") === "ranked" && !author && !category && !search && !opportunityType;
+  // Discovery reserves places for a pin and new campus videos. Without it, the ranked page is unchanged.
+  const discovery = ranked && withViews && c.env.FEED_DISCOVERY_V2 === "true"
+    ? discoverySQL(user.id, university, cursor, skip, pageLimit, c.env.FEED_SPOTLIGHT_ENABLED === "true") : null;
   const signals = ranked ? sql`
     exists(select 1 from public.profile_follows f where f.follower_id=${user.id}::uuid and f.followed_id=posts.author_user_id) as rank_followed,
     ${withViews ? sql`exists(select 1 from public.feed_post_views v where v.post_id=posts.id and v.user_id=${user.id}::uuid)` : sql`false`} as rank_seen,
   ` : sql``;
   const result = await database(c.env).execute(sql`
-    select ${signals} ${projection(user, withViews, withPublishing)}, posts.published_at as activity_at,
+    ${discovery?.cte ?? sql``}
+    select ${c.env.FEED_REVIEW_ENABLED === "true"}::boolean as review_enabled, ${discovery?.signals ?? sql``} ${signals} ${projection(user, withViews, withPublishing)}, posts.published_at as activity_at,
       to_char(posts.published_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at,
       case when latest.user_id is null then null else jsonb_build_object('user_id', latest.user_id, 'name', latest.display_name) end as repost_by
-    from public.feed_posts posts ${joins(user, quotedAuthorVisible)}
+    from public.feed_posts posts ${discovery?.from ?? sql``} ${joins(user, quotedAuthorVisible)}
     left join lateral (
       select r.created_at, r.user_id, p.display_name from public.feed_reposts r
       join public.profiles p on p.user_id = r.user_id and p.deleted_at is null
@@ -293,10 +300,12 @@ feedSocialRoutes.get("/", requireAuth, async (c, next) => {
       and ${searchFilter}
       and (${cursor?.at ?? null}::timestamptz is null or
         (posts.published_at, posts.id) < (${cursor?.at ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
-    order by activity_at desc, posts.id desc limit ${pageLimit + 1}
+    ${!discovery && skip.length ? sql`and posts.id not in (${sql.join(skip.map((postId) => sql`${postId}::uuid`), sql`,`)})` : sql``}
+    order by ${discovery?.order ?? sql``} activity_at desc, posts.id desc limit ${pageLimit + 1}
   `);
+  if (discovery) return c.json(discoveryPage(result.rows, pageLimit, skip, Date.now()));
   const posts = result.rows.slice(0, pageLimit);
-  const nextCursor = result.rows.length > pageLimit ? nextFeedCursor(posts[posts.length - 1]!, "activity_at") : null;
+  const nextCursor = result.rows.length > pageLimit ? [nextFeedCursor(posts[posts.length - 1]!, "activity_at"), ...skip].join("~") : null;
   if (!ranked) return c.json({ posts, nextCursor });
   const ordered = rankFeedPage(posts, Date.now()).map(({ rank_followed, rank_seen, ...post }) => post);
   return c.json({ posts: ordered, nextCursor });
@@ -343,17 +352,16 @@ async function publishStudentPost(c:Context<Env>,campusOnly:boolean) {
   const origin = (c.env.PUBLIC_API_ORIGIN ?? new URL(c.req.url).origin).replace(/\/$/, "");
   const resolvedMedia: Array<{ mediaId: string; url: string; type: string; width?: number; height?: number }> = [];
 
+  // One read checks every attachment. A post can mix up to five images and videos.
+  const stored = requestedMedia.length ? (await database(c.env).execute<{ id: string; content_type: string }>(sql`
+    select id,content_type from public.media_objects
+    where id in (${sql.join(requestedMedia.map((item) => sql`${item.mediaId}::uuid`), sql`,`)})
+      and owner_user_id=${user.id}::uuid and institution_id=${university}::uuid
+      and kind='post' and deleted_at is null
+  `)).rows : [];
+  const storedById = new Map(stored.map((item) => [item.id, item]));
   for (const item of requestedMedia) {
-    const mediaObject = firstRow(
-      await database(c.env).execute<{ id: string; content_type: string }>(sql`
-        select id, content_type from public.media_objects
-        where id = ${item.mediaId}::uuid
-          and owner_user_id = ${user.id}::uuid
-          and kind = 'post'
-          and deleted_at is null
-        limit 1
-      `),
-    );
+    const mediaObject = storedById.get(item.mediaId.toLowerCase());
     if (!mediaObject || !["image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"].includes(mediaObject.content_type))
       throw new AppError(400, "BAD_REQUEST", "Choose your own image or supported video.");
     resolvedMedia.push({
@@ -364,10 +372,6 @@ async function publishStudentPost(c:Context<Env>,campusOnly:boolean) {
       ...("height" in item && item.height ? { height: item.height } : {}),
     });
   }
-
-  const videos = resolvedMedia.filter((item) => item.type.startsWith("video/"));
-  if (videos.length && resolvedMedia.length > 1)
-    throw new AppError(400, "BAD_REQUEST", "Post one video by itself. Multiple attachments can contain up to 5 images.");
 
   const imageUrl = resolvedMedia[0]?.url ?? null;
   const mediaType = resolvedMedia[0]?.type ?? null;
@@ -475,6 +479,7 @@ async function publishStudentPost(c:Context<Env>,campusOnly:boolean) {
   const post = firstRow(result) as { id: string } | undefined;
   if (!post)
     throw new AppError(409, "CONFLICT", "The original post is unavailable or this request belongs to a different draft.");
+  queueFeedReview(c, post.id, university, data.body);
   await notifyProfilePostPublished(c.env, post.id);
   await notifyPostMentions(c.env,post.id,user.id);
   return c.json(post, 201);
@@ -488,7 +493,7 @@ feedSocialRoutes.delete("/:id", requireAuth, async (c, next) => {
   const result = await database(c.env).execute(sql`
     with removed as (
       update public.feed_posts set status = 'ARCHIVED',
-        updated_at = case when status = 'ARCHIVED' then updated_at else now() end
+        updated_at = now()
       where id = ${postId}::uuid and author_user_id = ${user.id}::uuid
         and (university_id = ${campus(user)}::uuid or audience->>'visibility' = 'PUBLIC') returning id
     ), bookmarks as (delete from public.feed_bookmarks where post_id in (select id from removed)),
@@ -496,6 +501,7 @@ feedSocialRoutes.delete("/:id", requireAuth, async (c, next) => {
     select id from removed
   `);
   if (!firstRow(result)) throw new AppError(404, "NOT_FOUND", "This post is unavailable or you do not have permission to delete it.");
+  hideFilesLater(c, "POST", postId);
   return c.json({ id: postId, deleted: true });
 });
 
@@ -630,6 +636,7 @@ feedSocialRoutes.delete("/:id/comments/:commentId", requireAuth, async (c) => {
         and (replies.deleted_at is null or exists(select 1 from public.feed_comments child where child.post_id = replies.post_id and child.parent_comment_id = replies.id
           and ${unblockedAuthor(user.id, sql`child.author_user_id`)}))) as reply_count
   `));
+  hideFilesLater(c, "COMMENT", commentId);
   return c.json({ id: commentId, deleted: true, retained: thread?.retained ?? false, reply_count: thread?.reply_count ?? 0 });
 });
 

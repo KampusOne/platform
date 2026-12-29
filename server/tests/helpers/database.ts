@@ -59,7 +59,15 @@ export const unifiedMigrations = [
   "20261017120000_campus_release.sql",
   "20261017183000_alumni_public_badges.sql",
   "20261218090000_published_calendar.sql",
+  "20261228108000_kira_memories.sql",
+  "20261228109000_plan_gifts.sql",
+  "20261228112000_email_batches.sql",
 ];
+
+/** Paid plan columns that came after the schema snapshot, for tests that ask which plan is in force. */
+export const planTables = `
+  alter table app_private.ai_subscriptions add column if not exists tier text not null default 'pro';
+  create table if not exists app_private.kira_billing_periods(user_id uuid not null, tier text not null default 'pro', starts_at timestamptz not null, ends_at timestamptz not null);`;
 
 /** Schema only. No production rows, passwords or provider credentials. */
 export async function createTestDatabase({excludeMigrations=[]}:{excludeMigrations?:string[]}={}) {

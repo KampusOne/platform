@@ -35,3 +35,48 @@ export function aiResultStream(job: Promise<unknown>, requestId: string) {
     cancel() { stop(); },
   });
 }
+
+export const aiLiveStreamType = 'application/vnd.kampusone.ai-live+json';
+const lookups: Record<string, string> = {
+  find_events: 'Checking campus events', search_products: 'Checking the marketplace', search_vendors: 'Checking campus shops', search_tutors: 'Looking for tutors', search_materials: 'Looking through materials',
+  find_communities: 'Checking communities', find_place: 'Checking the campus map', campus_news: 'Reading campus news', get_my_timetable: 'Checking your timetable', get_my_alarms: 'Checking your alarms', get_my_calendar: 'Checking your calendar',
+  my_orders: 'Checking your orders', my_plan: 'Checking your plan', calculate: 'Working it out', remember: 'Saving that', forget: 'Clearing that', prepare_alarm: 'Setting up your alarm', prepare_timetable_entry: 'Preparing your class', prepare_calendar_event: 'Preparing your date',
+};
+/**
+ * Sends an answer while it is being written, one JSON object per line:
+ * {"t":"note","v":"Checking campus events"}, {"t":"text","v":"…"}, {"t":"restart"} when Kira stops to look
+ * something up, then {"t":"done","v":{the saved answer}} or {"t":"failed","v":{…}}.
+ * The saved answer always replaces the preview. Losing the connection loses nothing.
+ */
+export function aiLiveStream(requestId: string, safe: (text: string) => string) {
+  const encoder = new TextEncoder();
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined, closed = false, waiting = '', shown = false;
+  let timer: ReturnType<typeof setTimeout> | undefined, alive: ReturnType<typeof setTimeout> | undefined;
+  const send = (event: object) => { if (!closed && controller) try { controller.enqueue(encoder.encode(JSON.stringify(event) + '\n')); } catch { stop(); } };
+  const stop = () => { closed = true; clearTimeout(timer); clearTimeout(alive); };
+  const beat = () => { if (closed) return; send({ t: 'wait' }); alive = setTimeout(beat, 8000); };
+  const flush = () => {
+    timer = undefined;
+    // Hold back an unfinished word: a link or key is only recognised once it is whole.
+    const end = Math.max(waiting.lastIndexOf(' '), waiting.lastIndexOf('\n')) + 1;
+    if (!end) return;
+    const text = safe(waiting.slice(0, end)).replace(/https?:\/\/\S*(?:youtube\.com|youtu\.be)\S*/gi, '');
+    waiting = waiting.slice(end);
+    if (text) { shown = true; send({ t: 'text', v: text }); }
+  };
+  const stream = new ReadableStream<Uint8Array>({ start(value) { controller = value; beat(); }, cancel() { stop(); } });
+  return {
+    stream,
+    text(delta: string) { waiting += delta; timer ??= setTimeout(flush, 70); },
+    lookup(names: string[]) { clearTimeout(timer); timer = undefined; waiting = ''; if (shown) { shown = false; send({ t: 'restart' }); } send({ t: 'note', v: lookups[names[0] ?? ''] ?? 'Checking' }); },
+    note(value: string) { send({ t: 'note', v: value }); },
+    follow(job: Promise<unknown>) {
+      const end = (event: object) => { clearTimeout(timer); send(event); if (!closed) { stop(); try { controller?.close(); } catch { /* The reader has gone. */ } } };
+      void job.then((result) => end({ t: 'done', v: result }), (error) => {
+        const failure = error instanceof AppError ? error : new AppError(503, 'PROVIDER_UNAVAILABLE', 'This attempt could not finish. Your draft is kept; retry to check the same attempt.', { reason: 'AI_SAVE_FAILED', retryWithNewKey: false });
+        end({ t: 'failed', v: { requestId, httpStatus: failure.status, error: { code: failure.code, message: failure.message, details: failure.details } } });
+      });
+      return stream;
+    },
+  };
+}

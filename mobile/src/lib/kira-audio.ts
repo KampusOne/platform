@@ -83,9 +83,17 @@ export function spokenSegments(source: string, podcast: boolean, limit = 780) {
 // Use identical offsets for both engines so switching voices doesn't lose a chapter.
 export function lessonParts(text: string, podcast: boolean, chapters?: string[]) {
   const script = chapters?.some((chapter) => chapter.trim()) ? chapters : [text];
-  return script.flatMap((chapter, index) =>
+  return quickStart(script.flatMap((chapter, index) =>
     spokenSegments(chapter, podcast).map((segment) => ({ chapter: index, segment })),
-  );
+  ));
+}
+/** The first sentences are spoken on their own, so listening starts while the rest is still being made. */
+function quickStart(parts: { chapter: number; segment: Segment }[]) {
+  const [first, ...rest] = parts;
+  if (!first || first.segment.text.length < 360) return parts;
+  const { voice, text } = first.segment, end = /^[\s\S]{80,280}?[.!?](?=\s)/.exec(text)?.[0].length;
+  if (!end) return parts;
+  return [{ chapter: first.chapter, segment: { voice, text: text.slice(0, end) } }, { chapter: first.chapter, segment: { voice, text: text.slice(end).trimStart() } }, ...rest];
 }
 
 export type LessonPosition = { part: number; seconds: number; speed: number };

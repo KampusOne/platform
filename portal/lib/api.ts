@@ -207,13 +207,17 @@ async function refresh() {
   return refreshPromise;
 }
 
+/** Most answers arrive within 20 seconds. Asking Noah or checking a long list may take longer. */
+export type PortalInit = RequestInit & { timeoutMs?: number };
+
 async function portalRequest<T>(
   path: string,
-  init: RequestInit = {},
+  options: PortalInit = {},
   retry = true,
   deadline?: AbortSignal,
 ): Promise<T> {
-  const signal = deadline ?? (init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000));
+  const { timeoutMs = 20_000, ...init } = options;
+  const signal = deadline ?? (init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs));
   if(signal.aborted){if(init.signal?.aborted)throw init.signal.reason??new Error('Request cancelled');throw new PortalApiError(0,'REQUEST_TIMEOUT','KampusOne took too long to respond. Please try again.');}
   const epochAtStart = sessionEpoch;
   const guarded = !path.startsWith("/v1/auth/");
@@ -263,7 +267,7 @@ async function portalRequest<T>(
  */
 export async function portalApi<T>(
   path: string,
-  init: RequestInit = {},
+  init: PortalInit = {},
   retry = true,
 ): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
@@ -290,7 +294,7 @@ export async function portalApi<T>(
   const versionAtStart = cacheGeneration;
   const accountAtStart = currentAccountId;
   const epochAtStart = sessionEpoch;
-  const sharedOptions: RequestInit = { ...init, signal: null };
+  const sharedOptions: PortalInit = { ...init, signal: null };
   const operation = portalRequest<T>(path, sharedOptions, retry)
     .then((value) => {
       if (epochAtStart !== sessionEpoch || accountAtStart !== currentAccountId)

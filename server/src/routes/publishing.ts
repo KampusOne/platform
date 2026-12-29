@@ -5,6 +5,7 @@ import { database, firstRow } from "../lib/database";
 import { input, id } from "../lib/input";
 import { sha256 } from "../lib/security";
 import { AppError } from "../lib/errors";
+import { queueFeedReview } from "../lib/feed-moderation";
 import { currentUser, requireAuth } from "../middleware/auth";
 import type { Bindings, Variables } from "../types";
 import { notifyProfilePostPublished } from "../services/profile-post-notifications";
@@ -69,13 +70,16 @@ publishingRoutes.post("/publishing/posts", async c => {
       set image_url=${mediaUrl},
           audience=jsonb_set(
             jsonb_set(coalesce(audience,'{}'::jsonb),'{mediaType}',to_jsonb(${media.content_type}::text),true),
-            '{media}',jsonb_build_array(jsonb_build_object('url',${mediaUrl},'type',${media.content_type}::text)),true
+            '{media}',jsonb_build_array(jsonb_build_object('url',${mediaUrl}::text,'type',${media.content_type}::text)),true
           ),
           updated_at=case when image_url is distinct from ${mediaUrl} then now() else updated_at end
       where id=${saved!.id}::uuid and author_user_id=${currentUser(c).id}::uuid
     `);
   }
-  if (saved!.outcome === "CREATED") await notifyProfilePostPublished(c.env, saved!.id);
+  if (saved!.outcome === "CREATED") {
+    queueFeedReview(c, saved!.id, school(c), [data.body, ...(data.options ?? [])].join("\n"));
+    await notifyProfilePostPublished(c.env, saved!.id);
+  }
   return c.json({ id: saved!.id }, saved!.outcome === "CREATED" ? 201 : 200);
 });
 publishingRoutes.get("/publishing/posts/:id", async c => {

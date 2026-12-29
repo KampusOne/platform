@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useLocalSearchParams } from "expo-router";
+import { Redirect,useLocalSearchParams } from "expo-router";
 import { Text, View } from "react-native";
 import { ToolButton, ToolPage } from "@/src/components/toolkit";
 import { SkeletonBlock } from "@/src/components/skeleton";
@@ -7,10 +7,10 @@ import { LearningResourceDetails, type LearningResource } from "@/src/components
 import { api } from "@/src/lib/api";
 import { useAuth } from "@/src/auth/auth-context";
 import { useAppearance } from "@/src/lib/appearance";
-import { validSharedId } from "@/src/lib/shared-links";
+import { sharedMaterialViewer,validSharedId } from "@/src/lib/shared-links";
 
 export default function LearningPreview() {
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id,fromShare } = useLocalSearchParams<{ id?: string;fromShare?: string }>();
   const { user } = useAuth();
   const { theme } = useAppearance();
   const scope = `${user?.id}:${user?.universityId}:${id}`;
@@ -42,7 +42,9 @@ export default function LearningPreview() {
   }, [id, scope, retry]);
 
   if (result?.scope === scope && !loading && !error) {
-    return <LearningResourceDetails key={scope} resource={result.resource} />;
+    const destination=sharedMaterialViewer(result.resource,fromShare);
+    if(destination)return <Redirect href={destination}/>;
+    return <LearningResourceDetails key={scope} resource={result.resource} fromShare={fromShare==="1"} />;
   }
   return <ToolPage title="Resource">
     {error && !loading ? <>

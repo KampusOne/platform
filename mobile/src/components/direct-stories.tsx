@@ -1,6 +1,6 @@
 import { useReplayUri } from "@/src/lib/media-replay";
 import { openingMedia, openingStory, prepareStory, warmStory } from "@/src/lib/story-session";
-import { StoryStylePicker, textFaces, type Soundtrack } from "./story-style";
+import { StoryStylePicker, textFaces, type Soundtrack, type StorySong } from "./story-style";
 import { originalStyle, storyCanvas, storyFontSize, type Presentation } from "@/src/lib/story-appearance";
 import { queuePublication } from "@/src/lib/publishing";
 import { requestPhotoEdit } from "@/src/lib/photo-edit-session";
@@ -348,6 +348,7 @@ function StoryComposer({
   const [body, setBody] = useState("");
   const [presentation, setPresentation] = useState<Presentation>(originalStyle);
   const [track, setTrack] = useState<Soundtrack | null>(null);
+  const [song, setSong] = useState<StorySong | null>(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -473,13 +474,14 @@ function StoryComposer({
           const palette = ["paper","mint","sky","apricot"].includes(presentation.background) ? presentation.background : undefined;
           const post = (payload:object) => api("/v1/stories",{method:"POST",signal,body:JSON.stringify(payload)});
           try {
-            await post({...data,palette,soundtrack:track ?? undefined,presentation});
+            await post({...data,palette,soundtrack:track ?? undefined,presentation,...(song?{songId:song.id,songStartMs:song.startMs??0}:{})});
           } catch (error) {
             // Older servers validate a strict body. Never silently strip a
             // custom design or soundtrack, or retry a possibly committed post.
             if (!(error instanceof ApiError && error.status===400 && error.code==="BAD_REQUEST" &&
                 (error.details?.fields || error.message.includes("missing or invalid")))) throw error;
             check();
+            if (song) throw Error("Songs need the updated story service. Your story hasn't been posted.");
             const classic = file ? !body.trim() || (presentation.position==="bottom" && presentation.plate &&
               presentation.size==="small" && presentation.face==="bold" && presentation.ink==="auto")
               : presentation.position==="middle" && !presentation.plate && presentation.size==="medium" &&
@@ -558,7 +560,7 @@ function StoryComposer({
               <Text style={{color:theme.text,fontFamily:theme.font.semibold,textTransform:"capitalize",fontSize:13}}>{presentation.position}</Text>
             </Pressable>
           </View>
-          <StoryStylePicker value={presentation} track={track} disabled={!!busy} onChange={setPresentation} onTrack={setTrack}/>
+          <StoryStylePicker value={presentation} track={track} song={song} disabled={!!busy} onChange={setPresentation} onTrack={setTrack} onSong={setSong}/>
           {error ? <Text accessibilityRole="alert" style={[styles.detail,{color:theme.error}]}>{error}</Text> :
             <Text style={styles.detail}>24 hours · Mutual followers and accepted chats on campus</Text>}
         </SafeAreaView>

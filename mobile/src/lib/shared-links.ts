@@ -90,8 +90,14 @@ export function sharedDestination(
   if (kind === "tutorial")
     return { pathname: "/(tabs)/tutorials", params: { listing: id } };
   if (kind === "material")
-    return { pathname: "/learning-preview", params: { id } };
+    return { pathname: "/learning-preview", params: { id, fromShare: "1" } };
   return null;
+}
+/** Only the fresh, authenticated resource response can open a shared lesson.
+ * A URL or local bookmark is never evidence of a purchase. */
+export function sharedMaterialViewer(resource:{id:string;resource_type:string;can_access:boolean},fromShare:unknown){
+ return fromShare==="1"&&validSharedId(resource.id)&&resource.resource_type==="VIDEO"&&resource.can_access===true
+  ? {pathname:"/learning-viewer" as const,params:{id:resource.id}} : null;
 }
 export function approvedSharedUrl(value: string) {
   try {

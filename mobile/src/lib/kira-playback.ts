@@ -33,6 +33,12 @@ export function lessonBookmark(id?: string) {
   };
 }
 
+type Spoken = { audio: string; type?: string };
+const speak = (segment: Segment, signal: AbortSignal) =>
+  api<Spoken>("/v1/ai/narrate", { method: "POST", signal, timeoutMs: 80000, body: JSON.stringify({ ...segment, consent: true }) });
+/** The expressive voice sends WAV, the standard one MP3. */
+const isWave = (type?: string) => /wav/i.test(type ?? "");
+
 export async function prepareSpeech(segment: Segment, remote: boolean, signal: AbortSignal, refresh = false) {
   const revision = getDeviceCacheRevision(),
     scope = mediaIndexKey();
@@ -42,14 +48,9 @@ export async function prepareSpeech(segment: Segment, remote: boolean, signal: A
   check();
   if (Platform.OS === "web") {
     if (!remote) throw Error("Studio voice is not available in this browser.");
-    const result = await api<{ audio: string }>("/v1/ai/narrate", {
-      method: "POST",
-      signal,
-      timeoutMs: 80000,
-      body: JSON.stringify({ ...segment, consent: true }),
-    });
+    const result = await speak(segment, signal);
     check();
-    return "data:audio/mpeg;base64," + result.audio;
+    return "data:" + (isWave(result.type) ? "audio/wav" : "audio/mpeg") + ";base64," + result.audio;
   }
   const hash = await Crypto.digestStringAsync(
     Crypto.CryptoDigestAlgorithm.SHA256,
@@ -58,18 +59,16 @@ export async function prepareSpeech(segment: Segment, remote: boolean, signal: A
   check();
   const folder = (directory ??= new Directory(Paths.cache, "kira-narration"));
   if (!folder.exists) folder.create({ intermediates: true, idempotent: true });
-  const file = new File(folder, hash + (remote ? ".mp3" : ".wav"));
-  if (!refresh && file.exists && file.size > 44) return file.uri;
+  const wave = new File(folder, hash + ".wav"), mp3 = new File(folder, hash + ".mp3");
+  let file = remote ? mp3 : wave;
+  const saved = (remote ? [mp3, wave] : [wave]).find((clip) => clip.exists && clip.size > 44);
+  if (!refresh && saved) return saved.uri;
   const staged = new File(folder, Crypto.randomUUID() + ".tmp");
   try {
     if (remote) {
-      const { audio } = await api<{ audio: string }>("/v1/ai/narrate", {
-        method: "POST",
-        signal,
-        timeoutMs: 80000,
-        body: JSON.stringify({ ...segment, consent: true }),
-      });
+      const { audio, type } = await speak(segment, signal);
       check();
+      if (isWave(type)) file = wave;
       staged.create();
       staged.write(audio, { encoding: "base64" });
     } else {

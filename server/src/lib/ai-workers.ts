@@ -13,16 +13,68 @@ export type WorkersAIEnvironment = {
   WORKERS_AI_PRO_MODEL?: string;
   WORKERS_AI_VISION_MODEL?: string;
 };
+export const KIRA_MODEL = '@cf/openai/gpt-oss-120b', KIRA_FAST_MODEL = '@cf/openai/gpt-oss-20b';
 export function workersAIConfiguration(env: WorkersAIEnvironment, tier = 'standard', image = false) {
-  const chat = env.WORKERS_AI_CHAT_MODEL?.trim() || '@cf/meta/llama-3.1-8b-instruct-fast';
-  const model = image ? env.WORKERS_AI_VISION_MODEL?.trim() || '@cf/google/gemma-4-26b-a4b-it' : tier === 'pro' ? env.WORKERS_AI_PRO_MODEL?.trim() || '@cf/meta/llama-3.3-70b-instruct-fp8-fast' : chat;
+  // One strong open model answers everyone. Pro differs in length, memory and limits, not in correctness.
+  const chat = env.WORKERS_AI_CHAT_MODEL?.trim() || KIRA_MODEL;
+  const model = image ? env.WORKERS_AI_VISION_MODEL?.trim() || '@cf/google/gemma-4-26b-a4b-it' : tier === 'pro' ? env.WORKERS_AI_PRO_MODEL?.trim() || KIRA_MODEL : chat;
   return { model, configured: typeof env.AI?.run === 'function' && /^@cf\/[a-z0-9._-]+\/[a-z0-9._-]+$/i.test(model) };
+}
+/**
+ * Reads a streamed answer. Only the changed part of each event is parsed: a long
+ * answer has over a thousand events and a request has very little CPU time.
+ */
+export async function readLiveCompletion(stream: ReadableStream<Uint8Array>, onText: (delta: string) => void, deadline: number) {
+  const reader = stream.getReader(), decoder = new TextDecoder();
+  const calls: { id: string; name: string; arguments: string }[] = [];
+  let buffer = '', text = '', finish: string | undefined, usage: unknown, timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new AIProviderError(504, 'AI_TIMEOUT', 'AI took too long. Your draft is kept.')), Math.max(1, deadline - Date.now())); });
+  type Delta = { content?: unknown; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] };
+  const take = (delta: Delta) => {
+    if (typeof delta.content === 'string' && delta.content) { text += delta.content; onText(delta.content); }
+    for (const part of delta.tool_calls ?? []) {
+      const call = calls[part.index ?? 0] ??= { id: '', name: '', arguments: '' };
+      if (part.id) call.id = part.id;
+      if (part.function?.name) call.name = part.function.name;
+      if (part.function?.arguments) call.arguments += part.function.arguments;
+    }
+  };
+  const read = (line: string) => {
+    if (!line.startsWith('data:') || line.startsWith('data: [DONE]')) return;
+    const start = line.indexOf('"delta":{'), end = line.indexOf('},"logprobs"', start);
+    if (start > 0 && end > 0 && line.includes('"finish_reason":null', end)) {
+      if (!line.startsWith('"delta":{"reasoning', start)) take(JSON.parse(line.slice(start + 8, end + 1)) as Delta);
+      return;
+    }
+    const event = JSON.parse(line.slice(5)) as { response?: unknown; usage?: unknown; choices?: { delta?: Delta; finish_reason?: string | null }[] };
+    if (typeof event.response === 'string' && event.response) take({ content: event.response });
+    const choice = event.choices?.[0];
+    if (choice?.delta) take(choice.delta);
+    if (choice?.finish_reason) finish = choice.finish_reason;
+    if (event.usage) usage = event.usage;
+  };
+  try {
+    for (;;) {
+      const { value, done } = await Promise.race([reader.read(), expired]);
+      buffer += value ? decoder.decode(value, { stream: true }) : decoder.decode();
+      let from = 0;
+      for (let at = buffer.indexOf('\n'); at >= 0; at = buffer.indexOf('\n', from)) { read(buffer.slice(from, at)); from = at + 1; }
+      buffer = buffer.slice(from);
+      if (done) { if (buffer) read(buffer); break; }
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => undefined);
+    if (error instanceof AIProviderError) throw error;
+    throw new AIProviderError(503, 'AI_PROVIDER_UNAVAILABLE', 'AI could not respond right now. Your draft is kept; please try again later.');
+  } finally { clearTimeout(timer); }
+  return { choices: [{ finish_reason: finish ?? (calls.length ? 'tool_calls' : 'stop'), message: { content: text, tool_calls: calls.map((call, index) => ({ id: call.id || `call_cf_${index}`, type: 'function', function: { name: call.name, arguments: call.arguments || '{}' } })) } }], usage };
 }
 /** Return the same completion shape as the HF adapter. Never execute tools here. */
 export async function workersAICompletion(env: WorkersAIEnvironment, input: AIInput, messages: AIMessage[], tools: AITool[] | undefined, maxTokens: number, timeoutMs: number): Promise<unknown> {
   const deadline = Date.now() + timeoutMs;
   const config = workersAIConfiguration(env, input.tier, Boolean(input.media));
-  const openAIFormat = config.model.startsWith('@cf/google/');
+  const openAIFormat = /^@cf\/(?:google|openai)\//.test(config.model), reasons = config.model.startsWith('@cf/openai/');
+  const live = openAIFormat && !input.media && input.mode !== 'timetable' ? input.onText : undefined;
   if (!config.configured) throw new AIProviderError(503, 'AI_NOT_CONFIGURED', 'This AI option is temporarily unavailable. Your draft is kept.');
   // The native API accepts traditional function results as role=tool messages.
   let nativeMessages = openAIFormat ? messages : messages.map(message => message.tool_calls?.length ? {
@@ -61,8 +113,9 @@ export async function workersAICompletion(env: WorkersAIEnvironment, input: AIIn
     await input.onProgress?.('analysing');
     const remaining = Math.max(1, deadline - Date.now());
     result = await Promise.race([env.AI!.run(config.model, {
-      messages: nativeMessages, max_tokens: maxTokens, temperature: input.mode === 'timetable' ? 0 : 0.2, stream: false,
-      ...(openAIFormat && input.mode === 'timetable' ? { chat_template_kwargs: { enable_thinking: false }, response_format: { type: 'json_object' } } : {}),
+      messages: nativeMessages, max_tokens: maxTokens, temperature: input.mode === 'timetable' ? 0 : 0.2, stream: Boolean(live),
+      ...(reasons ? { reasoning_effort: 'low' } : {}),
+      ...(openAIFormat && input.mode === 'timetable' ? { response_format: { type: 'json_object' }, ...(reasons ? {} : { chat_template_kwargs: { enable_thinking: false } }) } : {}),
       ...(input.media && !openAIFormat ? { image: `data:${input.media.mimeType};base64,${input.media.data}` } : {}),
       ...(!input.media && tools?.length ? { tools: openAIFormat ? tools : tools.map(tool => tool.function) } : {}),
     }, { signal: AbortSignal.timeout(remaining) }), new Promise<never>((_, reject) => {
@@ -81,6 +134,7 @@ export async function workersAICompletion(env: WorkersAIEnvironment, input: AIIn
     if (['5016','5018','3041','5035'].includes(code ?? '')) throw new AIProviderError(503, 'AI_MODEL_ACCESS', 'Image reading is unavailable for this AI configuration. Your file is kept; please retry after the service is restored.');
     throw new AIProviderError(503, 'AI_PROVIDER_UNAVAILABLE', 'AI could not respond right now. Your draft is kept; please try again later.');
   } finally { if (timer !== undefined) clearTimeout(timer); }
+  if (live && result instanceof ReadableStream) return readLiveCompletion(result as ReadableStream<Uint8Array>, live, deadline);
   if (!result || typeof result !== 'object') throw new AIProviderError(502, 'AI_INVALID_OUTPUT', 'AI returned an unreadable answer. Your draft is kept.');
   const value = result as { response?: unknown; tool_calls?: unknown; choices?: unknown; usage?: { completion_tokens?: number }; finish_reason?: unknown };
   // Some newer models already return OpenAI-format choices.

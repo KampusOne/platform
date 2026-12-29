@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
-import { createTestDatabase, testDatabaseAdapter, testSqlClient } from "./helpers/database";
+import { createTestDatabase, planTables, testDatabaseAdapter, testSqlClient } from "./helpers/database";
 import { createSession } from "../src/services/sessions";
 import { sha256 } from "../src/lib/security";
 import { aiAllowance, resolveAIQuota } from "../src/lib/ai-quota";
@@ -48,6 +48,7 @@ async function seedAttempts(actor: string, count = 15) {
 }
 beforeAll(async () => {
   db = await createTestDatabase();
+  await db.exec(planTables);
   for (const [i, identity] of [...identities.values()].entries()) {
     await db.query("insert into public.users(id,email,password_hash,updated_at) values($1,$2,'test-only',now())", [identity.id, identity.email]);
     await db.query("insert into public.profiles(id,user_id,username,display_name,updated_at) values(gen_random_uuid(),$1,$2,$3,now())", [identity.id, "ai-quota-" + i, "AI quota test " + i]);

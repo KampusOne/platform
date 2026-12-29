@@ -1,5 +1,5 @@
 import { publicBrandList } from "./featured-brands";
-import { STORE_DELIVERY_KOBO } from "../lib/pricing";
+import { setting } from "../lib/platform-settings";
 import { cataloguePage, cataloguePageInfo } from '../lib/catalogue-pagination';
 import { learningSearchTerms, learningTypeLabels } from '../../../packages/contracts/src/learning-search';
 import { ageOn } from "../lib/platform-policy";
@@ -43,6 +43,7 @@ import { fulfilmentSchemaReady } from "../lib/fulfilment";
 import { inclusiveStoreReady,inclusiveListings,storeQuoteSchema,prepareStoreQuote,requireSingleStore } from '../lib/commerce-pricing';
 import { pricedTutorialReady,createPricedTutorial } from '../lib/tutorial-pricing';
 import { materialCommerceReady } from '../lib/material-commerce';
+import { tutorialEngagementRoutes } from "./tutorial-engagement";
 import { publishingRoutes } from "./publishing";
 import { currentUser, requireAuth } from "../middleware/auth";
 import { requireUnblocked, unblockedAuthor } from "../lib/profile-safety";
@@ -227,6 +228,7 @@ studentRoutes.get("/catalog", async (context) => {
 });
 
 studentRoutes.use("/*", requireAuth);
+studentRoutes.route("/tutorial-engagement",tutorialEngagementRoutes);
 studentRoutes.route("/",publishingRoutes);
 
 studentRoutes.get('/feed/mentions',async context=>{
@@ -254,6 +256,8 @@ studentRoutes.get("/me", async (context) => {
       profiles.current_level, profiles.current_level as level_code, profiles.matriculation_number,
       profiles.settings->>'academicSession' as current_session,
       profiles.graduation_year, profiles.verification_status,
+      ${context.env.UNIFIED_SCHEMA_READY === "true" ? sql`(select current_days from public.user_streaks
+        where user_id=users.id and last_day >= (now() at time zone 'Africa/Lagos')::date - 1)` : sql`null::int`} as streak_days,
       (select count(*)::int from public.profile_follows follows where follows.followed_id = users.id) as follower_count,
       (select count(*)::int from public.profile_follows follows where follows.follower_id = users.id) as following_count,
       profiles.onboarding_step, profiles.onboarding_completed_at, (to_jsonb(profiles)->>'admission_year')::integer as admission_year,
@@ -504,7 +508,13 @@ studentRoutes.get("/home", async (context) => {
 
   const [profile, timetable, posts, gpa, streak] = await Promise.all([
     database(context.env).execute(sql`
-      select first_name, display_name, current_level, verification_status
+      select first_name, display_name, current_level, verification_status,
+        (select coalesce(jsonb_agg(subject), '[]'::jsonb) from (
+          select distinct course_code,title from public.timetable_entries
+          where user_id=${user.id}::uuid and status='ACTIVE'
+            and (to_jsonb(timetable_entries)->>'occurs_on' is null or to_jsonb(timetable_entries)->>'occurs_on'>=to_char(now() at time zone 'Africa/Lagos','YYYY-MM-DD'))
+          order by course_code,title limit 40
+        ) subject) as courses
       from public.profiles where user_id = ${user.id}::uuid and deleted_at is null limit 1
     `),
     database(context.env).execute(sql`
@@ -533,7 +543,13 @@ studentRoutes.get("/home", async (context) => {
         and posts.status in ('PUBLISHED', 'CORRECTED')
         and posts.published_at <= now()
         ${managedPublisherFilter}
-      order by posts.urgent desc, posts.published_at desc limit 5
+        and ${unblockedAuthor(user.id, sql`posts.author_user_id`)}
+        and (${context.env.NEWSLETTER_AUTHOR_ID ?? null}::uuid is null or posts.author_user_id=${context.env.NEWSLETTER_AUTHOR_ID ?? null}::uuid)
+        and posts.published_at>now()-interval '30 days'
+      order by posts.urgent desc,
+        ((1+(select count(*) from public.feed_post_views v where v.post_id=posts.id and v.user_id<>posts.author_user_id))
+          / power(1+extract(epoch from now()-posts.published_at)/86400,1.3)) desc,
+        posts.published_at desc,posts.id desc limit 5
     `),
     database(context.env).execute(sql`
       select round(sum(quality_points) / nullif(sum(earned_units), 0), 3) as cgpa,
@@ -1649,6 +1665,7 @@ studentRoutes.get("/store", async (context) => {
     inclusiveListings(context.env, user.universityId, 'STORE', all),
     riderPickupAvailability(context.env, universityId, [...new Set(all.map(product => String(product.vendor_profile_id)))])
   ]);
+  const deliveryRule = await setting(context.env, "delivery_fee");
   const priced = inclusive.items.map(product => ({ ...product, rider_pickup_ready: pickupAvailability.get(String(product.vendor_profile_id)) === true }));
   return context.json({
     products: priced.slice(0, products.rows.length), includedProducts: priced.slice(products.rows.length),
@@ -1656,10 +1673,11 @@ studentRoutes.get("/store", async (context) => {
     sellers: [], catalogueMode: "LIVE" as const,
     checkoutEnabled: !!inclusive.policy && featureEnabled(context.env, 'PAYMENTS_ENABLED'), inclusivePricing: !!inclusive.policy,
     riderDeliveryEnabled: featureEnabled(context.env, "LOGISTICS_ENABLED"),
-    riderDeliveryKobo: STORE_DELIVERY_KOBO,
+    // The fee depends on distance and quantity, so an older app shows "Review for price".
+    riderDeliveryKobo: null, riderDeliveryRange: { fromKobo: deliveryRule.minimumKobo, toKobo: deliveryRule.maximumKobo },
     deliveryZones: await inclusiveStoreReady(context.env) ? (await database(context.env).execute<{id:string;name:string;route_distance_metres:number}>(sql`
       select id,name,route_distance_metres from public.delivery_zones where university_id=${user.universityId}::uuid and active
-    `)).rows.map(zone => ({ ...zone, base_fee_kobo: STORE_DELIVERY_KOBO, distance_basis: 'QUOTE_REQUIRED' })) : zones.rows,
+    `)).rows.map(zone => ({ ...zone, base_fee_kobo: deliveryRule.minimumKobo, distance_basis: 'QUOTE_REQUIRED' })) : zones.rows,
   });
 });
 

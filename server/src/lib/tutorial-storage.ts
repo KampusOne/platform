@@ -30,5 +30,5 @@ export async function bunnyUploadAuthorization(env:Bindings,asset:TutorialAsset)
 export async function bunnyPlayback(env:Bindings,asset:TutorialAsset){
  if(!env.BUNNY_STREAM_TOKEN_KEY||asset.provider_library_id!==env.BUNNY_STREAM_LIBRARY_ID)throw new AppError(503,'PROVIDER_UNAVAILABLE','Protected playback is not configured for this video library.');
  const expires=Math.floor(Date.now()/1000)+2*3600,token=await sha256(env.BUNNY_STREAM_TOKEN_KEY+asset.provider_video_id+expires);
- return {kind:'embed' as const,url:`https://player.mediadelivery.net/embed/${asset.provider_library_id}/${asset.provider_video_id}?token=${token}&expires=${expires}&autoplay=false&preload=true&responsive=true`,expiresIn:7200};
+ return {kind:'embed' as const,url:`https://player.mediadelivery.net/embed/${asset.provider_library_id}/${asset.provider_video_id}?token=${token}&expires=${expires}&autoplay=false&preload=true&responsive=true&chromecast=false&disableAirPlay=true&rememberSettings=false`,expiresIn:7200};
 }

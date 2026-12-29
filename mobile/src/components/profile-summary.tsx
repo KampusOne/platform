@@ -30,7 +30,7 @@ export function ProfileSummary({ dashboards, cgpa, semesters, reduced, children 
 
   const rows = [
     {
-      title: "Saved learning", detail: "Videos, documents & playlists",
+      title: "Learning library", detail: "Purchases, bookmarks & Kira Studio",
       icon: "library-outline", href: "/saved-learning",
     },
     {

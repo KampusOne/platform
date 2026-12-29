@@ -237,3 +237,14 @@ test('links open on cold launches and in the foreground without accepting an ID 
  const dest = links().sharedDestination('event',uuid);
  assert.equal(dest.pathname,'/events'); assert.equal(dest.params.id,uuid);
 });
+
+test("shared tutorial URLs contain only resource identity and route to the viewer after verified access",()=>{
+ const l=links();
+ const url=l.sharedLink("material",uuid);
+ assert.equal(new URL(url).search,"");
+ assert.deepEqual(JSON.parse(JSON.stringify(l.sharedDestination("material",uuid))),{pathname:"/learning-preview",params:{id:uuid,fromShare:"1"}});
+ assert.deepEqual(JSON.parse(JSON.stringify(l.sharedMaterialViewer({id:uuid,resource_type:"VIDEO",can_access:true},"1"))),{pathname:"/learning-viewer",params:{id:uuid}});
+ assert.equal(l.sharedMaterialViewer({id:uuid,resource_type:"VIDEO",can_access:false},"1"),null);
+ assert.equal(l.sharedMaterialViewer({id:uuid,resource_type:"PDF",can_access:true},"1"),null);
+ assert.equal(l.sharedMaterialViewer({id:uuid,resource_type:"VIDEO",can_access:true},undefined),null);
+});

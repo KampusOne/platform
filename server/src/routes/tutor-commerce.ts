@@ -124,6 +124,8 @@ tutorCommerceRoutes.get("/purchases", async (c) => {
     return c.json({ ready: false, purchases: [], nextCursor: null });
   const user = currentUser(c),
     cursor = c.req.query("before");
+  const requestedPurchase = c.req.query("purchaseId");
+  const purchaseId = requestedPurchase ? id(requestedPurchase) : null;
   let before: { createdAt: string; id: string } | null = null;
   if (cursor) {
     try {
@@ -150,13 +152,14 @@ tutorCommerceRoutes.get("/purchases", async (c) => {
       p.release_at,p.paid_at as access_starts_at,null::timestamptz as access_ends_at,p.created_at,
       p.payment_expires_at,
       case when p.status='PAID' then 'ACTIVE' when p.status='DISPUTED' then 'ON_HOLD' when p.status='PENDING_PAYMENT' and p.payment_expires_at<=now() then 'EXPIRED' else p.status end as access_status,
-      (p.status='PAID' and r.status='PUBLISHED' and r.deleted_at is null and not exists(select 1 from public.user_blocks b where
+      (p.status='PAID' and r.status='PUBLISHED' and r.deleted_at is null and r.is_demo=false and r.university_id=p.university_id and a.status='ACTIVE' and not exists(select 1 from public.user_blocks b where
         (b.blocker_id=${user.id}::uuid and b.blocked_id=p.tutor_user_id)or(b.blocker_id=p.tutor_user_id and b.blocked_id=${user.id}::uuid))) as can_access_resource,
       latest.provider_reference as reference,latest.status as payment_status
     from app_private.tutorial_material_purchases p join public.tutorial_resources r on r.id=p.resource_id
       left join public.agent_profiles a on a.id=r.tutor_profile_id
       left join lateral(select provider_reference,status from public.payment_attempts where resource_type='TUTORIAL_PURCHASE' and resource_id=p.id order by created_at desc limit 1)latest on true
     where p.student_user_id=${user.id}::uuid and p.university_id=${user.universityId}::uuid
+      and (${purchaseId}::uuid is null or p.id=${purchaseId}::uuid)
       and (${before?.createdAt ?? null}::timestamptz is null or(p.created_at,p.id)<(${before?.createdAt ?? null}::timestamptz,${before?.id ?? null}::uuid))
     order by p.created_at desc,p.id desc limit 51
   `);

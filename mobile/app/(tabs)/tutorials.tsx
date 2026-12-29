@@ -672,10 +672,10 @@ export default function TutorialsScreen() {
           <>
             <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",marginBottom:16}}>
               <Text accessibilityRole="header" style={{fontFamily:theme.font.displayStrong,fontSize:29,letterSpacing:-0.7,color:theme.text}}>Tutorials</Text>
-              <Pressable onPress={()=>router.push("/saved-learning")} accessibilityRole="button" accessibilityLabel="Saved learning"
+              <Pressable onPress={()=>router.push("/saved-learning")} accessibilityRole="button" accessibilityLabel="My learning library"
                 style={({pressed})=>({flexDirection:"row",alignItems:"center",gap:6,minHeight:44,paddingHorizontal:6,opacity:pressed?0.6:1})}>
                 <Ionicons name="bookmark-outline" size={18} color={theme.accentText}/>
-                <Text style={{fontFamily:theme.font.semibold,color:theme.accentText,fontSize:13}}>Saved</Text>
+                <Text style={{fontFamily:theme.font.semibold,color:theme.accentText,fontSize:13}}>Library</Text>
               </Pressable>
             </View>
             <View style={{flexDirection:'row',gap:10,alignItems:'center'}}>

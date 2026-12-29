@@ -132,7 +132,7 @@ export async function askGroupKira(
       const obj = await bucket?.get(source.object_key);
       if (!obj || obj.size > MAX_AI_MEDIA_BYTES)
         throw new AppError(404, "NOT_FOUND", "This picture is unavailable.");
-      await consumeAcademicImportQuota(env, user, "image", key, policy.pro);
+      await consumeAcademicImportQuota(env, user, "image", key, policy.imports ?? policy.pro);
       const bytes = new Uint8Array(await obj.arrayBuffer());
       let binary = "";
       for (let i = 0; i < bytes.length; i += 8192)

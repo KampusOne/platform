@@ -13,10 +13,12 @@ function load(relative,modules,globals={}) {
 }
 const fields=load('src/lib/draft-fields.ts',{}),photos=load('src/lib/listing-photos.ts',{'./draft-fields':fields}),editor=load('src/lib/calendar-editor.ts',{'./draft-fields':fields}),forms=load('src/lib/form-drafts.ts',{'./draft-fields':fields,'./listing-photos':photos,'./calendar-editor':editor});
 const business=load('src/lib/business-draft.ts',{'./draft-fields':fields});
-const reminder=load('src/lib/kira-reminder.ts',{'../../../packages/contracts/src/reminder':load('../packages/contracts/src/reminder.ts',{})});
+const reminderContract=load('../packages/contracts/src/reminder.ts',{});
+const reminder=load('src/lib/kira-reminder.ts',{'../../../packages/contracts/src/reminder':reminderContract});
+const personalActions=load('src/lib/kira-personal-actions.ts',{'../../../packages/contracts/src/reminder':reminderContract,'./kira-blocks':load('src/lib/kira-blocks.ts',{})});
 const policy=load('src/lib/request-policy.ts',{});
-function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFails=false,commit,upload,refreshFails=false,params={},calendarRows=[],read,editorDraft,calendarCopyFails=false,calendarCopyHangs=false,uploadPhoto,pick,aiStatus}={}) {
-  const host=hookRenderer(),time=virtualClock(),records=new Map(),writes=[],clears=[],requests=[],routes=[];let tree,reads=0,uploads=0,revision=1;
+function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFails=false,commit,upload,refreshFails=false,params={},calendarRows=[],read,editorDraft,calendarCopyFails=false,calendarCopyHangs=false,uploadPhoto,pick,aiStatus,scheduleAlarms=async()=>true}={}) {
+  const host=hookRenderer(),time=virtualClock(),records=new Map(),writes=[],clears=[],requests=[],routes=[],kept=[];let tree,reads=0,uploads=0,revision=1;
   const key=screen==='business-profile-edit'?'business-profile-draft.'+account+'.'+post:screen==='academic-calendar'?'calendar-local.'+account:screen==='ai'?'ai-workspace-v3.'+account+'.ask':screen==='publishing-create'?'publisher-draft.v2.'+account:'answer-draft.'+account+'.'+post;
   if(initialDraft)records.set(key,initialDraft);
   if(editorDraft)records.set("calendar-editor-draft."+account,editorDraft);
@@ -30,7 +32,7 @@ function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFa
     if(path==='/v1/student/publishing/capabilities')return{formats:['POLL','QA','ANONYMOUS_QA']};
     if(path==='/v1/ai/status'&&aiStatus)return aiStatus(init);
     if(path==='/v1/ai/status')return{enabled:true,tier:'standard',capabilities:{text:true,images:true,documents:true},study:{limit:3,remaining:3},subscription:{checkoutEnabled:false}};
-    if(['POST','PATCH','PUT'].includes(init?.method)) {requests.push({path,method:init.method,body:JSON.parse(init.body),signal:init.signal});return commit?commit(requests.at(-1),requests.length,ApiError):screen==='ai'?{requestId:requests.at(-1).body.idempotencyKey,text:'A retained answer'}:{id:post,status:'PENDING'};}
+    if(['POST','PATCH','PUT'].includes(init?.method)) {requests.push({path,method:init.method,body:JSON.parse(init.body),signal:init.signal,onLive:init.onLive});return commit?commit(requests.at(-1),requests.length,ApiError):screen==='ai'?{requestId:requests.at(-1).body.idempotencyKey,text:'A retained answer'}:{id:post,status:'PENDING'};}
     if(read)return read(path,init,ApiError);
     if(path.startsWith('/v1/calendar/requests/'))return{state:'missing',event:null};
     if(screen==='business-profile-edit')return{profile:businessProfile,editable:true};
@@ -64,9 +66,14 @@ function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFa
     '@/src/components/kira-design':{KiraSwitch:'KiraSwitch',TypingBubble:'TypingBubble',WorkStatus:'WorkStatus',HistoryCover:'HistoryCover',Bloom:'Bloom',Welcome:'Welcome',Reveal:'Reveal',useInk:()=>({ink:theme.text,paper:'#fff',clay:theme.brand})},
     '@/src/components/kira-narration':{Narration:'Narration'},
     '@/src/components/visual-system':{useReducedMotionPreference:()=>false},
-    '@/src/components/kira-voice-input':{KiraVoiceInput:'KiraVoiceInput'},'@/src/components/import-progress':{ImportProgress:'ImportProgress',useImportProgress:()=>{const[stage,setStage]=host.react.useState(null);return{stage,setStage,failureStage:'uploading'};}},
-    '@/src/components/attachment-preview':{AttachmentPreview:'AttachmentPreview'},'@/src/components/study-answer':{StudyAnswer:'StudyAnswer'},'@/src/components/ai-edge-glow':{AIEdgeGlow:'AIEdgeGlow'},'@/src/components/toast':{useToast:()=>()=>{}},'@/src/lib/alarms':{syncAlarms:async()=>true},
+    '@/src/components/kira-voice-input':{KiraVoiceInput:'KiraVoiceInput'},'@/src/components/kira-live-answer':{KiraLiveAnswer:'KiraLiveAnswer'},'@/src/components/kira-memory':{KiraMemory:'KiraMemory'},
+    '@/src/lib/live-answer':load('src/lib/live-answer.ts',{}),'@/src/lib/offline-alarms':{isConnectionProblem:error=>error?.code==='NETWORK_UNAVAILABLE',keepAlarm:async(fields,id)=>{kept.push({...fields,id});return{id,alarms:[{id,label:fields.label,fires_at:fields.firesAt,days:fields.days,enabled:true}]};}},
+    '@/src/components/import-progress':{ImportProgress:'ImportProgress',useImportProgress:()=>{const[stage,setStage]=host.react.useState(null);return{stage,setStage,failureStage:'uploading'};}},
+    '@/src/components/attachment-preview':{AttachmentPreview:'AttachmentPreview'},'@/src/components/study-answer':{StudyAnswer:'StudyAnswer'},'@/src/components/ai-edge-glow':{AIEdgeGlow:'AIEdgeGlow'},'@/src/components/toast':{useToast:()=>()=>{}},'@/src/lib/alarms':{syncAlarms:scheduleAlarms},
     '@/src/lib/kira-reminder':reminder,
+    '@/src/lib/kira-play-intent':load('src/lib/kira-play-intent.ts',{}),
+    '@/src/lib/kira-personal-actions':personalActions,
+    '@/src/lib/notebook-store':{notebookStore(){throw Error('Unexpected notebook access in the draft lifecycle fixture.');}},
     '@/src/lib/kira-allowances':load('src/lib/kira-allowances.ts',{}),
     '@/src/lib/plan-cards':load('src/lib/plan-cards.ts',{}),
     '@/src/lib/kira-request':{requestKiraResult:async args=>args.submit()},
@@ -96,7 +103,7 @@ function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFa
       by('ToolButton','Send private answer').props.onPress();
     }else by('KiraVoiceInput').props.onSend();
   }
-  render();return{host,time,publishing,render,settle,edit,submit,by,records,writes,clears,requests,routes,key,pressText,all:()=>nodes(tree),uploads:()=>uploads,setRevision:value=>{revision=value;reset();}};
+  render();return{kept,host,time,publishing,render,settle,edit,submit,by,records,writes,clears,requests,routes,key,pressText,all:()=>nodes(tree),uploads:()=>uploads,setRevision:value=>{revision=value;reset();}};
 }
 test('Kira retries status automatically and keeps an exhausted chat draft without sending', async()=>{
   let calls=0;
@@ -179,19 +186,55 @@ test("Kira shows typing then opens campus suggestions and keeps feedback icons s
   let finish;
   const h=harness("ai",{commit:()=>new Promise(resolve=>{finish=resolve;})});
   await h.settle(); await h.edit("I'm struggling with GET205"); h.submit(); await h.settle();
-  assert.ok(h.by("TypingBubble"));
+  assert.ok(h.by("KiraLiveAnswer"));
+  assert.equal(h.by("KiraLiveAnswer").props.notice,undefined,"a chat question is quick");
   const path="/learning-preview?id="+media;
   finish({requestId:post,text:"Try a worked example.",cards:[
     {id:media,title:"Signals",kind:"material",subtitle:"GET205",path},
     {id:account,title:"Blocked link",kind:"material",subtitle:"GET205",path:"https://example.invalid"},
   ]});
   await h.settle(500);
-  assert.equal(h.by("TypingBubble"),undefined);
+  assert.equal(h.by("KiraLiveAnswer"),undefined);
   h.by("Pressable","Signals").props.onPress();
   h.by("Pressable","Blocked link").props.onPress();
   assert.deepEqual(h.routes,[path]);
   assert.equal(h.by("Pressable","Copy answer").props.children.props.size,15);
   assert.equal(h.by("Pressable","Share answer").props.children.props.color,"#9A8D84");
+  h.host.unmount();
+});
+test('an answer is shown while it is written, and the saved answer takes its place without moving',async()=>{
+  let finish;const h=harness('ai',{commit:()=>new Promise(resolve=>{finish=resolve;})});
+  await h.settle();await h.edit('Explain Thevenin');h.submit();await h.settle();
+  const live=h.by('KiraLiveAnswer').props.feed,[request]=h.requests;
+  request.onLive({t:'wait'});request.onLive({t:'note',v:'Working it out'});await new Promise(resolve=>setTimeout(resolve,80));
+  assert.deepEqual({...live.get()},{text:'',note:'Working it out'});
+  request.onLive({t:'text',v:'Think of a black box '});await new Promise(resolve=>setTimeout(resolve,80));
+  assert.deepEqual({...live.get()},{text:'Think of a black box ',note:''});
+  finish({requestId:request.body.idempotencyKey,text:'Think of a black box with two terminals.'});await h.settle(500);
+  assert.equal(h.by('KiraLiveAnswer'),undefined);
+  assert.equal(h.by('StudyAnswer').props.value,'Think of a black box with two terminals.');
+  assert.equal(h.by('Reveal').props.still,true);
+  assert.equal(live.get().text,'','nothing is left for the next question');
+  request.onLive({t:'text',v:'late'});await new Promise(resolve=>setTimeout(resolve,80));
+  h.host.unmount();
+});
+test('Study says how long an answer can take, in the words staff chose',async()=>{
+  const aiStatus=()=>({enabled:true,tier:'standard',studyNotice:'This can take up to 5 minutes.',study:{limit:3,remaining:3},subscription:{paidTier:null}});
+  const h=harness('ai',{params:{mode:'summary'},aiStatus,commit:()=>new Promise(()=>{})});
+  await h.settle();await h.edit('Summarize this');h.submit();await h.settle();
+  assert.equal(h.by('KiraLiveAnswer').props.notice,'This can take up to 5 minutes.');
+  h.host.unmount();
+});
+test('an alarm asked for without a network is kept on the phone and set there',async()=>{
+  const scheduled=[];
+  const h=harness('ai',{commit:async(_request,_count,ApiError)=>{throw Object.assign(new ApiError('offline'),{code:'NETWORK_UNAVAILABLE'});},scheduleAlarms:async(records,_force,id)=>{scheduled.push([records.map(alarm=>alarm.id),id]);return true;}});
+  await h.settle();
+  await h.by('KiraVoiceInput').props.onSendTranscript("I'm going to the market, set an alarm for me in 15 minutes.");
+  await h.settle();
+  assert.equal(h.kept.length,1);assert.equal(h.kept[0].label,'Market');
+  assert.equal(h.kept[0].id,h.requests[0].body.clientRequestId,'the account hears about the same alarm later');
+  assert.deepEqual(scheduled,[[[h.kept[0].id],h.kept[0].id]]);
+  assert.match(h.by('StudyAnswer').props.value,/Market alarm set for .*It rings even without a network/);
   h.host.unmount();
 });
 test('a completed Kira request cannot resurrect its old draft and the next typed question autosaves',async()=>{
@@ -292,4 +335,30 @@ test('on a legacy Worker, dictated cooking reminders preview immediately and sav
   assert.ok(h.all().some(({props})=>props?.children==='View alarms'));
   assert.equal(h.by('TextInput','Message Kira').props.value,'');
   h.host.unmount();
+});
+
+test('explicit alarm bypasses model and only confirms exact scheduling after the device accepts the saved alarm',async()=>{
+  for(const accepted of [true,false]){
+    let saved;
+    const scheduleCalls=[];
+    const h=harness('ai',{
+      read:async path=>{assert.equal(path,'/v1/learning/alarms');return {alarms:saved?[saved]:[]};},
+      commit:async({path,body})=>{assert.equal(path,'/v1/learning/alarms');saved={...body,id:post,fires_at:body.firesAt};return {id:post};},
+      scheduleAlarms:async(records,force,alarmId,isCurrent)=>{scheduleCalls.push({records,force,alarmId,current:isCurrent()});return accepted;},
+    });
+    await h.settle();
+    await h.by('KiraVoiceInput').props.onSendTranscript("I'm going to the market, set an alarm for me in 15 minutes.");
+    await h.settle();
+    assert.equal(h.requests.length,1);
+    assert.equal(h.requests[0].body.label,'Market');
+    assert.match(h.requests[0].body.clientRequestId,/^[0-9a-f-]{36}$/i);
+    assert.deepEqual(scheduleCalls,[{records:[saved],force:true,alarmId:post,current:true}]);
+    const copy=h.by('StudyAnswer').props.value;
+    if(accepted)assert.match(copy,/Market alarm set for /);
+    else {
+      assert.doesNotMatch(copy,/Market alarm set for /);
+      assert.match(copy,/couldn't verify an exact alarm/);
+    }
+    h.host.unmount();
+  }
 });

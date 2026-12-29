@@ -6,26 +6,17 @@ import { useEffect, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import {portalApi} from '@/lib/api';
 import { usePortalAuth } from "@/components/auth-provider";
-import { useAdminContext } from "@/components/admin-context";
-import { adminModules } from "@/lib/admin-modules";
-import { AdminFrame } from "@/components/ops/admin-frame";
 
-export type SurfaceKey = "admin" | "agents" | "engineering";
+export type SurfaceKey = "agents" | "engineering";
 type PortalShellProps = { active: SurfaceKey; eyebrow: string; title: string; description: string; actions?: ReactNode; children: ReactNode };
 
 export function PortalShell({ active, eyebrow, title, description, actions, children }: PortalShellProps) {
   const { user, signOut } = usePortalAuth();
-  const { can } = useAdminContext();
   const [signOutError, setSignOutError] = useState("");
   const [approvedAgent,setApprovedAgent]=useState(false);
   useEffect(()=>{if(active!=='agents'||!user?.id)return;let live=true;void portalApi<{applications:{status:string}[]}>('/v1/applications').then(r=>{if(live)setApprovedAgent(r.applications.some(a=>a.status==='APPROVED'));}).catch(()=>{});return()=>{live=false;};},[active,user?.id]);
   const pathname = usePathname();
-  const routeModules = adminModules.filter((module) => module.href === pathname);
-  const current = routeModules.find((module) => can(module.permission)) ?? routeModules[0];
-  const permitted = active !== "admin" || !routeModules.length || routeModules.some((module) => can(module.permission));
   const initials = user?.email.slice(0, 2).toUpperCase() ?? "K1";
-  // Administration uses the V2 operations frame; agent and engineering surfaces are unchanged.
-  if (active === "admin") return <AdminFrame eyebrow={eyebrow} title={title} description={description} actions={actions} permitted={permitted} currentLabel={current?.label}>{children}</AdminFrame>;
   return <div className={`portal-frame ${active === "agents" ? "portal-frame--agents" : ""}`}>
     <aside className="sidebar">
       <Link href={`/${active}`} className="brand-link" aria-label="KampusOne workspace home"><Image src="/kampusone-horizontal-ink.png" width={168} height={41} priority alt="KampusOne" /></Link>

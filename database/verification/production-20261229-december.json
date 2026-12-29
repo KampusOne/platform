@@ -1,0 +1,40 @@
+{
+  "environment": "production",
+  "projectId": "rough-breeze-36415261",
+  "branchId": "br-quiet-butterfly-ayrj264q",
+  "database": "neondb",
+  "approval": {
+    "productionMigrationApproved": true,
+    "at": "2026-12-29T09:00:00Z",
+    "basis": "The owner asked for tutorial playback to be fixed and deployed."
+  },
+  "verifiedAt": "2026-12-29T09:41:20Z",
+  "migrations": [
+    {
+      "version": "20261229100000_lesson_files",
+      "sourceBlobSha": "c91a5b6447b14fea3c891918b09901ef4f4bcd1e"
+    }
+  ],
+  "checks": {
+    "december29": "passed",
+    "fixturesRolledBack": true,
+    "isolatedBranchRehearsal": "passed",
+    "noProductionFixturesCreated": true,
+    "publicCannotRead": true,
+    "identityAndLedgerDigestsPreserved": true
+  },
+  "rehearsal": {
+    "branchId": "br-holy-mouse-aytcf4zf",
+    "parentBranchId": "br-quiet-butterfly-ayrj264q",
+    "freshProductionClone": true,
+    "mode": "Ran on a copy of production first."
+  },
+  "preserved": {
+    "users": 60,
+    "profiles": 60,
+    "journals": 31,
+    "identityDigest": "95d1f756e6ea4a33521b22d3b8fd53d9",
+    "ledgerDigest": "7028a9490b46c004878171bd8bbd43f0",
+    "orders": 24
+  }
+}

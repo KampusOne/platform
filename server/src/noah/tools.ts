@@ -1,0 +1,283 @@
+import { sql } from "drizzle-orm";
+import { z } from "@kampusone/contracts";
+import type { AuthenticatedUser, Bindings } from "../types";
+import { ADMIN_PERMISSIONS, resolveAdminScope } from "../lib/admin-access";
+import { database, firstRow } from "../lib/database";
+import { AppError } from "../lib/errors";
+import { insightPeriod, insights, periods, saleKinds, type Insights } from "../lib/insights";
+import { settingRecord } from "../lib/platform-settings";
+import { newsletterSchools } from "../routes/newsletter";
+import { kindName, prepare, type Prepared } from "./actions";
+import type { ToolSpec } from "./model";
+import { contentKinds, reviewQueue, scanContent, type ContentKind } from "./moderation";
+import { campusNews, readStory, type School } from "./news";
+import type { ActionCard, Chart } from "./slack";
+import { staffCall } from "./staff-call";
+import { count, naira, percent } from "./words";
+
+export type Source = { title: string; url: string };
+/** One question from one staff member. Every tool works inside that person's own permissions. */
+export type Turn = { env: Bindings; staff: AuthenticatedUser; threadId: string | null; charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: Set<string>; schools?: Promise<School[]> };
+type Tool = { spec: ToolSpec; run: (turn: Turn, input: unknown) => Promise<unknown> };
+
+const text = (description: string) => ({ type: "string", description }), list = (description: string) => ({ type: "array", items: { type: "string" }, description });
+const period = { type: "string", enum: [...periods], description: "Nigerian time. today, yesterday, 7d, 30d, 90d, month (this month), last_month, year or all." };
+const school = text("School name or nickname such as UNIBEN. Leave out for every school.");
+function tool<T>(name: string, description: string, properties: Record<string, unknown>, required: string[], schema: z.ZodType<T>, run: (turn: Turn, value: T) => Promise<unknown>): Tool {
+  return {
+    spec: { type: "function", function: { name, description, parameters: { type: "object", properties, required } } },
+    run: (turn, input) => {
+      const parsed = schema.safeParse(input);
+      if (!parsed.success) return Promise.resolve({ error: "Those details are not valid: " + parsed.error.issues.slice(0, 3).map((issue) => issue.path.join(".") + " " + issue.message).join("; ") });
+      return run(turn, parsed.data);
+    },
+  };
+}
+const optional = z.string().trim().max(160).nullish().transform((value) => value || undefined);
+const plain = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\d]+/gu, " ").trim();
+
+const allSchools = (turn: Turn) => (turn.schools ??= database(turn.env).execute<School>(sql`select id,name,slug from public.universities where deleted_at is null order by name`).then((result) => result.rows));
+const nicknames: Record<string, RegExp> = { uniben: /^university of benin\b/i, unilag: /^university of lagos\b/i, ui: /^university of ibadan\b/i, oau: /obafemi awolowo/i, unn: /^university of nigeria\b/i, abu: /ahmadu bello university\b/i, unilorin: /^university of ilorin\b/i, uniport: /^university of port harcourt\b/i, lasu: /^lagos state university\b(?!.*science)/i, futa: /technology.*akure/i, futo: /technology.*owerri/i, uniabuja: /^university of abuja\b/i, unical: /^university of calabar\b/i, uniuyo: /^university of uyo\b/i, unijos: /^university of jos\b/i, buk: /^bayero/i, unizik: /nnamdi azikiwe/i, delsu: /^delta state university\b/i, aau: /ambrose alli/i };
+async function findSchool(turn: Turn, name: string | undefined): Promise<School | null> {
+  if (!name || /^(all|every|everyone|all schools)$/i.test(name)) return null;
+  const schools = await allSchools(turn), wanted = plain(name), nickname = nicknames[wanted.replace(/ /g, "")];
+  const matches = nickname ? schools.filter((entry) => nickname.test(entry.name)) : [
+    schools.filter((entry) => plain(entry.name) === wanted || entry.slug === wanted.replace(/ /g, "-")),
+    schools.filter((entry) => plain(entry.name).startsWith(wanted)),
+    schools.filter((entry) => wanted.split(" ").every((word) => plain(entry.name).includes(word))),
+  ].find((group) => group.length) ?? [];
+  if (matches.length === 1) return matches[0]!;
+  const exact = matches.filter((entry) => !/teaching hospital|college|polytechnic/i.test(entry.name) || /teaching|college|poly/i.test(name));
+  if (exact.length === 1) return exact[0]!;
+  throw new AppError(400, "BAD_REQUEST", matches.length ? "More than one school matches “" + name + "”: " + matches.slice(0, 6).map((entry) => entry.name).join("; ") + ". Ask which one." : "No listed school matches “" + name + "”.");
+}
+const scoped = async (turn: Turn, name: string | undefined, permission: string) => {
+  const chosen = await findSchool(turn, name), scope = await resolveAdminScope(turn.env, turn.staff, chosen?.id, permission);
+  return { scope, label: chosen?.name ?? (scope ? (await allSchools(turn)).find((entry) => entry.id === scope)?.name ?? "your school" : "all schools") };
+};
+const may = (turn: Turn, permission: string, scope: string | null) => resolveAdminScope(turn.env, turn.staff, scope ?? undefined, permission).then((found) => found === scope).catch(() => false);
+
+const slot = (at: string, bucket: string) => {
+  const date = new Date(at + "Z"), day = date.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+  return bucket === "hour" ? at.slice(11, 16) : bucket === "month" ? date.toLocaleDateString("en-GB", { month: "short", year: "2-digit", timeZone: "UTC" }) : day;
+};
+/** Empty hours and days are zeros, not gaps. */
+function filled(report: Insights, points: { at: string }[], key: string) {
+  const { bucket, start, end } = report.period, known = new Map(points.map((point) => [point.at, Number((point as Record<string, unknown>)[key] ?? 0)])), out: { label: string; value: number }[] = [];
+  if (bucket === "week" || bucket === "month") return points.map((point) => ({ label: slot(point.at, bucket), value: Number((point as Record<string, unknown>)[key] ?? 0) }));
+  const step = bucket === "hour" ? 3_600_000 : 86_400_000;
+  for (let at = Date.parse(start) + 3_600_000; at < Date.parse(end) + 3_600_000 && out.length < 100; at += step) { const label = new Date(at).toISOString().slice(0, 16); out.push({ label: slot(label, bucket), value: known.get(label) ?? 0 }); }
+  return out;
+}
+const chartNames = ["sales_over_time", "sales_by_type", "top_sellers", "top_buyers", "top_products", "sales_by_school", "signups", "active_people", "sessions", "page_views", "website_visitors", "kira_use"] as const;
+export function chartFor(report: Insights, name: (typeof chartNames)[number], where: string): Chart | null {
+  const suffix = ", " + report.period.label.toLowerCase(), money = report.money, money_ = (kobo: number) => Math.round(kobo) / 100;
+  const leaders = (title: string, rows: { name: string; gross: number }[] | undefined): Chart | null => (rows?.length ? { title: title + suffix, type: "bar", unit: "naira", points: rows.map((row) => ({ label: row.name, value: money_(row.gross) })) } : null);
+  const line = (title: string, points: { at: string }[] | undefined, key: string, unit: Chart["unit"] = "count"): Chart | null => (points ? { title: title + suffix, type: "line", ...(unit ? { unit } : {}), points: filled(report, points, key).map((point) => (unit === "naira" ? { ...point, value: money_(point.value) } : point)) } : null);
+  void where;
+  if (name === "sales_over_time") { const chart = line("Sales", money?.timeline, "gross", "naira"); return chart ? { ...chart, type: "bar" } : null; }
+  if (name === "sales_by_type") return money?.kinds.length ? { title: "Sales by type" + suffix, type: "pie", unit: "naira", points: money.kinds.map((row) => ({ label: row.name, value: money_(row.gross) })) } : null;
+  if (name === "top_sellers") return leaders("Top sellers", money?.topSellers);
+  if (name === "top_buyers") return leaders("Top buyers", money?.topBuyers);
+  if (name === "top_products") return leaders("Best sellers", money?.topItems);
+  if (name === "sales_by_school") return leaders("Sales by school", money?.schools);
+  if (name === "signups") return line("New people", report.people.timeline, "joined");
+  if (name === "active_people") return line("Active people", report.activity?.timeline, "active");
+  if (name === "sessions") return line("Sessions", report.activity?.timeline, "sessions");
+  if (name === "page_views") return line("Page views", report.activity?.timeline, "views");
+  if (name === "website_visitors") return line("Website visitors", report.website?.timeline, "visitors");
+  return report.kira.modes.length ? { title: "Kira requests" + suffix, type: "bar", unit: "count", points: report.kira.modes.slice(0, 10).map((row) => ({ label: row.mode, value: row.requests })) } : null;
+}
+
+const person = z.string().trim().min(2).max(120);
+type Person = { id: string; name: string; username: string | null; school: string | null; school_id: string | null; joined: string; status: string; roles: string[]; restricted: string | null; seen: string | null; permissions: string[] | null; platform_admin: boolean };
+async function people(turn: Turn, query: string, scope: string | null, limit = 8) {
+  const like = "%" + query.replace(/[\\%_]/g, "\\$&") + "%", exact = z.string().uuid().safeParse(query).success ? query : null;
+  return (await database(turn.env).execute<Person>(sql`select u.id,coalesce(p.display_name,p.username,'Unnamed') name,p.username,s.name school,p.university_id school_id,u.created_at::date::text joined,u.status::text status,u.roles::text[] roles,
+      (select r.kind from public.account_restrictions r where r.user_id=u.id and r.revoked_at is null and (r.ends_at is null or r.ends_at>now()) order by r.starts_at desc limit 1) restricted,
+      (select max(f.ended_at)::date::text from app_private.foreground_usage_samples f where f.user_id=u.id) seen,(select a.permissions from app_private.staff_access a where a.user_id=u.id and a.status='ACTIVE') permissions,
+      exists(select 1 from public.operator_roles o where o.user_id=u.id and o.role='PLATFORM_ADMIN' and (o.expires_at is null or o.expires_at>now())) platform_admin
+    from public.users u left join public.profiles p on p.user_id=u.id left join public.universities s on s.id=p.university_id
+    where u.deleted_at is null and (${scope}::uuid is null or p.university_id=${scope}::uuid) and (u.id=${exact}::uuid or concat_ws(' ',p.display_name,p.username,p.first_name,p.last_name) ilike ${like} or lower(u.email)=lower(${query}))
+    order by (lower(p.username)=lower(${query.replace(/^@/, "")})) desc nulls last,(lower(p.display_name)=lower(${query})) desc nulls last,p.display_name limit ${limit}`)).rows;
+}
+async function onePerson(turn: Turn, query: string, scope: string | null) {
+  const found = await people(turn, query.replace(/^@/, ""), scope, 6);
+  if (!found.length) throw new AppError(400, "BAD_REQUEST", "No account matches “" + query + "”.");
+  const exact = found.filter((entry) => entry.id === query || plain(entry.name) === plain(query) || entry.username?.toLowerCase() === query.replace(/^@/, "").toLowerCase());
+  if (found.length > 1 && exact.length !== 1) throw new AppError(400, "BAD_REQUEST", "Several people match “" + query + "”: " + found.map((entry) => entry.name + (entry.username ? " (@" + entry.username + ")" : "") + (entry.school ? ", " + entry.school : "")).join("; ") + ". Ask which one.");
+  return exact.length === 1 ? exact[0]! : found[0]!;
+}
+async function propose(turn: Turn, action: Prepared) {
+  const card = await prepare(turn.env, turn.staff, turn.threadId, action);
+  turn.actions.push(card);
+  return { prepared: true, waitingFor: "The person must press Confirm under your message. Nothing has happened yet.", title: card.title, preview: card.preview };
+}
+const roleSets: Record<string, string[]> = {
+  "content editor": ["overview.view", "content.view", "content.create", "content.manage", "content.delete"],
+  support: ["overview.view", "support.view", "support.manage", "users.view"],
+  "seller manager": ["overview.view", "agents.view", "agents.review", "agents.verify", "marketplace.view", "marketplace.manage"],
+  finance: ["overview.view", "finance.view", "finance.review", "analytics.view"],
+  "academic manager": ["overview.view", "universities.view", "academic.view", "academic.manage", "calendar.view", "calendar.manage", "calendar.publish"],
+  analyst: ["overview.view", "analytics.view", "ai.view"],
+  "map editor": ["overview.view", "universities.view", "universities.manage"],
+  manager: ADMIN_PERMISSIONS.filter((permission) => !["staff.manage", "payouts.approve", "system.view"].includes(permission)),
+};
+
+export const tools: Tool[] = [
+  tool("business_report", "Sales, service charges, buyers, sellers, sign-ups, active people, sessions, page views, website visitors and Kira use for a period, with the change from the period before. Use it for every question about how the business is doing. Ask for charts when a picture helps.",
+    { period, school, charts: { type: "array", items: { type: "string", enum: [...chartNames] }, description: "Up to 2 charts to show under your answer." } }, ["period"],
+    z.object({ period: z.string().max(30), school: optional, charts: z.array(z.enum(chartNames)).max(6).nullish() }), async (turn, value) => {
+      const { scope, label } = await scoped(turn, value.school, "overview.view");
+      const [money, activity] = await Promise.all([may(turn, "finance.view", scope), may(turn, "analytics.view", scope)]);
+      const report = await insights(turn.env, scope, insightPeriod(value.period), { money, activity }), m = report.money, a = report.activity, w = report.website;
+      for (const name of (value.charts ?? []).slice(0, 2)) { const chart = chartFor(report, name, label); if (chart?.points.some((point) => point.value)) turn.charts.push(chart); }
+      return {
+        where: label, period: report.period.label,
+        ...(m ? { sales: { payments: m.sales, total: naira(m.gross), change: percent(m.gross, m.previous.gross), before: naira(m.previous.gross), platformKeeps: naira(m.service), sellersGet: naira(m.sellers), deliveryFares: naira(m.delivery),
+          byType: m.kinds.map((row) => ({ type: row.name, payments: row.sales, total: naira(row.gross), platformKeeps: naira(row.service) })), topSellers: m.topSellers.slice(0, 5).map((row) => row.name + ": " + naira(row.gross)), topBuyers: m.topBuyers.slice(0, 5).map((row) => row.name + ": " + naira(row.gross)),
+          topProducts: m.topItems.slice(0, 5).map((row) => row.name + ": " + naira(row.gross)), bySchool: m.schools.slice(0, 5).map((row) => row.name + ": " + naira(row.gross)) } } : { sales: "This person may not see money." }),
+        people: { total: report.people.total, joined: report.people.joined, change: percent(report.people.joined, report.people.joinedBefore), activeSellers: report.people.sellers },
+        ...(a ? { app: { activePeople: a.active, change: percent(a.active, a.activeBefore), sessions: a.sessions, pageViews: a.views, minutesUsed: a.minutes, topScreens: a.screens.slice(0, 5), platforms: a.platforms } } : {}),
+        ...(w ? { website: { visitors: w.visitors, pageViews: w.views, topPages: w.pages.slice(0, 5), from: w.sources.slice(0, 5) } } : {}),
+        kira: { requests: report.kira.requests, failed: report.kira.failed, liked: report.kira.likes, disliked: report.kira.dislikes, use: report.kira.modes.slice(0, 6) }, waiting: report.queues,
+        note: "Sale types: " + Object.values(saleKinds).join(", ") + ". 'platformKeeps' is the service charge and Kira income.",
+      };
+    }),
+  tool("find_people", "Find accounts by name, username, email or ID. Shows school, status and staff access.", { query: text("Name, @username, email or ID"), school }, ["query"],
+    z.object({ query: person, school: optional }), async (turn, value) => {
+      const { scope } = await scoped(turn, value.school, "users.view");
+      return { people: (await people(turn, value.query.replace(/^@/, ""), scope)).map(({ school_id: _id, ...entry }) => entry) };
+    }),
+  tool("find_content", "Find public posts, products, stores, study materials, tutorials, stories, events, comments and reviews by words, link or ID.", { query: text("Words, link or ID"), kind: { type: "string", enum: [...contentKinds] }, school }, ["query"],
+    z.object({ query: z.string().trim().min(2).max(300), kind: z.enum(contentKinds).nullish(), school: optional }), async (turn, value) => {
+      const { scope } = await scoped(turn, value.school, "content.view"), id = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.exec(value.query)?.[0] ?? null;
+      const rows = await database(turn.env).execute(sql`select c.kind,c.id,c.title,left(c.content,300) text,c.status,c.visible,c.changed_at::text changed,coalesce(p.display_name,p.username) author,c.author_id,u.name school from app_private.public_content c left join public.profiles p on p.user_id=c.author_id left join public.universities u on u.id=c.institution_id
+        where (${scope}::uuid is null or c.institution_id=${scope}::uuid) and (${value.kind ?? null}::text is null or c.kind=${value.kind ?? null}) and (${id}::uuid is not null and c.id=${id}::uuid or ${id}::uuid is null and c.content ilike ${"%" + value.query.replace(/[\\%_]/g, "\\$&") + "%"}) order by c.visible desc,c.changed_at desc limit 12`);
+      return { found: rows.rows };
+    }),
+  tool("content_to_review", "Content already flagged as inappropriate or reported, waiting for a decision.", { school, state: { type: "string", enum: ["OPEN", "REMOVED", "KEPT", "RESTORED", "ALL"] } }, [],
+    z.object({ school: optional, state: z.enum(["OPEN", "REMOVED", "KEPT", "RESTORED", "ALL"]).nullish() }), async (turn, value) => {
+      const { scope } = await scoped(turn, value.school, "content.manage"), rows = await reviewQueue(turn.env, scope, value.state ?? "OPEN", null, 20);
+      return { items: rows.map((row) => ({ kind: row.kind, id: row.content_id, title: row.title, text: row.excerpt.slice(0, 240), problem: row.label, why: row.reason, severity: row.severity, author: row.author, school: row.school, earlierRemovals: row.earlier, state: row.state })) };
+    }),
+  tool("scan_content", "Look through public content now for threats, insults, swearing, sexual content, scams and cult recruitment. Private messages are never read.", { days: { type: "integer", minimum: 1, maximum: 365 }, kinds: { type: "array", items: { type: "string", enum: [...contentKinds] } }, school }, ["days"],
+    z.object({ days: z.coerce.number().int().min(1).max(365), kinds: z.array(z.enum(contentKinds)).nullish(), school: optional }), async (turn, value) => {
+      const { scope, label } = await scoped(turn, value.school, "content.manage"), result = await scanContent(turn.env, { scope, days: value.days, kinds: value.kinds as ContentKind[] | undefined });
+      const rows = await reviewQueue(turn.env, scope, "OPEN", null, 20);
+      return { where: label, ...result, waiting: rows.map((row) => ({ kind: row.kind, id: row.content_id, title: row.title, text: row.excerpt.slice(0, 240), problem: row.label, why: row.reason, severity: row.severity, author: row.author, school: row.school })) };
+    }),
+  tool("campus_news", "Search public news feeds for recent stories about Nigerian campuses. Returns headlines, sources, links and the listed schools each story names.", { topic: text("Optional topic, such as ASUU strike, NELFUND, matriculation"), schools: list("School names, or empty for all"), days: { type: "integer", minimum: 1, maximum: 14 } }, ["days"],
+    z.object({ topic: optional, schools: z.array(z.string().max(160)).max(6).nullish(), days: z.coerce.number().int().min(1).max(14) }), async (turn, value) => {
+      await resolveAdminScope(turn.env, turn.staff, undefined, "content.view");
+      const schools = await allSchools(turn), focus = (await Promise.all((value.schools ?? []).map((name) => findSchool(turn, name)))).filter((entry): entry is School => Boolean(entry));
+      const news = await campusNews({ query: value.topic, schools, focus, days: value.days });
+      for (const story of news.stories) { turn.links.add(story.url); turn.sources.push({ title: story.source + ": " + story.title, url: story.url }); }
+      return { ...news, stories: news.stories.map((story, index) => ({ number: index + 1, ...story, schools: story.schools.map((id) => schools.find((entry) => entry.id === id)?.name) })) };
+    }),
+  tool("read_story", "Read the facts of one story from campus_news (only when readable is true) before writing a post about it.", { url: text("The exact link from campus_news") }, ["url"],
+    z.object({ url: z.string().url().max(600) }), async (turn, value) => {
+      if (!turn.links.has(value.url)) return { error: "Only a link returned by campus_news in this answer can be read." };
+      return { facts: await readStory(value.url).catch(() => null), reminder: "Write in new words. Never copy sentences. Name the source." };
+    }),
+  tool("work_waiting", "What needs a person now: seller applications, products and materials to approve, support messages, payouts, disputes and content checks.", { school }, [],
+    z.object({ school: optional }), async (turn, value) => {
+      const { scope, label } = await scoped(turn, value.school, "overview.view"), db = database(turn.env), mine = (column: string) => sql`(${scope}::uuid is null or ${sql.raw(column)}=${scope}::uuid)`;
+      const allowed = async (permission: string, read: () => Promise<{ rows: Record<string, unknown>[] }>) => ((await may(turn, permission, scope)) ? (await read()).rows : "Not allowed");
+      const [applications, support, products, payouts] = await Promise.all([
+        allowed("agents.view", () => db.execute(sql`select display_name name,agent_type type,submitted_at::date::text sent from public.agent_applications where status in ('SUBMITTED','IN_REVIEW') and ${mine("university_id")} order by submitted_at limit 10`)),
+        allowed("support.view", () => db.execute(sql`select subject,category,last_message_at::text waiting_since from public.support_requests where status<>'RESOLVED' and awaiting='STAFF' and ${mine("institution_id")} order by last_message_at limit 10`)),
+        allowed("marketplace.view", () => db.execute(sql`select name,submitted_at::date::text sent from public.vendor_products where status='SUBMITTED' and ${mine("university_id")} order by submitted_at limit 10`)),
+        allowed("finance.view", () => db.execute(sql`select '₦'||to_char(amount_kobo/100.0,'FM999,999,990.##') amount,status,requested_at::date::text asked from public.payout_requests where status in ('REQUESTED','IN_REVIEW','APPROVED','OTP_REQUIRED','REQUIRES_REVIEW') and ${mine("university_id")} order by requested_at limit 10`)),
+      ]);
+      return { where: label, applications, support, products, payouts };
+    }),
+  tool("system_health", "Whether background jobs, emails, pushes and Kira are working.", {}, [], z.object({}).passthrough(), async (turn) => {
+    await resolveAdminScope(turn.env, turn.staff, undefined, "system.view");
+    const db = database(turn.env);
+    const [jobs, queue, ai] = await Promise.all([
+      db.execute(sql`select job,last_run_at::text,last_ok_at::text,failures,last_error,duration_ms from app_private.job_health order by failures desc,job`),
+      db.execute(sql`select channel,state,count(*)::int items,min(created_at)::text oldest from app_private.notification_outbox where created_at>now()-interval '2 days' group by 1,2 order by 1,2`),
+      db.execute(sql`select status,count(*)::int requests from app_private.ai_requests where created_at>now()-interval '1 day' group by 1`),
+    ]);
+    return { jobs: jobs.rows, notificationsLast2Days: queue.rows, kiraLastDay: ai.rows };
+  }),
+  tool("prepare_news_post", "Prepare posts for the official newsletter account. Each story goes to the schools it affects. The person confirms before anything is posted.", { stories: { type: "array", minItems: 1, maxItems: 10, items: { type: "object", properties: { title: text("Short headline in your own words"), body: text("2 to 5 short sentences in your own words, ending with Source: name"), schools: list("Affected schools by name, or [\"ALL\"] for every school") }, required: ["title", "body", "schools"] } } }, ["stories"],
+    z.object({ stories: z.array(z.object({ title: z.string().trim().min(3).max(180), body: z.string().trim().min(20).max(2800), schools: z.array(z.string().max(160)).min(1).max(60) })).min(1).max(10) }), async (turn, value) => {
+      const scope = await resolveAdminScope(turn.env, turn.staff, undefined, "content.manage"), { schools } = await newsletterSchools(turn.env, scope), open = new Map(schools.map((entry) => [entry.id, entry.name]));
+      const items = await Promise.all(value.stories.map(async (story) => {
+        const campuses = story.schools.some((name) => /^all\b/i.test(name)) ? [...open.keys()] : [...new Set((await Promise.all(story.schools.map((name) => findSchool(turn, name)))).flatMap((entry) => (entry ? [entry.id] : [])))];
+        const blocked = campuses.filter((id) => !open.has(id));
+        if (blocked.length) throw new AppError(403, "FORBIDDEN", "The newsletter account cannot post to one of those schools yet.");
+        return { title: story.title, body: story.body, campuses };
+      }));
+      const reach = new Set(items.flatMap((item) => item.campuses));
+      return propose(turn, { kind: "news_post", title: "Post " + count(items.length, "story", "stories") + " from the newsletter account", payload: { items }, preview: {
+        lines: items.map((item) => ({ label: item.title, value: item.campuses.length > 4 ? count(item.campuses.length, "school") : item.campuses.map((id) => open.get(id)).join(", ") })).concat({ label: "Reach", value: count(reach.size, "school") }),
+        body: items.map((item) => item.title + "\n" + item.body).join("\n\n"), warning: "Students at these schools see it in their feed, and followers of the newsletter get a notification." } });
+    }),
+  tool("prepare_email", "Prepare an email to one school, to everyone, or to one group of people. The person confirms before it is sent.", { subject: text("Subject line"), body: text("Plain message with short paragraphs. No greeting placeholders."), school: text("School name, or ALL for every user"), group: { type: "string", enum: ["ALL", "STUDENT", "VENDOR", "TUTOR", "RIDER", "BUYER", "STAFF"] }, kind: { type: "string", enum: ["NEWS", "SERVICE"], description: "SERVICE for account, safety or service issues that everyone must get. NEWS for greetings, offers and updates: only people who accept news emails get it." } }, ["subject", "body", "school", "kind"],
+    z.object({ subject: z.string().trim().min(3).max(160).refine((line) => !/[\r\n]/.test(line)), body: z.string().trim().min(5).max(12000), school: z.string().trim().min(2).max(160), group: z.enum(["ALL", "STUDENT", "VENDOR", "TUTOR", "RIDER", "BUYER", "STAFF"]).nullish(), kind: z.enum(["NEWS", "SERVICE"]) }), async (turn, value) => {
+      const { scope, label } = await scoped(turn, value.school, "broadcasts.manage"), db = database(turn.env), query = scope ? "?universityId=" + scope : "";
+      const persona = firstRow(await db.execute<{ id: string; display_name: string }>(sql`select id,display_name from app_private.email_personas where active order by case display_name when 'KampusOne' then 0 else 1 end,display_name limit 1`));
+      if (!persona) throw new AppError(409, "CONFLICT", "Add a sender name in Email settings first.");
+      const draft = await staffCall<{ id: string }>(turn.env, turn.staff, "POST", "/v1/admin/broadcasts" + query, { personaId: persona.id, kind: value.kind === "NEWS" ? "MARKETING" : "OPERATIONAL", subject: value.subject, body: value.body, segment: { role: value.group ?? "ALL", userIds: [] } });
+      const review = await staffCall<{ eligibleCount: number; excludedCount: number; notOptedInCount?: number }>(turn.env, turn.staff, "POST", "/v1/admin/broadcasts/" + draft.id + "/preview" + query, { revision: 1 });
+      if (!review.eligibleCount) throw new AppError(409, "CONFLICT", value.kind === "NEWS" ? "Nobody in that group accepts news emails yet. A SERVICE email reaches everyone, but only for account, safety or service matters. An in-app notice also reaches everyone." : "No account matches that group.");
+      const revision = firstRow(await db.execute<{ revision: number }>(sql`select revision from app_private.email_campaigns where id=${draft.id}::uuid`))?.revision ?? 1;
+      return propose(turn, { kind: "email", title: "Email " + count(review.eligibleCount, "person", "people") + (scope ? " at " + label : ""), payload: { campaignId: draft.id, revision, schoolId: scope }, preview: {
+        lines: [{ label: "Subject", value: value.subject }, { label: "To", value: (value.group && value.group !== "ALL" ? value.group.toLowerCase() + "s at " : "Everyone at ") + label }, { label: "People", value: String(review.eligibleCount) }, { label: "From", value: persona.display_name }], body: value.body,
+        ...(review.excludedCount ? { warning: count(review.excludedCount, "account") + " will not get it because of their email choices or a missing address." } : {}) } });
+    }),
+  tool("prepare_notice", "Prepare an in-app notification with a push to one or more named people, one school or everyone. Use it for 'tell this person to do this'.", { title: text("Up to 100 characters"), message: text("Up to 600 characters, clear and polite"), people: list("Names, @usernames or IDs. Leave out to reach a school or everyone."), school: text("School name, or ALL for every user. Ignored when people are named.") }, ["title", "message"],
+    z.object({ title: z.string().trim().min(3).max(100), message: z.string().trim().min(3).max(600), people: z.array(person).max(20).nullish(), school: optional }), async (turn, value) => {
+      const named = value.people ?? [];
+      if (!named.length && !value.school) return { error: "Say who should get it: named people, a school, or ALL." };
+      const { scope, label } = await scoped(turn, named.length ? undefined : value.school, "notifications.manage");
+      const found = await Promise.all(named.map((name) => onePerson(turn, name, scope)));
+      const reach = found.length || (firstRow(await database(turn.env).execute<{ people: number }>(sql`select count(*)::int people from public.users u join public.profiles p on p.user_id=u.id and p.deleted_at is null where u.deleted_at is null and u.status::text='ACTIVE' and u.email_verified_at is not null and (${scope}::uuid is null or p.university_id=${scope}::uuid)`))?.people ?? 0);
+      return propose(turn, { kind: "notice", title: found.length ? "Notify " + found.map((entry) => entry.name).join(", ").slice(0, 150) : "Notify " + count(reach, "person", "people") + (scope ? " at " + label : ""), payload: { userIds: found.map((entry) => entry.id), schoolId: scope, title: value.title, body: value.message, path: "/notifications" }, preview: {
+        lines: [{ label: "Title", value: value.title }, { label: "To", value: found.length ? found.map((entry) => entry.name + (entry.username ? " (@" + entry.username + ")" : "")).join(", ") : "Everyone at " + label }, { label: "People", value: String(reach) }], body: value.message, people: found.map(({ id, name }) => ({ id, name })) } });
+    }),
+  tool("prepare_takedown", "Prepare taking down public content. The person who posted it is told the reason you give. Use IDs from find_content, content_to_review or scan_content.", { items: { type: "array", items: { type: "object", properties: { kind: { type: "string", enum: [...contentKinds] }, id: text("Content ID") }, required: ["kind", "id"] } }, reason: text("Clear, polite reason the uploader will read, naming the rule") }, ["items", "reason"],
+    z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: z.string().uuid() })).min(1).max(25), reason: z.string().trim().min(10).max(600) }), (turn, value) => decision(turn, "takedown", value.items, value.reason)),
+  tool("prepare_restore", "Prepare putting back content that was taken down.", { items: { type: "array", items: { type: "object", properties: { kind: { type: "string", enum: [...contentKinds] }, id: text("Content ID") }, required: ["kind", "id"] } }, reason: text("Why it is coming back") }, ["items", "reason"],
+    z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: z.string().uuid() })).min(1).max(25), reason: z.string().trim().min(5).max(600) }), (turn, value) => decision(turn, "restore", value.items, value.reason)),
+  tool("prepare_staff_access", "Prepare giving a person staff access to the dashboard, changing it or turning it off.", { person: text("Name, @username, email or ID"), role: { type: "string", enum: Object.keys(roleSets) }, schools: list("School names, or [\"ALL\"]"), off: { type: "boolean", description: "true to turn their access off" }, reason: text("Why") }, ["person", "reason"],
+    z.object({ person, role: z.enum(Object.keys(roleSets) as [string, ...string[]]).nullish(), schools: z.array(z.string().max(160)).max(30).nullish(), off: z.boolean().nullish(), reason: z.string().trim().min(3).max(900) }), async (turn, value) => {
+      const target = await onePerson(turn, value.person, null), off = value.off === true;
+      if (target.platform_admin) return { error: target.name + " is already a platform administrator." };
+      if (target.id === turn.staff.id) return { error: "Another administrator has to change your own access." };
+      if (!off && !value.role) return { error: "Ask which role: " + Object.keys(roleSets).join(", ") + "." };
+      const all = off || !value.schools?.length || value.schools.some((name) => /^all\b/i.test(name)), schools = all ? [] : (await Promise.all(value.schools!.map((name) => findSchool(turn, name)))).filter((entry): entry is School => Boolean(entry));
+      const permissions = off ? target.permissions ?? [] : roleSets[value.role!]!;
+      return propose(turn, { kind: "staff_access", title: off ? "Turn off staff access for " + target.name : "Give " + target.name + " " + value.role + " access", payload: { userId: target.id, permissions, universityIds: schools.map((entry) => entry.id), allUniversities: all, status: off ? "SUSPENDED" : "ACTIVE", reason: value.reason.length < 10 ? value.reason + " (through Noah)" : value.reason }, preview: {
+        lines: [{ label: "Person", value: target.name + (target.username ? " (@" + target.username + ")" : "") }, ...(off ? [] : [{ label: "Role", value: value.role! }, { label: "Schools", value: all ? "All schools" : schools.map((entry) => entry.name).join(", ") }]), { label: "Reason", value: value.reason }],
+        ...(off ? {} : { body: "They will be able to: " + permissions.map((permission) => permission.replace(".", " ")).join(", ") + "." }) } });
+    }),
+  tool("prepare_restriction", "Prepare suspending or banning an account. The person is told the reason and can appeal.", { person: text("Name, @username, email or ID"), action: { type: "string", enum: ["SUSPEND", "BAN"] }, days: { type: "integer", minimum: 1, maximum: 365, description: "For a suspension" }, reason: text("Reason the person will read") }, ["person", "action", "reason"],
+    z.object({ person, action: z.enum(["SUSPEND", "BAN"]), days: z.coerce.number().int().min(1).max(365).nullish(), reason: z.string().trim().min(5).max(900) }), async (turn, value) => {
+      const target = await onePerson(turn, value.person, null);
+      if (target.platform_admin || target.id === turn.staff.id) return { error: "That account cannot be restricted from here." };
+      const scope = await resolveAdminScope(turn.env, turn.staff, undefined, "users.manage"), days = value.days ?? 7, ends = value.action === "BAN" ? null : new Date(Date.now() + days * 86_400_000).toISOString();
+      return propose(turn, { kind: "restrict", title: (value.action === "BAN" ? "Ban " : "Suspend ") + target.name + (ends ? " for " + count(days, "day") : ""), payload: { userId: target.id, kind: value.action === "BAN" ? "BANNED" : "SUSPENDED", endsAt: ends, reason: value.reason, schoolId: scope }, preview: { lines: [{ label: "Person", value: target.name + (target.username ? " (@" + target.username + ")" : "") }, { label: "School", value: target.school ?? "Not set" }, { label: "Until", value: ends ? new Date(ends).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) : "No end date" }], body: value.reason, warning: "They lose access at once and get an email with this reason." } });
+    }),
+  tool("prepare_app_switch", "Prepare turning a part of the app on or off for everyone, such as during an incident.", { feature: { type: "string", enum: ["marketplace", "kira", "feedPosting", "stories", "voiceRooms", "signups", "payments"] }, on: { type: "boolean" }, reason: text("Why") }, ["feature", "on", "reason"],
+    z.object({ feature: z.enum(["marketplace", "kira", "feedPosting", "stories", "voiceRooms", "signups", "payments"]), on: z.boolean(), reason: z.string().trim().min(5).max(600) }), async (turn, value) => {
+      if (!turn.staff.operatorRoles.includes("PLATFORM_ADMIN")) return { error: "Only a platform administrator can switch parts of the app." };
+      const current = await settingRecord(turn.env, "app_controls"), name = { marketplace: "Marketplace", kira: "Kira", feedPosting: "Posting to the feed", stories: "Stories", voiceRooms: "Voice rooms", signups: "New sign-ups", payments: "Payments" }[value.feature];
+      if (current.value[value.feature] === value.on) return { note: name + " is already " + (value.on ? "on." : "off.") };
+      return propose(turn, { kind: "setting", title: (value.on ? "Turn on " : "Turn off ") + name.toLowerCase(), payload: { key: "app_controls", value: { [value.feature]: value.on }, revision: current.revision, reason: value.reason }, preview: { lines: [{ label: "Feature", value: name }, { label: "Change", value: value.on ? "Off to on" : "On to off" }, { label: "Reason", value: value.reason }], warning: "This affects every school at once." } });
+    }),
+];
+async function decision(turn: Turn, kind: "takedown" | "restore", items: { kind: ContentKind; id: string }[], reason: string) {
+  const scope = await resolveAdminScope(turn.env, turn.staff, undefined, "content.manage");
+  const found = (await database(turn.env).execute<{ kind: ContentKind; id: string; title: string; text: string; visible: boolean; author: string | null; school: string | null }>(sql`select c.kind,c.id,c.title,left(regexp_replace(c.content,'\\s+',' ','g'),220) text,c.visible,coalesce(p.display_name,p.username) author,u.name school
+    from jsonb_to_recordset(${JSON.stringify(items)}::jsonb) i(kind text,id uuid) join app_private.public_content c on c.kind=i.kind and c.id=i.id left join public.profiles p on p.user_id=c.author_id left join public.universities u on u.id=c.institution_id where (${scope}::uuid is null or c.institution_id=${scope}::uuid)`)).rows;
+  const usable = found.filter((item) => item.visible === (kind === "takedown"));
+  if (!usable.length) return { error: kind === "takedown" ? "None of those items is visible now." : "None of those items is down now." };
+  const one = usable.length === 1 ? usable[0]! : null;
+  return propose(turn, { kind, title: (kind === "takedown" ? "Take down " : "Put back ") + (one ? "a " + kindName(one.kind, false) + " by " + (one.author ?? "a user") : count(usable.length, "item")), payload: { items: usable.map(({ kind: type, id }) => ({ kind: type, id })), reason, schoolId: scope }, preview: {
+    lines: usable.slice(0, 10).map((item) => ({ label: kindName(item.kind, false) + (item.author ? " by " + item.author : ""), value: "“" + (item.text || item.title).slice(0, 180) + "”" })), body: (kind === "takedown" ? "They will read: " : "Reason: ") + reason } });
+}
+export const toolByName = new Map(tools.map((entry) => [entry.spec.function.name, entry]));

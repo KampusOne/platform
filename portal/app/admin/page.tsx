@@ -1,8 +1,5 @@
 import type { Metadata } from "next";
-import { OpsOverview } from "@/components/ops/overview";
+import { DeskPage } from "@/components/desk/page";
 
-export const metadata: Metadata = { title: "Overview" };
-
-export default function AdminPage() {
-  return <OpsOverview />;
-}
+export const metadata: Metadata = { title: "Today" };
+export default function AdminHome() { return <DeskPage path="" />; }

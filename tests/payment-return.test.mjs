@@ -24,3 +24,9 @@ test('continues to the exact purchased order and dismisses only the matching pen
 test('rejects malformed references and insecure checkout URLs before navigation',async()=>{
  const f=fixture();await assert.rejects(f.lib.openHostedPayment(owner,{reference:'../../settings',authorizationUrl:'https://checkout.bachs.io/c/synthetic'}));await assert.rejects(f.lib.openHostedPayment(owner,{reference,authorizationUrl:'javascript:alert(1)'}));assert.equal(f.events.length,0);
 });
+
+test('a tutorial receipt resolves the exact active material rather than the purchase id',()=>{
+ const eligible={id:'purchase-id',status:'PAID',resource_id:'33333333-3333-4333-8333-333333333333',can_access_resource:true};
+ assert.equal(flow.confirmedPurchaseMaterial('purchase-id',[{...eligible,id:'other-id'},eligible]),eligible.resource_id);
+ for(const item of [{...eligible,id:'different'},{...eligible,status:'DISPUTED'},{...eligible,can_access_resource:false},{...eligible,resource_id:'not-a-uuid'}])assert.equal(flow.confirmedPurchaseMaterial('purchase-id',[item]),null);
+});

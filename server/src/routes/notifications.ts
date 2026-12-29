@@ -83,7 +83,8 @@ notificationRoutes.get('/inbox',async c=>{
   db.execute<{id:string;title:string;body:string;path:string|null;read_at:string|null;created_at:string;actor_user_id:string|null;actor_name:string|null;actor_profile_image_url:string|null}>(sql`select n.id,n.title,n.body,n.path,n.read_at,n.created_at::text,n.actor_user_id,coalesce(actor.display_name,actor.username) as actor_name,actor.profile_image_url as actor_profile_image_url from public.in_app_notifications n left join public.profiles actor on actor.user_id=n.actor_user_id and actor.deleted_at is null where ${visible} and (${before?.time??null}::timestamptz is null or (n.created_at,n.id)<(${before?.time??null}::timestamptz,${before?.id??null}::uuid)) order by n.created_at desc,n.id desc limit ${limit+1}`),
   db.execute<{unread_count:number}>(sql`select count(*)::int as unread_count from public.in_app_notifications n where ${visible} and n.read_at is null`),
  ]);
- const notifications=result.rows.slice(0,limit),last=notifications.at(-1);
+ // A roommate message never reveals the sender before the conversation does.
+ const notifications=result.rows.slice(0,limit).map(row=>String(row.path??'').startsWith('/padi-messages?')?{...row,actor_user_id:null,actor_name:null,actor_profile_image_url:null}:row),last=notifications.at(-1);
  return c.json({notifications,unreadCount:firstRow(count)?.unread_count??0,nextCursor:result.rows.length>limit&&last?new Date(last.created_at).toISOString()+'|'+last.id:null});
 });
 notificationRoutes.patch('/inbox/:id/read',async c=>{

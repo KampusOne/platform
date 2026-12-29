@@ -1,3 +1,4 @@
+import { personalAnalyticsQuery } from "../lib/personal-analytics";
 import { supportAliasLookup } from "../lib/support-alias";
 import { requestProfileCode, verifyProfileCode } from "../lib/profile-change-code";
 import { Hono } from "hono";
@@ -17,6 +18,15 @@ export const accountRoutes = new Hono<{
   Variables: Variables;
 }>();
 accountRoutes.use("/*", requireAuth);
+accountRoutes.get("/my-analytics", async (c) => {
+  const user = currentUser(c);
+  if (!user.universityId) throw new AppError(409, "CONFLICT", "Choose your campus to see analytics.");
+  const days = z.enum(["7", "28", "90", "365"]).safeParse(c.req.query("days") ?? "7");
+  if (!days.success) throw new AppError(400, "BAD_REQUEST", "Choose a supported date range.");
+  const result = await database(c.env).execute(personalAnalyticsQuery(user.id, user.universityId, Number(days.data)));
+  c.header("Cache-Control", "private, no-store");
+  return c.json({ days: result.rows, timeZone: "Africa/Lagos" });
+});
 accountRoutes.get("/capabilities", async (c) => {
   const u = currentUser(c);
   const result = firstRow(await database(c.env).execute<{profiles: unknown[]; communities: unknown[]}>(sql`

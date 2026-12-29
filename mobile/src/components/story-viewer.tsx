@@ -31,6 +31,8 @@ import { ProfileAvatar } from "./profile-avatar";
 import type { Story } from "./direct-stories";
 
 const stillMs = 5_000;
+/** A photo or text with a song stays long enough to hear it. */
+const songMs = 12_000;
 
 type VideoProps = {
   uri: string;
@@ -294,7 +296,7 @@ export function StoryViewer({
     if (!ready || paused || story.duration_ms) return;
     const animation = Animated.timing(progress, {
       toValue: 1,
-      duration: Math.max(0, stillMs - elapsed.current),
+      duration: Math.max(0, (detail?.song ? songMs : stillMs) - elapsed.current),
       easing: Easing.linear,
       useNativeDriver: false,
     });
@@ -306,7 +308,7 @@ export function StoryViewer({
       animation.stop();
       elapsed.current += Math.max(0, Date.now() - start);
     };
-  }, [ready, paused, story.duration_ms, progress]);
+  }, [ready, paused, story.duration_ms, progress, detail?.song]);
 
   const onReady = useCallback(() => { if (source) setDecodedUri(source); }, [source]);
   async function toggleLike() {
@@ -353,7 +355,7 @@ export function StoryViewer({
       colors={background} start={{x:0,y:0}} end={{x:1,y:1}}
       style={s.full}
     >
-      {detail?.soundtrack && <StoryMusic track={detail.soundtrack} paused={paused || !ready || muted} />}
+      {(detail?.song || detail?.soundtrack) && <StoryMusic song={detail.song} track={detail.soundtrack} paused={paused || !ready || muted} />}
       {media && !error && (
         <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: 98, bottom: 96 }]}>
           {videoMs ? (
@@ -361,7 +363,7 @@ export function StoryViewer({
               key={media}
               uri={media}
               paused={paused || !shown || !detail}
-              muted={!!detail?.soundtrack || muted}
+              muted={!!detail?.song || !!detail?.soundtrack || muted}
               started={onReady}
               failed={failed}
               ended={() => next.current()}
@@ -414,9 +416,14 @@ export function StoryViewer({
               {milestone ? "Milestone · " : ""}
               {new Date(story.created_at).toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit" })}
             </Text>
+            {detail?.song ? (
+              <Text numberOfLines={1} style={[s.sub, { color: secondary }]}>
+                {detail.song.title}, {detail.song.artist}
+              </Text>
+            ) : null}
           </View>
-          {(detail?.soundtrack || !!videoMs) && <Pressable accessibilityRole="button" accessibilityLabel={muted ? "Unmute story" : "Mute story"} style={s.icon} onPress={() => setMuted(value => !value)}>
-            <Ionicons name={muted ? "volume-mute-outline" : detail?.soundtrack ? "musical-notes-outline" : "volume-high-outline"} size={21} color={ink} />
+          {(detail?.song || detail?.soundtrack || !!videoMs) && <Pressable accessibilityRole="button" accessibilityLabel={muted ? "Unmute story" : "Mute story"} style={s.icon} onPress={() => setMuted(value => !value)}>
+            <Ionicons name={muted ? "volume-mute-outline" : detail?.song || detail?.soundtrack ? "musical-notes-outline" : "volume-high-outline"} size={21} color={ink} />
           </Pressable>}
           {mine && (
             <Pressable

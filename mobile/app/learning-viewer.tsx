@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FlatList, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -13,12 +13,16 @@ import { api } from "@/src/lib/api";
 import { ToolButton } from "@/src/components/toolkit";
 import { KeyboardModal } from "@/src/components/keyboard-viewport";
 import { LearningDocument } from "@/src/components/learning-document";
+import { TutorialStudyWorkspace } from "@/src/components/tutorial-study-workspace";
+import { TutorialEngagement,useTutorialEngagement } from "@/src/components/tutorial-engagement";
 import { TutorialPlayer } from "@/src/components/tutorial-player";
 import { ProfileAvatar } from "@/src/components/profile-avatar";
 import { VerifiedBadge } from "@/src/components/verified-badge";
 import { ScreenSkeleton } from "@/src/components/skeleton";
 import { useAppearance } from "@/src/lib/appearance";
 import { learningMediaUrl } from "@/src/lib/learning-media-url";
+import { consumeKiraPlayback } from "@/src/lib/kira-play-intent";
+import { useActiveScreen } from "@/src/lib/use-active-screen";
 import { learningTitle } from "@/src/lib/learning-title";
 
 type Part = { mediaId: string; title: string };
@@ -70,25 +74,37 @@ export default function LearningViewer() {
   );
 }
 function OwnedLearningViewer() {
-  const { id, part: initialPart } = useLocalSearchParams<{ id: string; part?: string }>(),
+  const { id, part: initialPart, play } = useLocalSearchParams<{ id: string; part?: string; play?: string }>(),
     { theme } = useAppearance();
+  const active = useActiveScreen();
+  const { user } = useAuth();
+  const verifiedResource=useRef<string|null>(null);
+  const [playTicket, setPlayTicket] = useState<string | null>(null);
+  useEffect(() => {
+    if (user && typeof play === "string" && consumeKiraPlayback(user.id,id,play)) setPlayTicket(play);
+  }, [user?.id,id,play]);
   const [mode, setMode] = useState<TheaterMode>("inline");
   const full = mode !== "inline";
   const reducedMotion = useReducedMotionPreference();
   const [resource, setResource] = useState<Resource | null>(null),
     [index, setIndex] = useState(0),
-    [playback, setPlayback] = useState<{ url: string; kind: "file" | "embed" } | null>(null);
+    [playback, setPlayback] = useState<{ url: string; kind: "file" | "embed"; qualities?: number[] } | null>(null);
   const [error, setError] = useState(""),
     [revision, setRevision] = useState(0),
     [contentsOpen, setContentsOpen] = useState(false);
   useEffect(() => {
+    verifiedResource.current=null;
     setResource(null);
+    setPlayback(null);
     setMode("inline");
     setIndex(0);
     setError("");
   }, [id]);
   useEffect(() => {
     const controller = new AbortController();
+    setResource(null);
+    setPlayback(null);
+    if(!active)return ()=>controller.abort();
     setError("");
     void api<{ resource: Resource }>("/v1/student/tutorial-resources/" + id, {
       cache: "no-store",
@@ -97,8 +113,9 @@ function OwnedLearningViewer() {
       .then((result) => {
         if (!controller.signal.aborted) {
           setResource(result.resource);
-          if (!revision && initialPart && result.resource.parts?.[Number(initialPart)])
+          if (verifiedResource.current!==id && initialPart && result.resource.parts?.[Number(initialPart)])
             setIndex(Number(initialPart));
+          verifiedResource.current=id;
         }
       })
       .catch((caught) => {
@@ -106,7 +123,7 @@ function OwnedLearningViewer() {
           setError(caught instanceof Error ? caught.message : "This material could not load.");
       });
     return () => controller.abort();
-  }, [id, revision, initialPart]);
+  }, [id, revision, initialPart,active]);
   const parts: Part[] = resource?.parts?.length
     ? resource.parts
     : resource?.media_object_id
@@ -115,7 +132,11 @@ function OwnedLearningViewer() {
   const part = parts[index],
     video = resource?.resource_type === "VIDEO",
     audio = resource?.resource_type === "AUDIOBOOK";
-  const canAccess = resource?.can_access || resource?.access_model === "FREE";
+  const canAccess = active && !!resource && (resource.can_access || resource.access_model === "FREE");
+  // The Kira route parameter is only a playback preference. Entitlements and
+  // media URLs still come from the authenticated KampusOne resource endpoints.
+  const autoPlay = active && !!playTicket && playTicket === play && resource?.can_access === true && index === 0 && revision === 0;
+  const engagement=useTutorialEngagement(video&&canAccess&&resource?resource.id:null);
   const title = learningTitle(
       resource?.title,
       video ? "Video lesson" : audio ? "Audiobook" : "Learning material",
@@ -124,24 +145,25 @@ function OwnedLearningViewer() {
   useEffect(() => {
     const controller = new AbortController();
     setPlayback(null);
+    if (!active || !resource || !canAccess) return () => controller.abort();
     setError("");
-    if (!resource || !canAccess) return () => controller.abort();
     if (!part?.mediaId) {
       setError("The file is unavailable. Reopen this material or contact the tutor.");
       return () => controller.abort();
     }
     void (async () => {
       const media = video
-        ? await api<{ kind: "file" | "embed"; url?: string }>(
+        ? await api<{ kind: "file" | "embed"; url?: string; qualities?: number[] }>(
             `/v1/tutorial-storage/playback/${part.mediaId}`,
             {
               method: "POST",
               signal: controller.signal,
             },
           )
-        : { kind: "file" as const };
+        : { kind: "file" as const, url: undefined };
+      // Newer servers send the address with the first answer.
       const url =
-        media.kind === "embed"
+        media.kind === "embed" || ("url" in media && media.url)
           ? media.url
           : (
               await api<{ url: string }>(`/v1/media/${part.mediaId}/access`, {
@@ -150,13 +172,13 @@ function OwnedLearningViewer() {
               })
             ).url;
       const safeUrl = learningMediaUrl(url, Platform.OS === "web" ? window.location.origin : undefined);
-      if (!controller.signal.aborted) setPlayback({ url: safeUrl, kind: media.kind });
+      if (!controller.signal.aborted) setPlayback({ url: safeUrl, kind: media.kind, ...("qualities" in media&&Array.isArray(media.qualities)?{qualities:media.qualities.filter(q=>[480,720,1080].includes(q))}:{}) });
     })().catch((caught) => {
       if (!controller.signal.aborted)
         setError(caught instanceof Error ? caught.message : "The file could not load.");
     });
     return () => controller.abort();
-  }, [part?.mediaId, canAccess, video, revision, resource?.id]);
+  }, [part?.mediaId, canAccess, video, revision, resource?.id,active]);
   const back = () => (router.canGoBack() ? router.back() : router.replace("/tutorials"));
   const selectPart = (next: number) => {
     if (next === index) {
@@ -245,6 +267,7 @@ function OwnedLearningViewer() {
     </View>
   ) : null;
   const listening = audio && playback && !state;
+  if(!active)return <SafeAreaView style={{flex:1,backgroundColor:theme.canvas}}/>;
   return (
     <SafeAreaView
       edges={full ? [] : ["top", "bottom"]}
@@ -322,13 +345,29 @@ function OwnedLearningViewer() {
                 key={part?.mediaId}
                 {...playback}
                 label={partTitle}
+                autoPlay={autoPlay}
+                onQualifiedView={engagement.qualifiedView}
+                {...(playback.qualities?.length?{qualities:playback.qualities}:{} )}
+                selectQuality={async(quality,signal)=>{
+                  if(!active||!part?.mediaId||!canAccess)throw Error("Reopen this lesson to verify access.");
+                  const access=quality==="original"
+                    ? await api<{url:string}>(`/v1/media/${part.mediaId}/access`,{method:"POST",cache:"no-store",signal})
+                    : await api<{url:string}>(`/v1/tutorial-storage/playback/${part.mediaId}?quality=${quality}`,{method:"POST",cache:"no-store",signal});
+                  return learningMediaUrl(access.url,Platform.OS==="web"?window.location.origin:undefined);
+                }}
+                refreshFile={async signal => {
+                  if (!part?.mediaId) throw Error("Open this lesson again.");
+                  const access = await api<{url:string}>(`/v1/media/${part.mediaId}/access`, {
+                    method: "POST", cache: "no-store", timeoutMs: 8000, signal
+                  });
+                  return learningMediaUrl(access.url, Platform.OS === "web" ? window.location.origin : undefined);
+                }}
                 mode={mode}
                 setMode={setMode}
                 onRetry={() => setRevision((n) => n + 1)}
               />
             </View>
-            {!full && (
-              <ScrollView contentContainerStyle={{ paddingBottom: 92 }}>
+            {(<ScrollView style={{display:full?"none":"flex"}} contentContainerStyle={{ paddingBottom: 92 }}>
                 <View style={{ padding: 20, gap: 18 }}>
                   <View style={{ gap: 7 }}>
                     {(parts.length > 1 || !!resource?.course_code) && (
@@ -387,6 +426,8 @@ function OwnedLearningViewer() {
                       ) : null}
                     </Pressable>
                   ) : null}
+                  {resource?<TutorialEngagement key={resource.id} title={resource.title} resourceId={resource.id} engagement={engagement}/>:null}
+                  {resource&&part?<TutorialStudyWorkspace key={resource.id+":"+part.mediaId} resourceId={resource.id} lessonId={part.mediaId} title={partTitle}/>:null}
                   {resource?.description ? (
                     <Text
                       style={{
@@ -419,7 +460,7 @@ function OwnedLearningViewer() {
                         lineHeight: 18,
                       }}
                     >
-                      Double tap to skip 10 seconds. Hold for 2× speed. Swipe down for portrait or up for
+                      Double tap left or right to skip 5 seconds. Hold for 2× speed. Swipe down for portrait or up for
                       landscape.
                     </Text>
                   </View>
@@ -444,6 +485,7 @@ function OwnedLearningViewer() {
             <AudiobookPlayer
               key={part?.mediaId}
               url={playback.url}
+              autoPlay={autoPlay}
               title={partTitle}
               album={title}
               artist={tutorName}
@@ -464,7 +506,7 @@ function OwnedLearningViewer() {
                 paddingHorizontal: 22,
               }}
             >
-              Double tap either side to skip 10 seconds. Hold to listen at 2×.
+              Use the skip buttons to move 15 seconds or drag the timeline to any point.
             </Text>
           </ScrollView>
         ) : (
@@ -501,7 +543,7 @@ function OwnedLearningViewer() {
           </View>
         ))
       )}
-      {!!resource && canAccess && <LearningNote title={title} hidden={full} bottomRight={video} />}
+      {!!resource && canAccess && !video && <LearningNote title={title} hidden={full} bottomRight={video} />}
       <KeyboardModal
         visible={contentsOpen}
         transparent

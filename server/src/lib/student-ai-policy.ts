@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { database, firstRow } from "./database";
 import { aiLimit } from "./ai-provider";
 import { resolveAIQuota, activePaidAITier } from "./ai-quota";
+import { setting } from "./platform-settings";
 import type { AuthenticatedUser, Bindings } from "../types";
 export const CHAT_WINDOW_SECONDS = 15 * 60;
 export const STUDY_MODES = ["summary", "explanation", "notes", "quiz"] as const;
@@ -10,10 +11,16 @@ export async function studentExperienceReady(env: Bindings) {
   if (env.UNIFIED_SCHEMA_READY !== "true") return false;
   return firstRow(await database(env).execute<{ ready: boolean }>(sql`select to_regclass('public.profile_follows') is not null and to_regclass('app_private.ai_subscriptions') is not null and exists(select 1 from information_schema.columns where table_schema='public' and table_name='timetable_entries' and column_name='occurs_on') as ready`))?.ready === true;
 }
+/** What this account may use now. Staff change the numbers under Plans; the first values match the old fixed ones. */
 export async function studentAIPolicy(env: Bindings, user: AuthenticatedUser) {
-  const base = await resolveAIQuota(env, user);
-  const paidTier = await studentExperienceReady(env) ? await activePaidAITier(env,user) : null;
-  return { ...base, pro:paidTier==='pro'||base.unlimited, paidTier, complimentary:base.unlimited, chat: aiLimit(env.AI_CHAT_WINDOW_LIMIT, 15, 60), study: aiLimit(env.AI_STUDY_TRIAL_LIMIT, 5, 50) };
+  const [base, ready, plans] = await Promise.all([resolveAIQuota(env, user), studentExperienceReady(env), setting(env, "plans")]);
+  const paidTier = ready ? await activePaidAITier(env,user) : null;
+  const pro = paidTier === "pro" || base.unlimited, plan = pro ? "pro" as const : paidTier === "standard" ? "standard" as const : "free" as const, limits = plans[plan];
+  const free = plan === "free";
+  return { ...base, pro, paidTier, complimentary: base.unlimited, plan, planName: limits.name,
+    chat: free && limits.messages === 15 ? aiLimit(env.AI_CHAT_WINDOW_LIMIT, 15, 60) : limits.messages,
+    study: free && limits.studySessions === 5 ? aiLimit(env.AI_STUDY_TRIAL_LIMIT, 5, 50) : limits.studySessions,
+    studyMonthly: limits.studyMonthly, imports: limits.imports, voiceSeconds: limits.voiceSeconds };
 }
 export async function studentAIUsage(env: Bindings, userId: string) {
   const row = firstRow(await database(env).execute<{ chat_used: number; study_used: number; day_used: number; total: number; chat_resets_at: string | null; burst_resets_at:string|null; month_used:number; timetable_used:number }>(sql`

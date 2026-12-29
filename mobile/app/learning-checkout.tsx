@@ -20,9 +20,10 @@ type Quote = {
   expiresAt: string;
 };
 export default function LearningCheckout() {
-  const { resourceId, priceKobo } = useLocalSearchParams<{
+  const { resourceId, priceKobo, continue:continueAfter } = useLocalSearchParams<{
       resourceId?: string;
       priceKobo?: string;
+      continue?: string;
     }>(),
     { user } = useAuth();
   if(isPlayDistribution(Platform.OS,process.env.EXPO_PUBLIC_ANDROID_DISTRIBUTION))return <ToolPage title="Learning resources"><Text>Resource purchases are unavailable in this version. You can open resources already available to your account.</Text><ToolButton label="My learning library" onPress={()=>router.replace('/learning-library')}/></ToolPage>;
@@ -31,15 +32,18 @@ export default function LearningCheckout() {
       key={`${user?.id}.${resourceId}`}
       resourceId={resourceId}
       displayedPrice={priceKobo}
+      continueAfter={continueAfter==="1"}
     />
   );
 }
 function AccountCheckout({
   resourceId,
   displayedPrice,
+  continueAfter,
 }: {
   resourceId: string | undefined;
   displayedPrice: string | undefined;
+  continueAfter:boolean;
 }) {
   const {user}=useAuth();
   const { theme } = useAppearance(),
@@ -118,7 +122,8 @@ function AccountCheckout({
         result.purchase.status === "PAID" ||
         result.purchase.status === "DISPUTED"
       ) {
-        router.replace("/learning-library");
+        if(result.purchase.status==="PAID"&&continueAfter&&resourceId)router.replace({pathname:"/learning-viewer",params:{id:resourceId}});
+        else router.replace("/learning-library");
         return;
       }
       if (result.purchase.id !== quote.id) {

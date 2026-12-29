@@ -51,6 +51,12 @@ jobs:
         working-directory: portal
       - name: Verify community and Alumni schema
         run: node server/scripts/verify-schema-proof.mjs communityExperience
+      - name: Verify the December 28 database changes
+        run: node server/scripts/verify-schema-proof.mjs noahRelease
+      - name: Verify tutorial engagement schema
+        run: node server/scripts/verify-schema-proof.mjs tutorialRelease
+      - name: Verify the December 29 database changes
+        run: node server/scripts/verify-schema-proof.mjs december29
       - name: Check mounted route cache inventory
         run: node server/scripts/cache-route-manifest.mjs --check
       - run: npm run check && npm test -- --maxWorkers=2 && npm run build

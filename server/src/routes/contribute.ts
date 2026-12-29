@@ -74,7 +74,7 @@ contributionRoutes.get("/", async (c) => {
   const forms = await database(c.env).execute(
     history
       ? sql`select f.id, f.title, f.price, f.closed, e.id event_id, r.receipt_no,
-        r.provider_paid_at paid_at, o.created_at, p.display_name organizer
+        r.provider_paid_at paid_at, o.created_at, p.display_name organizer, o.amount total_kobo, o.service_fee_kobo
       from app_private.contribution_orders o
       join app_private.collections f on f.id=o.collection_id
       left join app_private.campus_events e on e.collection_id=f.id
@@ -112,6 +112,8 @@ contributionRoutes.get("/:id", async (c) => {
       owner: string;
     }>(sql`select f.id,f.title,f.price,f.fields,f.owner,(f.closed or coalesce(e.starts_at<=now(),false)) closed,
  e.id event_id,p.display_name organizer,o.reference,
+ coalesce(o.service_fee_kobo,case when e.id is null then f.price else 0 end) service_fee_kobo,
+ coalesce(o.amount,f.price*100 + case when e.id is null then f.price else 0 end) total_kobo,
  null::text checkout_url,o.checkout_id is not null has_checkout,
  r.receipt_no,r.provider_paid_at paid_at,o.answers from app_private.collections f join public.profiles p on p.user_id=f.owner and p.university_id=f.institution_id and p.deleted_at is null
  left join app_private.campus_events e on e.collection_id=f.id
@@ -126,7 +128,7 @@ contributionRoutes.get("/:id/receipts", async (c) => {
   const u = currentUser(c),
     start = Math.max(0, Number.parseInt(c.req.query("after") || "0", 10) || 0);
   const rows = await database(c.env)
-    .execute(sql`select r.receipt_no,r.provider_paid_at paid_at,o.answers,f.price,p.display_name payer from app_private.collections f
+    .execute(sql`select r.receipt_no,r.provider_paid_at paid_at,o.answers,f.price,r.debit_clearing_kobo total_kobo,r.credit_service_fee_kobo service_fee_kobo,p.display_name payer from app_private.collections f
  join app_private.contribution_receipts r on r.collection_id=f.id and r.beneficiary=f.owner join app_private.contribution_orders o on o.reference=r.reference and o.collection_id=f.id and o.provider_mode=${mode(c.env)}
  left join public.profiles p on p.user_id=o.payer and p.university_id=f.institution_id and p.deleted_at is null where f.id=${id(c.req.param("id"))}::uuid and f.owner=${u.id}::uuid and f.institution_id=${u.universityId}::uuid and r.receipt_no>${start} order by r.receipt_no limit 150`);
   return c.json({ rows: rows.rows });
@@ -144,6 +146,8 @@ contributionRoutes.post("/:id/close", async (c) => {
 type Order = {
   reference: string;
   amount: number;
+  /** One percent of the contribution. Event tickets do not carry it. */
+  service_fee_kobo: number;
   collection_id: string;
   checkout_id: string | null;
   checkout_url: string | null;
@@ -189,7 +193,7 @@ async function renewCheckout(env: Bindings, order: Order, payer: string, campus:
       where o.reference=${order.reference} and o.checkout_id=${order.checkout_id} and o.payer=${payer}::uuid
         and o.collection_id=${order.collection_id}::uuid and o.provider_mode=${mode(env)}
         and o.review_reference is null and f.institution_id=${campus}::uuid and not f.closed
-        and o.amount=${order.amount} and o.amount=f.price*100 and f.owner<>o.payer
+        and o.amount=${order.amount} and o.amount=f.price*100+o.service_fee_kobo and f.owner<>o.payer
         and not exists(select 1 from app_private.campus_events e where e.collection_id=f.id and e.starts_at<=now())
         and not exists(select 1 from app_private.contribution_receipts r where r.reference=o.reference)
       for update of o
@@ -198,8 +202,8 @@ async function renewCheckout(env: Bindings, order: Order, payer: string, campus:
       from previous p where o.reference=p.reference and o.checkout_id=p.checkout_id returning o.*
     ), archived as (
       insert into app_private.contribution_expired_checkouts
-        (reference,collection_id,payer,provider_mode,amount,answers,checkout_id,checkout_url,created_at,replacement_reference)
-      select p.reference,p.collection_id,p.payer,p.provider_mode,p.amount,p.answers,p.checkout_id,p.checkout_url,p.created_at,n.reference
+        (reference,collection_id,payer,provider_mode,amount,answers,checkout_id,checkout_url,created_at,replacement_reference,service_fee_kobo)
+      select p.reference,p.collection_id,p.payer,p.provider_mode,p.amount,p.answers,p.checkout_id,p.checkout_url,p.created_at,n.reference,p.service_fee_kobo
       from previous p join rotated n using(collection_id,payer)
       returning replacement_reference
     ) select n.* from rotated n join archived a on n.reference=a.replacement_reference`,
@@ -220,6 +224,7 @@ contributionRoutes.post("/:id/pay", async (c) => {
     z
       .object({
         price: z.number().int(),
+        totalKobo: z.number().int().positive().optional(),
         answers: z.array(z.string().trim().min(1).max(220)).max(20),
         replaceExpired: z
           .string()
@@ -229,18 +234,43 @@ contributionRoutes.post("/:id/pay", async (c) => {
       .strict(),
   );
   const form = firstRow(
-    await db.execute<{ fields: Form["fields"]; price: number }>(
-      sql`select fields,price from app_private.collections where id=${key}::uuid and institution_id=${u.universityId}::uuid and owner<>${u.id}::uuid and not closed and not exists(select 1 from app_private.campus_events e where e.collection_id=${key}::uuid and e.starts_at<=now())`,
+    await db.execute<{ fields: Form["fields"]; price: number; service_fee_kobo: number }>(
+      sql`select f.fields,f.price,coalesce(o.service_fee_kobo,case when e.id is null then f.price else 0 end) service_fee_kobo
+        from app_private.collections f
+        left join app_private.campus_events e on e.collection_id=f.id
+        left join app_private.contribution_orders o on o.collection_id=f.id and o.payer=${u.id}::uuid and o.provider_mode=${mode(c.env)}
+        where f.id=${key}::uuid and f.institution_id=${u.universityId}::uuid and f.owner<>${u.id}::uuid
+          and not f.closed and (e.id is null or e.starts_at>now())`,
     ),
   );
   if (!form) throw missing();
   if (v.price !== form.price || !validResponses(form.fields, v.answers))
     throw new AppError(400, "BAD_REQUEST", "Check the form fields and amount before continuing.");
+  const serviceFee = form.service_fee_kobo,
+    total = form.price * 100 + serviceFee;
+  if ((v.totalKobo ?? v.price * 100) !== total)
+    throw new AppError(
+      409,
+      "CONFLICT",
+      "Refresh to review the contribution and service fee. Update KampusOne if you can’t see the total.",
+    );
+  if (serviceFee > 0 && c.env.CONTRIBUTE_NEW_ORDERS_PAUSED === "true")
+    throw new AppError(
+      503,
+      "FEATURE_DISABLED",
+      "New contributions are paused. You can still verify an existing payment.",
+    );
   const reference = "K1-C-" + crypto.randomUUID();
   let order = firstRow(
-    await db.execute<Order>(sql`insert into app_private.contribution_orders(reference,collection_id,payer,amount,answers,provider_mode)
- select ${reference},f.id,${u.id}::uuid,f.price*100,${JSON.stringify(v.answers)}::jsonb,${mode(c.env)} from app_private.collections f where f.id=${key}::uuid and not f.closed and not exists(select 1 from app_private.campus_events e where e.collection_id=f.id and e.starts_at<=now())
- on conflict(collection_id,payer) do update set amount=contribution_orders.amount where contribution_orders.answers=excluded.answers and contribution_orders.amount=excluded.amount and contribution_orders.provider_mode=excluded.provider_mode returning *`),
+    await db.execute<Order>(sql`insert into app_private.contribution_orders(reference,collection_id,payer,amount,answers,provider_mode,service_fee_kobo)
+ select ${reference},f.id,${u.id}::uuid,${total},${JSON.stringify(v.answers)}::jsonb,${mode(c.env)},${serviceFee}
+ from app_private.collections f left join app_private.campus_events e on e.collection_id=f.id
+ left join app_private.contribution_orders prior on prior.collection_id=f.id and prior.payer=${u.id}::uuid and prior.provider_mode=${mode(c.env)}
+ where f.id=${key}::uuid and not f.closed and f.price=${v.price} and (e.id is null or e.starts_at>now())
+ and ${serviceFee}=coalesce(prior.service_fee_kobo,case when e.id is null then f.price else 0 end)
+ on conflict(collection_id,payer) do update set amount=contribution_orders.amount
+ where contribution_orders.answers=excluded.answers and contribution_orders.amount=excluded.amount
+ and contribution_orders.service_fee_kobo=excluded.service_fee_kobo and contribution_orders.provider_mode=excluded.provider_mode returning *`),
   );
   if (!order)
     throw new AppError(409, "CONFLICT", "You have an existing checkout. Check its status before continuing.");
@@ -351,10 +381,13 @@ export async function reconcileContribution(env: Bindings, ref?: string, checkou
   const client = sqlClient(env);
   const [, , recorded] = await client.transaction([
     client`select id from app_private.collections where id=${order.collection_id}::uuid for update`,
-    client`insert into app_private.contribution_receipts(reference,payment_id,collection_id,receipt_no,beneficiary,debit_clearing_kobo,credit_payable_kobo,fee_kobo,provider_paid_at)
-  select o.reference,${pid},f.id,coalesce((select max(receipt_no) from app_private.contribution_receipts where collection_id=f.id),0)+1,f.owner,o.amount,o.amount,${fee},${payment.completed_at}::timestamptz
+    client`insert into app_private.contribution_receipts(reference,payment_id,collection_id,receipt_no,beneficiary,debit_clearing_kobo,credit_payable_kobo,credit_service_fee_kobo,fee_kobo,provider_paid_at)
+  select o.reference,${pid},f.id,coalesce((select max(receipt_no) from app_private.contribution_receipts where collection_id=f.id),0)+1,f.owner,o.amount,f.price*100,o.service_fee_kobo,${fee},${payment.completed_at}::timestamptz
   from app_private.contribution_orders o join app_private.collections f on f.id=o.collection_id
   where o.reference=${order.reference} and o.checkout_id=${order.checkout_id} and o.review_reference is null
+  and o.provider_mode=${mode(env)} and o.amount=${order.amount} and o.service_fee_kobo=${order.service_fee_kobo}
+  and o.amount=f.price*100+o.service_fee_kobo
+  and (o.service_fee_kobo=0 or (o.service_fee_kobo=f.price and not exists(select 1 from app_private.campus_events where collection_id=f.id)))
   on conflict(reference) do nothing`,
     client`select payment_id from app_private.contribution_receipts where reference=${order.reference}`,
   ]);

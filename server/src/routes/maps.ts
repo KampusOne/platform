@@ -11,6 +11,7 @@ import {recordAudit} from '../lib/audit';
 import {walkingAlternatives,type WalkPath} from '../lib/campus-routing';
 import {campusRouteInput} from '../lib/campus-route-input';
 import {discoverCampus,osmGeometry} from '../lib/map-provider';
+import {datasetInput,importCampusDataset} from '../lib/campus-dataset';
 import type {Bindings,Variables} from '../types';
 function buildingHeight(tags:Record<string,unknown>){const height=Number(String(tags.height??'').replace(/\s*m$/,''));if(Number.isFinite(height)&&height>0&&height<300)return height;const levels=Number(tags['building:levels']);return Number.isFinite(levels)&&levels>0&&levels<80?levels*3:9;}
 export const mapRoutes=new Hono<{Bindings:Bindings;Variables:Variables}>();
@@ -31,7 +32,7 @@ mapRoutes.get('/campuses/:id/places',async c=>{
  const row=await campus(c.env,id(c.req.param('id')),currentUser(c).universityId);
  const query=(c.req.query('q')??'').trim().toLowerCase().slice(0,120);
  const places=await cachedVersionedRead(c,'campus-places','campus.maps',`${row.institution_id}:${row.id}:${row.map_revision}:${query}`,120,async()=>{
-  const result=await database(c.env).execute(sql`select id,name,category,description,latitude,longitude,accessibility_notes,image_url,verified_at,search_aliases,parent_place_id,floor_label,room_label,source_provider,source_url,confidence,ST_AsGeoJSON(geom)::jsonb geometry from public.campus_places where campus_id=${row.id}::uuid and university_id=${row.institution_id}::uuid and status='PUBLISHED' and (${query}='' or concat_ws(' ',name,description,array_to_string(search_aliases,' ')) ilike ${'%'+query+'%'}) order by name limit 1000`);
+  const result=await database(c.env).execute(sql`select id,name,category,description,latitude,longitude,accessibility_notes,image_url,verified_at,search_aliases,parent_place_id,floor_label,room_label,source_provider,source_url,confidence,ST_AsGeoJSON(geom)::jsonb geometry from public.campus_places where campus_id=${row.id}::uuid and university_id=${row.institution_id}::uuid and status='PUBLISHED' and (${query}='' or concat_ws(' ',name,description,array_to_string(search_aliases,' ')) ilike ${'%'+query+'%'}) order by name,id limit 2000`);
   return result.rows;
  });
  return c.json({campus:row,places});
@@ -39,7 +40,7 @@ mapRoutes.get('/campuses/:id/places',async c=>{
 mapRoutes.get('/campuses/:id/features',async c=>{
  const row=await campus(c.env,id(c.req.param('id')),currentUser(c).universityId);
  const features=await cachedVersionedRead(c,'campus-features','campus.maps',`${row.institution_id}:${row.id}:${row.map_revision}`,600,async()=>{
-  const result=await database(c.env).execute(sql`select id,kind,tags,ST_AsGeoJSON(geom)::jsonb geometry from public.campus_map_features where campus_id=${row.id}::uuid and institution_id=${row.institution_id}::uuid order by case when kind='PATH'then 0 else 1 end,geom <-> ST_SetSRID(ST_MakePoint(${Number(row.longitude)},${Number(row.latitude)}),4326) limit 5000`);
+  const result=await database(c.env).execute(sql`select id,kind,tags,ST_AsGeoJSON(geom)::jsonb geometry from public.campus_map_features where campus_id=${row.id}::uuid and institution_id=${row.institution_id}::uuid order by case when source_provider='MAPKAP' and kind in ('BUILDING','PATH') then -1 when kind='PATH'then 0 else 1 end,geom <-> ST_SetSRID(ST_MakePoint(${Number(row.longitude)},${Number(row.latitude)}),4326) limit 5000`);
   return result.rows.map(r=>({type:'Feature',id:r.id,geometry:r.geometry,properties:{kind:r.kind,...r.tags as Record<string,unknown>,heightMetres:buildingHeight(r.tags as Record<string,unknown>),heightEstimated:!((r.tags as Record<string,unknown>).height||(r.tags as Record<string,unknown>)['building:levels'])}}));
  });
  return c.json({type:'FeatureCollection',features});
@@ -65,7 +66,7 @@ mapRoutes.post('/route',async c=>{
  if(data.destinationId&&!endPlace)throw new AppError(422,'BAD_REQUEST','This place needs its entrance mapped before directions can be shown.');
  const origin:[number,number]=startPlace?[startPlace.longitude,startPlace.latitude]:data.origin;
  const destination:[number,number]=endPlace?[endPlace.longitude,endPlace.latitude]:data.destination!;
- const paths=await cachedVersionedRead(c,'campus-paths','campus.maps',`${row.institution_id}:${row.id}:${row.map_revision}`,120,async()=>(await database(c.env).execute<WalkPath>(sql`select node_ids,ST_AsGeoJSON(geom)::jsonb geometry,name,access,steps,wheelchair,closed from public.campus_paths where campus_id=${row.id}::uuid and institution_id=${row.institution_id}::uuid limit 5000`)).rows);
+ const paths=await cachedVersionedRead(c,'campus-paths','campus.maps',`${row.institution_id}:${row.id}:${row.map_revision}`,120,async()=>(await database(c.env).execute<WalkPath>(sql`select node_ids,ST_AsGeoJSON(geom)::jsonb geometry,name,access,steps,wheelchair,closed from public.campus_paths where campus_id=${row.id}::uuid and institution_id=${row.institution_id}::uuid and not closed order by source_feature_id limit 5000`)).rows);
  const [route,...alternatives]=walkingAlternatives(paths,origin,destination,data.accessible);
  if(!route)throw new AppError(422,'BAD_REQUEST','No mapped walking route connects these points yet. Choose a nearby mapped path or entrance.');
  const notices:string[]=[];
@@ -80,6 +81,12 @@ mapRoutes.post('/route',async c=>{
 });
 
 async function adminCampus(campusId:string,c:Context<{Bindings:Bindings;Variables:Variables}>){const row=await campus(c.env,campusId,null,true);await resolveAdminScope(c.env,currentUser(c),row.institution_id,'universities.manage');return row;}
+/** Preview, then publish the exact previewed Mapkap or place-list file. */
+mapRoutes.post('/admin/campuses/:id/dataset',async c=>{
+ const row=await adminCampus(id(c.req.param('id')),c),data=await input(c,datasetInput);
+ c.header('Cache-Control','private, no-store');
+ return c.json(await importCampusDataset(c.env,row,currentUser(c).id,c.get('requestId'),data));
+});
 mapRoutes.post('/admin/imports',async c=>{const data=await input(c,z.object({campusId:z.string().uuid(),requestKey:z.string().min(8).max(120)}).strict()),row=await adminCampus(data.campusId,c),user=currentUser(c);if(!row.latitude||!row.longitude)throw new AppError(422,'BAD_REQUEST','Set a sourced campus centre before discovering features.');const db=database(c.env);const job=firstRow(await db.execute<{id:string;status:string}>(sql`insert into app_private.map_imports(institution_id,campus_id,actor_user_id,request_key) values(${row.institution_id}::uuid,${row.id}::uuid,${user.id}::uuid,${data.requestKey}) on conflict(campus_id,request_key) do nothing returning id,status`));if(!job){return c.json(firstRow(await db.execute(sql`select id,status,diagnostics from app_private.map_imports where campus_id=${row.id}::uuid and request_key=${data.requestKey}`)));}
  c.executionCtx.waitUntil((async()=>{try{const result=await discoverCampus(Number(row.latitude),Number(row.longitude));const records=result.elements.flatMap(element=>{const tags=element.tags??{},geometry=osmGeometry(element);if(!geometry)return [];const kind=tags.highway?'PATH':tags.entrance?'ENTRANCE':tags.landuse==='education'?'BOUNDARY':'PLACE';if(kind==='PATH'&&geometry.type==='Polygon'){geometry.type='LineString';geometry.coordinates=geometry.coordinates[0] as number[][];}if(kind==='PATH'&&geometry.type!=='LineString')return [];return [{source_feature_id:element.type+'/'+element.id,feature_kind:kind,name:tags.name??null,geometry,tags:{...tags,node_ids:element.nodes?.map(String)??[]}}];}).slice(0,5000);
  for(let start=0;start<records.length;start+=500){await db.execute(sql`insert into app_private.map_candidates(institution_id,campus_id,import_id,source_provider,source_feature_id,feature_kind,name,geometry,tags,matched_place_id)

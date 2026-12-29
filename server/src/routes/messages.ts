@@ -1,8 +1,10 @@
 import { visibleStories } from "./stories";
 import {containsContactDetails} from '../lib/chat-contacts';
 import { publishUserReads } from "../lib/live-updates";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { sql, type SQL } from "drizzle-orm";
+import { ballotMessage, directBallot } from "../lib/message-ballots";
+import { deliverCommunityPush } from "../services/community-push";
 import { z, directMessageInputSchema, directMessageReactionSchema, directMessageReportReasonSchema } from "@kampusone/contracts";
 import { database, firstRow } from "../lib/database";
 import { input, id } from "../lib/input";
@@ -21,14 +23,20 @@ export const messageRoutes = new Hono<{
   Variables: Variables;
 }>();
 
+const messageInput = z.union([directMessageInputSchema.transform((message) => ({ ...message, ballot: undefined })), ballotMessage]);
+/** Sends this message's own push now. The minute schedule still covers a failure. */
+function dispatchMessage(c: Context<{ Bindings: Bindings; Variables: Variables }>, messageId: string) {
+  try {
+    c.executionCtx.waitUntil(deliverCommunityPush(c.env, "message:" + messageId).catch(() =>
+      console.warn(JSON.stringify({ level: "warn", event: "message.push_deferred" }))));
+  } catch { /* Local tests have no execution context. */ }
+}
+
 messageRoutes.use("/*", requireAuth);
 messageRoutes.use('/*',async(c,next)=>{
   await next();
   if(c.req.method==='GET'||!c.res.ok||c.env.LIVE_UPDATES_ENABLED!=='true'||!c.env.LIVE_USERS)return;
-  const match=c.req.path.match(/\/threads\/([0-9a-f-]{36})/i);
-  const padi = !match && c.res.status===201 && c.req.path.endsWith('/threads/padi')
-    ? await c.res.clone().json<{thread:{id:string}}>().catch(()=>null) : null;
-  const threadId=match?.[1]??padi?.thread.id;if(!threadId)return;
+  const threadId=c.req.path.match(/\/threads\/([0-9a-f-]{36})/i)?.[1];if(!threadId)return;
   const user=currentUser(c);
   const notify=async()=>{
     const targets=await database(c.env).execute<{user_id:string;university_id:string|null}>(sql`select p.user_id,p.university_id from public.direct_threads t join public.profiles p on p.user_id in(t.initiator_id,t.recipient_id) where t.id=${threadId}::uuid and ${user.id}::uuid in(t.initiator_id,t.recipient_id) and p.deleted_at is null`);
@@ -52,6 +60,7 @@ type Thread = {
   padi_waiting: boolean;
   request_sent: boolean;
   voice_history: boolean;
+  ballots: boolean;
   kind: "GENERAL";
   access_ends_at: null;
 };
@@ -73,6 +82,7 @@ type DirectMessageRow = {
   media_id: string | null;
   unsent_at: string | null;
   missed_call_id: string | null;
+  has_ballot: boolean;
 };
 
 // Hiding belongs to a single participant. In particular it must not change
@@ -101,7 +111,8 @@ function missedCallId(thread: Thread) {
 async function messageFor(env: Bindings, viewer: string, thread: Thread, messageId: string) {
   const message = firstRow(
     await database(env).execute<DirectMessageRow>(sql`
-      select id,sender_id,body,media_id,unsent_at,${missedCallId(thread)} as missed_call_id
+      select id,sender_id,body,media_id,unsent_at,${missedCallId(thread)} as missed_call_id,
+        ${thread.ballots ? sql`exists(select 1 from app_private.direct_ballots b where b.message_id=m.id)` : sql`false`} as has_ballot
       from public.direct_messages m
       where id=${messageId}::uuid and ${visibleMessage(viewer)}
         and thread_id=${thread.id}::uuid
@@ -126,6 +137,7 @@ async function threadFor(env: Bindings, userId: string, threadId: string) {
         status='REQUESTED' and exists(select 1 from public.direct_messages m
           where m.thread_id=t.id) as request_sent,
         to_regclass('app_private.voice_rooms') is not null as voice_history,
+        to_regclass('app_private.direct_ballots') is not null as ballots,
         'GENERAL'::text as kind,
         null::timestamptz as access_ends_at
       from public.direct_threads t
@@ -425,67 +437,9 @@ messageRoutes.post("/threads", async (c) => {
   return c.json({ thread }, 201);
 });
 
-// Padi never accepts a free-form message or a recipient ID. Resolve the
-// counterpart from an eligible listing, then commit the preview + notices
-// together. Retrying opens the same thread without sending a second request.
-messageRoutes.post("/threads/padi", async (c) => {
-  const user = currentUser(c);
-  const data = await input(c, z.union([
-    z.object({ roomId: z.string().uuid() }).strict(),
-    z.object({ requestId: z.string().uuid() }).strict(),
-  ]));
-  const db = database(c.env);
-  const listing = "roomId" in data;
-  const target = listing
-    ? sql`select r.owner as peer from app_private.padi_rooms r
-        where r.id=${data.roomId}::uuid and r.institution_id=${user.universityId}::uuid
-        and not exists(select 1 from app_private.padi_requests q where q.room_id=r.id
-          and q.user_id=${user.id}::uuid and q.status='declined')`
-    : sql`select q.user_id as peer from app_private.padi_requests q
-        join app_private.padi_rooms r on r.id=q.room_id
-        where q.id=${data.requestId}::uuid and q.status<>'declined'
-          and r.owner=${user.id}::uuid and r.institution_id=${user.universityId}::uuid`;
-  const text = listing
-    ? "Hi, I saw your room on Padi. Is it still available?"
-    : "Hi, I saw your request on Padi. Are you still looking for a room?";
-  const thread = firstRow(await db.execute<{id:string;status:string;sent:boolean}>(sql`
-    with candidate as (${target}),
-    opened as (
-      insert into public.direct_threads as t (institution_id,initiator_id,recipient_id,status,padi_intro)
-      select p.university_id,${user.id}::uuid,c.peer,'REQUESTED',true
-      from candidate c
-      join public.profiles p on p.user_id=c.peer and p.deleted_at is null
-      join public.users account on account.id=c.peer and account.status::text='ACTIVE'
-      where p.university_id=${user.universityId}::uuid and c.peer<>${user.id}::uuid
-        and ${unblockedAuthor(user.id,sql`c.peer`)}
-        and app_private.consume_request_rate_limit('DIRECT_MESSAGE',${await sha256(user.id)},60,60,60)
-      on conflict ((least(initiator_id,recipient_id)),(greatest(initiator_id,recipient_id)))
-      do update set padi_intro = t.padi_intro or
-        (t.status='REQUESTED' and t.initiator_id=excluded.initiator_id
-          and not exists(select 1 from public.direct_messages m where m.thread_id=t.id))
-      where t.status<>'DECLINED'
-      returning id,status,initiator_id,recipient_id,padi_intro,institution_id
-    ), inserted as (
-      insert into public.direct_messages(id,thread_id,sender_id,body,request_preview)
-      select gen_random_uuid(),o.id,o.initiator_id,${text},true from opened o
-      where o.padi_intro and o.initiator_id=${user.id}::uuid and o.status='REQUESTED'
-        and not exists(select 1 from public.direct_messages m where m.thread_id=o.id)
-      on conflict do nothing returning id,thread_id,body
-    ), notices as (
-      insert into public.in_app_notifications(user_id,institution_id,actor_user_id,title,body,path,dedupe_key)
-      select o.recipient_id,o.institution_id,o.initiator_id,'New Padi message request',
-        m.body,'/conversation?id='||o.id::text,'message:'||m.id::text
-      from inserted m join opened o on o.id=m.thread_id
-      on conflict do nothing returning user_id,title,body,dedupe_key
-    ), queued as (
-      insert into app_private.notification_outbox(user_id,channel,subject,body,dedupe_key)
-      select user_id,'PUSH',title,body,dedupe_key from notices on conflict do nothing
-    )
-    select id,status,exists(select 1 from inserted) as sent from opened
-  `));
-  if (!thread) throw new AppError(404, "NOT_FOUND", "This Padi conversation is unavailable.");
-  return c.json({ thread }, thread.sent ? 201 : 200);
-});
+// Roommate conversations moved to /v1/campus/padi-messages, away from general chat.
+messageRoutes.post("/threads/padi", (c) =>
+  c.json({ error: { code: "UPDATE_REQUIRED", message: "Update KampusOne to use Padi messages." } }, 409));
 
 messageRoutes.get("/threads/:id", async (c) => {
   const user = currentUser(c);
@@ -499,8 +453,9 @@ messageRoutes.get("/threads/:id", async (c) => {
   const [messages, profile, pinnedMessage, contactPolicy] = await Promise.all([
     database(c.env).execute(sql`
       select
-        m.id,m.sender_id,m.body,m.created_at,to_jsonb(m)->>'edited_at' as edited_at,m.read_at,m.media_id,to_jsonb(m)->>'story_id' as story_id,
+        m.id,m.sender_id,m.body,m.created_at,to_jsonb(m)->>'edited_at' as edited_at,m.read_at,to_jsonb(m)->>'delivered_at' as delivered_at,m.media_id,to_jsonb(m)->>'story_id' as story_id,
         ${missedCallId(thread)} as missed_call_id,
+        ${thread.ballots && user.universityId && thread.institution_id === user.universityId ? directBallot(user.id) : sql`null::jsonb`} as ballot,
         reply.id as reply_to_message_id,m.forwarded_from_message_id,m.unsent_at,m.unsent_by,
         case when media.deleted_at is null then media.content_type end as media_type,
         case when media.deleted_at is null then media.original_name end as media_name,
@@ -576,9 +531,9 @@ messageRoutes.get("/threads/:id", async (c) => {
   ]);
 
   const page = messages.rows.slice(0, 50).reverse();
-  const { voice_history: _voiceHistory, ...details } = thread;
+  const { voice_history: _voiceHistory, ballots: _ballots, ...details } = thread;
   return c.json({
-    thread: {...details,contactPolicy},
+    thread: {...details,contactPolicy,ballots: thread.ballots && thread.institution_id === user.universityId && !!user.universityId},
     messages: page,
     pinnedMessage: firstRow(pinnedMessage) ?? null,
     nextCursor: messages.rows.length > 50 ? (page[0] as { id?: string })?.id ?? null : null,
@@ -627,10 +582,41 @@ messageRoutes.put("/threads/:id/read", async (c) => {
   return c.json({ read: true, unreadCount:await unreadMessages(c.env,user.id) });
 });
 
+// The app acknowledges delivery separately from reading. It never marks a message read.
+messageRoutes.put("/deliveries", async (c) => {
+  const user = currentUser(c);
+  const { messageIds } = await input(c, z.object({ messageIds: z.array(z.string().uuid()).min(1).max(50) }).strict());
+  const delivered = await database(c.env).execute<{ sender_id: string; thread_id: string; university_id: string | null }>(sql`
+    update public.direct_messages m set delivered_at=now()
+    from public.direct_threads t, public.profiles sender
+    where m.id in (${sql.join(Array.from(new Set(messageIds), (messageId) => sql`${messageId}::uuid`), sql`, `)})
+      and m.thread_id=t.id and t.status<>'DECLINED'
+      and ${user.id}::uuid in(t.initiator_id,t.recipient_id)
+      and m.sender_id in(t.initiator_id,t.recipient_id) and m.sender_id<>${user.id}::uuid
+      and sender.user_id=m.sender_id and sender.deleted_at is null
+      and m.read_at is null and m.unsent_at is null and m.delivered_at is null
+      and ${visibleMessage(user.id)} and ${unblockedAuthor(user.id, sql`m.sender_id`)}
+    returning m.sender_id,m.thread_id,sender.university_id
+  `);
+  if (delivered.rows.length && c.env.LIVE_UPDATES_ENABLED === "true" && c.env.LIVE_USERS)
+    try {
+      c.executionCtx.waitUntil(Promise.allSettled(delivered.rows.map((row) =>
+        publishUserReads(c.env, row.sender_id, row.university_id, { id: c.get("requestId") + ":" + row.thread_id, prefixes: ["/v1/messages/threads/" + row.thread_id] }))));
+    } catch { /* The next refresh still shows the delivery state. */ }
+  return c.json({ acknowledged: true });
+});
+
 messageRoutes.post("/threads/:id/messages", async (c) => {
   const user = currentUser(c);
   const thread = await threadFor(c.env, user.id, id(c.req.param("id")));
-  const data = await input(c, directMessageInputSchema);
+  const data = await input(c, messageInput);
+  if (data.ballot && (!thread.ballots || !user.universityId || user.universityId !== thread.institution_id || thread.status !== "ACCEPTED"))
+    throw new AppError(403, "FORBIDDEN", "Polls need an active campus conversation.");
+  // A replayed identifier must describe the same poll, or the same plain message.
+  const sameBallot = !thread.ballots ? sql`true` : data.ballot
+    ? sql`exists(select 1 from app_private.direct_ballots where message_id=direct_messages.id
+        and options=${JSON.stringify(data.ballot.options)}::jsonb and correct is not distinct from ${data.ballot.correct ?? null}::smallint)`
+    : sql`not exists(select 1 from app_private.direct_ballots where message_id=direct_messages.id)`;
   if (thread.padi_waiting) throw new AppError(403, "FORBIDDEN", "Wait for a reply to your Padi introduction before messaging again.");
   const db = database(c.env);
 
@@ -667,15 +653,16 @@ messageRoutes.post("/threads/:id/messages", async (c) => {
       media_id: string | null;
       story_id: string | null;
       reply_to_message_id: string | null;
+      same_ballot: boolean;
     }>(sql`
-      select id,body,media_id,to_jsonb(direct_messages)->>'story_id' as story_id,reply_to_message_id
+      select id,body,media_id,to_jsonb(direct_messages)->>'story_id' as story_id,reply_to_message_id, ${sameBallot} same_ballot
       from public.direct_messages
       where id=${data.id}::uuid
         and thread_id=${thread.id}::uuid
         and sender_id=${user.id}::uuid
     `),
     sha256(user.id),
-    guardContactMessage(c.env,thread,user.id,data.id,data.body??""),
+    guardContactMessage(c.env,thread,user.id,data.id,[data.body,...(data.ballot?.options??[])].join("\n")),
   ]);
   const media = mediaRow && firstRow(mediaRow);
   if (data.mediaId && !media) throw new AppError(404, "NOT_FOUND", "Choose a file uploaded by this account.");
@@ -687,6 +674,7 @@ messageRoutes.post("/threads/:id/messages", async (c) => {
   const existing = firstRow(previous);
   if (existing) {
     if (
+      !existing.same_ballot ||
       existing.body !== body ||
       (existing.story_id ?? null) !== (data.storyId ?? null) ||
       (existing.media_id ?? null) !== (data.mediaId ?? null) ||
@@ -698,7 +686,8 @@ messageRoutes.post("/threads/:id/messages", async (c) => {
         "This message identifier was already used.",
       );
     }
-    return c.json({ message: existing });
+    const { same_ballot: _sameBallot, ...message } = existing;
+    return c.json({ message });
   }
 
   if (thread.request_sent) {
@@ -745,9 +734,14 @@ messageRoutes.post("/threads/:id/messages", async (c) => {
           ${thread.status === "REQUESTED"},
           ${data.replyToMessageId ?? null}::uuid${data.storyId ? sql`,${data.storyId}::uuid` : sql``}
         from budget where allowed ${storyGuard}
+        ${data.ballot ? sql`and exists(select 1 from public.direct_threads t where t.id=${thread.id}::uuid and
+          t.institution_id=${user.universityId}::uuid and t.status='ACCEPTED' and ${user.id}::uuid in(t.initiator_id,t.recipient_id)
+          and (t.suspended_until is null or t.suspended_until<=now()) and ${unblockedAuthor(user.id, sql`case when t.initiator_id=${user.id}::uuid then t.recipient_id else t.initiator_id end`)})` : sql``}
         on conflict do nothing
         returning *
       ),
+      ${data.ballot ? sql`choices as (insert into app_private.direct_ballots(message_id,options,correct)
+        select id,${JSON.stringify(data.ballot.options)}::jsonb,${data.ballot.correct ?? null}::smallint from inserted),` : sql``}
       touched as (
         update public.direct_threads
         set updated_at=now()
@@ -781,7 +775,7 @@ messageRoutes.post("/threads/:id/messages", async (c) => {
     const confirmed=firstRow(await db.execute(sql`
       select id,sender_id,body,created_at,to_jsonb(direct_messages)->>'story_id' as story_id from public.direct_messages
       where id=${data.id}::uuid and thread_id=${thread.id}::uuid and sender_id=${user.id}::uuid
-        and body=${body} and media_id is not distinct from ${data.mediaId??null}::uuid
+        and ${sameBallot} and body=${body} and media_id is not distinct from ${data.mediaId??null}::uuid
         and reply_to_message_id is not distinct from ${data.replyToMessageId??null}::uuid
         and to_jsonb(direct_messages)->>'story_id' is not distinct from ${data.storyId??null}::text
     `));
@@ -795,7 +789,32 @@ messageRoutes.post("/threads/:id/messages", async (c) => {
   }
 
   const {allowed: _allowed, ...message} = result;
+  dispatchMessage(c, result.id);
   return c.json({ message }, 201);
+});
+
+messageRoutes.post("/threads/:id/messages/:messageId/vote", async (c) => {
+  const user = currentUser(c);
+  const thread = await threadFor(c.env, user.id, id(c.req.param("id"))), messageId = id(c.req.param("messageId"));
+  const { choice } = await input(c, z.object({ choice: z.number().int().min(0).max(5) }).strict());
+  if (!thread.ballots || thread.status !== "ACCEPTED" || !user.universityId || thread.institution_id !== user.universityId)
+    throw new AppError(403, "FORBIDDEN", "Join an active campus conversation to vote.");
+  const vote = firstRow(await database(c.env).execute<{ choice: number; correct: number | null }>(sql`
+    insert into app_private.direct_votes(message_id,user_id,choice)
+    select m.id,${user.id}::uuid,${choice} from public.direct_messages m
+    join app_private.direct_ballots b on b.message_id=m.id
+    join public.direct_threads t on m.thread_id=t.id
+    where m.id=${messageId}::uuid and t.id=${thread.id}::uuid and m.unsent_at is null
+      and t.status='ACCEPTED' and t.institution_id=${user.universityId}::uuid
+      and ${user.id}::uuid in(t.initiator_id,t.recipient_id) and (t.suspended_until is null or t.suspended_until<=now())
+      and ${visibleMessage(user.id)} and jsonb_array_length(b.options)>${choice}
+      and ${unblockedAuthor(user.id, sql`case when t.initiator_id=${user.id}::uuid then t.recipient_id else t.initiator_id end`)}
+    on conflict(message_id,user_id) do update set choice=excluded.choice
+    where direct_votes.choice=excluded.choice or exists(
+      select 1 from app_private.direct_ballots q where q.message_id=direct_votes.message_id and q.correct is null)
+    returning choice,(select correct from app_private.direct_ballots where message_id=${messageId}::uuid) correct`));
+  if (!vote) throw new AppError(409, "CONFLICT", "This choice is unavailable or your answer is already saved.");
+  return c.json(vote);
 });
 
 // Editing must not bypass a block, a Padi introduction or the contact-sharing policy.
@@ -808,6 +827,7 @@ messageRoutes.patch("/threads/:id/messages/:messageId", async (c) => {
   if (thread.status !== "ACCEPTED" || thread.padi_waiting || thread.institution_id !== user.universityId)
     throw new AppError(403, "FORBIDDEN", "You can't edit messages in this chat.");
   const existing = await messageFor(c.env, user.id, thread, messageId);
+  if (existing.has_ballot) throw new AppError(403, "FORBIDDEN", "Polls and quizzes cannot be edited.");
   if (existing.media_id) throw new AppError(403, "FORBIDDEN", "Attachments cannot be edited.");
   if (existing.missed_call_id) throw new AppError(403, "FORBIDDEN", "Missed calls cannot be edited.");
   if (existing.sender_id !== user.id || existing.unsent_at)
@@ -822,6 +842,7 @@ messageRoutes.patch("/threads/:id/messages/:messageId", async (c) => {
       and t.status='ACCEPTED' and (t.suspended_until is null or t.suspended_until<=now())
       and ${unblockedAuthor(user.id,sql`case when t.initiator_id=${user.id}::uuid then t.recipient_id else t.initiator_id end`)}
       and m.unsent_at is null and m.media_id is null and m.forwarded_from_message_id is null and ${visibleMessage(user.id)}
+      ${thread.ballots ? sql`and not exists(select 1 from app_private.direct_ballots where message_id=m.id)` : sql``}
       and m.created_at>clock_timestamp() - interval '5 minutes'
     returning m.id,m.body,m.edited_at
   `));
@@ -929,6 +950,9 @@ messageRoutes.delete("/threads/:id/messages/:messageId", async (c) => {
           and unsent_at is null
         returning id
       ),
+      ${thread.ballots ? sql`removed_ballot as (
+        delete from app_private.direct_ballots b using target where b.message_id=target.id
+      ),` : sql``}
       removed_reactions as (
         delete from public.direct_message_reactions reaction
         using target
@@ -989,6 +1013,7 @@ messageRoutes.post("/threads/:id/messages/:messageId/forward", async (c) => {
   const sourceThread = await threadFor(c.env, user.id, id(c.req.param("id")));
   const source = await messageFor(c.env, user.id, sourceThread, id(c.req.param("messageId")));
   if (source.unsent_at) throw new AppError(409, "CONFLICT", "This message was unsent.");
+  if (source.has_ballot) throw new AppError(409, "CONFLICT", "Polls and quizzes stay in their original chat.");
   const data = await input(c, z.object({ targetThreadId: z.string().uuid() }).strict());
   const targetThread = await threadFor(c.env, user.id, data.targetThreadId);
   if (targetThread.padi_waiting) throw new AppError(403, "FORBIDDEN", "Wait for a reply to your Padi introduction before messaging again.");
@@ -1046,7 +1071,7 @@ messageRoutes.post("/threads/:id/messages/:messageId/forward", async (c) => {
       ? targetThread.recipient_id
       : targetThread.initiator_id;
   await db.execute(sql`
-    insert into public.in_app_notifications(
+    with notices as (insert into public.in_app_notifications(
       user_id,institution_id,actor_user_id,title,body,path,dedupe_key
     )
     select
@@ -1062,8 +1087,11 @@ messageRoutes.post("/threads/:id/messages/:messageId/forward", async (c) => {
     where recipient_profile.user_id=${recipient}::uuid
       and recipient_profile.deleted_at is null
       and sender_profile.deleted_at is null
-    on conflict do nothing
+    on conflict do nothing returning user_id,title,body,dedupe_key)
+    insert into app_private.notification_outbox(user_id,channel,subject,body,dedupe_key)
+    select user_id,'PUSH',title,body,dedupe_key from notices on conflict do nothing
   `);
+  dispatchMessage(c, forwarded.id);
 
   return c.json({ messageId: forwarded.id }, 201);
 });

@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "@kampusone/contracts";
+import { hideFilesLater } from "../lib/content-files";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { currentUser, requireAuth } from "../middleware/auth";
@@ -8,10 +9,12 @@ import { unblockedAuthor } from "../lib/profile-safety";
 import { feedSocialRoutes } from "./feed-social";
 import { feedLikeRoutes } from "./feed-likes";
 import { feedCommentLikeRoutes } from "./feed-comment-likes";
+import { feedAppealRoutes } from "./feed-control";
 import type { Bindings, Variables } from "../types";
 
 export const feedPostRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 // Literal like collections must precede both social and legacy /:id routes.
+feedPostRoutes.route("/control", feedAppealRoutes);
 feedPostRoutes.route("/", feedCommentLikeRoutes);
 feedPostRoutes.route("/", feedLikeRoutes);
 // Social routes run first; legacy reads remain available during additive rollout.
@@ -84,5 +87,6 @@ feedPostRoutes.delete("/:id", requireAuth, async (context) => {
     select id from removed
   `);
   if (!firstRow(result)) throw new AppError(404, "NOT_FOUND", "This post is unavailable or you do not have permission to delete it.");
+  hideFilesLater(context, "POST", id);
   return context.json({ id, deleted: true });
 });

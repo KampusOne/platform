@@ -35,6 +35,7 @@ beforeAll(async()=>{
   await pg.query("insert into app_private.active_kira_price_plans(university_id,plan_id)select university_id,id from app_private.kira_price_plans where version='LEGACY_PRO'");
   await pg.exec(readFileSync(new URL('../../database/neon/migrations/20261003122000_kira_plan_catalogue.sql',import.meta.url),'utf8'));
   await pg.exec(readFileSync(new URL('../../database/neon/migrations/20261003123000_payment_pricing_profiles.sql',import.meta.url),'utf8'));
+  await pg.exec(readFileSync(new URL('../../database/neon/migrations/20261228109000_plan_gifts.sql',import.meta.url),'utf8'));
 },60000);
 afterAll(async()=>{await pg?.close();});afterEach(()=>vi.unstubAllGlobals());
 describe('server-owned Kira catalog and accepted quote protections',()=>{
@@ -70,6 +71,15 @@ describe('server-owned Kira catalog and accepted quote protections',()=>{
     expect(await activePaidAITier(env,authUser(u))).toBe('standard');
     expect(await studentAIPolicy(env,authUser(u))).toMatchObject({pro:false,paidTier:'standard'});
     await pg.query("update app_private.ai_subscriptions set status='CANCELLED' where user_id=$1",[u]);
+    expect(await activePaidAITier(env,authUser(u))).toBeNull();
+    const give=(tier:string,ends:string)=>pg.query("insert into app_private.plan_gifts(user_id,tier,starts_at,ends_at,reason,given_by) values($1,$2,now()-interval '2 days',now()+$3::interval,'Tester for the new release',$4)",[u,tier,ends,admin]);
+    await give('pro','-1 hour');
+    expect(await activePaidAITier(env,authUser(u))).toBeNull();
+    await give('standard','30 days');
+    expect(await activePaidAITier(env,authUser(u))).toBe('standard');
+    await give('pro','7 days');
+    expect(await activePaidAITier(env,authUser(u))).toBe('pro');
+    await pg.query('update app_private.plan_gifts set ended_at=now() where user_id=$1',[u]);
     expect(await activePaidAITier(env,authUser(u))).toBeNull();
   });
   it('keeps complimentary owner access and isolates availability changes to the configured tier',async()=>{const u=await person();const {sha256}=await import('../src/lib/security');const complimentary={...env,AI_UNLIMITED_EMAIL_HASHES:await sha256('synthetic@example.invalid')};expect(await studentAIPolicy(complimentary,authUser(u))).toMatchObject({pro:true,complimentary:true});await approve('standard',{amountKobo:200000,active:false});await approve('pro',{amountKobo:600000,available:false});const s=(await (await req('/ai/subscription',u)).json() as any).subscription;expect(s.catalog.standard).toMatchObject({active:false,checkoutEnabled:false});expect(s.catalog.pro).toMatchObject({available:false,checkoutEnabled:false});expect((await req('/ai/subscription-quote',u,{tier:'standard'})).status).toBe(409);expect((await req('/finance/kira-plans',u,{universityId:campus,version:'UNAUTHORIZED',amountKobo:600000,collection:fees,sourceUrl:'https://paystack.com/pricing',approvalNote:'No privilege assigned.'})).status).toBe(403);});

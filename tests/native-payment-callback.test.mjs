@@ -53,7 +53,7 @@ test('the portal link targets the registered route and conflicting or invalid re
     assert.equal(intent.redirectSystemPath({path,initial:false}),path);
 });
 
-function screen({state='authenticated',receipt=null,restoreError=''}={}) {
+function screen({state='authenticated',receipt=null,restoreError='',purchases=[],callbackReference=reference}={}) {
   const events=[],cleanups=[],back=[];let stateIndex=0;
   const auth={state,user:{id:'buyer-id'},sessionRestoreError:restoreError,retrySessionRestore:async()=>events.push('restore')};
   const jsx=(type,props)=>({type,props});
@@ -63,15 +63,17 @@ function screen({state='authenticated',receipt=null,restoreError=''}={}) {
     'react-native':{Platform:{OS:'android'},AppState:{currentState:'active',addEventListener:()=>({remove(){}})},BackHandler:{addEventListener:(_,handler)=>{back.push(handler);return{remove(){}};}},Pressable:'Pressable',ScrollView:'ScrollView',Text:'Text',View:'View'},
     'expo-network':{addNetworkStateListener:()=>({remove(){}}),getNetworkStateAsync:async()=>({isConnected:true})},
     '@expo/vector-icons':{Ionicons:'Icon'},
-    'expo-router':{router:{replace:value=>events.push({replace:value}),push:value=>events.push({push:value})},useLocalSearchParams:()=>({reference}),useFocusEffect:fn=>{const cleanup=fn();if(cleanup)cleanups.push(cleanup);}},
+    'expo-router':{router:{replace:value=>events.push({replace:value}),push:value=>events.push({push:value})},useLocalSearchParams:()=>({reference:callbackReference}),useFocusEffect:fn=>{const cleanup=fn();if(cleanup)cleanups.push(cleanup);}},
     '@/src/components/toolkit':{ToolPage:'ToolPage',ToolButton:'ToolButton'},
-    '@/src/components/skeleton':{InlineLoading:'Loading'},
+    '@/src/components/skeleton':{InlineLoading:'Loading',ScreenSkeleton:'ScreenSkeleton'},
+    '@/src/components/payment-ui':{CheckoutSteps:'CheckoutSteps',ReceiptCard:'ReceiptCard',ReceiptRow:'ReceiptRow',ReceiptSeal:'ReceiptSeal'},
+    '@/src/lib/share-content':{sharePaymentReceipt:async()=>{}},
     '@/src/lib/appearance':{useAppearance:()=>({theme:{font:{display:'Lato',body:'Inter',semibold:'Inter'}}})},
     '@/src/auth/auth-context':{useAuth:()=>auth},
-    '@/src/lib/api':{api:async(path)=>{events.push({request:path});return{payment:receipt};},invalidateApiReads(){}},
+    '@/src/lib/api':{api:async(path)=>{events.push({request:path});return path.startsWith('/v1/tutor-commerce/purchases?')?{purchases}:{payment:receipt};},invalidateApiReads(){}},
     '@/src/lib/marketplace-cart':{confirmMarketplaceCartPurchase:async()=>{}},
     '@/src/lib/hosted-payment':{dismissPayment:async(user,ref)=>events.push({dismiss:{user,ref}})},
-    '@/src/lib/payment-flow':{validPaymentReference:links.validPaymentReference,paymentContinuation:payment=>({pathname:'/order-detail',params:{id:payment.resource_id}})},
+    '@/src/lib/payment-flow':compile('mobile/src/lib/payment-flow.ts',{'../../../packages/contracts/src/payment-links':links}),
     '@/src/lib/device-cache':{getDeviceCacheRevision:()=>1},
   };
   const module=compile('mobile/app/payment-return.tsx',mocks);
@@ -97,7 +99,7 @@ test('confirmed receipts continue to Home, while Track order opens the exact sav
     await settle();
     assert.deepEqual(s.events.find(event=>event.dismiss)?.dismiss,{user:'buyer-id',ref:reference});
     const destination=s.events.find(event=>event.replace)?.replace;
-    if(action==='Track order')assert.deepEqual(destination,{pathname:'/order-detail',params:{id:'purchased-order'}});
+    if(action==='Track order')assert.deepEqual(JSON.parse(JSON.stringify(destination)),{pathname:'/order-detail',params:{id:'purchased-order'}});
     else assert.equal(destination,'/(tabs)');
     assert.ok(!s.events.some(event=>event.push));s.close();
   }
@@ -115,4 +117,14 @@ test("writing report references route back without granting access from the call
     "/payment-return?reference=" + ref);
   assert.equal(links.validPaymentReference("K1-W-"),false);
   assert.equal(links.validPaymentReference("K1-W-../../orders"),false);
+});
+
+
+test('tutorial receipt continues only to the exact active purchased material, otherwise to Library',async()=>{
+ const purchaseId='33333333-3333-4333-8333-333333333333',materialId='44444444-4444-4444-8444-444444444444',callbackReference='K1-B-M-'+purchaseId;
+ const receipt={provider_reference:callbackReference,status:'SUCCEEDED',resource_type:'TUTORIAL_PURCHASE',resource_id:purchaseId,amount_kobo:1000,title:'Lesson'};
+ for(const can_access_resource of [true,false]){const s=screen({receipt,callbackReference,purchases:[{id:purchaseId,status:'PAID',resource_id:materialId,can_access_resource}]});await settle();
+ s.nodes.find(n=>n.type==='ToolButton'&&n.props.label==='Continue learning').props.onPress();await settle();
+ assert.ok(s.events.some(e=>e.request==='/v1/tutor-commerce/purchases?purchaseId='+purchaseId));
+ const target=s.events.find(e=>e.replace)?.replace;assert.equal(JSON.stringify(target),JSON.stringify(can_access_resource?{pathname:'/learning-viewer',params:{id:materialId}}:'/saved-learning'));s.close();}
 });

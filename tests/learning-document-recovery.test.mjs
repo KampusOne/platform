@@ -5,12 +5,15 @@ import { runInNewContext } from 'node:vm';
 import { typescript as ts } from './helpers/typescript.mjs';
 import { hookRenderer, virtualClock } from './helpers/hook-renderer.mjs';
 
-function reader(web = false) {
+function reader(web = false, staging = false) {
   const host = hookRenderer(), clock = virtualClock(), scripts = [], messages = [], listeners = new Map();
   let tree, refreshes = 0, props = { url: 'https://files.example.invalid/book?access=first', title: 'Engineering notes', onRefresh: () => refreshes++ };
   const target = { postMessage: (...value) => messages.push(value) };
   const browser = { location: { origin: 'https://mobile.example.invalid' }, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) };
+  const protection=[];
   const modules = {
+    'expo-constants': { __esModule: true, default: { expoConfig: { extra: { staging } } } },
+    '@/src/lib/learning-capture':{ useLearningCapture:(key,active)=>active && protection.push(key) },
     react: host.react,
     'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
     'react-native': { Text: 'Text', View: 'View' },
@@ -27,10 +30,22 @@ function reader(web = false) {
   const render = () => host.render(() => tree = exports.LearningDocument(props));
   render();
   tree.props.ref.current = web ? { contentWindow: target } : { injectJavaScript: script => scripts.push(script) };
-  return { render, tree: () => tree, scripts, messages, clock, refreshes: () => refreshes, update: url => { props = { ...props, url }; render(); },
+  return { protection, render, tree: () => tree, scripts, messages, clock, refreshes: () => refreshes, update: url => { props = { ...props, url }; render(); },
     ready: () => { web ? listeners.get('message')({ source: target, origin: browser.location.origin, data: 'ready' }) : tree.props.onMessage({ nativeEvent: { data: 'ready' } }); render(); },
     emit: event => listeners.get('message')?.(event), unmount: host.unmount };
 }
+
+test('the native reader only allows the designated WebView origin for each build', () => {
+  for (const [pilot, origin] of [
+    [true, 'https://kampusone-api-staging.divine-haze-54eb.workers.dev'],
+    [false, 'https://mobile.kampusone.app'],
+  ]) {
+    const h = reader(false, pilot);
+    assert.equal(h.tree().props.source.baseUrl, origin + '/documents/');
+    assert.deepEqual([...h.tree().props.originWhitelist], [origin]);
+    h.unmount();
+  }
+});
 
 test('native PDF reader resends refreshed access to the ready WebView and restores after process loss', () => {
   const h = reader(); assert.equal(h.scripts.length, 0);
@@ -56,4 +71,10 @@ test('web PDF reader sends refreshed access links only to its own ready frame', 
 test('a cached web frame opens even when its initial ready message precedes the host listener', () => {
   const h=reader(true);h.tree().props.onLoad();h.render();
   assert.equal(h.messages.length,1);assert.match(h.messages[0][0].url,/access=first/);h.unmount();
+});
+
+test('the native document reader requests screen protection before opening a file',()=>{
+  const h=reader();
+  assert.deepEqual(h.protection,['learning-document']);
+  h.unmount();
 });

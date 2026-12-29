@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, View, Text, type GestureResponderEvent } from "react-native";
 import { seekBurst, type SeekBurst } from "@/src/lib/learning-playback";
 
 type Controls = {
+  children?: ReactNode;
   position: number;
   duration: number;
   playing: boolean;
@@ -13,6 +14,8 @@ type Controls = {
   sample?: () => { position: number; duration: number };
   onSwipeDown?: () => void;
   onSwipeUp?: () => void;
+  /** Inline feed videos sit inside horizontal and vertical native scroll views. */
+  allowParentScroll?: boolean;
 };
 export function LessonGestures(props: Controls) {
   const latest = useRef(props);
@@ -38,7 +41,7 @@ export function LessonGestures(props: Controls) {
     () => () => {
       clearTimeout(single.current);
       clearTimeout(fade.current);
-      clearTimeout(hold.current);
+      endHold();
     },
     [],
   );
@@ -90,23 +93,23 @@ export function LessonGestures(props: Controls) {
       }, 312);
       return;
     }
-    props.onSeek(action.target);
+    if (!clock.duration) { taps.current=null; latest.current.onTap(); return; }
+    latest.current.onSeek(action.target);
     show((action.side === 1 ? "+" : "−") + Math.round(Math.abs(action.target - action.origin)) + " s");
     clearTimeout(fade.current);
     fade.current = setTimeout(() => show(""), 600);
   }
-  return (
+  const plane = (
     <View
       collapsable={false}
-      onTouchEnd={event => event.stopPropagation()}
-      style={{...StyleSheet.absoluteFill, ...(Platform.OS === "web" ? {touchAction: "none"} : {})}}
+      style={{...StyleSheet.absoluteFill, ...(Platform.OS === "web" && !props.allowParentScroll ? {touchAction: "none"} : {})}}
       onLayout={(e) => (width.current = e.nativeEvent.layout.width)}
       onStartShouldSetResponder={() => true}
-      onResponderGrant={begin}
+      onResponderGrant={(e) => { begin(e); return !props.allowParentScroll; }}
       onResponderMove={move}
       onResponderRelease={(e) => finish(e)}
       onResponderTerminate={(e) => finish(e, true)}
-      onResponderTerminationRequest={() => !props.onSwipeDown && !props.onSwipeUp}
+      onResponderTerminationRequest={() => !!props.allowParentScroll || (!props.onSwipeDown && !props.onSwipeUp)}
     >
       {!!message && (
         <View
@@ -114,6 +117,7 @@ export function LessonGestures(props: Controls) {
           style={{
             position: "absolute",
             top: "14%",
+            zIndex: 3,
             alignSelf: "center",
             borderRadius: 16,
             paddingVertical: 7,
@@ -128,4 +132,11 @@ export function LessonGestures(props: Controls) {
       )}
     </View>
   );
+  // Keep the responder off the controls' ancestor chain on Android.
+  return props.children ? (
+    <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { zIndex: 1 }]}>
+      {plane}
+      {props.children}
+    </View>
+  ) : plane;
 }

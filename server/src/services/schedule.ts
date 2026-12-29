@@ -1,0 +1,108 @@
+import { sql } from "drizzle-orm";
+import { database } from "../lib/database";
+import { batch } from "../lib/database-batch";
+import { flushKiraReceipts } from "../lib/kira-receipts";
+import { reconcileDueCollections } from "../lib/collection-reconciliation";
+import { prepareLessons, queueLessons } from "../lib/lesson-files";
+import { materialCommerceReady } from "../lib/material-commerce";
+import { reconcileDuePayouts } from "../lib/payouts";
+import { runJobs, type Jobs } from "../lib/jobs";
+import type { Bindings } from "../types";
+import { captureDailyAppReports } from "./admin-report-snapshots";
+import { deliverQueuedBroadcasts } from "./broadcast-delivery";
+import { closeDueElections } from "./community-elections";
+import { checkCommunityPushReceipts, deliverCommunityPush } from "./community-push";
+import { expireLessons } from "./kira-studio";
+import { deliverQueuedNotifications } from "./notification-outbox";
+import { queueDuePurchaseReviews } from "./purchase-reviews";
+import { queueDigest, sendAlerts } from "../noah/alerts";
+import { sweepContent } from "../noah/moderation";
+import { clearVoiceSessions } from "./voice-provider";
+
+/** Delivery runs every minute. Upkeep has its own invocation, so it can never use up the delivery allowance. */
+export const UPKEEP_CRON = "*/5 * * * *";
+
+async function expireCommerce(env: Bindings) {
+  await reconcileDueCollections(env);
+  await database(env).execute(sql`select * from app_private.expire_stale_commerce()`);
+}
+
+/** Small, safe statements that share one round trip. */
+async function tidy(env: Bindings) {
+  await batch(env, [
+    sql`delete from app_private.chat_presence where expires_at < now()`,
+    sql`update public.student_alarms set enabled=false,updated_at=now() where enabled and cardinality(days)=0 and fires_at<=now()`,
+    sql`select app_private.cleanup_request_rate_limits() as deleted`,
+    sql`delete from app_private.noah_slack_events where received_at < now() - interval '2 days'`,
+    sql`delete from app_private.noah_link_codes where expires_at < now()`,
+    sql`delete from app_private.website_visits where created_at < now() - interval '400 days'`,
+    queueLessons,
+  ]);
+}
+
+/**
+ * Private Kira content is kept for 90 days. A request that a study record or a
+ * lifetime allowance still counts keeps an empty marker, never its content.
+ */
+export const retentionStatement = sql`
+  with expired as (
+    select r.user_id,r.idempotency_key,r.mode,
+      exists(select 1 from app_private.ai_study_sessions s where s.user_id=r.user_id and s.request_key=r.idempotency_key) as counted
+    from app_private.ai_requests r
+    where r.created_at<now()-interval '2 days'
+      and (r.created_at<now()-interval '90 days' or (r.result->>'deleted'='true' and r.mode not in ('summary','notes','quiz')))
+      and not (r.result->>'deleted' is not distinct from 'true' and (r.mode in ('summary','notes','quiz')
+        or exists(select 1 from app_private.ai_study_sessions s where s.user_id=r.user_id and s.request_key=r.idempotency_key and s.prompt='')))
+    order by r.created_at limit 400
+  ), blanked as (
+    update app_private.ai_study_sessions s set prompt='',result='{"deleted":true,"version":3}'::jsonb
+    from expired e where s.user_id=e.user_id and s.request_key=e.idempotency_key returning 1
+  ), scrubbed as (
+    update app_private.ai_requests r set result='{"deleted":true,"version":3}'::jsonb
+    from expired e where r.user_id=e.user_id and r.idempotency_key=e.idempotency_key
+      and (e.counted or e.mode in ('summary','notes','quiz')) returning 1
+  ), removed as (
+    delete from app_private.ai_requests r using expired e
+    where r.user_id=e.user_id and r.idempotency_key=e.idempotency_key
+      and not e.counted and e.mode not in ('summary','notes','quiz') returning 1
+  )
+  select (select count(*)::int from removed) as removed,(select count(*)::int from scrubbed) as scrubbed,(select count(*)::int from blanked) as blanked`;
+
+export function deliveryJobs(env: Bindings): Jobs {
+  return {
+    "mail.notifications": () => deliverQueuedNotifications(env),
+    "mail.broadcasts": () => deliverQueuedBroadcasts(env),
+    "mail.kira_receipts": () => flushKiraReceipts(env),
+    "push.delivery": () => deliverCommunityPush(env),
+    "commerce.expiry": () => expireCommerce(env),
+    "noah.alerts": () => sendAlerts(env),
+    "lessons.prepare": () => prepareLessons(env),
+  };
+}
+
+export function upkeepJobs(env: Bindings, scheduledTime: number): Jobs {
+  const minute = new Date(scheduledTime).getUTCMinutes();
+  return {
+    "upkeep.tidy": () => tidy(env),
+    "push.receipts": () => checkCommunityPushReceipts(env),
+    "elections.close": () => closeDueElections(env),
+    "payouts.reconcile": () => reconcileDuePayouts(env),
+    "reviews.queue": () => queueDuePurchaseReviews(env),
+    "voice.cleanup": () => clearVoiceSessions(env, true),
+    "materials.release": async () => {
+      if (await materialCommerceReady(env))
+        await database(env).execute(sql`select app_private.release_due_material_earnings(null::uuid)`);
+    },
+    "reports.daily": () => captureDailyAppReports(env, scheduledTime),
+    "noah.content": () => sweepContent(env),
+    "noah.digest": () => queueDigest(env, scheduledTime),
+    ...(minute === 10 && env.UNIFIED_SCHEMA_READY === "true" ? { "kira.retention": () => database(env).execute(retentionStatement) } : {}),
+    ...(minute === 15 && env.KIRA_LESSON_JOBS === "true" ? { "kira.lessons_expiry": () => expireLessons(env) } : {}),
+  };
+}
+
+export function runSchedule(cron: string, scheduledTime: number, env: Bindings) {
+  return cron === UPKEEP_CRON
+    ? runJobs(env, "upkeep", upkeepJobs(env, scheduledTime))
+    : runJobs(env, "delivery", deliveryJobs(env));
+}

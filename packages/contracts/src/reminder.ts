@@ -71,7 +71,49 @@ function spokenTime(value: string) {
     );
 }
 
-export function campusAlarm(prompt: string, now = Date.now(), zone?: string) {
+const dayPart = /\b(?:for |by |on )?(?:in the |at |this |of )?(?:(?:early|late) )?(morning|afternoon|evening|night)\b|\b(?:for |by |on )?(tonight|to-night|2night|tonite)\b/gi;
+const bareClock =
+  /\b(\d{1,2})(?::([0-5]\d))?(?: ?o['’]?clock)?(?![:\d])(?!\s*(?:am|pm|a\.m|p\.m|minutes?|mins?|hours?|hrs?|days?|weeks?|level|%))\b/gi;
+/**
+ * "This night by 10" and "6:30 tomorrow morning" already say AM or PM. Write it
+ * the plain way, so nobody is asked a question they have answered. Anything
+ * unclear ("12 tonight", two times) comes back unchanged.
+ */
+export function everydayClock(value: string) {
+  const parts = [...value.matchAll(dayPart)];
+  if (parts.length !== 1) return value;
+  const part = (parts[0]![1] ?? "night").toLowerCase();
+  const day = /\b(?:today|tomorrow|tmr|tmrw|tomorow|tommorow|every|mon|tue|wed|thu|fri|sat|sun)/i.test(value) ? " " : " today ";
+  const rest = (value.slice(0, parts[0]!.index) + day + value.slice(parts[0]!.index! + parts[0]![0].length))
+    .replace(/\b(?:around|about|like|say) (?=\d)/i, "at ").replace(/\s+/g, " ").trim();
+  if (/\d\s*(?:am|pm|a\.\s?m|p\.\s?m)\b/i.test(rest)) return rest;
+  const clocks = [...rest.matchAll(bareClock)];
+  if (clocks.length !== 1) return value;
+  const hour = Number(clocks[0]![1]);
+  const period =
+    part === "morning" ? (hour >= 1 && hour <= 11 ? "am" : undefined)
+      : part === "afternoon" ? (hour === 12 || (hour >= 1 && hour <= 6) ? "pm" : undefined)
+        : part === "evening" ? (hour >= 3 && hour <= 11 ? "pm" : undefined)
+          : hour >= 6 && hour <= 11 ? "pm" : undefined;
+  if (!period) return value;
+  const at = clocks[0]!.index!;
+  return rest.slice(0, at) + clocks[0]![1] + (clocks[0]![2] ? ":" + clocks[0]![2] : "") + " " + period + rest.slice(at + clocks[0]![0].length);
+}
+/** "PM", "pm brooo" or "it's AM please" answers an earlier "AM or PM?". */
+export function meridiemReply(value: string): "am" | "pm" | undefined {
+  const match = /^(?:(?:it['’]?s|it is|i mean|na|for|the|in the)\s+)?([ap])\.?\s*m\b\.?(?:[\s,]+(?:bro+|broo*|bruh|abeg|please|pls|plz|sharp|jare|o+|now|na|sir|ma|kira|dear|boss|guy|thanks?|thank you|oh?))*[\s.!?]*$/i.exec(value.trim());
+  return match ? (match[1]!.toLowerCase() === "a" ? "am" : "pm") : undefined;
+}
+/** Puts the missing AM or PM into the request that was waiting for it. */
+export function withMeridiem(request: string, period: "am" | "pm") {
+  const clocks = [...request.matchAll(bareClock)];
+  if (clocks.length !== 1 || Number(clocks[0]![1]) < 1 || Number(clocks[0]![1]) > 12) return;
+  const at = clocks[0]!.index!;
+  return request.slice(0, at) + clocks[0]![1] + (clocks[0]![2] ? ":" + clocks[0]![2] : "") + " " + period + request.slice(at + clocks[0]![0].length);
+}
+
+export function campusAlarm(input: string, now = Date.now(), zone?: string) {
+  const prompt = everydayClock(input);
   if (
     prompt.length > 500 ||
     /\b(?:don’t|shouldn['’]t|wouldn['’]t|should not|no longer|without|avoid|ignore|hypothetical|quote|explain|translate)\b/i.test(
@@ -106,7 +148,7 @@ export function campusAlarm(prompt: string, now = Date.now(), zone?: string) {
   );
   const tomorrow = /\btomorrow\b/i.test(request);
   if (tomorrow && /\btoday\b/i.test(request)) return;
-  if (/\b(?:and|or|next|after|before|afternoon|evening|morning|tonight|noon|midnight)\b/i.test(request))
+  if (/\b(?:and|or|next|after|before|afternoon|evening|morning|tonight|night|noon|midnight)\b/i.test(request))
     return;
   const body = request.replace(/\b(today|tomorrow)\b/i, "").trim();
   const relative = body.match(/\bin (\d{1,3}) (minutes?|mins?|hours?|hrs?)\b/i);
@@ -124,7 +166,8 @@ export function campusAlarm(prompt: string, now = Date.now(), zone?: string) {
       .replace(/^[.,! ]+|[.,! ]+$/g, "") ||
     context ||
     "Reminder";
-  if (!/^[a-z][a-z ’'\-]{0,74}$/i.test(label)) return;
+  // "Submit the MTH 101 assignment" is a label. "Friends at 8pm" holds a second time.
+  if (!/^[a-z][a-z0-9 ’'\-]{0,74}$/i.test(label) || /\b(?:at|by|in) \d|\d ?(?:am|pm)\b/i.test(label)) return;
   const title = label[0]!.toUpperCase() + label.slice(1);
   const today = localClock(now, tz).slice(0, 10);
   if (relative) {

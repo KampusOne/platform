@@ -1,0 +1,71 @@
+import { sql } from "drizzle-orm";
+import type { Bindings } from "../types";
+import { database, firstRow } from "../lib/database";
+import { setting } from "../lib/platform-settings";
+import { sha256 } from "../lib/security";
+
+/**
+ * The expressive voice. It speaks clear English with a natural Nigerian accent,
+ * in one breath for a whole passage. The audio stays in base64 from the provider
+ * to the phone, because decoding a megabyte would use up the request's CPU time.
+ */
+const MODEL = "gemini-3.8-flash-tts", RATE = 24_000;
+const speakers = {
+  alba: { voice: "Sulafat", style: "A warm young Nigerian woman who lectures at a university in Benin City. Natural Nigerian English accent, relaxed and lively, talking to one student she likes. Real pauses and emphasis, never like a newsreader or a machine." },
+  marius: { voice: "Achird", style: "A friendly Nigerian man in his late twenties, a brilliant course mate from Lagos. Natural Nigerian English accent, curious and encouraging. Conversational pace with real pauses, never like a newsreader or a machine." },
+} as const;
+export type VoiceName = keyof typeof speakers;
+export type Spoken = { audio: string; type: "audio/mpeg" | "audio/wav" };
+
+/** A 60-byte WAV header: 60 divides by 3, so its base64 joins the audio's base64 exactly. */
+export function wavHeader(bytes: number, rate = RATE) {
+  const head = new Uint8Array(60), view = new DataView(head.buffer);
+  const word = (at: number, value: string) => { for (let index = 0; index < 4; index++) head[at + index] = value.charCodeAt(index); };
+  word(0, "RIFF"); view.setUint32(4, 52 + bytes, true); word(8, "WAVE");
+  word(12, "fmt "); view.setUint32(16, 20, true); view.setUint16(20, 7, true); view.setUint16(22, 1, true); view.setUint32(24, rate, true); view.setUint32(28, rate, true); view.setUint16(32, 1, true); view.setUint16(34, 8, true); view.setUint16(36, 2, true); view.setUint16(38, 0, true);
+  word(40, "fact"); view.setUint32(44, 4, true); view.setUint32(48, bytes, true);
+  word(52, "data"); view.setUint32(56, bytes, true);
+  return btoa(String.fromCharCode(...head));
+}
+
+export async function expressiveVoice(env: Bindings, text: string, voice: VoiceName, timeoutMs = 45_000): Promise<Spoken> {
+  if (!env.GEMINI_API_KEY) throw new Error("Expressive voice is not set up");
+  const { voice: voiceName, style } = speakers[voice];
+  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent", {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(timeoutMs), headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+    body: JSON.stringify({ contents: [{ role: "user", parts: [{ text, speech_metadata: { style } }] }], generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } }, responseFormat: { audio: { mimeType: "AUDIO_MULAW", sampleRate: RATE } } } }),
+  });
+  if (!response.ok) { await response.body?.cancel().catch(() => undefined); throw new Error("Expressive voice answered " + response.status); }
+  const part = (await response.json<{ candidates?: { content?: { parts?: { inlineData?: { mimeType?: string; data?: string } }[] } }[] }>()).candidates?.[0]?.content?.parts?.find((entry) => entry.inlineData?.data)?.inlineData;
+  const data = part?.data ?? "", kind = (part?.mimeType ?? "").toLowerCase();
+  if (data.length < 4_000 || data.length > 6_000_000) throw new Error("Expressive voice sent no usable audio");
+  if (kind.includes("wav")) return { audio: data, type: "audio/wav" };
+  if (!/mulaw|pcmu|basic/.test(kind)) throw new Error("Expressive voice sent " + kind.slice(0, 40));
+  const rate = Number(/rate=(\d+)/.exec(kind)?.[1]) || RATE, bytes = (data.length / 4) * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+  return { audio: wavHeader(bytes, rate) + data, type: "audio/wav" };
+}
+
+// After a refusal the standard voice answers for ten minutes, so nobody waits for a service that is out.
+let pausedUntil = 0;
+export const expressivePaused = () => pausedUntil > Date.now();
+export function pauseExpressive() { pausedUntil = Date.now() + 600_000; }
+
+/** The same words in the same voice are only ever made once. */
+export async function savedVoice(env: Bindings, text: string, voice: VoiceName) {
+  const key = "voice/v3/" + await sha256(voice + "\n" + text.replace(/\s+/g, " ").trim());
+  return {
+    async read(): Promise<Spoken | undefined> {
+      const found = await env.PRIVATE_BUCKET?.get(key).catch(() => null);
+      return found ? { audio: await found.text(), type: found.customMetadata?.type === "audio/wav" ? "audio/wav" : "audio/mpeg" } : undefined;
+    },
+    async keep(spoken: Spoken) { await env.PRIVATE_BUCKET?.put(key, spoken.audio, { httpMetadata: { contentType: "text/plain" }, customMetadata: { type: spoken.type } }).catch(() => undefined); },
+  };
+}
+
+/** Speech is the most expensive thing Kira does. This keeps it from using up the day's allowance for answers. */
+export async function reserveVoice(env: Bindings, characters: number) {
+  const { voiceCharacters } = await setting(env, "kira");
+  if (!voiceCharacters) return true;
+  return Boolean(firstRow(await database(env).execute(sql`insert into app_private.ai_daily_usage(scope,scope_key,day,used) values('GLOBAL','VOICE',(now() at time zone 'Africa/Lagos')::date,${characters})
+    on conflict(scope,scope_key,day) do update set used=ai_daily_usage.used+excluded.used where ai_daily_usage.used+excluded.used<=${voiceCharacters} returning used`)));
+}

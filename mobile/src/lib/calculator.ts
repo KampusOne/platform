@@ -1,5 +1,10 @@
 export type AngleUnit = "DEG" | "RAD" | "GRA";
-export type CalculatorScope = { angle: AngleUnit; values: Record<string, number> };
+export type CalculatorScope = {
+  angle: AngleUnit;
+  values: Record<string, number>;
+  impliedFirst?: boolean;
+  relativePercent?: boolean;
+};
 type Formula = (x: number) => number;
 const incomplete = "Incomplete expression. Finish the missing number or bracket.";
 const invalid = "Check the numbers and operators.";
@@ -97,7 +102,10 @@ function apply(name: string, args: number[], factor: number): number {
 
 /** Real-number calculator. The grammar never invokes JavaScript supplied by the user.
  * Bound both input length and evaluation work, including nested numerical integration. */
-export function calculate(raw: string, { angle, values }: CalculatorScope): number {
+export function calculate(
+  raw: string,
+  { angle, values, impliedFirst = false, relativePercent = true }: CalculatorScope,
+): number {
   if (raw.length > 420) throw Error("Expression too long. Use Ans to continue.");
   const source = raw
     .replace(/\s/g, "")
@@ -209,13 +217,23 @@ export function calculate(raw: string, { angle, values }: CalculatorScope): numb
     if (eat("+")) return unary();
     return power();
   }
-  function term(): Formula {
+  const implicit = () => /^[a-zABCDFMXYπ(]/.test(peek() ?? "");
+  function factorGroup(): Formula {
     let left = unary();
-    while (peek() === "*" || peek() === "/" || /^[a-zABCDFMXYπ(]/.test(peek() ?? "")) {
+    while (impliedFirst && implicit()) {
+      const prev = left,
+        right = unary();
+      left = (x) => requireNumber(prev(x) * right(x));
+    }
+    return left;
+  }
+  function term(): Formula {
+    let left = factorGroup();
+    while (peek() === "*" || peek() === "/" || implicit()) {
       const divide = eat("/");
       if (!divide) eat("*");
       const prev = left,
-        right = unary();
+        right = factorGroup();
       left = (x) => {
         const a = prev(x),
           b = right(x);
@@ -233,7 +251,7 @@ export function calculate(raw: string, { angle, values }: CalculatorScope): numb
       const start = index;
       const prev = left,
         right = term();
-      const relative = tokens[index - 1] === "%" && index - start === 2;
+      const relative = relativePercent && tokens[index - 1] === "%" && index - start === 2;
       left = (x) => {
         const a = prev(x);
         return requireNumber(a + sign * right(x) * (relative ? a : 1));
@@ -246,7 +264,8 @@ export function calculate(raw: string, { angle, values }: CalculatorScope): numb
   return requireNumber(result(values.X ?? 0));
 }
 
-export function displayNumber(value: number, fraction = false) {
+export type NumberNotation = "Auto" | "SCI" | "ENG";
+export function displayNumber(value: number, fraction = false, notation: NumberNotation = "Auto") {
   // Continued fractions give small, exact-looking ratios for recurring decimals.
   if (fraction && !Number.isInteger(value)) {
     let x = Math.abs(value),
@@ -262,6 +281,13 @@ export function displayNumber(value: number, fraction = false) {
       if (Math.abs(a / b - Math.abs(value)) < 1e-12 && a) return (value < 0 ? "−" : "") + a + " / " + b;
       x = 1 / (x - n);
     }
+  }
+  if (notation !== "Auto" && value !== 0) {
+    const [mantissa, exponent] = value.toExponential(12).split("e");
+    const exp = Number(exponent);
+    const adjusted = notation === "ENG" ? Math.floor(exp / 3) * 3 : exp;
+    const digits = Number((Number(mantissa) * 10 ** (exp - adjusted)).toPrecision(13));
+    return (digits + "E" + adjusted).replaceAll("-", "−");
   }
   return String(Number(value.toPrecision(13)))
     .replace("e", "E")

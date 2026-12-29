@@ -1,30 +1,23 @@
+import { router } from "expo-router";
 import { useToast } from "./toast";
 import { Ionicons } from "@expo/vector-icons";
 import { randomUUID } from "expo-crypto";
 import { useEffect, useRef, useState } from "react";
 import {
-  Linking,
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
+  FlatList, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform,
+  Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/auth-context";
-import { api } from "@/src/lib/api";
+import { api, peekApiCache } from "@/src/lib/api";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import {
-  copySharedLink,
-  registerShareSheet,
-  systemShare,
-  type SharedContent,
-  type ShareOutcome,
+  copyShare, registerShareSheet, systemShare, type SharePayload, type ShareOutcome,
 } from "@/src/lib/share-content";
 import { ProfileAvatar } from "./profile-avatar";
 import { SkeletonBlock } from "./skeleton";
 import { useReducedMotionPreference } from "./product-ui";
+
 type Contact = {
   id: string;
   user_id: string;
@@ -33,533 +26,311 @@ type Contact = {
   display_name: string;
   profile_image_url: string | null;
 };
-type Pending = { content: SharedContent; done: (result: ShareOutcome) => void };
+type InboxPage = {threads: Contact[]; nextCursor?: string | null};
+type Pending = { content: SharePayload; done: (result: ShareOutcome) => void };
+const inbox = "/v1/messages/inbox?filter=All";
+const shortcuts = {
+  copy: { label: "Copy link", icon: "link-outline" },
+  whatsapp: { label: "WhatsApp", icon: "logo-whatsapp" },
+  story: { label: "My story", icon: "add-circle-outline" },
+  more: { label: "Other apps", icon: "share-social-outline" },
+} as const;
+type Shortcut = keyof typeof shortcuts;
+
+function available(page: InboxPage | undefined) {
+  return page?.threads?.filter(c => c.status === "ACCEPTED") ?? [];
+}
+
 export function ShareSheetHost() {
   const toast = useToast();
-  const { user, state } = useAuth(),
-    { theme, styles } = useThemeStyles(createStyles),
-    reduced = useReducedMotionPreference();
-  const [pending, setPending] = useState<Pending | null>(null),
-    [contacts, setContacts] = useState<Contact[]>([]),
-    [selected, setSelected] = useState<Contact | null>(null),
-    [busy, setBusy] = useState(false),
-    [loading, setLoading] = useState(false),
-    [error, setError] = useState(""),
-    [inboxError, setInboxError] = useState(""),
-    [reload, setReload] = useState(0),
-    [sent, setSent] = useState<string[]>([]);
-  const active = useRef<Pending | null>(null),
-    lock = useRef(false),
-    keys = useRef(new Map<string, string>()),
-    generation = useRef(0);
-  function close(result: ShareOutcome = "cancelled") {
+  const { user, state } = useAuth();
+  const { theme, styles } = useThemeStyles(createStyles);
+  const { height } = useWindowDimensions();
+  const reduced = useReducedMotionPreference();
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [selected, setSelected] = useState<Contact[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [inboxError, setInboxError] = useState("");
+  const [reload, setReload] = useState(0);
+  const [cursor, setCursor] = useState("");
+  const [nextCursor, setNextCursor] = useState("");
+  const [query, setQuery] = useState("");
+  const [note, setNote] = useState("");
+  const [sent, setSent] = useState<string[]>([]);
+  const active = useRef<Pending | null>(null);
+  const lock = useRef(false);
+  const keys = useRef(new Map<string, string>());
+  const signedIn = !!user && state === "authenticated";
+
+  function close(result: ShareOutcome = sent.length ? "shared" : "cancelled") {
     if (lock.current) return;
+    Keyboard.dismiss();
     active.current?.done(result);
     active.current = null;
     setPending(null);
-  }
-  useEffect(
-    () =>
-      registerShareSheet(
-        (content) =>
-          new Promise((done) => {
-            if (lock.current) {
-              done("cancelled");
-              return;
-            }
-            active.current?.done("cancelled");
-            const value = { content, done };
-            active.current = value;
-            keys.current.clear();
-            setSent([]);
-            setSelected(null);
-            setError("");
-            setPending(value);
-          }),
-      ),
-    [],
-  );
-  useEffect(() => {
-    generation.current++;
-    active.current?.done("cancelled");
-    active.current = null;
-    lock.current = false;
-    setPending(null);
-    setBusy(false);
+    setSelected([]);
+    setNote("");
+    setQuery("");
     setContacts([]);
-    setSelected(null);
+  }
+  useEffect(() => {
+    const unregister = registerShareSheet(content => new Promise(done => {
+      if (lock.current) { done("cancelled"); return; }
+      active.current?.done("cancelled");
+      const request = { content, done };
+      active.current = request;
+      keys.current.clear();
+      setSent([]);
+      setSelected([]);
+      setQuery("");
+      setNote("");
+      setError("");
+      setInboxError("");
+      setCursor("");
+      setNextCursor("");
+      setLoading(signedIn);
+      setContacts(signedIn ? available(peekApiCache<InboxPage>(inbox)) : []);
+      setPending(request);
+    }));
     return () => {
-      generation.current++;
+      unregister();
       active.current?.done("cancelled");
       active.current = null;
+      lock.current = false;
+      keys.current.clear();
+      setPending(null);
+      setBusy(false);
+      setContacts([]);
+      setSelected([]);
+      setNote("");
+      setQuery("");
     };
-  }, [user?.id]);
+  }, [user?.id, user?.universityId, signedIn]);
+
   useEffect(() => {
-    if (!pending || state !== "authenticated" || !user) return;
-    const controller = new AbortController(),
-      current = generation.current;
+    if (!pending || !signedIn) return;
+    const controller = new AbortController();
     setLoading(true);
     setInboxError("");
-    setContacts([]);
-    void api<{ threads: Contact[] }>("/v1/messages/inbox?filter=All", {
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then((data) => {
-        if (!controller.signal.aborted && current === generation.current)
-          setContacts(
-            data.threads.filter(
-              (c) => c.status === "ACCEPTED" || c.initiator_id === user.id,
-            ),
-          );
+    const path = cursor ? inbox + "&before=" + encodeURIComponent(cursor) : inbox;
+    void api<InboxPage>(path, { cache: "no-store", signal: controller.signal, timeoutMs: 12000 })
+      .then(page => {
+        if (controller.signal.aborted || active.current !== pending) return;
+        const rows = available(page);
+        setContacts(previous => cursor
+          ? [...new Map([...previous, ...rows].map(row => [row.id, row])).values()] : rows);
+        setNextCursor(page.nextCursor ?? "");
       })
-      .catch((e) => {
-        if (!controller.signal.aborted)
-          setInboxError(
-            e instanceof Error
-              ? e.message
-              : "Could not load your conversations.",
-          );
+      .catch(() => {
+        if (!controller.signal.aborted) setInboxError("Couldn’t load chats. Tap to retry.");
       })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [pending, reload, state, user?.id]);
+  }, [pending, reload, signedIn, user?.id, cursor]);
+
+  function toggle(contact: Contact) {
+    if (busy || sent.includes(contact.id)) return;
+    setError("");
+    setSelected(current => current.some(c => c.id === contact.id)
+      ? current.filter(c => c.id !== contact.id) : [...current, contact]);
+  }
+
   async function send() {
-    if (!pending || !selected || lock.current || sent.includes(selected.id))
-      return;
+    if (!pending || !selected.length || lock.current) return;
     lock.current = true;
     setBusy(true);
+    Keyboard.dismiss();
     setError("");
-    const target = selected,
-      request = pending,
-      current = generation.current;
-    let key = keys.current.get(target.id);
-    if (!key) {
-      key = randomUUID();
-      keys.current.set(target.id, key);
-    }
-    try {
-      const body = [
-        request.content.message || request.content.title,
-        request.content.url,
-      ].join("\n");
-      const result = await api<{ message: { id: string } }>(
-        `/v1/messages/threads/${target.id}/messages`,
-        {
-          method: "POST",
-          body: JSON.stringify({ id: key, body }),
-          timeoutMs: 15000,
-        },
-      );
-      if (result.message?.id !== key)
-        throw new Error(
-          "We could not confirm this share. Retry to check the same message.",
-        );
-      if (current === generation.current && active.current === request) {
-        setSent((old) => [...old, target.id]);
-        setSelected(null);
-      }
-    } catch (e) {
-      if (current === generation.current)
-        setError(
-          e instanceof Error
-            ? e.message
-            : "The link could not be sent. Retry uses the same message.",
-        );
-    } finally {
-      if (current === generation.current) {
-        lock.current = false;
-        setBusy(false);
+    const content = pending.content;
+    const body = [note.trim(), content.message || content.title, content.url].filter(Boolean).join("\n");
+    const queue = [...selected];
+    // Each conversation is a distinct send. Retain unconfirmed message IDs for retry.
+    const failed = new Set<string>();
+    async function deliver() {
+      while (active.current === pending) {
+        const target = queue.shift();
+        if (!target) return;
+        try {
+          const id = keys.current.get(target.id) ?? randomUUID();
+          keys.current.set(target.id, id);
+          const receipt = await api<{ message: { id: string } }>(
+            "/v1/messages/threads/" + target.id + "/messages",
+            {method: "POST", body: JSON.stringify({id, body}), timeoutMs: 15000},
+          );
+          if (receipt.message?.id !== id) throw new Error("Missing message receipt");
+          if (active.current !== pending) return;
+          setSent(current => [...current, target.id]);
+        } catch {
+          failed.add(target.id);
+        }
       }
     }
+    await Promise.all([deliver(), deliver()]);
+    if (active.current !== pending) return;
+    lock.current = false;
+    setBusy(false);
+    if (failed.size) {
+      setSelected(current => current.filter(c => failed.has(c.id)));
+      setError("Couldn’t confirm " + failed.size + (failed.size === 1 ? " message. " : " messages. ") + "Retry the remaining chats.");
+      return;
+    }
+    close("shared");
+    toast(selected.length === 1 ? "Sent to " + selected[0]!.display_name : "Sent to " + selected.length + " chats", "success");
   }
-  async function external(kind: "copy" | "whatsapp" | "more") {
+
+  async function external(kind: Shortcut) {
     if (!pending || lock.current) return;
     setError("");
+    Keyboard.dismiss();
+    const content = pending.content;
     try {
-      if (kind === "copy") {
-        const copied = await copySharedLink(pending.content.url);
-        if (!copied) {
-          setError("Copy wasn’t available. Select the link below to copy it.");
-          return;
-        }
-        if (active.current !== pending) return;
-        close("copied");
-        toast("Link copied", "success");
-      } else if (kind === "whatsapp") {
-        await Linking.openURL(
-          "https://wa.me/?text=" +
-            encodeURIComponent(
-              [
-                pending.content.message || pending.content.title,
-                pending.content.url,
-              ].join("\n"),
-            ),
-        );
-        close("shared");
-      } else {
-        const result = await systemShare(pending.content);
-        if (result === "manual") {
-          setError("Select the link below to copy it.");
-          return;
-        }
-        if (active.current !== pending) return;
-        if (result !== "cancelled") close(result);
-        if (result === "copied") toast("Link copied", "success");
+      if (kind === "story") {
+        if (!content.url) return;
+        close();
+        router.push({pathname: "/messages", params: {story:"post", postId:content.url.split("/").pop()!}});
+        return;
       }
-    } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : "Could not open sharing. You can copy the link below.",
-      );
+      let result: ShareOutcome;
+      if (kind === "copy") result = (await copyShare(content)) ? "copied" : "manual";
+      else if (kind === "whatsapp") {
+        const target = content.url ? "https://wa.me/?text=" : "whatsapp://send?text=";
+        await Linking.openURL(target + encodeURIComponent([content.message || content.title, content.url].filter(Boolean).join("\n")));
+        result = "shared";
+      } else result = await systemShare(content);
+      if (active.current !== pending) return;
+      if (result === "manual") setError(content.url ? "Select the link below to copy it." : "Select the receipt above to copy it.");
+      else if (result !== "cancelled") close(result);
+      if (result === "copied") toast(content.url ? "Link copied" : "Receipt copied", "success");
+    } catch {
+      if (active.current === pending) setError(content.url ?
+        "Couldn’t open sharing. Select the link below to copy it." : "Couldn’t open sharing. Select the receipt above to copy it.");
     }
   }
+
+  if (!pending) return null;
+  const term = query.trim().toLowerCase();
+  const rows = contacts.filter(c => !term || c.display_name.toLowerCase().includes(term));
+  const receipt = !pending.content.url;
+  const isPost = /^https:\/\/(?:links\.)?kampusone\.app\/s\/post\/[\da-f-]{36}$/i.test(pending.content.url ?? "");
+  const actions: Shortcut[] = signedIn && isPost ? ["copy", "whatsapp", "story", "more"] :
+    receipt && Platform.OS === "web" ? ["copy", "more"] : ["copy", "whatsapp", "more"];
+  const more = () => { if (!loading && !inboxError && nextCursor && nextCursor !== cursor) setCursor(nextCursor); };
   return (
-    <Modal
-      transparent
-      visible={!!pending}
-      animationType={reduced ? "none" : "slide"}
-      onRequestClose={() => close(sent.length ? "shared" : "cancelled")}
-    >
-      <View style={styles.scrim}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Close sharing"
-          onPress={() => close(sent.length ? "shared" : "cancelled")}
-          style={StyleSheet.absoluteFill}
-        />
-        <SafeAreaView
-          accessibilityViewIsModal
-          edges={["bottom"]}
-          style={styles.sheet}
-        >
+    <Modal transparent visible animationType={reduced ? "none" : "slide"} onRequestClose={() => close()}>
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.scrim}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close sharing" onPress={() => close()} style={StyleSheet.absoluteFill} />
+        <SafeAreaView accessibilityViewIsModal edges={["bottom"]} style={[styles.sheet, signedIn && {height: Math.min(650, height * .79)}]}>
           <View style={styles.handle} />
-          <View style={styles.heading}>
-            <Text style={styles.title}>Share with</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Close share sheet"
-              disabled={busy}
-              onPress={() => close(sent.length ? "shared" : "cancelled")}
-              style={styles.close}
-            >
-              <Ionicons name="close" color={theme.text} size={22} />
-            </Pressable>
+          <View style={styles.header}>
+            {signedIn ? <View style={styles.search}>
+              <Ionicons name="search-outline" color={theme.textMuted} size={20} />
+              <TextInput value={query} onChangeText={setQuery} autoCapitalize="none" autoCorrect={false}
+                placeholder="Search" accessibilityLabel="Search conversations" placeholderTextColor={theme.textMuted}
+                editable={!busy} style={styles.input} />
+              {!!query && <Pressable accessibilityRole="button" accessibilityLabel="Clear search" hitSlop={8}
+                onPress={() => setQuery("")}><Ionicons name="close-circle" size={20} color={theme.textMuted}/></Pressable>}
+            </View> : <Text style={styles.name}>Share</Text>}
+            <Pressable accessibilityRole="button" accessibilityLabel="Close share sheet" disabled={busy}
+              onPress={() => close()} style={styles.close}><Ionicons name="close" color={theme.text} size={22}/></Pressable>
           </View>
-          <ScrollView keyboardShouldPersistTaps="handled">
-            <View style={styles.preview}>
-              <View style={{padding:11,borderRadius:14,backgroundColor:theme.surface}}><Ionicons name="link-outline" color={theme.deepBrand} size={21}/></View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.name} numberOfLines={2}>
-                  {pending?.content.title}
-                </Text>
-                <Text selectable numberOfLines={error?undefined:2} style={styles.link}>
-                  {pending?.content.url}
-                </Text>
+          {receipt && (!signedIn || height > 520 || !selected.length) && <View style={styles.receipt}>
+            <Ionicons name="receipt-outline" color={theme.accentText} size={24}/>
+            <Text selectable style={{flex:1, fontFamily:theme.font.medium, fontSize:13, lineHeight:18, color:theme.text}}>
+              {pending.content.message}
+            </Text>
+          </View>}
+          {signedIn && <FlatList style={{flex:1}} data={rows} keyExtractor={item => item.id}
+            keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+            onEndReached={term ? undefined : more} onEndReachedThreshold={.6}
+            ListEmptyComponent={!loading && !inboxError ? <Text style={styles.info}>{term ? "No matching conversations" : "Your recent chats will appear here"}</Text> : null}
+            ListFooterComponent={inboxError ? <Pressable accessibilityRole="button" onPress={() => setReload(n => n + 1)}>
+              <Text style={[styles.info, {color:theme.accentText}]}>{inboxError}</Text>
+            </Pressable> : loading ? <View style={{paddingHorizontal:20}}>
+              {Array.from({length: rows.length ? 1 : 4},(_, i) => <View key={i} style={styles.row}>
+                <SkeletonBlock width={44} height={44} radius={22} />
+                <SkeletonBlock width={i % 2 ? "38%" : "53%"} height={14} radius={8} />
+              </View>)}
+            </View> : nextCursor && term ? <Pressable accessibilityRole="button" onPress={more}><Text style={styles.info}>Search older chats</Text></Pressable> : null}
+            renderItem={({item}) => {
+              const chosen = selected.some(contact => contact.id === item.id);
+              const delivered = sent.includes(item.id);
+              return <Pressable accessibilityRole="checkbox" accessibilityState={{checked:chosen || delivered, disabled:busy || delivered}}
+                accessibilityLabel={item.display_name + (delivered ? ", sent" : "")} disabled={busy || delivered}
+                onPress={() => toggle(item)} style={({pressed}) => [styles.row, {paddingHorizontal:20}, pressed && styles.pressed]}>
+                <ProfileAvatar name={item.display_name} imageUrl={item.profile_image_url} size={45}/>
+                <Text numberOfLines={1} style={styles.name}>{item.display_name}</Text>
+                {delivered ? <Text style={styles.delivered}>Sent</Text> : chosen ?
+                  <Ionicons name="checkmark-circle" color={theme.accentText} size={25}/> : <View style={styles.ring}/>}
+              </Pressable>;
+            }} />}
+          {!!error && <View style={{paddingHorizontal:20,paddingVertical:6}}>
+            <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
+            {!selected.length && !receipt && <Text selectable style={styles.link}>{pending.content.url}</Text>}
+          </View>}
+          {selected.length ? <View style={styles.compose}>
+            <TextInput value={note} onChangeText={setNote} editable={!busy && !keys.current.size} multiline maxLength={400}
+              placeholder="Write a message" accessibilityLabel="Add a message" placeholderTextColor={theme.textMuted} style={styles.note}/>
+            <View style={styles.sendRow}>
+              <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false}
+                style={{maxWidth:"40%"}} contentContainerStyle={{paddingRight:8}}>
+                {selected.map((contact, index) => <Pressable key={contact.id} accessibilityRole="button" disabled={busy}
+                  accessibilityLabel={"Remove " + contact.display_name} onPress={() => toggle(contact)}
+                  style={[styles.avatar, !!index && {marginLeft:-9}]}>
+                  <ProfileAvatar name={contact.display_name} imageUrl={contact.profile_image_url} size={34}/>
+                </Pressable>)}
+              </ScrollView>
+              <Pressable accessibilityRole="button" disabled={busy} onPress={() => void send()}
+                style={({pressed}) => [styles.primary, (pressed || busy) && styles.pressed]}>
+                <Text style={styles.primaryText}>{busy ? "Sending…" : selected.length > 1 ? "Send separately" : "Send"}</Text>
+                <Ionicons name="arrow-up" size={19} color={theme.surface}/>
+              </Pressable>
+            </View>
+          </View> : <View style={styles.actions}>
+            {actions.map(kind => <Pressable key={kind} accessibilityRole="button" disabled={busy}
+              onPress={() => void external(kind)} style={({pressed}) => [styles.action, pressed && styles.pressed]}>
+              <View style={[styles.icon, kind === "whatsapp" && {backgroundColor:"#137842"}, kind === "story" && {backgroundColor:theme.deepBrand}]}>
+                <Ionicons name={shortcuts[kind].icon} size={24} color={kind === "whatsapp" || kind === "story" ? "#fff" : theme.surface}/>
               </View>
-            </View>
-            <View style={styles.external}>
-              {(["copy", "whatsapp", "more"] as const).map((kind) => (
-                <Pressable
-                  key={kind}
-                  accessibilityRole="button"
-                  disabled={busy}
-                  onPress={() => void external(kind)}
-                  style={styles.externalButton}
-                >
-                  <View
-                    style={[
-                      styles.externalIcon,
-                      kind === "whatsapp" && { backgroundColor: "#217C4B" },
-                    ]}
-                  >
-                    <Ionicons
-                      name={
-                        kind === "whatsapp"
-                          ? "logo-whatsapp"
-                          : kind === "copy"
-                            ? "copy-outline"
-                            : "share-social-outline"
-                      }
-                      size={25}
-                      color={kind === "whatsapp" ? "white" : theme.text}
-                    />
-                  </View>
-                  <Text style={styles.contactName}>
-                    {kind === "copy"
-                      ? "Copy link"
-                      : kind === "more"
-                        ? "Other apps"
-                        : "WhatsApp"}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-            {state === "authenticated" ? (
-              <>
-                <Text style={styles.label}>Send to friends</Text>
-                {loading ? (
-                  <View style={{ padding: 22 }}><SkeletonBlock height={86} /></View>
-                ) : inboxError ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => setReload((n) => n + 1)}
-                    style={styles.feedback}
-                  >
-                    <Text style={styles.body}>{inboxError} Tap to retry.</Text>
-                  </Pressable>
-                ) : contacts.length ? (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.contacts}
-                  >
-                    {contacts.map((contact) => {
-                      const delivered = sent.includes(contact.id),
-                        chosen = selected?.id === contact.id;
-                      return (
-                        <Pressable
-                          key={contact.id}
-                          accessibilityRole="button"
-                          accessibilityLabel={
-                            delivered
-                              ? `Sent to ${contact.display_name}`
-                              : `Share with ${contact.display_name}`
-                          }
-                          accessibilityState={{
-                            selected: chosen,
-                            disabled: busy || delivered,
-                          }}
-                          disabled={busy || delivered}
-                          onPress={() => {
-                            setSelected(chosen ? null : contact);
-                            setError("");
-                          }}
-                          style={[
-                            styles.contact,
-                            chosen && styles.chosen,
-                            delivered && { opacity: 0.6 },
-                          ]}
-                        >
-                          <ProfileAvatar
-                            size={54}
-                            name={contact.display_name}
-                            imageUrl={contact.profile_image_url}
-                          />
-                          <Text numberOfLines={2} style={styles.contactName}>
-                            {contact.display_name}
-                          </Text>
-                          {delivered ? (
-                            <Text style={styles.sent}>Sent ✓</Text>
-                          ) : chosen ? (
-                            <Ionicons
-                              name="checkmark-circle"
-                              color={theme.brand}
-                              size={20}
-                            />
-                          ) : null}
-                        </Pressable>
-                      );
-                    })}
-                  </ScrollView>
-                ) : (
-                  <Text
-                    style={[
-                      styles.body,
-                      { paddingHorizontal: 22, paddingBottom: 20 },
-                    ]}
-                  >
-                    Your recent conversations will appear here.
-                  </Text>
-                )}
-                {selected ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    disabled={busy}
-                    onPress={() => void send()}
-                    style={[styles.send, busy && { opacity: 0.5 }]}
-                  >
-                    <Text style={styles.sendText}>
-                      {busy ? "Sending…" : `Send to ${selected.display_name}`}
-                    </Text>
-                  </Pressable>
-                ) : null}
-                {sent.length ? (
-                  <Text
-                    accessibilityLiveRegion="polite"
-                    style={styles.sentNotice}
-                  >
-                    Link sent to {sent.length}{" "}
-                    {sent.length === 1 ? "conversation" : "conversations"}.
-                  </Text>
-                ) : null}
-              </>
-            ) : null}
-            {error ? (
-              <Text accessibilityRole="alert" style={styles.error}>
-                {error}
-              </Text>
-            ) : null}
-          </ScrollView>
+              <Text style={styles.label} numberOfLines={1} adjustsFontSizeToFit>{kind === "copy" && receipt ? "Copy receipt" : shortcuts[kind].label}</Text>
+            </Pressable>)}
+          </View>}
         </SafeAreaView>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
-const createStyles = (theme: Theme) =>
-  StyleSheet.create({
-    scrim: {
-      flex: 1,
-      backgroundColor: "rgba(0,0,0,.4)",
-      justifyContent: "flex-end",
-    },
-    sheet: {
-      backgroundColor: theme.canvas,
-      borderTopLeftRadius: 30,
-      borderTopRightRadius: 30,
-      maxHeight: "85%",
-      maxWidth: 620,
-      width: "100%",
-      alignSelf: "center",
-    },
-    handle: {
-      backgroundColor: theme.border,
-      width: 42,
-      height: 4,
-      borderRadius: 2,
-      alignSelf: "center",
-      marginTop: 10,
-    },
-    heading: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      paddingHorizontal: 22,
-      paddingVertical: 6,
-    },
-    title: { color: theme.text, fontFamily: theme.font.display, fontSize: 22 },
-    close: {
-      minHeight: 44,
-      minWidth: 44,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    preview: {
-      flexDirection: "row",
-      gap: 12,
-      padding: 16,
-      marginHorizontal: 20,
-      alignItems:"center",
-      backgroundColor: theme.surfaceTint,
-      borderRadius: 19,
-    },
-    name: {
-      color: theme.text,
-      fontFamily: theme.font.semibold,
-      fontSize: 14,
-      lineHeight: 20,
-    },
-    link: {
-      color: theme.brand,
-      fontFamily: theme.font.body,
-      fontSize: 12,
-      lineHeight: 17,
-      marginTop: 4,
-    },
-    label: {
-      color: theme.textMuted,
-      fontFamily: theme.font.semibold,
-      fontSize: 12,
-      paddingHorizontal: 22,
-      paddingTop: 22,
-      paddingBottom: 12,
-    },
-    contacts: { paddingHorizontal: 14, gap: 5, paddingBottom: 8 },
-    contact: {
-      width: 80,
-      minHeight: 102,
-      alignItems: "center",
-      paddingHorizontal: 5,
-      paddingTop: 9,
-      borderWidth: 1.5,
-      borderColor: "transparent",
-      borderRadius: 12,
-      gap: 8,
-    },
-    chosen: { borderColor: theme.brand, backgroundColor: theme.surfaceTint },
-    contactName: {
-      fontFamily: theme.font.medium,
-      fontSize: 12,
-      color: theme.text,
-      textAlign: "center",
-      lineHeight: 16,
-    },
-    body: {
-      fontFamily: theme.font.body,
-      color: theme.textMuted,
-      fontSize: 13,
-      lineHeight: 20,
-    },
-    feedback: {
-      backgroundColor: theme.surfaceMuted,
-      margin: 20,
-      padding: 13,
-      borderRadius: 12,
-    },
-    send: {
-      backgroundColor: theme.deepBrand,
-      borderRadius: 14,
-      minHeight: 50,
-      alignItems: "center",
-      justifyContent: "center",
-      marginHorizontal: 22,
-      marginVertical: 8,
-    },
-    sendText: { color: "white", fontFamily: theme.font.semibold, fontSize: 14 },
-    external: {
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: theme.border,
-      flexDirection: "row",
-      justifyContent: "space-evenly",
-      padding: 22,
-      gap: 10,
-      marginTop: 12,
-    },
-    externalButton: {
-      alignItems: "center",
-      gap: 9,
-      minWidth: 72,
-      minHeight: 88,
-    },
-    externalIcon: {
-      width: 54,
-      height: 54,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: theme.surfaceMuted,
-      borderRadius: 17,
-    },
-    error: {
-      color: theme.error,
-      fontFamily: theme.font.body,
-      fontSize: 13,
-      lineHeight: 20,
-      padding: 22,
-      paddingTop: 0,
-    },
-    sent: {
-      color: theme.success,
-      fontFamily: theme.font.semibold,
-      fontSize: 12,
-    },
-    sentNotice: {
-      color: theme.success,
-      fontFamily: theme.font.medium,
-      fontSize: 12,
-      paddingHorizontal: 22,
-      paddingVertical: 8,
-    },
-  });
+
+const createStyles = (theme: Theme) => StyleSheet.create({
+  scrim: {flex:1, justifyContent:"flex-end", alignItems:"center", backgroundColor:"#09070466"},
+  sheet: {width:"100%", maxWidth:540, maxHeight:"94%", overflow:"hidden", backgroundColor:theme.surface,
+    borderTopLeftRadius:26, borderTopRightRadius:26},
+  handle: {width:36, height:4, borderRadius:2, backgroundColor:theme.border, alignSelf:"center", marginTop:9},
+  header: {paddingLeft:20, paddingRight:8, paddingVertical:12, gap:6, flexDirection:"row", alignItems:"center"},
+  search: {flex:1, minHeight:43, paddingHorizontal:14, flexDirection:"row", alignItems:"center",
+    backgroundColor:theme.surfaceMuted, borderRadius:24, gap:8},
+  input: {flex:1, minWidth:0, color:theme.text, fontSize:15, fontFamily:theme.font.body, paddingVertical:8},
+  close: {width:44,height:44,alignItems:"center",justifyContent:"center"},
+  receipt: {marginHorizontal:20, marginBottom:8, padding:12, borderRadius:16, backgroundColor:theme.surfaceMuted, gap:12, flexDirection:"row"},
+  row: {flexDirection:"row", alignItems:"center", minHeight:64, gap:13},
+  name: {flex:1, fontFamily:theme.font.semibold, fontSize:15, color:theme.text},
+  ring: {width:21,height:21,borderWidth:1.5,borderColor:theme.border,borderRadius:11,marginRight:2},
+  delivered: {fontFamily:theme.font.semibold, fontSize:13, color:theme.success},
+  error: {fontFamily:theme.font.medium, color:theme.error, fontSize:13},
+  link: {fontFamily:theme.font.body, fontSize:13, color:theme.accentText, paddingVertical:5},
+  info: {fontFamily:theme.font.medium, textAlign:"center", color:theme.textMuted, padding:20},
+  actions: {flexDirection:"row", paddingTop:15, paddingBottom:18, paddingHorizontal:10,
+    justifyContent:"space-evenly", borderTopWidth:StyleSheet.hairlineWidth, borderTopColor:theme.border},
+  action: {alignItems:"center", gap:7, maxWidth:94, flex:1},
+  icon: {width:46, height:46, alignItems:"center", justifyContent:"center", backgroundColor:theme.text, borderRadius:23},
+  label: {fontSize:11.5, color:theme.text, fontFamily:theme.font.medium},
+  compose: {borderTopWidth:StyleSheet.hairlineWidth, borderTopColor:theme.border, paddingHorizontal:18, paddingBottom:12},
+  note: {minHeight:48, maxHeight:86, paddingVertical:10, color:theme.text, fontFamily:theme.font.body, fontSize:15},
+  sendRow: {gap:12, flexDirection:"row", alignItems:"center"},
+  avatar: {borderColor:theme.surface, borderWidth:2, borderRadius:20},
+  primary: {flex:1, minHeight:48, borderRadius:24, paddingHorizontal:10, gap:6, backgroundColor:theme.text, flexDirection:"row", alignItems:"center", justifyContent:"center"},
+  primaryText: {color:theme.surface, fontFamily:theme.font.semibold, fontSize:14},
+  pressed: {opacity:.68},
+});

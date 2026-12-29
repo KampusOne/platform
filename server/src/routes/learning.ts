@@ -99,9 +99,67 @@ learningRoutes.post("/alarms/class-today", async (c) => {
   return c.json({muted:data.muted,updated:n,date:new Date(Date.now()+3_600_000).toISOString().slice(0,10)});
 });
 
+/** One request makes one alarm, however often it is sent. */
+async function requestedAlarmId(userId: string, key: string) {
+  const hash = await sha256("kira-alarm:v1:" + userId + ":" + key.toLowerCase());
+  return hash.slice(0, 8) + "-" + hash.slice(8, 12) + "-4" + hash.slice(13, 16) + "-8" + hash.slice(17, 20) + "-" + hash.slice(20, 32);
+}
 learningRoutes.post("/alarms", async (c) => {
   const user = currentUser(c);
-  const d = await input(c, alarmSchema);
+  const body = await c.req.json().catch(() => null);
+  const key = body && typeof body === "object" && !Array.isArray(body)
+    ? body.clientRequestId : undefined;
+  if (key !== undefined && !z.string().uuid().safeParse(key).success)
+    throw new AppError(400, "BAD_REQUEST", "Invalid alarm request ID.");
+  if (key !== undefined) {
+    const {clientRequestId: _key, ...fields} = body;
+    const d = alarmSchema.safeParse(fields);
+    if (!d.success) throw new AppError(400, "BAD_REQUEST", "Choose a valid future alarm.");
+    if (d.data.days.length || !d.data.enabled || (d.data.sound !== "default" && !(d.data.sound === "silent" && d.data.vibration)))
+      throw new AppError(400, "BAD_REQUEST", "Kira can only schedule a new, one-time alarm.");
+    const alarmId = await requestedAlarmId(user.id, key);
+    const client = sqlClient(c.env);
+    const values = d.data;
+    const results = await client.transaction([
+      client`select pg_advisory_xact_lock(hashtextextended(${user.id + "-alarms"},0))`,
+      client`insert into public.student_alarms(id,user_id,institution_id,label,time,days,enabled,sound,vibration,snooze_minutes,fires_at)
+        select ${alarmId}::uuid,${user.id}::uuid,${user.universityId}::uuid,${values.label},${values.time}::time,
+          '{}'::smallint[],true,${values.sound},${values.vibration},${values.snoozeMinutes},${values.firesAt!}::timestamptz
+        where (select count(*) from public.student_alarms where user_id=${user.id}::uuid)<100
+        on conflict(id) do nothing returning id`,
+      client`select id,label,fires_at,enabled,sound,vibration from public.student_alarms where id=${alarmId}::uuid and user_id=${user.id}::uuid`,
+    ]);
+    const accepted=results[2]?.[0];
+    if (!accepted) throw new AppError(409, "CONFLICT", "Your alarm list is full.");
+    if (accepted.sound !== values.sound || accepted.vibration !== values.vibration || accepted.label !== values.label)
+      throw new AppError(409, "CONFLICT", "This request already refers to another alarm. Please check your alarms.");
+    return c.json(accepted, results[1]?.length ? 201 : 200);
+  }
+  // An alarm added without a network already rings on the phone. It arrives here later with
+  // the phone's own request id, so sending it again returns the same alarm.
+  const phone = body && typeof body === "object" && !Array.isArray(body) ? body.requestId : undefined;
+  if (phone !== undefined) {
+    if (!z.string().uuid().safeParse(phone).success) throw new AppError(400, "BAD_REQUEST", "Invalid alarm request ID.");
+    const { requestId: _own, ...fields } = body;
+    const parsed = alarmSchema.safeParse(fields);
+    if (!parsed.success) throw new AppError(400, "BAD_REQUEST", "Choose a valid future alarm.");
+    const values = parsed.data;
+    await assertOwnedAlarmSound(c.env, user.id, values.sound);
+    const alarmId = await requestedAlarmId(user.id, phone);
+    const client = sqlClient(c.env);
+    const results = await client.transaction([
+      client`select pg_advisory_xact_lock(hashtextextended(${user.id + "-alarms"},0))`,
+      client`insert into public.student_alarms(id,user_id,institution_id,label,time,days,enabled,sound,vibration,snooze_minutes,fires_at)
+        select ${alarmId}::uuid,${user.id}::uuid,${user.universityId}::uuid,${values.label},${values.time}::time,${values.days}::smallint[],${values.enabled},${values.sound},${values.vibration},${values.snoozeMinutes},${values.days.length ? null : values.firesAt!}::timestamptz
+        where (select count(*) from public.student_alarms where user_id=${user.id}::uuid)<100
+        on conflict(id) do nothing returning id`,
+      client`select id from public.student_alarms where id=${alarmId}::uuid and user_id=${user.id}::uuid`,
+    ]);
+    const kept = results[2]?.[0];
+    if (!kept) throw new AppError(409, "CONFLICT", "Your alarm list is full.");
+    return c.json(kept, results[1]?.length ? 201 : 200);
+  }
+  const d=await input(c,alarmSchema);
   await assertOwnedAlarmSound(c.env, user.id, d.sound);
   const client = sqlClient(c.env);
   const results = await client.transaction([

@@ -44,7 +44,7 @@ beforeAll(async()=>{
  await db.query("insert into app_private.staff_access(user_id,permissions,university_ids,updated_by)values($1,array['finance.view'],array[$2::uuid],$3),($4,array['broadcasts.view','broadcasts.manage','broadcasts.send'],array[$2::uuid],$3)",[finance,school,admin,staff]);
 },60000);
 beforeEach(async()=>{
- fetchMock.mockReset();fetchMock.mockImplementation(async()=>new Response(JSON.stringify({id:crypto.randomUUID()}),{status:200,headers:{'Content-Type':'application/json'}}));vi.stubGlobal('fetch',fetchMock);
+ fetchMock.mockReset();fetchMock.mockImplementation(async(_url:string,options:{body:string})=>{const sent=JSON.parse(options.body);return Response.json(Array.isArray(sent)?{data:sent.map(()=>({id:crypto.randomUUID()}))}:{id:crypto.randomUUID()});});vi.stubGlobal('fetch',fetchMock);
  await db.exec('delete from app_private.email_delivery_events;delete from app_private.email_recipients;delete from app_private.email_audience_snapshots;delete from app_private.email_campaigns;delete from app_private.email_preferences;delete from app_private.email_preference_events;delete from app_private.email_suppressions;delete from app_private.email_rate_windows');
  await db.exec("update app_private.email_delivery_controls set enabled=true,max_per_day=1000,max_per_minute=30,postal_address='Test organisation, 1 Campus Road, Lagos';update app_private.staff_access set status='ACTIVE'");
  await db.query('update public.profiles set university_id=$1 where user_id=$2',[school,alice]);await db.query('update public.agent_profiles set university_id=$1 where user_id=$2',[school,alice]);
@@ -75,7 +75,7 @@ describe('broadcast permissions and immutable review',()=>{
   await response(await request('/admin/broadcasts/'+c.id+'/send',admin,'POST',{...sendBody(p),confirm:'SEND_TEST'}),400);await response(await request('/admin/broadcasts/'+c.id+'/send',admin,'POST',{...sendBody(p),recipientCount:3}),409);
   await response(await request('/admin/broadcasts/'+c.id+'/send',admin,'POST',sendBody(p)));expect((await response(await request('/admin/broadcasts/'+c.id+'/send',admin,'POST',sendBody(p)))).alreadyQueued).toBe(true);
   expect((await db.query("select * from app_private.email_recipients where status='PENDING'")).rows).toHaveLength(2);expect(fetchMock).not.toHaveBeenCalled();expect(await deliverQueuedBroadcasts(env)).toEqual({accepted:2,skipped:0});
-  expect(fetchMock.mock.calls.map(x=>JSON.parse(x[1].body).to[0]).sort()).toEqual([email(alice),email(bob)].sort());await deliverQueuedBroadcasts(env);expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock.mock.calls[0]![0]).toBe('https://api.resend.com/emails/batch');expect(JSON.parse(fetchMock.mock.calls[0]![1].body).map((x:{to:string[]})=>x.to[0]).sort()).toEqual([email(alice),email(bob)].sort());await deliverQueuedBroadcasts(env);expect(fetchMock).toHaveBeenCalledTimes(1);
  });
  it('rejects stale content and expired previews',async()=>{
   const c=await draft(),p=await preview(c.id);await response(await request('/admin/broadcasts/'+c.id,admin,'PUT',{...payload(),subject:'Changed message requires review',revision:1}));await response(await request('/admin/broadcasts/'+c.id+'/send',admin,'POST',sendBody(p)),409);
@@ -84,7 +84,7 @@ describe('broadcast permissions and immutable review',()=>{
  it('queues a test to one selected account and prevents request-key reuse for another account',async()=>{
   const c=await draft(),body={userId:alice,revision:1,requestId:crypto.randomUUID(),confirm:'SEND_TEST'},first=await response(await request('/admin/broadcasts/'+c.id+'/test',admin,'POST',body));
   expect(await response(await request('/admin/broadcasts/'+c.id+'/test',admin,'POST',body))).toEqual(first);await response(await request('/admin/broadcasts/'+c.id+'/test',admin,'POST',{...body,userId:bob}),409);await response(await request('/admin/broadcasts/'+c.id+'/test',admin,'POST',{...body,userId:outside,requestId:crypto.randomUUID()}),400);
-  await deliverQueuedBroadcasts(env);expect(fetchMock).toHaveBeenCalledTimes(1);expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toMatchObject({to:[email(alice)],subject:'[Test] Verified campus service update'});
+  await deliverQueuedBroadcasts(env);expect(fetchMock).toHaveBeenCalledTimes(1);expect(JSON.parse(fetchMock.mock.calls[0]![1].body)[0]).toMatchObject({to:[email(alice)],subject:'[Test] Verified campus service update'});
  });
  it('honors scheduling, global pause and cancellation',async()=>{
   const c=await draft(),p=await preview(c.id);await response(await request('/admin/broadcasts/'+c.id+'/send',admin,'POST',{...sendBody(p),scheduledAt:new Date(Date.now()+3600000).toISOString()}));await deliverQueuedBroadcasts(env);expect(fetchMock).not.toHaveBeenCalled();
@@ -115,7 +115,7 @@ describe('consent, suppression and provider reliability',()=>{
   const sent=await response(await request(path,admin,'POST',body));expect(sent.recipientCount).toBe(2);
   expect((await response(await request(path,admin,'POST',body))).alreadyQueued).toBe(true);
   expect((await db.query("select * from app_private.email_recipients where status='PENDING'")).rows).toHaveLength(2);
-  await deliverQueuedBroadcasts(env);await deliverQueuedBroadcasts(env);expect(fetchMock).toHaveBeenCalledTimes(2);
+  await deliverQueuedBroadcasts(env);await deliverQueuedBroadcasts(env);expect(fetchMock).toHaveBeenCalledTimes(1);
   await response(await request(path,finance,'POST',body),403);
  });
  it('keeps optional address configuration out of sending and escapes managed persona content',async()=>{
@@ -127,6 +127,14 @@ describe('consent, suppression and provider reliability',()=>{
   const {c}=await queue([alice]);fetchMock.mockRejectedValueOnce(new Error('timeout'));await deliverQueuedBroadcasts(env);await db.exec('update app_private.email_recipients set next_attempt_at=now()');await deliverQueuedBroadcasts(env);expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(fetchMock.mock.calls[0]![1].body).toBe(fetchMock.mock.calls[1]![1].body);expect(fetchMock.mock.calls[0]![1].headers['Idempotency-Key']).toBe(fetchMock.mock.calls[1]![1].headers['Idempotency-Key']);expect((await response(await request('/admin/broadcasts/'+c.id))).delivery).toEqual([{is_test:false,status:'ACCEPTED',count:1}]);
  });
+ it('sends one by one when a wrong address makes the provider refuse the batch',async()=>{
+  await queue();fetchMock.mockImplementation(async(_url:string,options:{body:string})=>{const sent=JSON.parse(options.body);return Array.isArray(sent)||sent.to[0]===email(bob)?new Response('{}',{status:422}):Response.json({id:crypto.randomUUID()});});
+  expect(await deliverQueuedBroadcasts(env)).toEqual({accepted:1,skipped:0});expect((await db.query('select email,status from app_private.email_recipients order by email')).rows).toEqual([{email:email(alice),status:'ACCEPTED'},{email:email(bob),status:'FAILED'}]);
+ });
+ it('never risks a second copy when someone leaves a batch whose answer was lost',async()=>{
+  await queue();fetchMock.mockRejectedValueOnce(new Error('timeout'));await deliverQueuedBroadcasts(env);await db.exec('update app_private.email_recipients set next_attempt_at=now()');await db.query("insert into app_private.email_suppressions(email,reason)values($1,'test')",[email(bob)]);
+  expect(await deliverQueuedBroadcasts(env)).toEqual({accepted:0,skipped:1});expect(fetchMock).toHaveBeenCalledTimes(1);expect((await db.query('select email,status from app_private.email_recipients order by email')).rows).toEqual([{email:email(alice),status:'UNKNOWN'},{email:email(bob),status:'SKIPPED'}]);
+ });
  it('enforces rate budgets across workers and stops beyond the provider deduplication window',async()=>{
   await queue();await db.exec('update app_private.email_delivery_controls set max_per_day=1');await Promise.all([deliverQueuedBroadcasts(env),deliverQueuedBroadcasts(env)]);expect(fetchMock).toHaveBeenCalledTimes(1);
   await db.exec("update app_private.email_recipients set first_attempt_at=now()-interval '24 hours'where status='PENDING';update app_private.email_delivery_controls set max_per_day=1000");await deliverQueuedBroadcasts(env);expect(fetchMock).toHaveBeenCalledTimes(1);expect((await db.query("select * from app_private.email_recipients where status='UNKNOWN'")).rows).toHaveLength(1);
@@ -136,7 +144,7 @@ describe('consent, suppression and provider reliability',()=>{
   await response(await app.request('https://api.example.invalid/v1/email/webhooks/resend',{method:'POST',body:'{}'},env),400);await response(await webhook('email.sent','provider',[],crypto.randomUUID(),'{invalid'),400);
  });
  it('deduplicates signed events, reconciles out-of-order delivery and suppresses after bounce',async()=>{
-  const provider='test-provider-email';await response(await webhook('email.delivered',provider));await queue([alice]);fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({id:provider}),{status:200}));await deliverQueuedBroadcasts(env);expect((await db.query('select status from app_private.email_recipients')).rows[0]).toEqual({status:'DELIVERED'});
+  const provider='test-provider-email';await response(await webhook('email.delivered',provider));await queue([alice]);fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({data:[{id:provider}]}),{status:200}));await deliverQueuedBroadcasts(env);expect((await db.query('select status from app_private.email_recipients')).rows[0]).toEqual({status:'DELIVERED'});
   const eid=crypto.randomUUID();await response(await webhook('email.bounced',provider,[email(alice)],eid));await response(await webhook('email.bounced',provider,[email(alice)],eid));await response(await webhook('email.delivered',provider));expect((await db.query('select status from app_private.email_recipients')).rows[0]).toEqual({status:'BOUNCED'});expect((await db.query('select * from app_private.email_delivery_events where event_id=$1',[eid])).rows).toHaveLength(1);
   const c=await draft([alice]),p=await preview(c.id);expect(p.eligibleCount).toBe(0);expect(p.suppressedCount).toBe(1);expect(fetchMock).toHaveBeenCalledTimes(1);
  });

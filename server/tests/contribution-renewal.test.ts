@@ -37,7 +37,9 @@ const env = {
   BACHS_API_KEY: "sk_sandbox_fakesessions",
   BACHS_WEBHOOK_SECRET: "local-test-signature-secret",
 };
+// Event tickets carry no service fee. A class contribution adds 1%, so the payer sees and confirms ₦2,323.
 const intent = { price: 2300, answers: ["Chidi"] };
+const withFee = { ...intent, totalKobo: 232300 };
 type Session = {
   reference: string;
   checkout_id: string;
@@ -69,7 +71,7 @@ async function bachs(url: string, init: RequestInit) {
     });
   if (pathname === "/v1/checkout-sessions" && init.method === "POST") {
     const request = JSON.parse(String(init.body));
-    expect(request.pricing).toEqual({ amount: "2300.00", currency: "NGN" });
+    expect([{ amount: "2300.00", currency: "NGN" }, { amount: "2323.00", currency: "NGN" }]).toContainEqual(request.pricing);
     expect(request.customer.email).toBe("payer@example.invalid");
     expect(request.payment_method_types).toEqual(["NGN_BANK_TRANSFER"]);
     expect(request.expires_in_minutes).toBe(20);
@@ -125,6 +127,7 @@ beforeAll(async () => {
     "20261217183000_campus_tools.sql",
     "20261217224005_events.sql",
     "20261218090006_contribution_retries.sql",
+    "20261222090006_contribution_service_fee.sql",
   ])
     await db.exec(
       readFileSync(new URL("../../database/neon/migrations/" + migration, import.meta.url), "utf8"),
@@ -176,8 +179,8 @@ async function form(id: string) {
     }
   ).form;
 }
-async function begin(id: string) {
-  const response = await post(id, intent);
+async function begin(id: string, body: object = intent) {
+  const response = await post(id, body);
   expect(response.status, await response.clone().text()).toBe(200);
   return sessions.get("co_" + (await form(id)).reference)!;
 }
@@ -211,13 +214,13 @@ async function webhook(session: Session, signature = true) {
 }
 it("reuses a live checkout and refuses ambiguous or mismatched expiration evidence", async () => {
   const id = await collection(),
-    old = await begin(id);
-  const confirm = { ...intent, replaceExpired: old.reference };
+    old = await begin(id, withFee);
+  const confirm = { ...withFee, replaceExpired: old.reference };
   const count = created.length;
-  expect(await (await post(id, intent)).json()).toEqual({ url: old.checkout_url });
+  expect(await (await post(id, withFee)).json()).toEqual({ url: old.checkout_url });
   expect((await post(id, confirm)).status).toBe(409);
   old.status = "expired";
-  expect((await post(id, intent)).status).toBe(409);
+  expect((await post(id, withFee)).status).toBe(409);
   expect(await (await post(id, {}, "verify")).json()).toEqual({ status: "expired", reference: old.reference });
   for (const bad of [
     { reference: "K1-C-" + uid() },
@@ -312,12 +315,12 @@ it("retries a lost provider response with the same idempotency key and blocks a 
 });
 it("flags a conflicting late payment against an archived session for manual review", async () => {
   const id = await collection(),
-    old = await begin(id);
+    old = await begin(id, withFee);
   old.status = "expired";
-  expect((await post(id, { ...intent, replaceExpired: old.reference })).status).toBe(200);
+  expect((await post(id, { ...withFee, replaceExpired: old.reference })).status).toBe(200);
   complete(old);
   expect(await (await webhook(old)).json()).toEqual({ status: "requires_review" });
   expect(await (await post(id, {}, "verify")).json()).toMatchObject({ status: "requires_review" });
-  expect((await post(id, intent)).status).toBe(503);
+  expect((await post(id, withFee)).status).toBe(503);
   expect((await form(id)).receipt_no).toBeNull();
 });

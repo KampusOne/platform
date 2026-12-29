@@ -76,7 +76,7 @@ adminV2Routes.get("/attention", async (c) => {
       from public.support_requests where (${support.scope}::uuid is null or institution_id = ${support.scope}::uuid)
     `));
     const waiting = Number(row?.waiting ?? 0), overdue = Number(row?.overdue ?? 0);
-    items.push({ key: "support", label: "Tickets waiting for a reply", detail: overdue ? `${overdue} waiting more than 24 hours` : waiting ? "All within 24 hours" : "Inbox is clear", count: waiting, state: "ready", severity: overdue ? "critical" : waiting ? "attention" : "clear", href: "/admin/support?queue=waiting", breakdown: [{ label: "Over 24 hours", value: overdue }, { label: "Unassigned", value: Number(row?.unassigned ?? 0) }] });
+    items.push({ key: "support", label: "Tickets waiting for a reply", detail: overdue ? `${overdue} waiting more than 24 hours` : waiting ? "All within 24 hours" : "Inbox is clear", count: waiting, state: "ready", severity: overdue ? "critical" : waiting ? "attention" : "clear", href: "/admin/support", breakdown: [{ label: "Over 24 hours", value: overdue }, { label: "Unassigned", value: Number(row?.unassigned ?? 0) }] });
   }
   const calendar = await scopeFor(c, "calendar.view");
   if (calendar) {
@@ -100,7 +100,7 @@ adminV2Routes.get("/attention", async (c) => {
   if (applications) {
     const row = firstRow(await db.execute<{ pending: number }>(sql`select count(*)::int pending from public.agent_applications where status in ('SUBMITTED','IN_REVIEW') and (${applications.scope}::uuid is null or university_id = ${applications.scope}::uuid)`));
     const pending = Number(row?.pending ?? 0);
-    items.push({ key: "applications", label: "Agent applications", detail: "Submitted and in review", count: pending, state: "ready", severity: pending ? "attention" : "clear", href: "/admin/applications" });
+    items.push({ key: "applications", label: "Agent applications", detail: "Submitted and in review", count: pending, state: "ready", severity: pending ? "attention" : "clear", href: "/admin/sellers" });
   }
   const health = await scopeFor(c, "overview.view");
   if (health) {
@@ -113,7 +113,7 @@ adminV2Routes.get("/attention", async (c) => {
     `));
     const breakdown = [{ label: "Push deliveries failed (24h)", value: Number(row?.push ?? 0) }, ...(row?.outbox === null || row?.outbox === undefined ? [] : [{ label: "Email/push outbox failed (7d)", value: Number(row.outbox) }]), ...(row?.ai === null || row?.ai === undefined ? [] : [{ label: "Kira requests failed (24h)", value: Number(row.ai) }])];
     const total = breakdown.reduce((sum, item) => sum + item.value, 0);
-    items.push({ key: "failures", label: "Operational failures", detail: "Request errors and slow routes need telemetry that is not connected yet", count: total, state: "ready", severity: total ? "critical" : "clear", href: "/admin/app-health", breakdown });
+    items.push({ key: "failures", label: "Operational failures", detail: "Request errors and slow routes need telemetry that is not connected yet", count: total, state: "ready", severity: total ? "critical" : "clear", href: "/admin/controls/system", breakdown });
   }
   const finance = await scopeFor(c, "finance.view");
   if (finance) {
@@ -124,7 +124,7 @@ adminV2Routes.get("/attention", async (c) => {
       where events.state = 'REQUIRES_REVIEW' and (${finance.scope}::uuid is null or coalesce(bookings.university_id, orders.university_id) = ${finance.scope}::uuid)
     `));
     const anomalies = Number(row?.anomalies ?? 0);
-    items.push({ key: "payments", label: "Payments needing review", detail: "Paid event orders without an issued ticket are not connected yet", count: anomalies, state: "ready", severity: anomalies ? "critical" : "clear", href: "/admin/payments" });
+    items.push({ key: "payments", label: "Payments needing review", detail: "Paid event orders without an issued ticket are not connected yet", count: anomalies, state: "ready", severity: anomalies ? "critical" : "clear", href: "/admin/finance/refunds" });
   }
   return c.json({ generatedAt: new Date().toISOString(), today: lagosDay(), items });
 });
@@ -204,7 +204,7 @@ adminV2Routes.get("/reports/milestones/progress", async (c) => {
     const ga = await googleAnalyticsLifetimeTotals(c.env);
     metrics.push(ga.state === "ready"
       ? await build("website_views", "Website views", "All-time page and screen views reported by GA4. Reach dates are when the dashboard first observed the level.", ga.pageViews, null, [])
-      : notConnected("website_views", "Website views", "All-time page and screen views reported by GA4.", ga.message));
+      : await build("website_views", "Website views", "Pages opened on kampusone.app since the website started counting by itself.", Number(firstRow(await db.execute<{ n: number }>(sql`select count(*)::int n from app_private.website_visits`))?.n ?? 0), null, []));
   }
 
   if (!ready.downloads) metrics.push(notConnected("downloads", "Downloads", "Android APK downloads from the KampusOne website.", "Download counting starts after the milestone database update is applied."));

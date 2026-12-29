@@ -6,7 +6,7 @@ import { createTestDatabase,testDatabaseAdapter,testSqlClient } from "./helpers/
 import { peopleRoutes } from "../src/routes/people";
 import { agentRoutes } from "../src/routes/agents";
 import { aiRoutes } from "../src/routes/ai";
-import { runStudentTool,classDraftSchema,campusResults,runStudentAssistant } from "../src/lib/student-ai-tools";
+import { runStudentTool,classDraftSchema,campusCatalogue,campusResults,runStudentAssistant } from "../src/lib/student-ai-tools";
 import { AppError } from "../src/lib/errors";
 import type { AuthenticatedUser,Bindings } from "../src/types";
 let pg:PGlite;
@@ -117,6 +117,20 @@ describe("public profiles and scoped campus tools",()=>{
   expect(resultProfile.reviews.every((review:{verified_purchase:boolean})=>review.verified_purchase)).toBe(true);
  });
  it("queries actual published same-campus products, vendors and tutors",async()=>{const products=await runStudentTool(env,identity,'search_products',{query:'Physics'});expect(products.cards?.map(c=>c.id)).toEqual([product]);const vendors=await runStudentTool(env,identity,'search_vendors',{query:'Test'});expect(vendors.cards?.map(c=>c.id)).toEqual([vendor]);expect(vendors.cards?.[0]?.kind).toBe('vendor');const tutors=await runStudentTool(env,identity,'search_tutors',{query:'MTH101'});expect(tutors.cards).toHaveLength(1);expect(tutors.cards?.[0]?.path).toContain(tutor);await pg.query("update profiles set deleted_at=now() where user_id=$1",[owner]);expect((await runStudentTool(env,identity,'search_tutors',{query:'MTH101'})).cards).toEqual([]);await result('/people/services/'+vendor,'GET',undefined,student,404);await pg.query("update profiles set deleted_at=null where user_id=$1",[owner]);});
+ it("searches laptop, perfumes and clothes independently, even when one category has no match",async()=>{
+  const ids=[crypto.randomUUID(),crypto.randomUUID()];
+  for(const [i,title,department] of [[0,"Laptop sleeve and laptop","Computing"],[1,"Oud eau de parfum","Beauty"]] as const) {
+   const key=crypto.randomUUID();
+   await pg.query("insert into product_categories(id,university_id,name,status)values($1,$2,$3,'APPROVED')",[key,campus,department]);
+   await pg.query("insert into vendor_products(id,university_id,vendor_profile_id,name,description,category,category_id,price_kobo,stock_quantity,status)values($1,$2,$3,$4,$4,$5,$6,100000,3,'PUBLISHED')",[ids[i],campus,vendor,title,department,key]);
+  }
+  const search={kind:"products",query:"laptop",additionalQueries:["perfume","clothing"]} as const;
+  const groups=await campusCatalogue(env,identity,{...search,additionalQueries:[...search.additionalQueries]});
+  expect(groups.map(group=>[group.query,group.state,group.cards.map(card=>card.id)])).toEqual([
+   ["laptop","found",[ids[0]]],["perfume","found",[ids[1]]],["clothing","no_matches",[]],
+  ]);
+  expect((await campusCatalogue({...env,STORE_ENABLED:"false"},identity,{kind:"products",query:"laptop"}))[0]?.state).toBe("unavailable");
+ });
  it("shows only eligible study material cards on the signed-in campus and respects blocks",async()=>{
   const id=crypto.randomUUID();
   for (const [key,uni,agent] of [[id,campus,tutor],[crypto.randomUUID(),otherCampus,foreignTutor]]) {
@@ -124,6 +138,7 @@ describe("public profiles and scoped campus tools",()=>{
   }
   const lessons=()=>campusResults(env,identity,{kind:"lessons",query:"GET205"});
   expect(await lessons()).toEqual([expect.objectContaining({id,kind:"material",path:"/learning-preview?id="+id,thumbnail:"https://example.invalid/cover.jpg"})]);
+  expect(await campusResults(env,identity,{kind:"lessons",query:"computer engineering"})).toEqual([expect.objectContaining({id,kind:"material"})]);
   await pg.query("insert into user_blocks(blocker_id,blocked_id)values($1,$2)",[student,owner]);
   try {
     expect(await lessons()).toEqual([]);

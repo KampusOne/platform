@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
-import { createTestDatabase, testDatabaseAdapter, testSqlClient } from "./helpers/database";
+import { createTestDatabase, planTables, testDatabaseAdapter, testSqlClient } from "./helpers/database";
 import { createSession } from "../src/services/sessions";
 import { sha256 } from "../src/lib/security";
 import { app } from "../src/app";
@@ -36,6 +36,7 @@ async function count() {
 }
 beforeAll(async () => {
   db = await createTestDatabase();
+  await db.exec(planTables);
   for (const [i, id] of [owner, other].entries()) {
     const identity: AuthenticatedUser = { id, email: id === owner ? ownerEmail : "hf-other@example.invalid", roles: ["STUDENT"], operatorRoles: [], universityId: null };
     await db.query("insert into public.users(id,email,password_hash,updated_at) values($1,$2,'test-only',now())", [id, identity.email]);
@@ -154,7 +155,7 @@ describe("student AI persistence and quota boundaries",()=>{
     expect(rows.rows[0]).toMatchObject({status:"FAILED",reason:"AI_PROVIDER_LIMIT"});
   });
   it.each(["study","summary","explanation","notes","quiz"])("saves %s without exposing provider identity",async mode=>{const body=draft(mode);const result=await json(await request("/ai","POST",body));expect(result).toMatchObject({tier:"pro",requestId:body.idempotencyKey,text:expect.any(String)});expect(result.provider).toBeUndefined();expect(provider).toHaveBeenCalledTimes(1);expect(provider.mock.calls[0]?.[0]).toBe("https://router.huggingface.co/v1/chat/completions");const payload=JSON.parse(String(provider.mock.calls[0]?.[1]?.body));expect(payload.model).toBe("test/reasoning:nscale");const saved=await json(await request(`/ai/history/${body.idempotencyKey}`));expect(saved.provider).toBeUndefined();expect(saved.text).toBe(result.text);expect((await json(await request("/ai/history?q=Ohm"))).sessions).toHaveLength(1);});
-  it("injects the signed-in student's stored profile into Kira context without private identity fields",async()=>{await json(await request("/ai","POST",{...draft(),prompt:"What's my name?"}));const payload=JSON.parse(String(provider.mock.calls[0]?.[1]?.body));const system=String(payload.messages?.[0]?.content??"");expect(system).toContain("You are Kira");expect(system).toContain('\"name\":\"Provider test\"');expect(system).toContain('\"username\":\"hf-study-0\"');expect(system).toContain("Gideon");expect(system).toContain("Orobosa");expect(system).toContain("Joshua");expect(system).toContain("student AI companion");expect(system).not.toContain(ownerEmail);expect(system).not.toContain(owner);});
+  it("injects the signed-in student's stored profile into Kira context without private identity fields",async()=>{await json(await request("/ai","POST",{...draft(),prompt:"What's my name, and who are the founders of KampusOne?"}));const payload=JSON.parse(String(provider.mock.calls[0]?.[1]?.body));const system=String(payload.messages?.[0]?.content??"");expect(system).toContain("You are Kira");expect(system).toContain('\"name\":\"Provider test\"');expect(system).toContain('\"username\":\"hf-study-0\"');expect(system).toContain("Gideon");expect(system).toContain("Orobosa");expect(system).toContain("Joshua");expect(system).toContain("student AI companion");expect(system).not.toContain(ownerEmail);expect(system).not.toContain(owner);});
   it("routes omitted provider to HF and replays without another call",async()=>{const {provider:_provider,...body}=draft();const first=await json(await request("/ai","POST",body));expect(await json(await request("/ai","POST",body))).toEqual(first);expect(provider).toHaveBeenCalledTimes(1);await json(await request("/ai","POST",{...body,prompt:"Changed"}),409);});
   it("rejects provider/tier/exemption/identity forgery",async()=>{for(const extra of [{provider:"gemini"},{provider:"unknown"},{tier:"fast"},{unlimited:true},{userId:owner},{consent:false}])await json(await request("/ai","POST",{...draft(),...extra},other),400);await json(await request("/ai","POST",{...draft(),tier:"pro"},other),403);expect(provider).not.toHaveBeenCalled();expect(await count()).toBe(0);});
   it("keeps ordered follow-up context and another account's history private",async()=>{const first=await json(await request("/ai","POST",draft()));await json(await request("/ai","POST",{...draft(),prompt:"Example?",replyTo:first.requestId}));const body=JSON.parse(String(provider.mock.calls[1]?.[1]?.body));expect(body.messages.map((m:{role:string})=>m.role)).toEqual(["system","user","assistant","user"]);expect(body.messages[2].content).toBe(first.text);await json(await request(`/ai/history/${first.requestId}`,"GET",undefined,other),404);await json(await request(`/ai/thread/${first.requestId}`,"GET",undefined,other),404);await json(await request("/ai","POST",{...draft(),replyTo:first.requestId},other),404);expect(provider).toHaveBeenCalledTimes(2);});

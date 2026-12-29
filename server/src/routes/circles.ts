@@ -1,6 +1,7 @@
 import { inboxTag, mentionedMember } from "../lib/group-mentions";
 import { groupEngagementRoutes, engagementFields,validQuote } from "./group-engagement";
 import { groupStudyRoutes } from "./group-study";
+import { groupQuiz, recordQuiz, sameQuiz } from "../lib/group-quizzes";
 import { Hono } from "hono";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
@@ -90,9 +91,9 @@ circleRoutes.get("/:id", async (c) => {
   const before = c.req.query("before") ? id(c.req.query("before")!) : null;
   const thread = c.req.query("replies") ? id(c.req.query("replies")!) : null;
   const posts = await db.execute(sql`
-    select ${c.req.query("thread")==="yes"?engagementFields(false,u.id):sql``} case when a.author=${u.id}::uuid then a.request_id end request_id,a.id,a.author,a.created_at,a.edited_at,a.body,a.is_kira,case when a.is_kira then 'Kira' else p.display_name end display_name,case when not a.is_kira then p.profile_image_url end avatar,a.kind,a.answer,a.options,
+    select ${c.req.query("thread")==="yes"?engagementFields(false,u.id):sql``} ${groupQuiz(false,u.id)} case when a.author=${u.id}::uuid then a.request_id end request_id,a.id,a.author,a.created_at,a.edited_at,a.body,a.is_kira,case when a.is_kira then 'Kira' else p.display_name end display_name,case when not a.is_kira then p.profile_image_url end avatar,a.kind,a.answer,a.options,
       f.id media_id,f.content_type,f.original_name,f.size_bytes,
-      r.id reply_to,left(r.body,160) reply_body,case when r.is_kira then 'Kira' else rp.display_name end reply_author,
+      r.id reply_to,left(r.body,160) reply_body,rf.id reply_media_id,rf.content_type reply_media_type,case when r.is_kira then 'Kira' else rp.display_name end reply_author,
       (select count(*)::int from app_private.circle_messages z where z.circle_id=a.circle_id and z.reply_to=a.id and ${visible(u.id, sql`z`)}) replies,
       case when a.kind='poll' then (select choice from app_private.circle_votes where message_id=a.id and user_id=${u.id}::uuid) end my_vote,
       case when a.kind='poll' then (select jsonb_object_agg(choice,n) from (select choice,count(*)::int n from app_private.circle_votes where message_id=a.id group by choice) counts) end votes
@@ -102,6 +103,7 @@ circleRoutes.get("/:id", async (c) => {
     join public.profiles p on p.user_id=a.author and p.deleted_at is null and p.university_id=g.institution_id
     left join public.media_objects f on f.id=a.media_id and f.owner_user_id=a.author and f.institution_id=g.institution_id and f.kind='message' and f.deleted_at is null
     left join app_private.circle_messages r on r.id=a.reply_to and r.circle_id=a.circle_id and ${visible(u.id, sql`r`)}
+    left join public.media_objects rf on rf.id=r.media_id and rf.owner_user_id=r.author and rf.institution_id=g.institution_id and rf.kind='message' and rf.deleted_at is null
     left join public.profiles rp on rp.user_id=r.author and rp.deleted_at is null and rp.university_id=g.institution_id
     where a.circle_id=${group.id}::uuid and ${visible(u.id)} and (${focus}::uuid is null or a.id=${focus}::uuid)
       and (not ${c.req.query("files") === "yes"} or f.id is not null) and (${thread}::uuid is null or r.id=${thread}::uuid)
@@ -115,7 +117,7 @@ circleRoutes.get("/:id", async (c) => {
           )
         ).rows
       : [];
-  return c.json({ group, posts: posts.rows.reverse(), requests });
+  return c.json({ group: { ...group, quiz_enabled: true, admin_assignment: true }, posts: posts.rows.reverse(), requests });
 });
 circleRoutes.post("/:id/settings", async (c) => {
   const u = currentUser(c),
@@ -220,10 +222,12 @@ const messageSchema = z
     kind: z.enum(["message", "poll", "question"]).default("message"),
     options: z.array(z.string().trim().min(1).max(120)).max(6).default([]),
     answer: z.string().trim().min(1).max(3000).optional(),
+    correct: z.number().int().min(0).max(5).optional(),
   })
   .strict()
   .refine((d) => {
     if (!d.body && (!d.mediaId || d.kind !== "message")) return false;
+    if (d.correct !== undefined && (d.kind !== "poll" || d.correct >= d.options.length)) return false;
     if (d.answer && d.kind !== "question") return false;
     if (d.kind === "poll")
       return (
@@ -247,9 +251,9 @@ circleRoutes.post("/:id/posts", async (c) => {
  on conflict(author,request_id) do update set body=circle_messages.body
  where circle_messages.circle_id=excluded.circle_id and circle_messages.body=excluded.body and circle_messages.kind=excluded.kind and not circle_messages.is_kira and circle_messages.deleted_at is null
  and circle_messages.media_id is not distinct from excluded.media_id and circle_messages.quote_comment_id is not distinct from excluded.quote_comment_id and circle_messages.reply_to is not distinct from excluded.reply_to
- and circle_messages.options=excluded.options and circle_messages.answer is not distinct from excluded.answer
+ ${sameQuiz(false, d.correct)} and circle_messages.options=excluded.options and circle_messages.answer is not distinct from excluded.answer
  returning id,circle_id,author,(xmax=0) inserted
- ), alerts as (
+ ), ${recordQuiz(false, d.correct)} alerts as (
  insert into public.in_app_notifications(user_id,institution_id,actor_user_id,title,body,path,dedupe_key)
  select m.user_id,g.institution_id,n.author,g.name,coalesce('@'||a.username,a.display_name,'A member')||
    case when ${mentioned} then ' mentioned you.' else ' posted an update.' end,
@@ -290,7 +294,9 @@ circleRoutes.post("/:id/posts/:post/vote", async (c) => {
  join app_private.circle_members m on m.circle_id=g.id and m.state='joined' and m.user_id=${u.id}::uuid
  where g.id=${id(c.req.param("id"))}::uuid and a.id=${id(c.req.param("post"))}::uuid and a.kind='poll'
  and jsonb_array_length(a.options)>${d.choice} and ${visible(u.id)}
- on conflict(message_id,user_id) do update set choice=excluded.choice returning choice`),
+ on conflict(message_id,user_id) do update set choice=excluded.choice
+ where circle_votes.choice=excluded.choice or not exists(select 1 from app_private.group_quizzes q where q.circle_post_id=circle_votes.message_id)
+ returning choice,(select correct from app_private.group_quizzes where circle_post_id=${id(c.req.param("post"))}::uuid) correct`),
   );
   if (!result) throw missing();
   return c.json(result);
@@ -324,6 +330,7 @@ circleRoutes.post("/:id/delete", async (c) => {
    insert into app_private.circle_hidden(institution_id,message_id,user_id)
    select institution_id,id,${u.id}::uuid from permitted on conflict do nothing returning message_id`
         : sql`${eligible}, purge as (delete from app_private.circle_votes where message_id in (select id from permitted)),
+  purge_keys as (delete from app_private.group_quizzes where circle_post_id in (select id from permitted)),
   notices as (delete from public.in_app_notifications n using permitted p where n.institution_id=p.institution_id and n.dedupe_key in ('circle-info:'||p.id||':'||n.user_id,'circle-tag:'||p.id||':'||n.user_id)),
   audit as (insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome,metadata)
    select ${u.id}::uuid,institution_id,'circle.messages.deleted','circle',${target},'succeeded',jsonb_build_object('messages',jsonb_agg(id))

@@ -4,7 +4,6 @@ import localFont from "next/font/local";
 import { AuthProvider } from "@/components/auth-provider";
 import "@kampusone/design-tokens/styles.css";
 import "./globals.css";
-import "./ops.css";
 
 const inter = localFont({
   src: [

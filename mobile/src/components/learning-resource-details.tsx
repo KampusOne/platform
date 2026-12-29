@@ -54,7 +54,7 @@ const resourceLabels: Record<string, string> = {
   AUDIOBOOK: "Audio",
 };
 
-export function LearningResourceDetails({ resource }: { resource: LearningResource }) {
+export function LearningResourceDetails({ resource,fromShare=false }: { resource: LearningResource;fromShare?:boolean }) {
   const { theme, styles } = useThemeStyles(createStyles);
   const toast = useToast();
   const [saved, setSaved] = useState(resource.is_saved === true);
@@ -101,7 +101,7 @@ export function LearningResourceDetails({ resource }: { resource: LearningResour
     : paid
       ? resource.pricing_ready === false
         ? "Available soon"
-        : "Buy resource"
+        : fromShare ? "Pay and continue" : "Buy resource"
       : "View tutorial";
 
   async function toggleSaved() {
@@ -137,7 +137,7 @@ export function LearningResourceDetails({ resource }: { resource: LearningResour
     else if (paid)
       router.push({
         pathname: "/learning-checkout",
-        params: { resourceId: resource.id, priceKobo: String(resource.price_kobo) },
+        params: { resourceId: resource.id, priceKobo: String(resource.price_kobo),...(fromShare?{continue:"1"}:{}) },
       });
     else if (resource.listing_id)
       router.push({ pathname: "/(tabs)/tutorials", params: { listing: resource.listing_id } });

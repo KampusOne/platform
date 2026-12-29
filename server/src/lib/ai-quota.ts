@@ -8,24 +8,19 @@ import { AppError } from "./errors";
 export type AIQuota = { user: number; global: number; unlimited: boolean };
 export type AITier = "standard" | "pro";
 
-/** Read paid entitlements from the period currently in force, not a future renewal. */
+/**
+ * The plan in force now: the paid period that covers today (never a future renewal), a subscription
+ * from before periods were kept, or a free plan given by staff. The higher one counts (min, because "pro" sorts before "standard").
+ */
 export async function activePaidAITier(env: Bindings, user: AuthenticatedUser): Promise<AITier | null> {
   if (env.UNIFIED_SCHEMA_READY !== "true") return null;
-  const ready = firstRow(await database(env).execute<{ ready: boolean; catalogue: boolean }>(sql`
-    select to_regclass('app_private.ai_subscriptions') is not null as ready,
-    exists(select 1 from information_schema.columns where table_schema='app_private' and table_name='ai_subscriptions' and column_name='tier') as catalogue
-  `));
-  if (!ready?.ready) return null;
-  if (!ready.catalogue) return firstRow(await database(env).execute<{ active: boolean }>(sql`select exists(select 1 from app_private.ai_subscriptions where user_id=${user.id}::uuid and status='ACTIVE' and current_period_end>now()) as active`))?.active ? "pro" : null;
-  const paid = firstRow(await database(env).execute<{ tier: AITier }>(sql`
-    select p.tier from app_private.kira_billing_periods p join app_private.ai_subscriptions s on s.user_id=p.user_id and s.status='ACTIVE' and s.current_period_end>now()
-    where p.user_id=${user.id}::uuid and p.starts_at<=now() and p.ends_at>now() order by p.starts_at desc limit 1
-  `));
-  if (paid) return paid.tier;
-  // Preserve existing trusted subscriptions with no receipt-backed period.
-  return firstRow(await database(env).execute<{ tier: AITier }>(sql`
-    select tier from app_private.ai_subscriptions where user_id=${user.id}::uuid and status='ACTIVE' and current_period_end>now()
-    and not exists(select 1 from app_private.kira_billing_periods where user_id=${user.id}::uuid)
+  return firstRow(await database(env).execute<{ tier: AITier | null }>(sql`
+    with live as (select tier,current_period_end>now() running from app_private.ai_subscriptions where user_id=${user.id}::uuid and status='ACTIVE'),
+      periods as (select tier,starts_at<=now() and ends_at>now() now from app_private.kira_billing_periods where user_id=${user.id}::uuid)
+    select min(tier) tier from (
+      select tier from periods where now and exists(select 1 from live where running)
+      union all select tier from live where running and not exists(select 1 from periods)
+      union all select tier from app_private.plan_gifts where user_id=${user.id}::uuid and ended_at is null and starts_at<=now() and ends_at>now()) found
   `))?.tier ?? null;
 }
 
@@ -64,11 +59,13 @@ export function aiAllowance(quota: AIQuota, used: number, globalUsed: number, re
 }
 
 export type AcademicImportKind = "calendar" | "timetable" | "image" | "document";
-export function academicImportLimits(pro: boolean) {
-  return { limit: pro ? 30 : 5, calendarLimit: pro ? 30 : 3 };
+/** A plan's weekly number, or the two starting values. Calendars are longer to read, so smaller plans get fewer. */
+export function academicImportLimits(plan: boolean | number) {
+  const limit = typeof plan === "number" ? plan : plan ? 30 : 5;
+  return { limit, calendarLimit: limit >= 30 ? limit : Math.ceil(limit * 0.6) };
 }
-export async function academicImportUsage(env: Bindings, user: AuthenticatedUser, pro: boolean) {
-  const limits = academicImportLimits(pro);
+export async function academicImportUsage(env: Bindings, user: AuthenticatedUser, plan: boolean | number) {
+  const limits = academicImportLimits(plan);
   const row = firstRow(await database(env).execute<{ ready: boolean }>(sql`select to_regclass('app_private.academic_import_usage') is not null as ready`));
   if (!row?.ready) return { ...limits, available: false, used: 0, remaining: limits.limit, calendar: { limit: limits.calendarLimit, used: 0, remaining: limits.calendarLimit }, resetsAt: null };
   const usage = firstRow(await database(env).execute<{ used: number; calendar_used: number; resets_at: string }>(sql`
@@ -83,8 +80,8 @@ export async function academicImportUsage(env: Bindings, user: AuthenticatedUser
   return { ...limits, available: true, used, remaining: Math.max(0, limits.limit-used), calendar: { limit: limits.calendarLimit, used: calendarUsed, remaining: Math.max(0, limits.calendarLimit-calendarUsed) }, resetsAt: usage?.resets_at ?? null };
 }
 /** Call only after validation and an AI request idempotency claim, before provider I/O. */
-export async function consumeAcademicImportQuota(env: Bindings, user: AuthenticatedUser, kind: AcademicImportKind, requestId: string, pro: boolean) {
-  const limits = academicImportLimits(pro);
+export async function consumeAcademicImportQuota(env: Bindings, user: AuthenticatedUser, kind: AcademicImportKind, requestId: string, plan: boolean | number) {
+  const limits = academicImportLimits(plan);
   const ready = firstRow(await database(env).execute<{ ready: boolean }>(sql`select to_regprocedure('app_private.reserve_academic_import(uuid,uuid,uuid,text,integer,integer)') is not null as ready`));
   if (!ready?.ready) throw new AppError(503,"PROVIDER_UNAVAILABLE","Imports are being updated. You can still add your data manually.",{reason:"IMPORT_QUOTA_NOT_READY"});
   const client = sqlClient(env);
@@ -101,9 +98,9 @@ export async function consumeAcademicImportQuota(env: Bindings, user: Authentica
   ], {isolationLevel:'ReadCommitted'});
   const result = results[2]?.[0] as {status:string} | undefined;
   if (result?.status === "RESERVED" || result?.status === "REPLAY") return;
-  const usage = await academicImportUsage(env,user,pro);
+  const usage = await academicImportUsage(env,user,plan);
   throw new AppError(429,"RATE_LIMITED",result?.status === "CALENDAR_LIMIT"
     ? `You've used your ${limits.calendarLimit} calendar imports this week. Manual entries are still available.`
     : `You've used your ${limits.limit} imports this week. Manual entries and grades are still available.`,
-    {reason:result?.status === "CALENDAR_LIMIT"?"IMPORT_CALENDAR_LIMIT":"IMPORT_WEEK_LIMIT",resetsAt:usage.resetsAt,imports:usage,upgrade:!pro});
+    {reason:result?.status === "CALENDAR_LIMIT"?"IMPORT_CALENDAR_LIMIT":"IMPORT_WEEK_LIMIT",resetsAt:usage.resetsAt,imports:usage,upgrade:limits.limit<30});
 }

@@ -9,6 +9,7 @@ import { currentUser, requireAuth } from "../middleware/auth";
 import type { Bindings, Variables } from "../types";
 import { circleRoutes } from "./circles";
 import { contributionRoutes } from "./contribute";
+import { padiMessageRoutes } from "./padi-messages";
 export const campusRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 campusRoutes.use("/*", requireAuth, async (c, next) => {
   c.header("Cache-Control", "private, no-store");
@@ -21,7 +22,7 @@ campusRoutes.use("/*", requireAuth, async (c, next) => {
       .slice(3)
       .join("_")
       .toUpperCase();
-    const limit = category === "ROOMS" ? 12 : category === "CIRCLES_POSTS" ? 300 : 60;
+    const limit = category === "ROOMS" ? 12 : ["CIRCLES_POSTS", "PADI-MESSAGES_SEND", "PADI-MESSAGES_READ"].includes(category) ? 300 : 60;
     const rate = firstRow(
       await database(c.env).execute<{ allowed: boolean }>(
         sql`select app_private.consume_request_rate_limit(${"CAMPUS_" + category},${await sha256(u.id)},${limit},3600,3600) as allowed`,
@@ -31,6 +32,7 @@ campusRoutes.use("/*", requireAuth, async (c, next) => {
   }
   await next();
 });
+campusRoutes.route("/padi-messages", padiMessageRoutes);
 campusRoutes.route("/circles", circleRoutes);
 campusRoutes.route("/collections", contributionRoutes);
 const intro = z

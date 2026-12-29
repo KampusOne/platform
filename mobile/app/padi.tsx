@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 import { Image, Pressable, View, Text, Platform, ScrollView, useWindowDimensions, Alert } from "react-native";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Picker from "expo-image-picker";
@@ -51,6 +51,7 @@ export default function Padi() {
   return <Directory key={user?.id + "." + user?.universityId} />;
 }
 function Directory() {
+  const { id: roomId } = useLocalSearchParams<{ id?: string }>();
   const { profile, user } = useAuth(),
     { t, clay, ink, pale, d, line, sub, title, label, copy, card } = useCampus();
   const { busy, run, status, fail } = useAction();
@@ -146,6 +147,17 @@ function Directory() {
       loadVersion.current++;
     };
   }, [key]);
+  useEffect(() => {
+    if (!user?.id || typeof roomId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(roomId)) return;
+    let active = true;
+    void campus<{ room: Room }>("rooms/" + roomId).then(({ room }) => {
+      if (!active) return;
+      select(room);
+      focus(0);
+      setPage("detail");
+    }).catch(() => { if (active) toast("That room is no longer available.", "error"); });
+    return () => { active = false; };
+  }, [roomId, user?.id]);
   function back() {
     if (busy) return;
     if (page === "board" || page === "start") {

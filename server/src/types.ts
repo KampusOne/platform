@@ -1,6 +1,27 @@
 export type RuntimeEnvironment = "local" | "staging" | "production";
 
 export type Bindings = import("./lib/kira-inference").InferenceSettings & {
+  /** One JSON object of reviewed on/off switches. See lib/runtime-flags. */
+  KAMPUSONE_FEATURES?: string;
+  /** Set only on the isolated staging Worker. */
+  SYNTHETIC_PILOT?: string;
+  KIRA_STUDY_V2_ENABLED?: string;
+  KIRA_WORKERS_SCAN?: string;
+  KIRA_WORKERS_TRANSCRIBE?: string;
+  KIRA_WORKERS_SPEECH?: string;
+  KIRA_USAGE_METRICS?: string;
+  FEED_DISCOVERY_V2?: string;
+  FEED_SPOTLIGHT_ENABLED?: string;
+  FEED_REVIEW_ENABLED?: string;
+  FEED_AI_REVIEW_ENABLED?: string;
+  CONTRIBUTE_NEW_ORDERS_PAUSED?: string;
+  GIPHY_ANDROID_ENABLED?: string;
+  WORKERS_PAID?: string;
+  GIPHY_ANDROID_PUBLIC_KEY?: string;
+  GIPHY_ANDROID_STICKER_PUBLIC_KEY?: string;
+  /** Account ID of the managed newsletter publisher. */
+  NEWSLETTER_AUTHOR_ID?: string;
+  NEWSLETTER_SUGGESTIONS?: string;
   VOICE_PILOT_MODE?: string;
   LIVEKIT_URL?: string;
   LIVEKIT_API_KEY?: string;
@@ -79,6 +100,7 @@ export type Bindings = import("./lib/kira-inference").InferenceSettings & {
   INITIAL_ADMIN_EMAIL?: string;
   UNIFIED_SCHEMA_READY?: string;
   R2_DIRECT_UPLOADS_ENABLED?: string;
+  R2_TUTORIAL_RENDITIONS_ENABLED?: string;
   R2_ACCOUNT_ID?: string;
   R2_ACCESS_KEY_ID?: string;
   R2_SECRET_ACCESS_KEY?: string;

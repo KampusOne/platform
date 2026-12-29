@@ -18,6 +18,9 @@ import {campusAdminRoutes} from "./routes/campus-admin";
 import { peopleRoutes } from "./routes/people";
 import { voiceRoutes } from "./routes/voice";
 import { messageRoutes } from "./routes/messages";
+import { giphyRoutes } from "./routes/giphy";
+import { slackRoutes } from "./routes/slack";
+import { mapEditorRoutes, mapRegistryRoutes } from "./routes/map-editor";
 import { publicBadgeAdminRoutes, publicBadgeProfileRoutes } from "./routes/public-badges";
 import { sql } from "drizzle-orm";
 import { Hono } from "hono";
@@ -27,7 +30,9 @@ import { mediaAwareSecureHeaders } from "./middleware/security-headers";
 import { readPerformance } from "./middleware/read-performance";
 import { bodyLimit } from "hono/body-limit";
 
+import { appControls } from "./lib/app-controls";
 import { allowedOrigins, getPublicConfig, readiness } from "./lib/config";
+import { setting } from "./lib/platform-settings";
 import { database } from "./lib/database";
 import { AppError, errorResponse } from "./lib/errors";
 import { hashPassword, verifyPassword } from "./lib/security";
@@ -79,7 +84,10 @@ app.use("/v1/*", async (c, next) => {
   const isWritingDraft = c.req.method === "POST" && c.req.path === "/v1/writing-review";
   // A single scanned page is capped at 2,500,000 base64 characters by the receiver.
   const isScanPage = c.req.method === "POST" && /^\/v1\/ai\/document-pages\/?$/.test(c.req.path);
-  const maxSize = isScanPage ? 2_500_000 + 4096 : isWritingDraft ? 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/learning/grade-plans/scan" ? 3 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/writing-review/extract" ? 5 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/campus/rooms" ? 800 * 1024 : isMessagePart ? 5 * 1024 * 1024 : rawPostVideoUpload
+  // A reviewed campus file can hold 40,000 vertices.
+  const isCampusDataset = c.req.method === "POST" && /^\/v1\/maps\/admin\/campuses\/[0-9a-f-]{36}\/dataset\/?$/i.test(c.req.path);
+  const isMapDeploy = c.req.method === "POST" && /^\/v1\/map-editor\/campuses\/[0-9a-f-]{36}\/deploy\/?$/i.test(c.req.path);
+  const maxSize = isMapDeploy ? 4 * 1024 * 1024 : isCampusDataset ? 2 * 1024 * 1024 : isScanPage ? 2_500_000 + 4096 : isWritingDraft ? 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/learning/grade-plans/scan" ? 3 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/writing-review/extract" ? 5 * 1024 * 1024 : c.req.method==="POST" && c.req.path==="/v1/campus/rooms" ? 800 * 1024 : isMessagePart ? 5 * 1024 * 1024 : rawPostVideoUpload
     ? 50 * 1024 * 1024 + 4096
     : isMediaUpload
       ? 10 * 1024 * 1024 + 4096
@@ -144,7 +152,23 @@ app.get("/health/crypto", async (context) => {
   if (!verified) return errorResponse(context, 500, "INTERNAL_ERROR", "Password hashing runtime verification failed.");
   return context.json({ status: "ok" as const, algorithm: "pbkdf2-sha256" as const, requestId: context.get("requestId") });
 });
-app.get("/v1/config/public", (context) => context.json(getPublicConfig(context.env)));
+// The synthetic pilot runs on an isolated database. It refuses to start with real payments.
+app.use("/v1/*", async (c, next) => {
+  if (c.env.SYNTHETIC_PILOT === "true") {
+    if (c.env.ENVIRONMENT !== "staging" || c.env.PAYMENTS_ENABLED === "true" || c.env.PAYOUTS_ENABLED === "true")
+      return errorResponse(c, 503, "PROVIDER_UNAVAILABLE", "Test configuration needs review.");
+    const path = c.req.path.replace(/\/+$/, "");
+    if ((path.startsWith("/v1/auth/") && !["/v1/auth/login", "/v1/auth/logout", "/v1/auth/refresh"].includes(path)) ||
+        /^\/v1\/(?:payments|payouts|broadcasts|website|admin\/bootstrap)(?:\/|$)/.test(path))
+      return errorResponse(c, 403, "FORBIDDEN", "Only invited test accounts can use this build. Payments and email are off.");
+  }
+  await next();
+});
+app.get("/v1/config/public", async (context) => {
+  const controls = await setting(context.env, "app_controls");
+  return context.json({ ...getPublicConfig(context.env), ...(controls.notice ? { notice: controls.notice } : {}) });
+});
+app.use("/v1/*", appControls);
 app.use("/v1/*", async (c, next) => {
   if (/^\/v1\/(account|media|learning|applications|manage|communities)(\/|$)/.test(c.req.path) && c.env.UNIFIED_SCHEMA_READY !== "true")
     throw new AppError(503, "PROVIDER_UNAVAILABLE", "This service is being connected. Please try again shortly.");
@@ -157,6 +181,8 @@ app.route("/v1/stories", storyRoutes);
 app.route("/v1/analytics", analyticsRoutes);
 app.route('/v1/maps',mapRoutes);
 app.route('/v1/map-capture',mapCaptureRoutes);
+app.route('/v1/map-registry',mapRegistryRoutes);
+app.route('/v1/map-editor',mapEditorRoutes);
 app.route('/v1/discounts',discountRoutes);
 app.route("/v1/notifications", notificationRoutes);
 app.route("/v1/purchase-review-reminders", purchaseReviewRoutes);
@@ -178,6 +204,8 @@ app.route("/v1/account", accountRoutes);
 app.route("/v1/people", peopleRoutes);
 app.route("/v1/voice", voiceRoutes);
 app.route("/v1/messages", messageRoutes);
+app.route("/v1/chat/giphy", giphyRoutes);
+app.route("/v1/slack", slackRoutes);
 app.route("/v1/live", liveRoutes);
 app.route("/v1/link-preview", previewRoutes);
 app.route("/v1/discovery", discoveryRoutes);

@@ -8,6 +8,7 @@ import {input} from '../lib/input';
 import {AppError} from '../lib/errors';
 import {sha256} from '../lib/security';
 import {socialSchemaReady} from '../lib/feed-social';
+import {queueFeedReview} from '../lib/feed-moderation';
 import {notifyProfilePostPublished} from '../services/profile-post-notifications';
 import {notifyPostMentions} from '../services/post-mentions';
 import type {Bindings,Variables} from '../types';
@@ -37,6 +38,7 @@ studentActivityRoutes.post('/activity',requireAuth,async c=>{
  select ${user.universityId}::uuid,id,${user.id}::uuid,${data.category},${data.title},${data.description.slice(0,500)},${data.description},${images[0]?.url??null},${audience}::jsonb,'PUBLISHED',now(),${data.requestId}::uuid from source
  on conflict(author_user_id,client_request_id)where client_request_id is not null do update set client_request_id=excluded.client_request_id where feed_posts.audience->>'activityRequestHash'=excluded.audience->>'activityRequestHash' returning id`));
  if(!post)throw new AppError(409,'CONFLICT','This request belongs to a different draft.');
+ queueFeedReview(c,post.id,user.universityId,data.title+'\n'+data.description);
  await notifyProfilePostPublished(c.env,post.id,user.id);await notifyPostMentions(c.env,post.id,user.id);
  return c.json(post,201);
 });

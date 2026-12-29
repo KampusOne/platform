@@ -347,6 +347,17 @@ describe("unified HTTP routes against the saved database schema", () => {
       400,
     );
   });
+  it("saves an alarm that was added without a network once, however often the phone sends it", async () => {
+    const alarm = { requestId: crypto.randomUUID(), label: "Morning lecture", time: "06:30", days: [1, 3], enabled: true, sound: "default", vibration: true, snoozeMinutes: 5, firesAt: null };
+    const first = await json(await request("/learning/alarms", "POST", alarm), 201);
+    const again = await json(await request("/learning/alarms", "POST", alarm), 200);
+    expect(again.id).toBe(first.id);
+    const alarms = (await json(await request("/learning/alarms"))).alarms.filter((row: { label: string }) => row.label === "Morning lecture");
+    expect(alarms).toHaveLength(1);
+    expect(alarms[0].days).toEqual([1, 3]);
+    await json(await request("/learning/alarms", "POST", { ...alarm, requestId: "not-an-id" }), 400);
+    await json(await request("/learning/alarms", "POST", { ...alarm, requestId: crypto.randomUUID(), days: [], firesAt: "2020-01-01T00:00:00Z" }), 400);
+  });
   it("revokes an entire device session immediately", async () => {
     const session = await createSession(env, {
       id: other,

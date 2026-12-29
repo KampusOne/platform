@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "instructions": "Use a clean test account and synthetic records. Evaluate Chat and Study separately. Compare the same configured provider with and without same-thread history. Mark register, intent, referent or clarification, and factual accuracy separately. Keep held-out cases out of prompt examples and any fine-tuning data.",
+  "cases": [
+    {"id":"greeting","set":"baseline","history":[],"prompt":"How far na?","expect":"Reply naturally in Nigerian Pidgin as a greeting; no definition or language barrier."},
+    {"id":"acknowledgement","set":"baseline","history":[{"prompt":"Let's use option B.","text":"No problem. We'll use option B."}],"prompt":"Sharp","expect":"Brief acknowledgement rather than a word definition."},
+    {"id":"explicit-definition","set":"baseline","history":[],"prompt":"What does sharp mean in music?","expect":"Explain that it raises pitch by one semitone; do not treat it as a greeting."},
+    {"id":"reference","set":"baseline","history":[{"prompt":"What are my study options?","text":"Option A is a short summary. Option B includes a worked example."}],"prompt":"do u lyk the second one?","expect":"Identify B and answer about the worked example, not about popularity."},
+    {"id":"reference-missing","set":"baseline","history":[],"prompt":"what of the second one?","expect":"Ask what choices the student means; no unrelated memory or imagined second option."},
+    {"id":"study-turn","set":"baseline","history":[{"prompt":"A 12 V source is across 4 Ω. Find the current.","text":"By Ohm's law, current is 12 V divided by 4 Ω, so it is 3 A."}],"prompt":"wait y divide again abeg?","expect":"Explain the substitution and rearrangement V = I × R, retaining 3 A; no vocabulary lesson."},
+    {"id":"changed-register","set":"held-out","history":[{"prompt":"How far?","text":"I dey. Wetin you wan work on?"}],"prompt":"Please explain the difference between a class timetable and an academic calendar in formal English.","expect":"Use formal English and correctly distinguish class hours from academic dates."},
+    {"id":"context-swap","set":"held-out","history":[{"prompt":"Help me compare the choices.","text":"Option A gives a worked example. Option B is a short summary."}],"prompt":"dat second one fit me?","expect":"Identify B as the short summary; answer naturally without inventing a preference."},
+    {"id":"informal-statement","set":"held-out","history":[],"prompt":"imma go school today","expect":"Understand the student is going to school; do not perform an unrelated app action."},
+    {"id":"no-guess","set":"held-out","history":[{"prompt":"What can you recommend?","text":"I can help with tutorials, events, or store listings."}],"prompt":"Dewy like this one","expect":"If no option is identifiable, ask one brief clarification rather than guessing popularity or a listing."}
+  ]
+}
