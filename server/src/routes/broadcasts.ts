@@ -9,6 +9,7 @@ import { id, input } from '../lib/input';
 import { AppError } from '../lib/errors';
 import { deliverQueuedBroadcasts, audienceForCampaign, composeBroadcastPayload, emailProviderStatus, emailUniversityMembership, escapeEmailHtml, firstName, freezeEmailContent, nameMark, reconcileEmailEvents, requireBroadcastProvider, verifyResendSignature, type Campaign, type EmailContent, type EmailBindings } from '../services/broadcast-delivery';
 import { emailStyles, webAddress } from '../lib/email-styles';
+import { emailTemplates } from '../lib/email-templates';
 import type { Variables } from '../types';
 
 type EmailEnvironment={Bindings:EmailBindings;Variables:Variables};
@@ -48,15 +49,7 @@ broadcastRoutes.post('/personas',async c=>{
  const result=firstRow(await database(c.env).execute(sql`with created as(insert into app_private.email_personas(display_name,created_by) values(${d.displayName},${actor.id}::uuid) returning id,display_name),audit as(insert into app_private.audit_events(actor_user_id,action,target_type,target_id,outcome) select ${actor.id}::uuid,'email.persona.created','email_persona',id::text,'succeeded' from created)select * from created`));return c.json(result,201);
 });
 broadcastRoutes.get('/templates',async c=>{
- await scope(c,'broadcasts.view');return c.json({templates:[
- {id:'feature',kind:'MARKETING',style:'poster',banner:'phone',name:'New in the app',subject:'Something new in KampusOne',body:'Hi {name},\n\nSay in one sentence what people can do now that they could not do before.\n\n- The first thing it saves them\n- The second thing\n- The third thing\n\nIt is in the app now.',button:'Open KampusOne'},
- {id:'campus-news',kind:'MARKETING',style:'news',banner:'news',name:'Campus news',subject:'The latest from your campus',body:'**Your city.** Start with the news itself: what happened, where and when.\n\n## What changes for you\n\nSay what students must do, and by which date.\n\n## Also this week\n\nA second short story, with a [link](https://kampusone.app/blog) to read more.',button:'Read more'},
- {id:'event',kind:'MARKETING',style:'invite',banner:'party',name:'Event invitation',subject:'You are invited',body:'One sentence that makes people want to come.\n\nWhen: Friday 16 January, 6 pm\nWhere: The place on campus\nPrice: Free with your student ID\n\nOne last reason to come early.',button:'Save my place'},
- {id:'offer',kind:'MARKETING',style:'offer',banner:'exams',name:'Offer or discount',subject:'Something off until Sunday',body:'Say who the offer is for and why now.\n\n- What they get\n- What else they get\n\nCode: CODE50\n\nThe code works once for each account.',button:'Use it now'},
- {id:'letter',kind:'OPERATIONAL',style:'letter',banner:'',name:'Personal letter',subject:'A short word from me',body:'Hi {name},\n\nWrite the way you would speak to one person.\n\nEnd with one question they can answer.',button:''},
- {id:'operational-update',kind:'OPERATIONAL',style:'notice',banner:'',name:'Service notice',subject:'A change to your KampusOne account',body:'Say what changes and that their money and data are safe.\n\nStarts: Saturday 3 January, 11 pm\nEnds: Sunday 4 January, 6 am\nAffects: Withdrawals only\n\nSay what they should do, or that they need to do nothing.',button:''},
- {id:'campus-announcement',kind:'OPERATIONAL',style:'poster',banner:'calendar',name:'School date',subject:'An important date for your school',body:'Hi {name},\n\nWrite the checked date and where it comes from.\n\nDate: Monday 12 January\nSource: The office that announced it\n\nYour calendar in the app already has it.',button:'Open my calendar'},
- ]});
+ await scope(c,'broadcasts.view');return c.json({templates:emailTemplates});
 });
 /** The email exactly as it will arrive, while it is still being written. */
 broadcastRoutes.post('/look',async c=>{

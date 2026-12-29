@@ -57,3 +57,7 @@
 - The second model on Groq was asked without `reasoning_format`, which would have shown its thoughts to the student. It is hidden now.
 - Kira's panel no longer turns into "About Kira" while it closes, and dates read "29 Dec 2026" instead of the American form.
 - The browser check of buying something was red since the marketplace was redesigned. It opens the shop first now, as people do.
+- **Noah knows Kira's eyes and voice.** The owner asked "Is OCR working currently" and heard that everything was healthy, while Google refused and the daily allowance was empty. `noah/senses.ts` now asks the picture model one word on the spot, reads why Google refuses and how many characters the standard voice has left. The answer comes without a model, and the same two facts are part of `system_health`.
+- "How many email templates do we have" lists the seven starting points by name. They moved to `lib/email-templates.ts`, so the Email page and Noah read the same list.
+- **Listening:** after a jump the line jumped back until the player's next report, and a second press on "Forward 15 seconds" counted from the old place. The goal now stays on the line until the player arrives there. A place chosen before the first play is no longer overruled by the saved one. Phones get this with the next Android build, the web app at once.
+- The words of a story sit in the middle on the web as they do on phones, and the campus map says so when a browser cannot draw it.

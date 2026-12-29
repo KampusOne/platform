@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
+import { emailTemplates } from "../lib/email-templates";
 import { arrivalsState } from "../services/mail-arrivals";
 import { listStories, postStories, readersOf, skipStories } from "./newsroom";
 import { noahSettings } from "./settings";
@@ -17,7 +18,9 @@ import { activeSellers, countThings, countableWords, crowd, newestPosts, schools
 import { shortNames } from "./places";
 import { waitingFollowUps } from "./reminders";
 import { clockOf, quoted, sayResult, whenWas } from "./say";
+import { picturesNow, voiceNow } from "./senses";
 import { size, storageReport } from "./storage";
+import { voiceFault } from "../services/kira-voice";
 import { findSchool, onePerson, type Turn } from "./tools";
 import { count, naira } from "./words";
 
@@ -302,15 +305,33 @@ async function talk(q: Q, first: string): Promise<Quick | null> {
   if (!q.sure && /^(?:who(?:'s| is)?|what(?:'s| is)?|tell me about) kira$/.test(clean)) return { text: "Kira is the assistant inside KampusOne. Students ask her about courses, timetables, results and campus life, and I direct her: what you teach me for her, she uses from then on." };
   return null;
 }
+/** "Is OCR working", "is Kira's voice on": asked on the spot, because an old answer would be worth nothing. */
+const eyes = /\b(?:ocr|scan(?:s|ner|ning)?|(?:image|picture|photo|document|result|timetable|pdf)s? (?:reading|reader|recognition|scan(?:ner|ning)?)|(?:read|reads|reading|scan|scans|scanning|see|seeing) (?:of )?(?:the |my |our |their )?(?:images?|pictures?|photos?|results?|timetables?|documents?|pdfs?))\b/;
+const speech = /\b(?:voice|voices|read(?:s|ing)? (?:aloud|out loud)|text to speech|tts)\b(?! (?:notes?|calls?|rooms?|messages?))/;
+async function senses(q: Q): Promise<Quick | null> {
+  const said = q.flat.replace(/\?+$/, "").trim(), sees = eyes.test(said), links = [{ title: "Open Kira", path: "/admin/controls/kira" }];
+  if (!sees && !speech.test(said) || /\bhow (?:many|much|often)\b/.test(said)) return null;
+  if (sees && /^(?:can|do|could|are) you\b/.test(said) && !leftover(said, /^(?:can|could|you|noah|read|reading|see|seeing|scan|scanning|ocr|images?|pictures?|photos?|results?|timetables?|documents?|pdfs?|upload(?:ed|s)?|send|sent|here|slack|also|able|any|if|too|chat|in)$/)) return { text: /\b(?:pdfs?|documents?)\b/.test(said) ? "Not files like PDFs yet. A picture or a screenshot of the page works, and so does a voice note." : pick(q, ["Yes. Put a picture here and say what you want to know. I also write down voice notes and act on them.", "Yes, send it here and tell me what to look for. A voice note works too."]) };
+  if (!/^(?:is|are|does|do|can|will|why|how|what|check|when|has|any)\b|\b(?:work|works|working|okay|ok|fine|down|on|off|broken|status|back)$/.test(said) || leftover(said, /^(?:ocr|scan(?:s|ner|ning)?|images?|pictures?|photos?|documents?|results?|timetables?|pdfs?|read|reads|reading|reader|recognition|see|seeing|natural|voices?|aloud|loud|out|text|speech|tts|kira(?:'s)?|she|her|app|work|works|working|okay|ok|fine|up|down|on|off|broken|status|state|available|active|still|back|currently|yet|today|can|will|why|check|isn't|not|doesn't|when|any|issues?|problems?|correctly|properly|well|using|able)$/)) return null;
+  const words = sees ? await picturesNow(q.turn.env) : await voiceNow(q.turn.env, undefined, /\bnatural\b/.test(said));
+  // "Yes" answers "is it working", not "how is it" or "why is it down".
+  return { text: /^(?:how|what|why|when|check)\b|\bstatus$/.test(said) ? words.replace(/^(?:Yes|No)\. (?=\p{L})/u, "") : words, links };
+}
+/** The starting points for an email, by name. */
+async function templates(q: Q): Promise<Quick | null> {
+  const said = q.flat.replace(/\?+$/, "").trim();
+  if (!/\b(?:e-?mails?|mails?)\b.{0,12}\b(?:templates?|designs?|styles?|layouts?)\b|\b(?:templates?|designs?|styles?|layouts?)\b.{0,14}\b(?:e-?mails?|mails?)\b|^(?:how many|what|which|list|show(?: me)?|any)\b.{0,12}\btemplates?\b/.test(said) || leftover(said, /^(?:e-?mails?|mails?|templates?|designs?|styles?|layouts?|list|which|any|available|use|send|sending|there|ready|made|saved|kinds?|types?|different)$/)) return null;
+  return { text: `${emailTemplates.length} to start from: ${emailTemplates.map((entry) => entry.name).slice(0, -1).join(", ")} and ${emailTemplates.at(-1)!.name}. Each has a look of its own. Name one and say what it should tell people, and I prepare it.`, links: [{ title: "Open Email", path: "/admin/content/email" }] };
+}
 async function health(q: Q): Promise<Quick | null> {
   if (/^(?:(?:is|are|how(?:'s| is)|why(?:'s| is)?|check|what(?:'s| is) (?:wrong|up) with) )?(?:my |the |our )?slack(?: (?:alerts?|notifications?|bot))?(?: (?:is |are |still |not |now )*(?:okay|ok|working|connected|fine|down|on|active|coming|status))?$/.test(q.flat.replace(/\?+$/, "").trim())) return slackNow(q);
   if (!/^(?:is|are|any|what(?:'s| is))?\s*(?:there )?(?:any )?(?:everything|all systems?|kira|slack|the (?:app|server|system|website|database)|system|server|app|issues?|problems?|errors?|bugs?|kampusone)\b.{0,30}\b(?:okay|ok|working|fine|good|down|up|slow|healthy|health|status|issues?|problems?|errors?|bugs?|today|now|running)$|^(?:system health|health check|any (?:issues?|problems?|errors?|bugs?))$/.test(q.flat.replace(/\?+$/, "").trim())) return null;
-  const db = database(q.turn.env), [jobs, asked, stuck] = await Promise.all([
+  const db = database(q.turn.env), [jobs, asked, stuck, voice] = await Promise.all([
     db.execute<{ job: string; failures: number }>(sql`select job,failures from app_private.job_health where failures>=3 order by failures desc limit 5`), db.execute<{ total: number; bad: number }>(sql`select count(*)::int total,(count(*) filter (where status='FAILED'))::int bad from app_private.ai_requests where created_at>now()-interval '1 day'`),
-    db.execute<{ total: number }>(sql`select count(*)::int total from app_private.notification_outbox where state in ('PENDING','PROCESSING') and created_at<now()-interval '15 minutes' and created_at>now()-interval '2 days'`),
+    db.execute<{ total: number }>(sql`select count(*)::int total from app_private.notification_outbox where state in ('PENDING','PROCESSING') and created_at<now()-interval '15 minutes' and created_at>now()-interval '2 days'`), voiceFault(q.turn.env),
   ]), kira = asked.rows[0]!, wait = stuck.rows[0]!.total, thinking = thinkingState();
   const wrong = [...jobs.rows.map((job) => `the job ${job.job} failed ${job.failures} times in a row`), ...(kira.total && kira.bad / kira.total > 0.2 ? [`${kira.bad} of ${kira.total} questions to Kira failed in the last day`] : []), ...(wait > 5 ? [`${wait} notifications are stuck`] : [])];
-  return { text: (wrong.length ? "Not everything. " + wrong.map((item) => item.charAt(0).toUpperCase() + item.slice(1)).join(". ") + ". Say “run the repair” and I will start on it." : `Everything is running. Kira answered ${kira.total - kira.bad} of ${count(kira.total, "question")} in the last day, no job is failing and no message is stuck.`) + (thinking.allowanceGone ? " Today's free AI allowance is used up, so Kira and I think through our backup until 1 AM." : ""), links: [{ title: "Open System", path: "/admin/controls/system" }] };
+  return { text: (wrong.length ? "Not everything. " + wrong.map((item) => item.charAt(0).toUpperCase() + item.slice(1)).join(". ") + ". Say “run the repair” and I will start on it." : `Everything is running. Kira answered ${kira.total - kira.bad} of ${count(kira.total, "question")} in the last day, no job is failing and no message is stuck.`) + (thinking.allowanceGone ? " Today's free AI allowance is used up, so Kira and I think through our backup until 1 AM." : "") + (voice ? ` Google refuses Kira's natural voice${/billing|free tier/i.test(voice.reason ?? "") ? " until the project behind its key has billing" : ""}, so the standard one reads.` : ""), links: [{ title: "Open System", path: "/admin/controls/system" }] };
 }
 /** Where alerts go, and when the last one arrived. */
 async function slackNow(q: Q): Promise<Quick> {
@@ -416,7 +437,7 @@ export async function quickAnswer(turn: Turn, memory: Memory, run: Run, sure: bo
   const flat = first.replace(before, "").replace(after, "").trim() || first;
   const seed = [...first].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) >>> 0, memory.history.length + Math.floor(Date.now() / 60_000));
   const q: Q = { turn, memory, run, sure, flat, asks: /\?/.test(text) || /^(?:how|what|who|when|where|which|why|is|are|was|were|did|do|does|has|have|any|can|could|will|should)\b/.test(flat), links: linksIn(text), seed };
-  for (const intent of [reply, toEveryone, links, remind, report, stories, decide, notes, aboutMail, isItDone, crowds, money, things, storage, whatWaits, health, latestPosts, person, (entry: Q) => talk(entry, first)]) {
+  for (const intent of [reply, toEveryone, links, remind, report, stories, decide, notes, templates, aboutMail, isItDone, crowds, money, things, storage, whatWaits, senses, health, latestPosts, person, (entry: Q) => talk(entry, first)]) {
     // Inside a support thread the words are usually meant for the student, so only what he asks for there is answered.
     const answer = await intent(turn.about && !sure && intent !== reply ? { ...q, sure: true } : q);
     if (answer) return answer;

@@ -71,6 +71,26 @@ beforeEach(() => { steps = "gone"; asked.length = 0; thread = null; restingPlace
 afterAll(async () => { vi.unstubAllGlobals(); await db?.close(); });
 
 describe("Noah answers his boss", () => {
+  it("knows whether pictures are read and the voice works at this moment, and names the email templates", async () => {
+    const more = env as unknown as Record<string, unknown>;
+    expect((await say("Is OCR working currently")).text).toMatch(/^Not before 1 AM/);
+    more.GROQ_API_KEY = "test"; more.GEMINI_API_KEY = "test";
+    more.PRIVATE_BUCKET = { get: async (key: string) => (key.includes("natural-voice") ? { json: async () => ({ at: new Date().toISOString(), reason: "Google refused the expressive voice (403). PERMISSION_DENIED: Please set up billing." }) } : null), put: async () => undefined };
+    try {
+      expect((await say("is kira reading timetables now?")).text).toMatch(/spare reader.*one picture a minute\. Google's reader is off because the project behind its key has no billing\.$/);
+      expect((await say("does kira's voice work")).text).toMatch(/Today's free allowance on Cloudflare is used up, so phones and browsers read with their own voice until 1 AM\.$/);
+      expect((await say("is everything working")).text).toMatch(/Google refuses Kira's natural voice until the project behind its key has billing/);
+      steps = ["ok", "ok"];
+      expect((await say("why is kira's voice not working")).text).toMatch(/not with the natural voice\. Google refuses it because the project behind the key has no billing\. The standard voice reads instead, with 1,000 characters left today/);
+      expect((await say("is the scanner working")).text).toMatch(/^Yes\. I just asked/);
+    } finally { delete more.GROQ_API_KEY; delete more.GEMINI_API_KEY; delete more.PRIVATE_BUCKET; steps = "gone"; }
+    expect((await say("Can you read images i upload to you here")).text).toMatch(/^Yes/); expect((await say("can you read pdfs")).text).toMatch(/^Not files like PDFs yet/);
+    const templates = await say("How many email templates do we have");
+    expect(templates.text).toMatch(/^7 to start from: New in the app, .* and School date\./); expect(templates.links?.[0]?.path).toBe("/admin/content/email");
+    // Something else about pictures or emails is no question about the state of things.
+    asked.length = 0; await say("send an email about reading results to everyone in 300 level engineering"); expect(asked.length).toBeGreaterThan(0);
+    await db.query("delete from app_private.noah_follow_ups");
+  });
   it("knows the plain numbers while no model is free", async () => {
     expect((await say("How many users do we have now")).text).toMatch(/\b3 active users\b/);
     expect((await say("How much do we have in revenue now")).text).toMatch(/No payment has come in yet/);
