@@ -18,7 +18,7 @@ describe("Kira private inference",()=>{
     vi.stubGlobal("fetch",post);
     expect(await paddleText(env,page,Date.now()+15000)).toBe("Chapter one");
     expect(post).toHaveBeenCalledWith("https://models.example.org/v1/ocr",expect.objectContaining({
-      method:"POST",body:JSON.stringify(page),redirect:"error",
+      method:"POST",body:JSON.stringify(page),redirect:"manual",
     }));
   });
   it("falls back on expiring, unsupported or illegible requests",async()=>{

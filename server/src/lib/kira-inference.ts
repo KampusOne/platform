@@ -28,7 +28,7 @@ export async function inferenceRequest(env: AIEnvironment, path: InferencePath, 
   const endpoint = inferenceEndpoint(env, path);
   if (!endpoint || timeout < 500) throw new Error("Inference unavailable");
   const response = await fetcher(endpoint, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(timeout),
+    method: "POST", redirect: "manual", signal: AbortSignal.timeout(timeout),
     headers: { Authorization: "Bearer " + env.KIRA_INFERENCE_SECRET, "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });

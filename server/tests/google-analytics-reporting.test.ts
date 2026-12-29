@@ -79,7 +79,7 @@ describe("server GA4 reporting adapter", () => {
         }),
       };
     const fetch = vi.fn(async (url: string, init: RequestInit) => {
-      expect(init.redirect).toBe("error");
+      expect(init.redirect).toBe("manual");
       expect(init.signal).toBeDefined();
       if (url === "https://oauth2.googleapis.com/token") {
         const body = new URLSearchParams(String(init.body)),

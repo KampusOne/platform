@@ -45,9 +45,11 @@ describe('live gateway authorization against current PostgreSQL state',()=>{
   });
   it('routes only the current user/tenant and rejects a stale tenant or revoked session',async()=>{
     expect((await upgrade()).status).toBe(204);expect(scopes).toEqual([JSON.stringify([user,campus])]);
+    // React Native names the server itself as the origin of a connection.
+    expect((await upgrade(ticket,'https://api.example.invalid')).status).toBe(204);expect(scopes).toHaveLength(2);
     await db.query('update public.profiles set university_id=$2 where user_id=$1',[user,otherCampus]);expect((await upgrade()).status).toBe(401);
     await db.query('update public.profiles set university_id=$2 where user_id=$1',[user,campus]);
     await db.query('update public.refresh_tokens set revoked_at=now() where user_id=$1',[user]);expect((await upgrade()).status).toBe(401);
-    expect(scopes).toHaveLength(1);
+    expect(scopes).toHaveLength(2);
   });
 });

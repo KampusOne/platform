@@ -71,6 +71,7 @@ export async function verifyAcademicImports(env: AIEnvironment, fixtures: {
         : result.documentType === 'class_timetable' && result.entries.some(entry => {const row=entry as {courseCode:string;dayOfWeek:number;startsAt:string;endsAt:string};return row.courseCode.replace(/\s/g,'') === 'MAT101' && row.dayOfWeek===1 && row.startsAt==='08:00' && row.endsAt==='09:00';});
       return { name, outcome: valid ? 'extraction_succeeded' : 'extraction_unusable', provider:generated.provider, classes: result.entries.length,
         events: result.events.length, elapsedMs: Date.now() - start,
+        ...(!valid&&!name.startsWith('faculty')?{publicFixture:{entries:result.entries.slice(0,3),reads:reads.slice(0,2)}}:{}),
         ...(name.startsWith('faculty')&&!valid?{mismatches:expectedFaculty.filter(expected=>!actualFaculty.some(actual=>JSON.stringify(actual)===JSON.stringify(expected))),actual:actualFaculty,diagnostic:{reads}}: {}) };
     } catch (error) {
       let diagnostic: Record<string,unknown>|undefined;
