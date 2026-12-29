@@ -179,6 +179,12 @@ try {
     assert.deepEqual(s.errors, []); results.push({ width, bookmarks: true, pinnedAction: true, timeline: true, review: true });
     await s.context.close();
   }
+  // A long list only holds the rows near the screen, so the check scrolls like a thumb does.
+  const reach = async (page, name) => {
+    const row = page.getByRole('button', { name });
+    for (let n = 0; n < 60 && !await row.count(); n++) { await page.mouse.move(160, 480); await page.mouse.wheel(0, 700); await page.waitForTimeout(60); }
+    assert.equal(await row.count(), 1, `The list never showed ${name}`);
+  };
   // The marketplace opens with the shops. Products are inside a shop.
   const enterShop = async page => {
     await page.getByRole('button', { name: /^Shop Campus Audio/ }).click();
@@ -255,7 +261,7 @@ try {
     await s.open('/tutorials','Video lesson 01');
     const videoCard = await s.page.getByRole('button',{name:/^Video lesson 01,/}).boundingBox();
     assert.ok(videoCard && videoCard.width >= width - 64, 'Video uses a whole row');
-    assert.equal(await s.page.getByRole('button',{name:/^Video lesson 30,/}).count(),1);assert.equal(await s.page.getByRole('button',{name:/^Video lesson 31,/}).count(),0);
+    await reach(s.page,/^Video lesson 30,/);assert.equal(await s.page.getByRole('button',{name:/^Video lesson 31,/}).count(),0);
     await s.page.getByRole('button',{name:'Tutorials page 2',exact:true}).click();await s.page.getByText('Video lesson 31',{exact:true}).waitFor();
     await s.page.getByRole('button',{name:'Tutorials page 3',exact:true}).click();await s.page.getByText('Video lesson 61',{exact:true}).waitFor();
     await s.page.getByLabel('Tutorials pagination',{exact:true}).scrollIntoViewIfNeeded();await s.page.screenshot({path:resolve(evidence,`tutorials-pagination-${width}.png`)});

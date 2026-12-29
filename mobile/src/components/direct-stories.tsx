@@ -542,7 +542,7 @@ function StoryComposer({
                 placeholderTextColor={file ? canvas.text : canvas.secondary} accessibilityLabel="Story text"
                 selectionColor={theme.peach} textAlign="center" textAlignVertical="center"
                 style={{fontFamily:textFaces[presentation.face],fontSize:storyFontSize(presentation,body.length,width,height),
-                  color:canvas.text,maxHeight:"100%",maxWidth:"100%",minWidth:"48%",minHeight:48,paddingVertical:7,paddingHorizontal:12,
+                  color:canvas.text,textAlign:"center",maxHeight:"100%",maxWidth:"100%",minWidth:"48%",minHeight:48,paddingVertical:7,paddingHorizontal:12,
                   borderRadius:12,backgroundColor:canvas.plate}}/>
             </View>
             {!!busy && <Text accessibilityLiveRegion="polite" style={[styles.detail,{color:canvas.ink,padding:10}]}>{busy}</Text>}
