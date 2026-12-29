@@ -655,9 +655,15 @@ type StudentEvent=z.infer<typeof eventSchema>&{at?:string};
 /** One statement for the hourly limit and all rows. */
 async function recordEvents(env:Bindings,user:{id:string;universityId?:string|null},events:StudentEvent[]){
  // The answer is remembered for each environment, so this asks the database once and not for every event.
- if(!await adminWorkspaceReady(env))return false;
+ const extended=await adminWorkspaceReady(env);
+ if(!extended){
+  // A database that still waits for its update keeps the simple events only.
+  if(!firstRow(await database(env).execute<{ready:boolean}>(sql`select to_regclass('public.product_events')is not null ready`))?.ready)return false;
+  events=events.filter(({event})=>!['ui_interaction','content_action','scroll_depth'].includes(event));
+  if(!events.length)return false;
+ }
  const row=firstRow(await database(env).execute<{allowed:boolean}>(sql`with rate as materialized(select app_private.consume_request_rate_limit('PRODUCT_EVENT',${user.id},2000,3600,3600) allowed),
-   kept as(insert into public.product_events(user_id,institution_id,event_name,screen,feature,error_code,client_request_id,platform,action,component,percent_scrolled,created_at) select ${user.id}::uuid,${user.universityId??null}::uuid,x.event,x.screen,x.feature,x."errorCode",x."requestId",x.platform,x.action,x.component,x."percentScrolled",coalesce(x.at,now()) from jsonb_to_recordset(${JSON.stringify(events)}::jsonb) x("requestId" uuid,event text,screen text,feature text,"errorCode" text,platform text,action text,component text,"percentScrolled" smallint,at timestamptz),rate where rate.allowed on conflict(user_id,client_request_id) do nothing returning 1)
+   kept as(insert into public.product_events(user_id,institution_id,event_name,screen,feature,error_code,client_request_id,created_at${extended?sql`,platform,action,component,percent_scrolled`:sql``}) select ${user.id}::uuid,${user.universityId??null}::uuid,x.event,x.screen,x.feature,x."errorCode",x."requestId",coalesce(x.at,now())${extended?sql`,x.platform,x.action,x.component,x."percentScrolled"`:sql``} from jsonb_to_recordset(${JSON.stringify(events)}::jsonb) x("requestId" uuid,event text,screen text,feature text,"errorCode" text,platform text,action text,component text,"percentScrolled" smallint,at timestamptz) cross join rate where rate.allowed on conflict(user_id,client_request_id) do nothing)
   select allowed from rate`));
  if(!row?.allowed)throw new AppError(429,'RATE_LIMITED','Too many activity events.');
  return true;
