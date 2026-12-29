@@ -109,6 +109,8 @@ export function AudiobookPlayer({
       if (alive.current) {
         setBusy(false);
         setPreview(null);
+        // Somebody moved the slider while something else was on its way.
+        if (queued.current !== null) void followSlider();
       }
     }
   };
@@ -177,15 +179,16 @@ export function AudiobookPlayer({
   const gestureSeek = (value: number) => {
     if (!ready) return;
     queued.current = value;
-    if (pending.current) return;
-    void run(async () => {
+    if (!pending.current) void followSlider();
+  };
+  const followSlider = () =>
+    run(async () => {
       while (queued.current !== null && alive.current) {
         const target = queued.current;
         queued.current = null;
         await player.seekTo(target);
       }
     });
-  };
   const controlStyle = {
     width: 44,
     height: 44,

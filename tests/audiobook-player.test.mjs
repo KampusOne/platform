@@ -88,6 +88,14 @@ test('rapid audiobook taps preserve the final queued seek while a native seek is
  waits.shift()();await h.settle();h.unmount();
 });
 
+test('a slider move during a jump of the buttons is carried out afterwards', async () => {
+  const waiting = []; const h = fixture({ seek: () => new Promise(resolve => waiting.push(resolve)) });
+  h.by('Forward 15 seconds').props.onPress(); h.render();
+  assert.equal(h.by('Forward 15 seconds').props.disabled, true); assert.equal(h.slider().props.disabled, false);
+  h.slider().props.onSeek(31); h.slider().props.onSeek(32); h.render(); assert.deepEqual(h.calls, [['seek', 20]]);
+  waiting.shift()(); await h.settle(); assert.deepEqual(h.calls, [['seek', 20], ['seek', 32]]);
+  waiting.shift()(); await h.settle(); assert.equal(h.by('Forward 15 seconds').props.disabled, false); h.unmount();
+});
 test('Studio seeks and restores speed before playing, with one advance per completion',async()=>{
   let advances=0, stops=0;const progress=[];
   const h=fixture({studio:true,chapter:'Part 3 of 5',initialSeconds:18.5,initialSpeed:1.5,autoPlay:true,

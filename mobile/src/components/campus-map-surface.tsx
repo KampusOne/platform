@@ -36,7 +36,7 @@ export function CampusMapSurface({payload,onPick,onError,onPoint,safeInsets}:{
   onPoint?:(coordinate:MapCoordinate)=>void;
   safeInsets?:{top:number;bottom:number};
 }){
-  const webRef=useRef<WebView>(null),frameRef=useRef<HTMLIFrameElement>(null),[ready,setReady]=useState(false);
+  const webRef=useRef<WebView>(null),frameRef=useRef<HTMLIFrameElement>(null),[ready,setReady]=useState(false),[stuck,setStuck]=useState(false);
   const latest=useRef(payload),lastSent=useRef<MapPayload|null>(null),callbacks=useRef({onPick,onError,onPoint});
   latest.current=payload;callbacks.current={onPick,onError,onPoint};
   const src=Platform.OS==='web'?new URL('/maps/view.html',window.location.origin).href:productionViewer;
@@ -57,7 +57,7 @@ export function CampusMapSurface({payload,onPick,onError,onPoint,safeInsets}:{
       else if(message.type==='point'&&Array.isArray(message.coordinate)&&message.coordinate.length===2&&message.coordinate.every((n:unknown)=>typeof n==='number'&&Number.isFinite(n))){
         const coordinate=message.coordinate as MapCoordinate;
         if(Math.abs(coordinate[0])<=180&&Math.abs(coordinate[1])<=90)callbacks.current.onPoint?.(coordinate);
-      }else if(message.type==='error'&&typeof message.message==='string')callbacks.current.onError(message.message);
+      }else if(message.type==='error'&&typeof message.message==='string'){setStuck(true);callbacks.current.onError(message.message);}
     }catch{}
   };
   useEffect(()=>{
@@ -70,16 +70,16 @@ export function CampusMapSurface({payload,onPick,onError,onPoint,safeInsets}:{
   },[src]);
   useEffect(()=>{if(ready)send();},[payload,ready]);
   useEffect(()=>{
-    if(ready)return;
+    if(ready||stuck)return;
     const timeout=setTimeout(()=>callbacks.current.onError('The map is taking longer to load. Check your connection and retry.'),12000);
     return()=>clearTimeout(timeout);
-  },[ready]);
+  },[ready,stuck]);
   return <View style={[StyleSheet.absoluteFill,{top:safeInsets?.top??0,bottom:safeInsets?.bottom??0}]}>
     {Platform.OS==='web'?createElement('iframe',{ref:frameRef,src,title:'Interactive campus map',allow:'geolocation',style:{border:0,width:'100%',height:'100%',background:'#edeae3'}}):
       <WebView ref={webRef} source={nativeSource} originWhitelist={['https://mobile.kampusone.app']} onShouldStartLoadWithRequest={r=>{
         if(r.url==='about:blank')return true;
         try{const next=new URL(r.url),trusted=new URL(src);return next.origin===trusted.origin&&next.pathname.startsWith('/maps/');}catch{return false;}
       }} javaScriptEnabled domStorageEnabled cacheEnabled androidLayerType="hardware" setSupportMultipleWindows={false} scrollEnabled={false} bounces={false} onLoadEnd={()=>send()} onMessage={event=>receive(event.nativeEvent.data)} onError={()=>onError('The campus map could not load. Check your connection and try again.')} style={{flex:1,backgroundColor:'#edeae3'}}/>}
-    {!ready?<View pointerEvents="none" style={{position:'absolute',top:'48%',alignSelf:'center',padding:12,backgroundColor:'#fff',borderRadius:12}}><Text>Loading campus map…</Text></View>:null}
+    {!ready&&!stuck?<View pointerEvents="none" style={{position:'absolute',top:'48%',alignSelf:'center',padding:12,backgroundColor:'#fff',borderRadius:12}}><Text>Loading campus map…</Text></View>:null}
   </View>;
 }

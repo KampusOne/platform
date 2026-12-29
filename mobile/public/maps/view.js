@@ -19,6 +19,9 @@ function imageryStyle(aerial){
   map.setPaintProperty('base','raster-saturation',aerial?.08:.21);
 }
 
+// Some browsers and old phones have no WebGL, which draws the map. They are told so instead of waiting for ever.
+const canDraw=()=>{try{const canvas=document.createElement('canvas');return Boolean(canvas.getContext('webgl2')||canvas.getContext('webgl'));}catch{return true;}};
+if(!canDraw())post({type:'error',message:'This browser cannot draw the map. You can still search for places.'});
 let catalog=createDefaultMapSources(),campusId='',focusNonce=0,lastLayer='osm',failures=0,loaded=false,lastRoute='',latest=null,lastTiles=JSON.stringify(catalog.sources[0].tiles),renderedFeatures=null,lastPlaces=null,lastSelection='',lastPadding='',lastThreeD=false;
 const map=new maplibregl.Map({container:'map',style:{version:8,sources:{base:{type:'raster',tiles:catalog.sources[0].tiles,tileSize:256,attribution:catalog.sources[0].attribution}},layers:[{id:'base',type:'raster',source:'base',paint:{'raster-saturation':.18,'raster-contrast':.04,'raster-fade-duration':220}}]},center:[5.618838,6.398255],zoom:15,minZoom:2,maxZoom:20,dragRotate:true,touchZoomRotate:true,attributionControl:false});
 map.addControl(new maplibregl.AttributionControl({compact:true}),'top-left');
