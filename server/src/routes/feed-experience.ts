@@ -66,6 +66,8 @@ feedExperienceRoutes.get("/:id/comments", requireAuth, async (c, next) => {
   if (!c.res.ok || !await feedExperienceReady(c.env)) return;
   const payload = await c.res.clone().json() as { comments?: Record<string, unknown>[] };
   const comments = payload.comments ?? [];
+  // The list already carries its pictures when it was read together with them.
+  if (comments.every((comment) => comment.image_url !== undefined)) return;
   const ids = comments.filter((comment) => !comment.is_deleted).map((comment) => String(comment.id)).filter((id) => uuid.safeParse(id).success);
   if (!ids.length) return;
   const media = await database(c.env).execute<{ id: string; media_object_id: string }>(sql`
@@ -82,18 +84,17 @@ feedExperienceRoutes.put("/:id/view", requireAuth, async (c) => {
   c.header("Cache-Control", "private, no-store");
   const university = campus(c), user = currentUser(c), postId = identifier(c.req.param("id"));
   if (!await feedExperienceReady(c.env)) throw new AppError(503, "PROVIDER_UNAVAILABLE", "View tracking is not available yet.");
-  await quota(c, "FEED_VIEW", 1800);
-  await database(c.env).execute(sql`
-    insert into public.feed_post_views(post_id,institution_id,user_id)
-    select posts.id,posts.university_id,${user.id}::uuid from public.feed_posts posts where posts.id=${postId}::uuid and ${visiblePost(university)} and ${unblockedAuthor(user.id, sql`posts.author_user_id`)}
-    on conflict(post_id,user_id) do nothing
-  `);
-  const result = firstRow(await database(c.env).execute<{ view_count: number }>(sql`
-    select (select count(*)::int from public.feed_post_views v where v.post_id=posts.id) as view_count
-    from public.feed_posts posts where posts.id=${postId}::uuid and ${visiblePost(university)} and ${unblockedAuthor(user.id, sql`posts.author_user_id`)}
+  // The hourly limit, the view and the new number in one statement, because this runs for every post somebody scrolls past.
+  const reader = await sha256(user.id);
+  const result = firstRow(await database(c.env).execute<{ allowed: boolean; view_count: number | null }>(sql`
+    with rate as materialized(select app_private.consume_request_rate_limit('FEED_VIEW',${reader},1800,3600,3600) allowed),
+     post as materialized(select posts.id,posts.university_id from public.feed_posts posts,rate where rate.allowed and posts.id=${postId}::uuid and ${visiblePost(university)} and ${unblockedAuthor(user.id, sql`posts.author_user_id`)}),
+     seen as(insert into public.feed_post_views(post_id,institution_id,user_id) select id,university_id,${user.id}::uuid from post on conflict(post_id,user_id) do nothing returning 1)
+    select rate.allowed,(select (select count(*)::int from public.feed_post_views v where v.post_id=post.id)+(select count(*)::int from seen) from post) as view_count from rate
   `));
-  if (!result) throw new AppError(404, "NOT_FOUND", "This post is unavailable.");
-  return c.json(result);
+  if (!result?.allowed) throw new AppError(429, "RATE_LIMITED", "Please wait before trying again.");
+  if (result.view_count === null) throw new AppError(404, "NOT_FOUND", "This post is unavailable.");
+  return c.json({ view_count: result.view_count });
 });
 // Watch time only improves ranking. A claim longer than the real elapsed time is ignored.
 feedExperienceRoutes.put("/:id/watch", requireAuth, async (c) => {

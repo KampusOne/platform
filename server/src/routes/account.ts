@@ -416,10 +416,16 @@ function isStreakSchemaDrift(error: unknown) {
 
 async function streakSnapshot(env: Bindings, userId: string) {
   const db = database(env);
-  const result = await db.execute<StreakRow>(sql`select
+  const days = db.execute<{ day: string }>(
+    sql`select day::text from public.streak_activity_days where user_id=${userId}::uuid and day >= (now() at time zone 'Africa/Lagos')::date-365 order by day`,
+  ).then((activity) => ({ days: activity.rows.map((row) => row.day) }), (error: unknown) => ({ error }));
+  const [result, today] = await Promise.all([
+    db.execute<StreakRow>(sql`select
     case when last_day >= (now() at time zone 'Africa/Lagos')::date-1 then current_days else 0 end current_days,
     longest_days,goal_days,last_day::text
-    from public.user_streaks where user_id=${userId}::uuid`);
+    from public.user_streaks where user_id=${userId}::uuid`),
+    db.execute<{ today: string }>(sql`select (now() at time zone 'Africa/Lagos')::date::text as today`),
+  ]);
   const streak =
     firstRow(result) ?? {
       current_days: 0,
@@ -429,13 +435,10 @@ async function streakSnapshot(env: Bindings, userId: string) {
     };
 
   let activityDays: string[];
-  try {
-    const activity = await db.execute<{ day: string }>(
-      sql`select day::text from public.streak_activity_days where user_id=${userId}::uuid and day >= (now() at time zone 'Africa/Lagos')::date-365 order by day`,
-    );
-    activityDays = activity.rows.map((row) => row.day);
-  } catch (error) {
-    if (!isStreakSchemaDrift(error)) throw error;
+  const activity = await days;
+  if ("days" in activity) activityDays = activity.days;
+  else {
+    if (!isStreakSchemaDrift(activity.error)) throw activity.error;
     // The legacy streak row still records the genuine last check-in. Preserve
     // that day instead of failing the entire page while the activity table is
     // unavailable.
@@ -451,11 +454,7 @@ async function streakSnapshot(env: Bindings, userId: string) {
     activityDays = activityDaysFromCurrentRun;
   }
 
-  const clock = firstRow(
-    await db.execute<{ today: string }>(
-      sql`select (now() at time zone 'Africa/Lagos')::date::text as today`,
-    ),
-  );
+  const clock = firstRow(today);
   return {
     streak,
     activityDays,

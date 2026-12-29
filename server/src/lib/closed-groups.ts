@@ -18,8 +18,12 @@ export async function closedGroups(env: Bindings): Promise<Set<string>> {
 export const forgetClosedGroups = () => { held = null; };
 /** Nobody reads or writes in a group that was taken down, whichever address the app uses for it. */
 export const openGroupsOnly: MiddlewareHandler<{ Bindings: Bindings; Variables: Variables }> = async (c, next) => {
-  const group = c.req.param("id")?.toLowerCase();
-  if (group && (await closedGroups(c.env)).has(group)) throw new AppError(403, "FORBIDDEN", "Campus One took this group down. If you created it and think this is a mistake, write to us in Help & support.");
-  await next();
+  const group = c.req.param("id")?.toLowerCase(), closed = closedGroups(c.env);
+  // Reading may start at the same time: what it finds is thrown away when the group is closed. A change has to wait.
+  if (c.req.method === "GET") await next();
+  if (group && (await closed).has(group)) throw new AppError(403, "FORBIDDEN", "Campus One took this group down. If you created it and think this is a mistake, write to us in Help & support.");
+  if (c.req.method !== "GET") await next();
 };
+/** For lists that leave closed groups out: the short list is asked for together with the groups. */
+export const closedGroupsSoon: MiddlewareHandler<{ Bindings: Bindings; Variables: Variables }> = async (c, next) => { void closedGroups(c.env); await next(); };
 export async function withoutClosed<T extends { id: string }>(env: Bindings, rows: T[]) { const closed = await closedGroups(env); return closed.size ? rows.filter((row) => !closed.has(String(row.id).toLowerCase())) : rows; }

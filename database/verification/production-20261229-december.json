@@ -53,6 +53,10 @@
     {
       "version": "20261229180000_year_summary",
       "sourceBlobSha": "8daafb9500010af34415b6eba3d5ec499779a210"
+    },
+    {
+      "version": "20261229210000_room_for_ten_thousand",
+      "sourceBlobSha": "e510331680cc96b8f92deedbd9db1b67ac15f2fd"
     }
   ],
   "checks": {

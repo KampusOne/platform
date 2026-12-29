@@ -61,7 +61,10 @@ type AttentionItem = {
 // explicitly marked not connected; nothing is estimated.
 // ---------------------------------------------------------------------------
 adminV2Routes.get("/attention", async (c) => {
-  const db = database(c.env), ready = await v2Readiness(c.env), items: AttentionItem[] = [];
+  // Every part looks something up on its own, so they all start together.
+  const db = database(c.env), ready = await v2Readiness(c.env);
+  const parts: (() => Promise<AttentionItem[]>)[] = [async () => {
+    const items: AttentionItem[] = [];
   const support = await scopeFor(c, "support.view");
   if (support) {
     const row = firstRow(await db.execute<{ waiting: number; overdue: number; unassigned: number }>(ready.support ? sql`
@@ -78,6 +81,9 @@ adminV2Routes.get("/attention", async (c) => {
     const waiting = Number(row?.waiting ?? 0), overdue = Number(row?.overdue ?? 0);
     items.push({ key: "support", label: "Tickets waiting for a reply", detail: overdue ? `${overdue} waiting more than 24 hours` : waiting ? "All within 24 hours" : "Inbox is clear", count: waiting, state: "ready", severity: overdue ? "critical" : waiting ? "attention" : "clear", href: "/admin/support", breakdown: [{ label: "Over 24 hours", value: overdue }, { label: "Unassigned", value: Number(row?.unassigned ?? 0) }] });
   }
+    return items;
+  }, async () => {
+    const items: AttentionItem[] = [];
   const calendar = await scopeFor(c, "calendar.view");
   if (calendar) {
     if (!ready.calendar) items.push({ key: "calendar", label: "Calendar drafts to review", detail: "Awaiting the calendar database update", count: null, state: "not_connected", severity: "unknown", href: "/admin/calendar" });
@@ -87,6 +93,9 @@ adminV2Routes.get("/attention", async (c) => {
       items.push({ key: "calendar", label: "Calendar drafts to review", detail: rows.rows.length ? flagged ? `${flagged} rows need a decision before publishing` : "Ready for an authorised publisher" : "No draft is waiting", count: rows.rows.length, state: "ready", severity: rows.rows.length ? "attention" : "clear", href: "/admin/calendar" });
     }
   }
+    return items;
+  }, async () => {
+    const items: AttentionItem[] = [];
   const moderation = await scopeFor(c, "content.view");
   if (moderation) {
     const row = firstRow(await db.execute<{ feed: number; messages: number }>(sql`
@@ -96,12 +105,18 @@ adminV2Routes.get("/attention", async (c) => {
     const feed = Number(row?.feed ?? 0);
     items.push({ key: "moderation", label: "Moderation reports", detail: "Feed posts open for review. Events, Padi listings and Stories reports are not connected yet.", count: feed, state: "ready", severity: feed ? "attention" : "clear", href: "/admin/moderation", breakdown: [{ label: "Feed posts (open)", value: feed }, { label: "Message reports (7 days)", value: Number(row?.messages ?? 0) }] });
   }
+    return items;
+  }, async () => {
+    const items: AttentionItem[] = [];
   const applications = await scopeFor(c, "agents.view");
   if (applications) {
     const row = firstRow(await db.execute<{ pending: number }>(sql`select count(*)::int pending from public.agent_applications where status in ('SUBMITTED','IN_REVIEW') and (${applications.scope}::uuid is null or university_id = ${applications.scope}::uuid)`));
     const pending = Number(row?.pending ?? 0);
     items.push({ key: "applications", label: "Agent applications", detail: "Submitted and in review", count: pending, state: "ready", severity: pending ? "attention" : "clear", href: "/admin/sellers" });
   }
+    return items;
+  }, async () => {
+    const items: AttentionItem[] = [];
   const health = await scopeFor(c, "overview.view");
   if (health) {
     // Outbox and Kira failures are platform-wide and carry no university, so only
@@ -115,6 +130,9 @@ adminV2Routes.get("/attention", async (c) => {
     const total = breakdown.reduce((sum, item) => sum + item.value, 0);
     items.push({ key: "failures", label: "Operational failures", detail: "Request errors and slow routes need telemetry that is not connected yet", count: total, state: "ready", severity: total ? "critical" : "clear", href: "/admin/controls/system", breakdown });
   }
+    return items;
+  }, async () => {
+    const items: AttentionItem[] = [];
   const finance = await scopeFor(c, "finance.view");
   if (finance) {
     const row = firstRow(await db.execute<{ anomalies: number }>(sql`
@@ -126,6 +144,9 @@ adminV2Routes.get("/attention", async (c) => {
     const anomalies = Number(row?.anomalies ?? 0);
     items.push({ key: "payments", label: "Payments needing review", detail: "Paid event orders without an issued ticket are not connected yet", count: anomalies, state: "ready", severity: anomalies ? "critical" : "clear", href: "/admin/finance/refunds" });
   }
+    return items;
+  }];
+  const items = (await Promise.all(parts.map((part) => part()))).flat();
   return c.json({ generatedAt: new Date().toISOString(), today: lagosDay(), items });
 });
 
@@ -161,8 +182,9 @@ adminV2Routes.get("/reports/milestones/progress", async (c) => {
   }
   async function dailyCumulative(source: SQL) {
     const rows = await db.execute<{ day: string; value: number }>(sql`
-      with days as (select generate_series((${since}::timestamptz at time zone 'Africa/Lagos')::date, (now() at time zone 'Africa/Lagos')::date, interval '1 day')::date d)
-      select d::text as day, (select count(*)::int from (${source}) s where (s.occurred_at at time zone 'Africa/Lagos')::date <= d) value from days order by d`);
+      with days as (select generate_series((${since}::timestamptz at time zone 'Africa/Lagos')::date, (now() at time zone 'Africa/Lagos')::date, interval '1 day')::date d),
+        counted as (select greatest((s.occurred_at at time zone 'Africa/Lagos')::date, (${since}::timestamptz at time zone 'Africa/Lagos')::date) d, count(*)::int n from (${source}) s group by 1)
+      select days.d::text as day, coalesce(sum(counted.n) over (order by days.d), 0)::int value from days left join counted on counted.d = days.d order by days.d`);
     return rows.rows.map((r) => ({ day: r.day, value: Number(r.value) }));
   }
   async function build(key: MilestoneMetric, label: string, definition: string, value: number, exact: Map<number, string> | null, series: { day: string; value: number }[], coverageStartedAt?: string | null): Promise<MetricResult> {
@@ -186,44 +208,48 @@ adminV2Routes.get("/reports/milestones/progress", async (c) => {
   const notConnected = (key: MilestoneMetric, label: string, definition: string, message: string): MetricResult => ({ key, label, definition, state: "not_connected", message, value: null, progress: null, reached: [], series: [] });
 
   const usersSource = sql`select u.created_at::timestamptz occurred_at, u.id::text ref from public.users u left join public.profiles p on p.user_id = u.id where u.deleted_at is null and (${scope}::uuid is null or p.university_id = ${scope}::uuid)`;
-  const userTotal = Number(firstRow(await db.execute<{ n: number }>(sql`select count(*)::int n from (${usersSource}) s`))?.n ?? 0);
-  const metrics: MetricResult[] = [
-    await build("users", "Users", "Accounts created on KampusOne, excluding deleted accounts.", userTotal, await exactDates(usersSource, milestoneProgress(userTotal, MILESTONE_LADDERS.users).reached), await dailyCumulative(usersSource)),
-  ];
-
-  const activeRow = firstRow(await db.execute<{ mau: number; started: string | null }>(sql`select count(distinct user_id) filter (where created_at > now() - interval '30 days')::int mau, min(created_at)::text started from public.product_events where (${scope}::uuid is null or institution_id = ${scope}::uuid)`));
-  const activeSeries = (await db.execute<{ day: string; value: number }>(sql`select (created_at at time zone 'Africa/Lagos')::date::text as day, count(distinct user_id)::int value from public.product_events where created_at >= ${since}::timestamptz and (${scope}::uuid is null or institution_id = ${scope}::uuid) group by 1 order by 1`)).rows.map((r) => ({ day: r.day, value: Number(r.value) }));
-  metrics.push(await build("active_users", "Active users", "Distinct people with recorded app activity in the last 30 days. Reach dates are when the dashboard first observed the level.", Number(activeRow?.mau ?? 0), null, activeSeries, activeRow?.started ?? null));
-
-  const activityRow = firstRow(await db.execute<{ n: number }>(sql`select count(*)::int n from public.product_events where (${scope}::uuid is null or institution_id = ${scope}::uuid)`));
-  const activitySeries = (await db.execute<{ day: string; value: number }>(sql`select (created_at at time zone 'Africa/Lagos')::date::text as day, count(*)::int value from public.product_events where created_at >= ${since}::timestamptz and (${scope}::uuid is null or institution_id = ${scope}::uuid) group by 1 order by 1`)).rows.map((r) => ({ day: r.day, value: Number(r.value) }));
-  metrics.push(await build("activity", "Activity", "Recorded in-app activities (screen views, actions) since collection began.", Number(activityRow?.n ?? 0), null, activitySeries, activeRow?.started ?? null));
-
-  if (scope) metrics.push(notConnected("website_views", "Website views", "All-time page and screen views reported by GA4.", "GA4 reports the whole property, not one university. Choose All universities to see website views."));
-  else {
+  const countOf = async (source: SQL) => Number(firstRow(await db.execute<{ n: number }>(sql`select count(*)::int n from (${source}) s`))?.n ?? 0);
+  const history = async (key: MilestoneMetric, label: string, definition: string, source: SQL, startedAt?: string | null) => {
+    const total = await countOf(source);
+    const [exact, series] = await Promise.all([exactDates(source, milestoneProgress(total, MILESTONE_LADDERS[key]).reached), dailyCumulative(source)]);
+    return build(key, label, definition, total, exact, series, startedAt);
+  };
+  const inScope = sql`(${scope}::uuid is null or institution_id = ${scope}::uuid)`;
+  /** People and activity come from the same records, so both are read in one go. */
+  const activity = async () => {
+    const [totals, days] = await Promise.all([
+      db.execute<{ mau: number; started: string | null; n: number }>(sql`select (select count(*)::int from (select user_id from public.product_events where created_at > now() - interval '30 days' and ${inScope} group by user_id) recent) mau,
+        min(created_at)::text started, count(*)::int n from public.product_events where ${inScope}`),
+      db.execute<{ day: string; people: number; events: number }>(sql`select day::text as day, count(*)::int people, sum(n)::int events from (
+          select (created_at at time zone 'Africa/Lagos')::date as day, user_id, count(*) n from public.product_events where created_at >= ${since}::timestamptz and ${inScope} group by 1, 2) each_day group by day order by day`),
+    ]);
+    const row = firstRow(totals), started = row?.started ?? null;
+    return Promise.all([
+      build("active_users", "Active users", "Distinct people with recorded app activity in the last 30 days. Reach dates are when the dashboard first observed the level.", Number(row?.mau ?? 0), null, days.rows.map((r) => ({ day: r.day, value: Number(r.people) })), started),
+      build("activity", "Activity", "Recorded in-app activities (screen views, actions) since collection began.", Number(row?.n ?? 0), null, days.rows.map((r) => ({ day: r.day, value: Number(r.events) })), started),
+    ]);
+  };
+  const websiteViews = async () => {
+    if (scope) return notConnected("website_views", "Website views", "All-time page and screen views reported by GA4.", "GA4 reports the whole property, not one university. Choose All universities to see website views.");
     const ga = await googleAnalyticsLifetimeTotals(c.env);
-    metrics.push(ga.state === "ready"
-      ? await build("website_views", "Website views", "All-time page and screen views reported by GA4. Reach dates are when the dashboard first observed the level.", ga.pageViews, null, [])
-      : await build("website_views", "Website views", "Pages opened on kampusone.app since the website started counting by itself.", Number(firstRow(await db.execute<{ n: number }>(sql`select count(*)::int n from app_private.website_visits`))?.n ?? 0), null, []));
-  }
-
-  if (!ready.downloads) metrics.push(notConnected("downloads", "Downloads", "Android APK downloads from the KampusOne website.", "Download counting starts after the milestone database update is applied."));
-  else {
-    const downloadsSource = sql`select created_at occurred_at, id::text ref from app_private.android_download_events`;
-    const total = Number(firstRow(await db.execute<{ n: number }>(sql`select count(*)::int n from (${downloadsSource}) s`))?.n ?? 0);
+    return ga.state === "ready"
+      ? build("website_views", "Website views", "All-time page and screen views reported by GA4. Reach dates are when the dashboard first observed the level.", ga.pageViews, null, [])
+      : build("website_views", "Website views", "Pages opened on kampusone.app since the website started counting by itself.", await countOf(sql`select 1 from app_private.website_visits`), null, []);
+  };
+  const downloads = async () => {
+    if (!ready.downloads) return notConnected("downloads", "Downloads", "Android APK downloads from the KampusOne website.", "Download counting starts after the milestone database update is applied.");
+    if (scope) return notConnected("downloads", "Downloads", "Android APK downloads from the KampusOne website.", "Website downloads are not tied to a university. Choose All universities.");
     const started = firstRow(await db.execute<{ started_at: string | null }>(sql`select started_at::text from app_private.reporting_collection where key = 'android_downloads'`))?.started_at ?? null;
-    metrics.push(scope
-      ? notConnected("downloads", "Downloads", "Android APK downloads from the KampusOne website.", "Website downloads are not tied to a university. Choose All universities.")
-      : await build("downloads", "Downloads", "Android APK downloads started from the KampusOne website, counted from the date shown. Play Store installs are not included.", total, await exactDates(downloadsSource, milestoneProgress(total, MILESTONE_LADDERS.downloads).reached), await dailyCumulative(downloadsSource), started));
-  }
-
-  if (!ready.waitlist) metrics.push(notConnected("waitlist", "Waitlist", "People who joined the website waitlist.", "The website waitlist table is not available in this environment."));
-  else if (scope) metrics.push(notConnected("waitlist", "Waitlist", "People who joined the website waitlist.", "The waitlist records a typed university name, not a university account. Choose All universities."));
-  else {
-    const waitlistSource = sql`select created_at occurred_at, id::text ref from app_private.website_waitlist`;
-    const total = Number(firstRow(await db.execute<{ n: number }>(sql`select count(*)::int n from (${waitlistSource}) s`))?.n ?? 0);
-    metrics.push(await build("waitlist", "Waitlist", "People who joined the website waitlist.", total, await exactDates(waitlistSource, milestoneProgress(total, MILESTONE_LADDERS.waitlist).reached), await dailyCumulative(waitlistSource)));
-  }
+    return history("downloads", "Downloads", "Android APK downloads started from the KampusOne website, counted from the date shown. Play Store installs are not included.", sql`select created_at occurred_at, id::text ref from app_private.android_download_events`, started);
+  };
+  const waitlist = async () => {
+    if (!ready.waitlist) return notConnected("waitlist", "Waitlist", "People who joined the website waitlist.", "The website waitlist table is not available in this environment.");
+    if (scope) return notConnected("waitlist", "Waitlist", "People who joined the website waitlist.", "The waitlist records a typed university name, not a university account. Choose All universities.");
+    return history("waitlist", "Waitlist", "People who joined the website waitlist.", sql`select created_at occurred_at, id::text ref from app_private.website_waitlist`);
+  };
+  const metrics: MetricResult[] = (await Promise.all([
+    history("users", "Users", "Accounts created on KampusOne, excluding deleted accounts.", usersSource), activity(), websiteViews(), downloads(), waitlist(),
+  ])).flat();
   return c.json({ generatedAt: new Date().toISOString(), scope: scopeKey, recordingReady: ready.milestones, metrics });
 });
 

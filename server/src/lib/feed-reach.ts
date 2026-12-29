@@ -29,7 +29,7 @@ export function reachSQL(viewer: string, campus: string, cursor: ReachCursor | n
   const live = sql`posts.status in ('PUBLISHED','CORRECTED') and posts.published_at<=${now}`;
   return sql`with reader as (
       select u.created_at at time zone 'UTC' joined,p.department_id,p.faculty_id from public.users u left join public.profiles p on p.user_id=u.id where u.id=${me}
-    ), close as (
+    ), close as materialized (
       select posts.author_user_id author,least(1.2,0.35*count(*)) points from (select post_id from public.feed_likes where user_id=${me} order by created_at desc limit 150) l join public.feed_posts posts on posts.id=l.post_id group by 1
     ), pool as (
       (select posts.id from public.feed_posts posts where posts.university_id=${school} and ${live} order by posts.published_at desc limit 140)

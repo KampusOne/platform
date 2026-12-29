@@ -1,3 +1,4 @@
+import {afterAnswer} from '../lib/after-answer';
 import {cachedVersionedRead} from "../lib/cache-revision";
 import {livePublishingEnabled} from '../services/live-read-publishers';
 import {publishUserReads} from '../lib/live-updates';
@@ -69,7 +70,8 @@ function noticeVisible(user:ReturnType<typeof currentUser>){return sql`n.user_id
 async function unreadNotices(env:Bindings,user:ReturnType<typeof currentUser>){return firstRow(await database(env).execute<{unread_count:number}>(sql`select count(*)::int as unread_count from public.in_app_notifications n where ${noticeVisible(user)} and n.read_at is null`))?.unread_count??0;}
 notificationRoutes.get('/inbox',async c=>{
  const user=currentUser(c),db=database(c.env),limit=30;
- await queueDuePurchaseReviews(c.env,user.id);
+ // A job queues due reviews every five minutes. This only makes them appear sooner, so nobody waits for it.
+ afterAnswer(c,queueDuePurchaseReviews(c.env,user.id));
  let before:{time:string;id:string}|null=null;
  const cursor=c.req.query('before');
  if(cursor){

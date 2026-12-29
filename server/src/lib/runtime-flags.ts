@@ -21,6 +21,8 @@ const switches = [
   "CONTRIBUTE_CHECKOUT_ENABLED",
   // The live channel: "look again" the moment something changes, instead of asking every few seconds.
   "LIVE_UPDATES_ENABLED",
+  // Production has every migration: questions in settled-schema.ts are answered without asking the database.
+  "SCHEMA_SETTLED",
   // Set to "true" after moving to the paid Workers plan, which allows far more outside calls in one run.
   "WORKERS_PAID",
 ] as const;

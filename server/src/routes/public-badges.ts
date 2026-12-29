@@ -64,14 +64,17 @@ publicBadgeAdminRoutes.put("/:id", async (c) => {
 
 // Enrich the existing self-profile response without changing identity verification data.
 publicBadgeProfileRoutes.get("/me", requireAuth, async (c, next) => {
-  await next();
-  if (!c.res.ok || c.env.UNIFIED_SCHEMA_READY !== "true") return;
-  const payload = await c.res.clone().json() as { profile?: Record<string, unknown> };
-  if (!payload.profile) return;
-  const row = firstRow(await database(c.env).execute<{ verified: boolean; kind: string; profile_image_url: string | null }>(sql`
+  if (c.env.UNIFIED_SCHEMA_READY !== "true") return next();
+  const badge = database(c.env).execute<{ verified: boolean; kind: string; profile_image_url: string | null }>(sql`
     select coalesce((to_jsonb(p)->>'public_badge_verified')::boolean,p.verification_status::text='VERIFIED',false) as verified,coalesce(to_jsonb(p)->>'public_badge_kind','STANDARD') as kind,p.profile_image_url
     from public.profiles p where p.user_id=${currentUser(c).id}::uuid and p.deleted_at is null
-  `));
+  `).then(firstRow, (error: unknown) => ({ error }));
+  await next();
+  if (!c.res.ok) return;
+  const payload = await c.res.clone().json() as { profile?: Record<string, unknown> };
+  if (!payload.profile) return;
+  const row = await badge;
+  if (row && "error" in row) throw row.error;
   if (!row) return;
   payload.profile.public_badge_verified = row.verified;
   payload.profile.public_badge_kind = row.kind;

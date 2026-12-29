@@ -199,13 +199,16 @@ discoveryRoutes.get("/search", requireAuth, async (c) => {
           : null,
     });
   }
-  const match = (document: SQL) =>
-    sql`(${document} @@ websearch_to_tsquery('simple',${term}) or ${document}::text ilike ${"%" + escaped(term) + "%"} escape ${String.fromCharCode(92)})`;
+  // Whole words as people type them, and the beginning of each word ("libr" finds "library"). Both are answered by the
+  // text index. A search with its own signs (quotes, a minus, "or") is taken exactly as it is written.
+  const starts = /["]|(^|\s)-|\sor\s/i.test(term) ? "" : (term.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 8).map((word) => word.length > 1 ? word + ":*" : word).join(" & ");
+  const wanted = starts ? sql`(websearch_to_tsquery('simple',${term})||to_tsquery('simple',${starts}))` : sql`websearch_to_tsquery('simple',${term})`;
+  const match = (document: SQL) => sql`${document} @@ ${wanted}`;
   const postDocument = sql`to_tsvector('simple',coalesce(posts.title,'')||' '||coalesce(posts.summary,'')||' '||coalesce(posts.body,''))`,
     replyDocument = sql`to_tsvector('simple',coalesce(comments.body,''))`;
   const score = (document: SQL) =>
     effectiveTab === "TOP"
-      ? sql`round(ts_rank_cd(${document},websearch_to_tsquery('simple',${term}))::numeric,8)`
+      ? sql`round(ts_rank_cd(${document},${wanted})::numeric,8)`
       : sql`0::numeric`;
   const dates = (at: SQL) =>
     sql`(${d.since ?? null}::date is null or ${at}>=${d.since ?? null}::date)and(${d.until ?? null}::date is null or ${at}<${d.until ?? null}::date+interval '1 day')`;
@@ -215,6 +218,9 @@ discoveryRoutes.get("/search", requireAuth, async (c) => {
     publishing = await publishingFeedReady(c.env),
     language = (value: SQL) =>
       sql`(${d.language === "ANY"} or coalesce(${value},'und')=${d.language})`;
+  // A word that is in thousands of posts is judged among the newest of them.
+  const newest = 1000;
+  // First only the ids that fit, then their order, and the full post is put together for the one page that is shown.
   const rows = await database(c.env).execute<{
     id: string;
     kind: string;
@@ -222,10 +228,9 @@ discoveryRoutes.get("/search", requireAuth, async (c) => {
     at: string;
     result: unknown;
   }>(sql`
- with matches as(
-  select posts.id,'POST'::text as kind,posts.published_at as at,${score(postDocument)} as score,
-   jsonb_build_object('kind','POST','id',posts.id,'post',(select to_jsonb(projection)from(select ${feedPostProjection(user, views, publishing)})projection))as result
-  from public.feed_posts posts ${feedPostJoins(user, unblockedAuthor(user.id, sql`quoted.author_user_id`))}
+with found_posts as materialized(
+  select posts.id,'POST'::text as kind,posts.published_at as at,${score(postDocument)} as score
+  from public.feed_posts posts left join public.profiles author on author.user_id=posts.author_user_id and author.deleted_at is null
   where ${visiblePost(user.universityId)} and ${unblockedAuthor(user.id, sql`posts.author_user_id`)} and ${match(postDocument)}
    and (posts.author_user_id is null or exists(select 1 from public.users post_user join public.profiles post_profile on post_profile.user_id=post_user.id where post_user.id=posts.author_user_id and post_user.status::text='ACTIVE' and post_profile.deleted_at is null))
    and ${dates(sql`posts.published_at`)} and ${authorFilter(sql`posts.author_user_id`, sql`author.username`)} and ${language(sql`posts.audience->>'language'`)}
@@ -233,12 +238,10 @@ discoveryRoutes.get("/search", requireAuth, async (c) => {
    and(${d.activity !== "LIKED"} or exists(select 1 from public.feed_likes f where f.user_id=${user.id}::uuid and f.post_id=posts.id))
    and(${d.activity !== "REPLIED"} or exists(select 1 from public.feed_comments r where r.author_user_id=${user.id}::uuid and r.post_id=posts.id and r.deleted_at is null))
    and(${d.activity !== "REPOSTED"} or exists(select 1 from public.feed_reposts r where r.user_id=${user.id}::uuid and r.post_id=posts.id))
-  union all
-  select comments.id,'REPLY',comments.created_at,${score(replyDocument)},
-   jsonb_build_object('kind','REPLY','id',comments.id,'postId',posts.id,'body',comments.body,'name',reply_author.display_name,'username',reply_author.username,
-    'userId',comments.author_user_id,'avatarUrl',reply_author.profile_image_url,'createdAt',comments.created_at,'parentTitle',posts.title)as result
+  order by posts.published_at desc,posts.id desc limit ${newest}
+ ),found_replies as materialized(
+  select comments.id,'REPLY'::text as kind,comments.created_at as at,${score(replyDocument)} as score
   from public.feed_comments comments join public.feed_posts posts on posts.id=comments.post_id
-   left join public.profiles author on author.user_id=posts.author_user_id and author.deleted_at is null
    join public.profiles reply_author on reply_author.user_id=comments.author_user_id and reply_author.deleted_at is null
    join public.users reply_user on reply_user.id=reply_author.user_id and reply_user.status::text='ACTIVE'
   where ${d.excludeReplies === "false"} and ${effectiveTab !== "MEDIA"} and comments.deleted_at is null and ${visiblePost(user.universityId)}
@@ -248,8 +251,21 @@ discoveryRoutes.get("/search", requireAuth, async (c) => {
    and(${d.activity !== "LIKED"} or exists(select 1 from public.feed_comment_likes f where f.user_id=${user.id}::uuid and f.comment_id=comments.id))
    and(${d.activity !== "REPLIED"} or exists(select 1 from public.feed_comments r where r.author_user_id=${user.id}::uuid and r.parent_comment_id=comments.id and r.deleted_at is null))
    and ${d.activity !== "REPOSTED"}
- )select * from matches where ${after === null} or (score,at,kind,id)<(${after?.score ?? 0}::numeric,${after?.at ?? null}::timestamptz,${after?.kind ?? null},${after?.id ?? null}::uuid)
- order by score desc,at desc,kind desc,id desc limit ${limit + 1}`);
+  order by comments.created_at desc,comments.id desc limit ${newest}
+ ),page as materialized(
+  select * from(select * from found_posts union all select * from found_replies)matches
+  where ${after === null} or (score,at,kind,id)<(${after?.score ?? 0}::numeric,${after?.at ?? null}::timestamptz,${after?.kind ?? null},${after?.id ?? null}::uuid)
+  order by score desc,at desc,kind desc,id desc limit ${limit + 1}
+ )
+ select page.*,case when page.kind='POST' then(
+   select jsonb_build_object('kind','POST','id',posts.id,'post',(select to_jsonb(projection)from(select ${feedPostProjection(user, views, publishing)})projection))
+   from public.feed_posts posts ${feedPostJoins(user, unblockedAuthor(user.id, sql`quoted.author_user_id`))} where posts.id=page.id
+  )else(
+   select jsonb_build_object('kind','REPLY','id',comments.id,'postId',posts.id,'body',comments.body,'name',reply_author.display_name,'username',reply_author.username,
+    'userId',comments.author_user_id,'avatarUrl',reply_author.profile_image_url,'createdAt',comments.created_at,'parentTitle',posts.title)
+   from public.feed_comments comments join public.feed_posts posts on posts.id=comments.post_id join public.profiles reply_author on reply_author.user_id=comments.author_user_id where comments.id=page.id
+  )end as result
+ from page order by page.score desc,page.at desc,page.kind desc,page.id desc`);
   const page = rows.rows.slice(0, limit),
     last = page.at(-1);
   return c.json({

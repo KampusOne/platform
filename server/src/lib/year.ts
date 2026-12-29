@@ -23,6 +23,10 @@ export function subjectsOf(text: string): string[] {
   return [...codes, ...(real.length ? real : named).slice(0, 2)];
 }
 type Asked = { user_id: string; prompt: string | null; at: string; year: number };
+/** How many people read a post in the year that is told. Everybody's summary compares with this number, so it is counted once a day. */
+export const countReaders = (env: Bindings, year = yearNow().year) => database(env).execute(sql`update app_private.year_counting set readers=(select count(*)::int from public.users u where exists(select 1 from public.feed_post_views v
+    where v.user_id=u.id and v.first_viewed_at>=make_timestamptz(${year},1,1,0,0,0,'Africa/Lagos') and v.first_viewed_at<make_timestamptz(${year + 1},1,1,0,0,0,'Africa/Lagos'))),readers_year=${year},readers_at=now()
+  where singleton and (readers_year is distinct from ${year} or readers_at is null or readers_at<now()-interval '20 hours')`);
 /** Counts the questions of the last hours. It reads each question once, long before the question itself is deleted. */
 export async function countTopics(env: Bindings) {
   const db = database(env), rows = (await db.execute<Asked>(sql`select r.user_id,left(r.result->>'prompt',1200) prompt,r.created_at::text at,extract(year from r.created_at at time zone 'Africa/Lagos')::int as year from app_private.ai_requests r

@@ -1,4 +1,4 @@
-import { openGroupsOnly, withoutClosed } from "../lib/closed-groups";
+import { closedGroupsSoon, openGroupsOnly, withoutClosed } from "../lib/closed-groups";
 import { inboxTag } from "../lib/group-mentions";
 import {studentGroupRoutes} from "./student-groups";
 import {deliverCommunityPush} from "../services/community-push";
@@ -16,6 +16,7 @@ export const communityRoutes = new Hono<{
   Variables: Variables;
 }>();
 communityRoutes.use("/*", requireAuth);
+communityRoutes.get("/", closedGroupsSoon);
 communityRoutes.use("/:id/*", openGroupsOnly);
 communityRoutes.route("/groups",studentGroupRoutes);
 function explain(caught: unknown): never {
