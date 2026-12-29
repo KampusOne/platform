@@ -462,7 +462,7 @@ function AccountEarnings() {
             detail={
               (p.returned_to_wallet ? 'Returned to wallet' : p.status.replaceAll("_", " ")) +
               " · " +
-              new Date(p.requested_at).toLocaleDateString()
+              new Date(p.requested_at).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" })
             }
           />
           {p.financial_version === "LEDGER_PAYOUT_V1" ? (

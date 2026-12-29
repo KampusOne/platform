@@ -109,10 +109,10 @@ export default function FreeTrial() {
                     : "Trial active"}
               </Text>
               <Text style={{ color: theme.textMuted, marginTop: 12 }}>
-                Started {new Date(trial.claimed_at).toLocaleDateString()}
+                Started {new Date(trial.claimed_at).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" })}
               </Text>
               <Text style={{ color: theme.textMuted, marginTop: 12 }}>
-                Ends {new Date(trial.expires_at).toLocaleDateString()}
+                Ends {new Date(trial.expires_at).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" })}
               </Text>
             </>
           ) : !error ? (

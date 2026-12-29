@@ -250,8 +250,8 @@ try {
     await s.page.getByRole('button',{name:'Add Campus product 25 to cart',exact:true}).click();
     await s.page.getByRole('button',{name:'Products page 3',exact:true}).click();await s.page.getByRole('button',{name:'Add Campus product 49 to cart',exact:true}).waitFor();
     await s.page.getByRole('button',{name:'Open cart with 1 item',exact:true}).waitFor();
-    await s.page.getByRole('textbox',{name:'Search products or vendors',exact:true}).fill('Campus product 55');await s.page.getByRole('button',{name:'Add Campus product 55 to cart',exact:true}).waitFor();
-    assert.equal(await s.page.getByRole('button',{name:'Products page 2',exact:true}).count(),0);
+    await s.page.getByRole('textbox',{name:'Search products or vendors',exact:true}).fill('Campus product 55');await s.page.getByRole('button',{name:'Products page 2',exact:true}).waitFor({state:'detached'});
+    await s.page.getByRole('button',{name:'Add Campus product 55 to cart',exact:true}).waitFor();assert.equal(await s.page.getByRole('button',{name:'Add Campus product 49 to cart',exact:true}).count(),0);
     await s.open('/tutorials','Video lesson 01');
     const videoCard = await s.page.getByRole('button',{name:/^Video lesson 01,/}).boundingBox();
     assert.ok(videoCard && videoCard.width >= width - 64, 'Video uses a whole row');
