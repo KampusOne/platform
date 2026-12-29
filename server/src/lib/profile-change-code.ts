@@ -5,7 +5,7 @@ import { requireEmailProvider, sendMail } from "./email";
 import { AppError } from "./errors";
 import { generateOtp, hashOtp } from "./security";
 
-type Purpose = "ACADEMIC" | "IDENTITY";
+type Purpose = "ACADEMIC" | "IDENTITY" | "DELETION";
 type Owner = { id: string; email: string };
 function digest(env: Bindings, owner: Owner, purpose: Purpose, code: string) {
   return hashOtp(env, JSON.stringify(["profile", owner.id, owner.email, purpose, code]));
@@ -40,7 +40,7 @@ export async function requestProfileCode(env: Bindings, owner: Owner, purpose: P
   await sendMail(env, {
     to: owner.email,
     code,
-    kind: purpose === "ACADEMIC" ? "academic-change" : "identity-change",
+    kind: purpose === "ACADEMIC" ? "academic-change" : purpose === "DELETION" ? "account-deletion" : "identity-change",
     idempotencyKey: "profile-change-" + crypto.randomUUID(),
   });
 }

@@ -29,7 +29,9 @@ export class LiveConnection {
   }
   private retry(epoch:number){
     if(!this.active||this.stopped||this.disabled||epoch!==this.epoch||this.timer)return;
-    const delay=Math.min(30_000,1000*2**Math.min(this.attempt++,5)*(0.75+this.random()*0.5));
+    // Some networks never let the channel through. After a few minutes of trying, every five minutes is enough.
+    const slow=this.attempt>=10;
+    const delay=slow?300_000*(0.75+this.random()*0.5):Math.min(30_000,1000*2**Math.min(this.attempt,5)*(0.75+this.random()*0.5));this.attempt++;
     this.timer=this.schedule(()=>{this.timer=undefined;void this.connect();},delay);
   }
   private async connect(){

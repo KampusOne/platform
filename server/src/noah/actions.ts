@@ -4,13 +4,15 @@ import type { AuthenticatedUser, Bindings } from "../types";
 import { resolveAdminScope } from "../lib/admin-access";
 import { recordAudit } from "../lib/audit";
 import { database, firstRow } from "../lib/database";
+import { sendMail } from "../lib/email";
 import { AppError } from "../lib/errors";
 import { saveSetting, settingRecord, type SettingKey } from "../lib/platform-settings";
 import { newsletterSchools, publishNewsletter } from "../routes/newsletter";
 import { contentKinds, decideContent, type ContentKind } from "./moderation";
 import type { ActionCard } from "./slack";
+import { dropFix, openFix, releaseFix } from "./code";
 import { staffCall } from "./staff-call";
-import { count } from "./words";
+import { adminOrigin, count } from "./words";
 
 export type Preview = { lines: { label: string; value: string }[]; body?: string; warning?: string; people?: { id: string; name: string }[] };
 export type Prepared = { [K in keyof typeof payloads]: { kind: K; title: string; preview: Preview; payload: z.infer<(typeof payloads)[K]> } }[keyof typeof payloads];
@@ -24,11 +26,14 @@ export const payloads = {
   takedown: z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: uuid }).strict()).min(1).max(25), reason, schoolId: school }).strict(),
   restore: z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: uuid }).strict()).min(1).max(25), reason, schoolId: school }).strict(),
   staff_access: z.object({ userId: uuid, permissions: z.array(z.string().max(60)).max(50), universityIds: z.array(uuid).max(500), allUniversities: z.boolean(), status: z.enum(["ACTIVE", "SUSPENDED"]), reason: z.string().trim().min(10).max(1000) }).strict(),
+  staff_account: z.object({ email: z.string().trim().toLowerCase().email().max(254), name: z.string().trim().min(2).max(120), permissions: z.array(z.string().max(60)).min(1).max(50), universityIds: z.array(uuid).max(500), allUniversities: z.boolean(), reason: z.string().trim().min(10).max(1000) }).strict(),
+  code_fix: z.object({ title: z.string().trim().min(6).max(100), why: z.string().trim().min(10).max(3000), edits: z.array(z.object({ path: z.string().min(1).max(240), find: z.string().min(1).max(12_000), replace: z.string().max(16_000) }).strict()).min(1).max(12) }).strict(),
+  code_release: z.object({ number: z.number().int().positive(), drop: z.boolean() }).strict(),
   restrict: z.object({ userId: uuid, kind: z.enum(["SUSPENDED", "BANNED"]), endsAt: z.string().datetime().nullable(), reason: z.string().trim().min(3).max(1000), schoolId: school }).strict(),
   setting: z.object({ key: z.enum(["app_controls", "delivery_fee", "moderation", "kira"]), value: z.record(z.string(), z.unknown()), revision: z.number().int().min(0), reason }).strict(),
 } as const;
 const permissions: Record<keyof typeof payloads, string> = {
-  news_post: "content.manage", email: "broadcasts.send", notice: "notifications.manage", takedown: "content.manage", restore: "content.manage", staff_access: "staff.manage", restrict: "users.manage", setting: "system.view",
+  news_post: "content.manage", email: "broadcasts.send", notice: "notifications.manage", takedown: "content.manage", restore: "content.manage", staff_access: "staff.manage", staff_account: "staff.manage", code_fix: "system.view", code_release: "system.view", restrict: "users.manage", setting: "system.view",
 };
 
 type Row = { id: string; kind: keyof typeof payloads; title: string; preview: Preview; payload: unknown; status: string; result: { message?: string } | null; error: string | null; created_at: string; decided_at: string | null; requested_by: string; expired: boolean; person?: string | null; decided_name?: string | null };
@@ -97,6 +102,24 @@ async function run(env: Bindings, staff: AuthenticatedUser, id: string, kind: ke
     const { userId, ...access } = payloads.staff_access.parse(raw);
     await staffCall(env, staff, "PUT", "/v1/admin/staff/" + userId, access);
     return access.status === "ACTIVE" ? "Staff access is on." : "Staff access is off.";
+  }
+  if (kind === "staff_account") {
+    const account = payloads.staff_account.parse(raw);
+    // Nobody ever sees this password. The person sets their own through the reset code sent to their address.
+    const password = [...crypto.getRandomValues(new Uint8Array(24))].map((byte) => byte.toString(36).padStart(2, "0")).join("") + "aA7!";
+    await staffCall(env, staff, "POST", "/v1/admin/staff", { requestId: id, email: account.email, password, displayName: account.name, permissions: account.permissions, universityIds: account.universityIds, allUniversities: account.allUniversities, reason: account.reason });
+    const told = await sendMail(env, { to: account.email, firstName: account.name.split(" ")[0]!, kind: "staff-access", link: adminOrigin(env) + "/admin", idempotencyKey: "staff-access-" + id }).then(() => true, () => false);
+    return "The dashboard login for " + account.email + " is ready. " + (told ? "An email tells them how to set their own password." : "The email did not go out, so tell them to open " + adminOrigin(env) + "/admin and choose “Forgot your password?” with that address.");
+  }
+  if (kind === "code_fix") {
+    if (!staff.operatorRoles.includes("PLATFORM_ADMIN")) throw new AppError(403, "FORBIDDEN", "Only the owner can change the code.");
+    const pull = await openFix(env, payloads.code_fix.parse(raw));
+    return "Repair " + pull.number + " is open (" + pull.url + "). The project's checks are running on it now, which takes about ten minutes. Ask me to release repair " + pull.number + " when you are ready.";
+  }
+  if (kind === "code_release") {
+    if (!staff.operatorRoles.includes("PLATFORM_ADMIN")) throw new AppError(403, "FORBIDDEN", "Only the owner can release code.");
+    const change = payloads.code_release.parse(raw);
+    return change.drop ? dropFix(env, change.number) : releaseFix(env, change.number);
   }
   if (kind === "restrict") {
     const { userId, schoolId: _school, ...restriction } = payloads.restrict.parse(raw);

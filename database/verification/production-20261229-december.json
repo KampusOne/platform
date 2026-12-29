@@ -17,6 +17,14 @@
     {
       "version": "20261229101000_voice_calls",
       "sourceBlobSha": "eab7ea9b718f809a0a87b2324e30ae68fa554b2b"
+    },
+    {
+      "version": "20261229120000_noah_desk",
+      "sourceBlobSha": "9bf05adc3652a2a0f61701ef10ece8395eed46f6"
+    },
+    {
+      "version": "20261229121000_account_deletion",
+      "sourceBlobSha": "8ca195603fd8793511403d1f28efe0cde166292a"
     }
   ],
   "checks": {

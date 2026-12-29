@@ -9,6 +9,7 @@ import { database, firstRow, sqlClient } from "../lib/database";
 import { input, id } from "../lib/input";
 import { AppError } from "../lib/errors";
 import { recordAudit } from "../lib/audit";
+import { forgetAccountFiles } from "../lib/content-files";
 import { requireProfileSafety } from "../lib/profile-safety";
 import { currentUser, requireAuth } from "../middleware/auth";
 import type { Bindings, Variables } from "../types";
@@ -327,6 +328,28 @@ accountRoutes.post("/support/:id/messages", async (c) => {
     if (error instanceof Error && error.message.includes("SUPPORT_REQUEST_NOT_FOUND")) throw new AppError(404, "NOT_FOUND", "This support request is not available.");
     throw error;
   }
+});
+/** The phone keeps the challenge while the code is on its way. The code itself belongs to this account alone. */
+accountRoutes.post("/deletion/code", async (c) => {
+  const user = currentUser(c);
+  if (user.operatorRoles.includes("PLATFORM_ADMIN")) throw new AppError(409, "CONFLICT", "This account runs KampusOne. Give the platform to another administrator before you delete it.");
+  await requestProfileCode(c.env, { id: user.id, email: user.email }, "DELETION");
+  return c.json({ challengeId: crypto.randomUUID() });
+});
+const deletionStops: Record<string, string> = {
+  OWNER: "This account runs KampusOne. Give the platform to another administrator before you delete it.",
+  BALANCE: "There is still money in your wallet. Withdraw it first, then delete your account.",
+  PAYOUT: "A withdrawal is still on its way to your bank. Delete your account when it has arrived.",
+  ORDER: "You still have an open order. Delete your account when it is delivered, refunded or cancelled.",
+};
+accountRoutes.post("/deletion/confirm", async (c) => {
+  const user = currentUser(c), request = await input(c, z.object({ challengeId: z.string().uuid(), code: z.string().regex(/^\d{6}$/), confirmation: z.literal("DELETE"), reason: z.string().trim().max(1000).optional() }).strict(), { code: "Enter the 6-digit code", confirmation: "Type DELETE" });
+  await verifyProfileCode(c.env, { id: user.id, email: user.email }, "DELETION", request.code);
+  const result = firstRow(await database(c.env).execute<{ result: string }>(sql`select app_private.delete_account(${user.id}::uuid,'SELF',${request.reason ?? ""},24) result`))?.result ?? "GONE";
+  if (deletionStops[result]) throw new AppError(409, "CONFLICT", deletionStops[result]);
+  if (result === "DELETED") forgetAccountFiles(c, user.id);
+  if (result === "DELETED") await recordAudit(c.env, { actorUserId: user.id, universityId: user.universityId, action: "account.deleted", targetType: "user", targetId: user.id, requestId: c.get("requestId"), metadata: { by: "SELF" } });
+  return c.json({ status: "deleted" });
 });
 accountRoutes.get("/notifications", async (c) => {
   const result = await database(c.env).execute(

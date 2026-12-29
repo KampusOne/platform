@@ -23,7 +23,7 @@ import {
   tutorialModerationSchema,
 } from "@kampusone/contracts";
 
-import { adminAccess, assertPermission, permissionForAdminRoute, resolveAdminScope, type AdminUser } from "../lib/admin-access";
+import { adminAccess, assertPermission, isOwner, ownerRoute, permissionForAdminRoute, resolveAdminScope, type AdminUser } from "../lib/admin-access";
 import { orderOperationsRoutes } from "./order-operations";
 import { operationsRoutes } from "./operations";
 import { deskRoutes } from "./desk";
@@ -137,6 +137,7 @@ adminRoutes.use("/*", async (c, next) => {
   const permission = permissionForAdminRoute(c.req.path.replace("/v1/admin", ""), c.req.method);
   if (!permission) throw new AppError(403,"FORBIDDEN","This administrative action is not available to your account.");
   const user=currentUser(c);
+  if(ownerRoute(c.req.path.replace("/v1/admin", ""))&&!isOwner(user))throw new AppError(403,"FORBIDDEN","Only the owner can see what KampusOne earns in total.");
   if(permission==='access') {
     const access=await adminAccess(c.env,user);
     if(!access.permissions.length)throw new AppError(403,"FORBIDDEN","An active staff account is required.");
@@ -276,9 +277,9 @@ adminRoutes.get("/dashboard", async (context) => {
       applications: firstRow(applications),
       content: firstRow(content),
       commerce: firstRow(commerce),
-      revenue: overviewAccess.grants.some(g=>g.permissions.includes("finance.view")&&(g.university_id===null||g.university_id===scope)) ? firstRow(revenue) : null,
+      revenue: isOwner(currentUser(context)) ? firstRow(revenue) : null,
     },
-    revenueTrend: overviewAccess.grants.some(g=>g.permissions.includes("finance.view")&&(g.university_id===null||g.university_id===scope)) ? trend.rows : null,
+    revenueTrend: isOwner(currentUser(context)) ? trend.rows : null,
     queues: { applications: overviewAccess.grants.some(g=>g.permissions.includes("agents.view")&&(g.university_id===null||g.university_id===scope)) ? queues.rows : [] },
     generatedAt: new Date().toISOString(),
   });

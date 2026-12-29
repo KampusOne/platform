@@ -1,21 +1,51 @@
 "use client";
-import { useState } from "react";
-import { useDesk } from "../context";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { ToolsContext } from "../context";
 import { when } from "../format";
+import { Icon } from "../icons";
 import { NoahPanel, useNoah, type Action } from "../noah";
 import { useRead } from "../read";
-import { Block, Empty, Go, Head, Segments, Show, Status, Table, useAct } from "../ui";
+import { Block, Empty, Go, Sheet, Show, Status, Table, useAct } from "../ui";
 
-export default function NoahPage() {
-  const { owner } = useDesk(), [view, setView] = useState("chat");
-  return <><Head title="Noah" lead="Ask for numbers, or hand over a job. Noah prepares it, you approve it."><Segments label="View" value={view} onChange={setView} options={[{ value: "chat", label: "Chat" }, { value: "done", label: "What Noah did" }]} />{owner ? <Go href="/admin/controls/noah" icon="controls">Settings</Go> : null}</Head>{view === "chat" ? <Chat /> : <Actions />}</>;
+type Past = { id: string; title: string | null; updated_at: string };
+const lagosDay = (value: string | Date) => new Date(new Date(value).getTime() + 36e5).toISOString().slice(0, 10);
+/** Today, yesterday, this week, then by month. */
+function groups(threads: Past[]) {
+  const today = lagosDay(new Date()), yesterday = lagosDay(new Date(new Date().getTime() - 864e5)), week = lagosDay(new Date(new Date().getTime() - 6 * 864e5)), found: { name: string; items: Past[] }[] = [];
+  for (const thread of threads) {
+    const day = lagosDay(thread.updated_at), name = day === today ? "Today" : day === yesterday ? "Yesterday" : day >= week ? "This week" : new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "Africa/Lagos" }).format(new Date(thread.updated_at));
+    if (found.at(-1)?.name === name) found.at(-1)!.items.push(thread); else found.push({ name, items: [thread] });
+  }
+  return found;
 }
-function Chat() {
-  const { load, thread, start, busy, messages } = useNoah(), { run } = useAct(), read = useRead<{ threads: { id: string; title: string | null; updated_at: string }[] }>(`/v1/admin/noah/threads?n=${thread ?? ""}`);
-  return <div className="d-cols"><div className="w8"><NoahPanel page /></div><Block title="Earlier chats" className="w4"><Show read={read} rows={5}>{(data) => data.threads.length ? <ul className="d-lines">{data.threads.map((item) => <li key={item.id} className="d-line"><button type="button" className="grow" disabled={busy} aria-current={item.id === thread || undefined} onClick={() => void load(item.id)}><strong style={item.id === thread && messages.length ? { color: "var(--clay-2)" } : undefined}>{item.title || "Chat"}</strong><span className="d-sub">{when(item.updated_at)}</span></button><button type="button" className="d-link" aria-label={`Delete ${item.title || "chat"}`} onClick={() => void run("DELETE", `/v1/admin/noah/threads/${item.id}`, undefined, "Chat deleted", () => { if (item.id === thread) start(); read.reload(); })}>Delete</button></li>)}</ul> : <Empty title="No earlier chats">Your chats with Noah are kept here. Only you can see them.</Empty>}</Show></Block></div>;
+export default function NoahPage() {
+  const { thread, start, busy, messages } = useNoah(), openTools = useContext(ToolsContext), [side, setSide] = useState(false), [log, setLog] = useState(false);
+  const read = useRead<{ threads: Past[]; name: string | null }>(`/v1/admin/noah/threads?n=${thread ?? ""}${messages.length > 1 && !busy ? "&d=1" : ""}`), data = read.data;
+  const list = <PastChats threads={data?.threads ?? []} loading={!data} reload={read.reload} onDone={() => setSide(false)} />;
+  return <div className="d-chat">
+    <aside className="d-chat__past" aria-label="Your chats"><button type="button" className="d-chat__new" disabled={busy} onClick={start}><Icon name="edit" size={18} />New chat</button>{list}<div className="d-chat__more"><button type="button" onClick={() => setLog(true)}><Icon name="history" size={18} />What Noah did</button><Go href="/admin/controls/noah" kind="plain" icon="plug">Slack and alerts</Go></div></aside>
+    <NoahPanel page name={data?.name} before={<span className="d-chat__phone"><button type="button" aria-label="Your chats" onClick={() => setSide(true)}><Icon name="history" size={22} /></button></span>} />
+    <span className="d-chat__phone d-chat__right"><button type="button" aria-label="New chat" disabled={busy || !messages.length} onClick={start}><Icon name="edit" size={21} /></button><button type="button" aria-label="All tools" onClick={openTools}><Icon name="menu" size={22} /></button></span>
+    {side ? <Side onClose={() => setSide(false)}><button type="button" className="d-chat__new" disabled={busy} onClick={() => { start(); setSide(false); }}><Icon name="edit" size={18} />New chat</button>{list}<div className="d-chat__more"><button type="button" onClick={() => { setSide(false); setLog(true); }}><Icon name="history" size={18} />What Noah did</button><Go href="/admin/controls/noah" kind="plain" icon="plug">Slack and alerts</Go></div></Side> : null}
+    {log ? <Sheet wide title="What Noah did" lead="Everything he prepared, and who approved it." onClose={() => setLog(false)}><Actions /></Sheet> : null}
+  </div>;
+}
+/** Comes in from the left on a phone, where people expect their chats. */
+function Side({ onClose, children }: { onClose(): void; children: React.ReactNode }) {
+  const box = useRef<HTMLDialogElement>(null);
+  useEffect(() => { const node = box.current; node?.showModal(); return () => node?.close(); }, []);
+  return <dialog ref={box} className="d-drawer d-drawer--left" aria-label="Your chats" onCancel={(event) => { event.preventDefault(); onClose(); }} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>{children}</dialog>;
+}
+function PastChats({ threads, loading, reload, onDone }: { threads: Past[]; loading: boolean; reload(): void; onDone(): void }) {
+  const { load, thread, start, busy } = useNoah(), { run } = useAct(), [text, setText] = useState(""), [sure, setSure] = useState<string | null>(null);
+  const shown = useMemo(() => groups(threads.filter((item) => (item.title ?? "Chat").toLowerCase().includes(text.trim().toLowerCase()))), [threads, text]);
+  return <>{threads.length > 6 ? <label className="d-chat__find"><Icon name="search" size={17} /><input value={text} placeholder="Search your chats" aria-label="Search your chats" onChange={(event) => setText(event.target.value)} /></label> : null}
+    <div className="d-chat__list">{shown.map((group) => <section key={group.name}><h3>{group.name}</h3><ul>{group.items.map((item) => <li key={item.id} className={item.id === thread ? "is-open" : undefined}><button type="button" disabled={busy} aria-current={item.id === thread || undefined} onClick={() => { void load(item.id); onDone(); }}>{item.title || "Chat"}</button>
+      {sure === item.id ? <button type="button" className="d-chat__sure" onClick={() => void run("DELETE", `/v1/admin/noah/threads/${item.id}`, undefined, "Chat deleted", () => { if (item.id === thread) start(); setSure(null); reload(); })}>Delete?</button> : <button type="button" className="d-chat__bin" aria-label={`Delete ${item.title || "chat"}`} onClick={() => setSure(item.id)}><Icon name="trash" size={16} /></button>}</li>)}</ul></section>)}
+      {loading || threads.length ? threads.length && !shown.length ? <p className="d-hint">No chat has these words.</p> : null : <p className="d-hint">Your chats with Noah show here.</p>}</div></>;
 }
 function Actions() {
   const read = useRead<{ actions: Action[] }>("/v1/admin/noah/actions");
-  return <Block title="Prepared and carried out" note="Every action names who approved it."><Show read={read} rows={6}>{(data) => <Table label="Noah's actions" rows={data.actions} keyOf={(action) => action.id} empty={<Empty title="Nothing yet">Ask Noah to send a notice, an email or a news post and it will be listed here.</Empty>} columns={[
+  return <Block><Show read={read} rows={6}>{(data) => <Table label="Noah's actions" rows={data.actions} keyOf={(action) => action.id} empty={<Empty title="Nothing yet">Ask Noah to send a notice, an email or a news post and it will be listed here.</Empty>} columns={[
     { label: "Action", show: (action) => <>{action.title}{action.result ? <span className="d-sub">{action.result}</span> : null}</>, phone: "full" }, { label: "State", show: (action) => <Status value={action.status} /> }, { label: "Asked by", show: (action) => action.person ?? "Noah", phone: "hide" }, { label: "Approved by", show: (action) => action.decidedBy ?? "", phone: "hide" }, { label: "When", show: (action) => when(action.createdAt), end: true, phone: "lead" }]} />}</Show></Block>;
 }

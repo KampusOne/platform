@@ -22,6 +22,14 @@ import { clearVoiceSessions } from "./voice-provider";
 /** Delivery runs every minute. Upkeep has its own invocation, so it can never use up the delivery allowance. */
 export const UPKEEP_CRON = "*/5 * * * *";
 
+/** Removes the stored bytes of pictures and videos a month after they were deleted. A thousand keys are one request. */
+async function purgeFiles(env: Bindings) {
+  const rows = (await database(env).execute<{ id: string; object_key: string }>(sql`select id,object_key from public.media_objects where deleted_at<now()-interval '30 days' and purged_at is null and kind in ('avatar','cover','post','product') and object_key not like 'bunny:%' order by deleted_at limit 300`)).rows;
+  if (!rows.length || !env.MEDIA_BUCKET) return;
+  await env.MEDIA_BUCKET.delete(rows.map((row) => row.object_key));
+  await database(env).execute(sql`update public.media_objects set purged_at=now() where id=any(${sql.param(rows.map((row) => row.id))}::uuid[])`);
+}
+
 async function expireCommerce(env: Bindings) {
   await reconcileDueCollections(env);
   await database(env).execute(sql`select * from app_private.expire_stale_commerce()`);
@@ -36,6 +44,8 @@ async function tidy(env: Bindings) {
     sql`delete from app_private.noah_slack_events where received_at < now() - interval '2 days'`,
     sql`delete from app_private.noah_link_codes where expires_at < now()`,
     sql`delete from app_private.website_visits where created_at < now() - interval '400 days'`,
+    // The locked record of a deleted account ends on the day the person was told it would.
+    sql`delete from app_private.deleted_accounts where keep_until < now()`,
     queueLessons,
   ]);
 }
@@ -89,6 +99,7 @@ export function upkeepJobs(env: Bindings, scheduledTime: number): Jobs {
     "payouts.reconcile": () => reconcileDuePayouts(env),
     "reviews.queue": () => queueDuePurchaseReviews(env),
     "voice.cleanup": () => clearVoiceSessions(env, true),
+    ...(minute === 20 ? { "files.purge": () => purgeFiles(env) } : {}),
     "materials.release": async () => {
       if (await materialCommerceReady(env))
         await database(env).execute(sql`select app_private.release_due_material_earnings(null::uuid)`);

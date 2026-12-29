@@ -17,13 +17,13 @@ import { count, naira, percent } from "./words";
 
 export type Source = { title: string; url: string };
 /** One question from one staff member. Every tool works inside that person's own permissions. */
-export type Turn = { env: Bindings; staff: AuthenticatedUser; threadId: string | null; charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: Set<string>; schools?: Promise<School[]> };
-type Tool = { spec: ToolSpec; run: (turn: Turn, input: unknown) => Promise<unknown> };
+export type Turn = { env: Bindings; staff: AuthenticatedUser; threadId: string | null; charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: Set<string>; schools?: Promise<School[]>; /** The support request this chat is about. */ about?: string | null; /** Open once work on the code was asked for. */ code?: boolean };
+export type Tool = { spec: ToolSpec; run: (turn: Turn, input: unknown) => Promise<unknown> };
 
-const text = (description: string) => ({ type: "string", description }), list = (description: string) => ({ type: "array", items: { type: "string" }, description });
+export const text = (description: string) => ({ type: "string", description }), list = (description: string) => ({ type: "array", items: { type: "string" }, description });
 const period = { type: "string", enum: [...periods], description: "Nigerian time. today, yesterday, 7d, 30d, 90d, month (this month), last_month, year or all." };
-const school = text("School name or nickname such as UNIBEN. Leave out for every school.");
-function tool<T>(name: string, description: string, properties: Record<string, unknown>, required: string[], schema: z.ZodType<T>, run: (turn: Turn, value: T) => Promise<unknown>): Tool {
+export const school = text("School name or nickname such as UNIBEN. Leave out for every school.");
+export function tool<T>(name: string, description: string, properties: Record<string, unknown>, required: string[], schema: z.ZodType<T>, run: (turn: Turn, value: T) => Promise<unknown>): Tool {
   return {
     spec: { type: "function", function: { name, description, parameters: { type: "object", properties, required } } },
     run: (turn, input) => {
@@ -33,12 +33,12 @@ function tool<T>(name: string, description: string, properties: Record<string, u
     },
   };
 }
-const optional = z.string().trim().max(160).nullish().transform((value) => value || undefined);
+export const optional = z.string().trim().max(160).nullish().transform((value) => value || undefined);
 const plain = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\d]+/gu, " ").trim();
 
 const allSchools = (turn: Turn) => (turn.schools ??= database(turn.env).execute<School>(sql`select id,name,slug from public.universities where deleted_at is null order by name`).then((result) => result.rows));
 const nicknames: Record<string, RegExp> = { uniben: /^university of benin\b/i, unilag: /^university of lagos\b/i, ui: /^university of ibadan\b/i, oau: /obafemi awolowo/i, unn: /^university of nigeria\b/i, abu: /ahmadu bello university\b/i, unilorin: /^university of ilorin\b/i, uniport: /^university of port harcourt\b/i, lasu: /^lagos state university\b(?!.*science)/i, futa: /technology.*akure/i, futo: /technology.*owerri/i, uniabuja: /^university of abuja\b/i, unical: /^university of calabar\b/i, uniuyo: /^university of uyo\b/i, unijos: /^university of jos\b/i, buk: /^bayero/i, unizik: /nnamdi azikiwe/i, delsu: /^delta state university\b/i, aau: /ambrose alli/i };
-async function findSchool(turn: Turn, name: string | undefined): Promise<School | null> {
+export async function findSchool(turn: Turn, name: string | undefined): Promise<School | null> {
   if (!name || /^(all|every|everyone|all schools)$/i.test(name)) return null;
   const schools = await allSchools(turn), wanted = plain(name), nickname = nicknames[wanted.replace(/ /g, "")];
   const matches = nickname ? schools.filter((entry) => nickname.test(entry.name)) : [
@@ -101,27 +101,47 @@ async function people(turn: Turn, query: string, scope: string | null, limit = 8
     where u.deleted_at is null and (${scope}::uuid is null or p.university_id=${scope}::uuid) and (u.id=${exact}::uuid or concat_ws(' ',p.display_name,p.username,p.first_name,p.last_name) ilike ${like} or lower(u.email)=lower(${query}))
     order by (lower(p.username)=lower(${query.replace(/^@/, "")})) desc nulls last,(lower(p.display_name)=lower(${query})) desc nulls last,p.display_name limit ${limit}`)).rows;
 }
-async function onePerson(turn: Turn, query: string, scope: string | null) {
+export async function onePerson(turn: Turn, query: string, scope: string | null) {
   const found = await people(turn, query.replace(/^@/, ""), scope, 6);
   if (!found.length) throw new AppError(400, "BAD_REQUEST", "No account matches “" + query + "”.");
   const exact = found.filter((entry) => entry.id === query || plain(entry.name) === plain(query) || entry.username?.toLowerCase() === query.replace(/^@/, "").toLowerCase());
   if (found.length > 1 && exact.length !== 1) throw new AppError(400, "BAD_REQUEST", "Several people match “" + query + "”: " + found.map((entry) => entry.name + (entry.username ? " (@" + entry.username + ")" : "") + (entry.school ? ", " + entry.school : "")).join("; ") + ". Ask which one.");
   return exact.length === 1 ? exact[0]! : found[0]!;
 }
-async function propose(turn: Turn, action: Prepared) {
+export async function propose(turn: Turn, action: Prepared) {
   const card = await prepare(turn.env, turn.staff, turn.threadId, action);
   turn.actions.push(card);
   return { prepared: true, waitingFor: "The person must press Confirm under your message. Nothing has happened yet.", title: card.title, preview: card.preview };
 }
-const roleSets: Record<string, string[]> = {
+export const roleSets: Record<string, string[]> = {
   "content editor": ["overview.view", "content.view", "content.create", "content.manage", "content.delete"],
   support: ["overview.view", "support.view", "support.manage", "users.view"],
   "seller manager": ["overview.view", "agents.view", "agents.review", "agents.verify", "marketplace.view", "marketplace.manage"],
   finance: ["overview.view", "finance.view", "finance.review", "analytics.view"],
   "academic manager": ["overview.view", "universities.view", "academic.view", "academic.manage", "calendar.view", "calendar.manage", "calendar.publish"],
   analyst: ["overview.view", "analytics.view", "ai.view"],
+  marketing: ["overview.view", "analytics.view", "content.view", "content.create", "content.manage", "content.delete", "broadcasts.view", "broadcasts.manage", "broadcasts.send", "notifications.manage", "marketplace.view"],
+  "events and community": ["overview.view", "content.view", "content.manage", "support.view", "support.manage", "users.view"],
   "map editor": ["overview.view", "universities.view", "universities.manage"],
   manager: ADMIN_PERMISSIONS.filter((permission) => !["staff.manage", "payouts.approve", "system.view"].includes(permission)),
+};
+
+/** The parts of the dashboard in plain words, and the permissions each one needs. */
+export const areas = {
+  people: ["users.view", "users.manage"], "people, view only": ["users.view"], "verifying people": ["users.view", "users.verify"], staff: ["staff.manage"],
+  sellers: ["agents.view", "agents.review", "agents.verify"], marketplace: ["marketplace.view", "marketplace.manage"], "posts and moderation": ["content.view", "content.create", "content.manage", "content.delete"], "posts, view only": ["content.view"],
+  email: ["broadcasts.view", "broadcasts.manage", "broadcasts.send"], "in-app notices": ["notifications.manage"], support: ["support.view", "support.manage"],
+  "money, view only": ["finance.view"], "money and refunds": ["finance.view", "finance.review"], payouts: ["finance.view", "payouts.approve"], numbers: ["analytics.view"], kira: ["ai.view"],
+  "schools and maps": ["universities.view", "universities.manage"], "faculties and courses": ["academic.view", "academic.manage"], calendar: ["calendar.view", "calendar.manage", "calendar.publish"], documents: ["documents.view", "documents.manage"], records: ["audit.view"], "system health": ["system.view"],
+} as const satisfies Record<string, readonly (typeof ADMIN_PERMISSIONS)[number][]>;
+export type Area = keyof typeof areas;
+export const areaNames = Object.keys(areas) as [Area, ...Area[]];
+/** What a set of permissions opens, in the same plain words. */
+export const opened = (permissions: readonly string[]) => areaNames.filter((name) => areas[name].every((permission) => permissions.includes(permission)) && !(name.endsWith(", view only") && permissions.includes(({ "people, view only": "users.manage", "posts, view only": "content.manage", "money, view only": "finance.review" } as Record<string, string>)[name] ?? "")));
+export const permissionsFor = (role: string | null | undefined, features: readonly Area[] | null | undefined) => [...new Set(["overview.view", ...(role ? roleSets[role] ?? [] : []), ...(features ?? []).flatMap((name) => [...areas[name]])])];
+export const chosenSchools = async (turn: Turn, names: string[] | null | undefined) => {
+  const all = !names?.length || names.some((name) => /^all\b/i.test(name));
+  return { all, schools: all ? [] : (await Promise.all(names!.map((name) => findSchool(turn, name)))).filter((entry): entry is School => Boolean(entry)) };
 };
 
 export const tools: Tool[] = [
@@ -243,17 +263,17 @@ export const tools: Tool[] = [
     z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: z.string().uuid() })).min(1).max(25), reason: z.string().trim().min(10).max(600) }), (turn, value) => decision(turn, "takedown", value.items, value.reason)),
   tool("prepare_restore", "Prepare putting back content that was taken down.", { items: { type: "array", items: { type: "object", properties: { kind: { type: "string", enum: [...contentKinds] }, id: text("Content ID") }, required: ["kind", "id"] } }, reason: text("Why it is coming back") }, ["items", "reason"],
     z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: z.string().uuid() })).min(1).max(25), reason: z.string().trim().min(5).max(600) }), (turn, value) => decision(turn, "restore", value.items, value.reason)),
-  tool("prepare_staff_access", "Prepare giving a person staff access to the dashboard, changing it or turning it off.", { person: text("Name, @username, email or ID"), role: { type: "string", enum: Object.keys(roleSets) }, schools: list("School names, or [\"ALL\"]"), off: { type: "boolean", description: "true to turn their access off" }, reason: text("Why") }, ["person", "reason"],
-    z.object({ person, role: z.enum(Object.keys(roleSets) as [string, ...string[]]).nullish(), schools: z.array(z.string().max(160)).max(30).nullish(), off: z.boolean().nullish(), reason: z.string().trim().min(3).max(900) }), async (turn, value) => {
+  tool("prepare_staff_access", "Prepare what a person who already has an account may open in the dashboard: give access, limit it to certain parts, or turn it off. What you send replaces what they had.", { person: text("Name, @username, email or ID"), role: { type: "string", enum: Object.keys(roleSets), description: "A ready-made set of parts" }, features: { type: "array", items: { type: "string", enum: areaNames }, description: "Exactly these parts, with or without a role" }, schools: list("School names, or [\"ALL\"]"), off: { type: "boolean", description: "true to turn their access off" }, reason: text("Why") }, ["person", "reason"],
+    z.object({ person, role: z.enum(Object.keys(roleSets) as [string, ...string[]]).nullish(), features: z.array(z.enum(areaNames)).max(22).nullish(), schools: z.array(z.string().max(160)).max(30).nullish(), off: z.boolean().nullish(), reason: z.string().trim().min(3).max(900) }), async (turn, value) => {
       const target = await onePerson(turn, value.person, null), off = value.off === true;
       if (target.platform_admin) return { error: target.name + " is already a platform administrator." };
       if (target.id === turn.staff.id) return { error: "Another administrator has to change your own access." };
-      if (!off && !value.role) return { error: "Ask which role: " + Object.keys(roleSets).join(", ") + "." };
-      const all = off || !value.schools?.length || value.schools.some((name) => /^all\b/i.test(name)), schools = all ? [] : (await Promise.all(value.schools!.map((name) => findSchool(turn, name)))).filter((entry): entry is School => Boolean(entry));
-      const permissions = off ? target.permissions ?? [] : roleSets[value.role!]!;
-      return propose(turn, { kind: "staff_access", title: off ? "Turn off staff access for " + target.name : "Give " + target.name + " " + value.role + " access", payload: { userId: target.id, permissions, universityIds: schools.map((entry) => entry.id), allUniversities: all, status: off ? "SUSPENDED" : "ACTIVE", reason: value.reason.length < 10 ? value.reason + " (through Noah)" : value.reason }, preview: {
-        lines: [{ label: "Person", value: target.name + (target.username ? " (@" + target.username + ")" : "") }, ...(off ? [] : [{ label: "Role", value: value.role! }, { label: "Schools", value: all ? "All schools" : schools.map((entry) => entry.name).join(", ") }]), { label: "Reason", value: value.reason }],
-        ...(off ? {} : { body: "They will be able to: " + permissions.map((permission) => permission.replace(".", " ")).join(", ") + "." }) } });
+      if (!off && !value.role && !value.features?.length) return { error: "Ask which parts they should see. Roles: " + Object.keys(roleSets).join(", ") + ". Parts: " + areaNames.join("; ") + "." };
+      const { all, schools } = off ? { all: true, schools: [] } : await chosenSchools(turn, value.schools);
+      const permissions = off ? target.permissions ?? [] : permissionsFor(value.role, value.features), described = value.role && !value.features?.length ? value.role + " access" : "access to " + opened(permissions).join(", ");
+      return propose(turn, { kind: "staff_access", title: off ? "Turn off staff access for " + target.name : ("Give " + target.name + " " + described).slice(0, 190), payload: { userId: target.id, permissions, universityIds: schools.map((entry) => entry.id), allUniversities: all, status: off ? "SUSPENDED" : "ACTIVE", reason: value.reason.length < 10 ? value.reason + " (through Noah)" : value.reason }, preview: {
+        lines: [{ label: "Person", value: target.name + (target.username ? " (@" + target.username + ")" : "") }, ...(off ? [] : [{ label: "Can open", value: opened(permissions).join(", ") || "Home only" }, { label: "Schools", value: all ? "All schools" : schools.map((entry) => entry.name).join(", ") }]), { label: "Reason", value: value.reason }],
+        ...(off ? {} : { warning: "They see only these parts. Revenue totals, wallet totals and Noah stay with you." }) } });
     }),
   tool("prepare_restriction", "Prepare suspending or banning an account. The person is told the reason and can appeal.", { person: text("Name, @username, email or ID"), action: { type: "string", enum: ["SUSPEND", "BAN"] }, days: { type: "integer", minimum: 1, maximum: 365, description: "For a suspension" }, reason: text("Reason the person will read") }, ["person", "action", "reason"],
     z.object({ person, action: z.enum(["SUSPEND", "BAN"]), days: z.coerce.number().int().min(1).max(365).nullish(), reason: z.string().trim().min(5).max(900) }), async (turn, value) => {
@@ -280,4 +300,3 @@ async function decision(turn: Turn, kind: "takedown" | "restore", items: { kind:
   return propose(turn, { kind, title: (kind === "takedown" ? "Take down " : "Put back ") + (one ? "a " + kindName(one.kind, false) + " by " + (one.author ?? "a user") : count(usable.length, "item")), payload: { items: usable.map(({ kind: type, id }) => ({ kind: type, id })), reason, schoolId: scope }, preview: {
     lines: usable.slice(0, 10).map((item) => ({ label: kindName(item.kind, false) + (item.author ? " by " + item.author : ""), value: "“" + (item.text || item.title).slice(0, 180) + "”" })), body: (kind === "takedown" ? "They will read: " : "Reason: ") + reason } });
 }
-export const toolByName = new Map(tools.map((entry) => [entry.spec.function.name, entry]));

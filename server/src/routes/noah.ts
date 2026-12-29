@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
 import { resolveAdminScope } from "../lib/admin-access";
 import { recordAudit } from "../lib/audit";
-import { reviewFiles } from "../lib/content-files";
+import { apiOrigin, reviewFiles } from "../lib/content-files";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { id, input } from "../lib/input";
@@ -13,6 +13,11 @@ import { sha256 } from "../lib/security";
 import { currentUser } from "../middleware/auth";
 import { cancelAction, confirmAction, prepare, recentActions, sendNotice } from "../noah/actions";
 import { askNoah, openThread } from "../noah/agent";
+import { codeStatus, saveCodeAccess } from "../noah/code";
+import { handOver } from "../noah/desk";
+import { forgetLessonPause, lessonShape, listLessons, removeLesson, saveLesson, trainingFile } from "../noah/lessons";
+import { kitList, kitNames, runKit } from "../noah/repairs";
+import { storageReport } from "../noah/storage";
 import { contentKinds, decideContent, reviewQueue, scanContent } from "../noah/moderation";
 import { alertKinds, noahSettings, publicNoahSettings, removeSlack, saveChannel, saveModel, saveNoah, saveSlack } from "../noah/settings";
 import { slack, slackManifest, slackProblem } from "../noah/slack";
@@ -32,7 +37,8 @@ const may = (c: AppContext, permission: string, scope: string | null) => resolve
 
 noahRoutes.get("/insights", async (c) => {
   const scope = await resolveAdminScope(c.env, currentUser(c), c.req.query("universityId"), "overview.view");
-  const [money, activity] = await Promise.all([may(c, "finance.view", scope), may(c, "analytics.view", scope)]);
+  // What came in, in total, is for the owner's eyes. Finance staff still work with single orders, payouts and refunds.
+  const money = currentUser(c).operatorRoles.includes("PLATFORM_ADMIN"), activity = await may(c, "analytics.view", scope);
   return c.json(await insights(c.env, scope, insightPeriod(c.req.query("period")), { money, activity }));
 });
 
@@ -45,19 +51,27 @@ noahRoutes.get("/queues", async (c) => {
 noahRoutes.post("/noah/chat", async (c) => {
   const user = currentUser(c), request = await input(c, z.object({ threadId: z.string().uuid().nullable().default(null), message: z.string().trim().min(1).max(4000) }).strict());
   const settings = await noahSettings(c.env), threadId = await openThread(c.env, user, { id: request.threadId });
+  if (!settings.enabled) throw new AppError(503, "PROVIDER_UNAVAILABLE", "Noah is switched off in Settings.");
+  const taken = await handOver(c.env, { threadId, staffId: user.id, question: request.message, about: null });
+  if (taken === "busy") throw new AppError(409, "CONFLICT", "Noah is still working on your last message in this chat.");
+  if (taken) return c.json({ threadId, working: true }, 202);
   return c.json({ threadId, answer: await askNoah(c.env, settings, user, threadId, request.message) });
 });
 noahRoutes.get("/noah/threads", async (c) => {
-  const rows = await database(c.env).execute(sql`select id,title,updated_at from app_private.noah_threads where owner=${currentUser(c).id}::uuid and channel='ADMIN' and exists(select 1 from app_private.noah_messages m where m.thread_id=noah_threads.id) order by updated_at desc limit 40`);
-  return c.json({ threads: rows.rows });
+  const rows = await database(c.env).execute(sql`select id,title,updated_at from app_private.noah_threads where owner=${currentUser(c).id}::uuid and channel='ADMIN' and exists(select 1 from app_private.noah_messages m where m.thread_id=noah_threads.id) order by updated_at desc limit 200`);
+  const person = firstRow(await database(c.env).execute<{ name: string | null }>(sql`select coalesce(nullif(btrim(first_name),''),split_part(btrim(display_name),' ',1)) name from public.profiles where user_id=${currentUser(c).id}::uuid`));
+  return c.json({ threads: rows.rows, name: person?.name || null });
 });
 noahRoutes.get("/noah/threads/:id", async (c) => {
   const threadId = await openThread(c.env, currentUser(c), { id: id(c.req.param("id")) });
+  // While Noah works, the page asks every second. That small question does not read the whole chat again.
+  const working = firstRow(await database(c.env).execute<{ working: { step: string; at: string } | null }>(sql`select case when (working->>'at')::timestamptz>now()-interval '12 minutes' then working end working from app_private.noah_threads where id=${threadId}::uuid`))?.working ?? null;
+  if (working && c.req.query("wait") === "1") return c.json({ threadId, working, messages: null, actions: null });
   const [messages, actions] = await Promise.all([
     database(c.env).execute(sql`select id::text,role,content,data,created_at from (select * from app_private.noah_messages where thread_id=${threadId}::uuid order by id desc limit 100) m order by m.id`),
     recentActions(c.env, currentUser(c), 100),
   ]);
-  return c.json({ threadId, messages: messages.rows, actions });
+  return c.json({ threadId, working, messages: messages.rows, actions });
 });
 noahRoutes.delete("/noah/threads/:id", async (c) => {
   await database(c.env).execute(sql`delete from app_private.noah_threads where id=${id(c.req.param("id"))}::uuid and owner=${currentUser(c).id}::uuid and channel='ADMIN'`);
@@ -67,10 +81,32 @@ noahRoutes.get("/noah/actions", async (c) => c.json({ actions: await recentActio
 noahRoutes.post("/noah/actions/:id/confirm", async (c) => c.json({ action: await confirmAction(c.env, currentUser(c), id(c.req.param("id")), sharedCache(c)) }));
 noahRoutes.post("/noah/actions/:id/cancel", async (c) => c.json({ action: await cancelAction(c.env, currentUser(c), id(c.req.param("id"))) }));
 
+/* What Kira and Noah were taught. */
+noahRoutes.get("/noah/lessons", async (c) => c.json({ lessons: await listLessons(c.env, (c.req.query("q") ?? "").slice(0, 120), z.enum(["KIRA", "NOAH"]).nullable().catch(null).parse(c.req.query("for") || null)) }));
+noahRoutes.post("/noah/lessons", async (c) => { const lesson = await input(c, lessonShape), saved = await saveLesson(c.env, currentUser(c).id, lesson); forgetLessonPause(); await recordAudit(c.env, { actorUserId: currentUser(c).id, action: "ai.lesson.saved", targetType: "ai_lesson", targetId: saved, requestId: c.get("requestId"), metadata: { audience: lesson.audience, kind: lesson.kind } }); return c.json({ id: saved }, 201); });
+noahRoutes.put("/noah/lessons/:id", async (c) => { const lesson = await input(c, lessonShape), saved = await saveLesson(c.env, currentUser(c).id, lesson, id(c.req.param("id"))); await recordAudit(c.env, { actorUserId: currentUser(c).id, action: "ai.lesson.saved", targetType: "ai_lesson", targetId: saved, requestId: c.get("requestId"), metadata: { audience: lesson.audience, kind: lesson.kind, active: lesson.active } }); return c.json({ id: saved }); });
+noahRoutes.delete("/noah/lessons/:id", async (c) => { const target = id(c.req.param("id")), removed = await removeLesson(c.env, target); if (removed) await recordAudit(c.env, { actorUserId: currentUser(c).id, action: "ai.lesson.removed", targetType: "ai_lesson", targetId: target, requestId: c.get("requestId") }); return c.json({ removed }); });
+noahRoutes.get("/noah/lessons-file", async (c) => { c.header("Content-Type", "application/x-ndjson; charset=utf-8"); c.header("Content-Disposition", 'attachment; filename="campus-one-training.jsonl"'); c.header("Cache-Control", "no-store"); return c.body(await trainingFile(c.env)); });
+/* Space left, repairs and the way into the code. */
+noahRoutes.get("/noah/storage", async (c) => c.json(await storageReport(c.env, c.req.query("fresh") === "1")));
+noahRoutes.get("/noah/repairs", async (c) => c.json({ kits: kitList(), code: await codeStatus(c.env) }));
+noahRoutes.post("/noah/repairs", async (c) => {
+  const request = await input(c, z.object({ kit: z.enum(kitNames), detail: z.string().trim().max(80).nullable().default(null) }).strict() as z.ZodType<{ kit: (typeof kitNames)[number]; detail: string | null }>), result = await runKit(c.env, request.kit, request.detail);
+  await recordAudit(c.env, { actorUserId: currentUser(c).id, action: "repair.run", targetType: "repair", targetId: request.kit, requestId: c.get("requestId"), metadata: { result: result.slice(0, 300) } });
+  return c.json({ result });
+});
+noahRoutes.put("/noah/code", async (c) => {
+  const change = await input(c, z.object({ repo: z.string().trim().regex(/^[A-Za-z0-9_.-]{1,60}\/[A-Za-z0-9_.-]{1,100}$/), token: z.string().trim().regex(/^(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]{20,250}$/) }).strict(), { repo: "Repository, written as owner/name", token: "GitHub key" });
+  await saveCodeAccess(c.env, currentUser(c).id, change);
+  await recordAudit(c.env, { actorUserId: currentUser(c).id, action: "noah.code.connected", targetType: "noah", targetId: "code", requestId: c.get("requestId"), metadata: { repo: change.repo } });
+  return c.json(await codeStatus(c.env));
+});
+noahRoutes.delete("/noah/code", async (c) => { await saveCodeAccess(c.env, currentUser(c).id, null); await recordAudit(c.env, { actorUserId: currentUser(c).id, action: "noah.code.removed", targetType: "noah", targetId: "code", requestId: c.get("requestId") }); return c.json(await codeStatus(c.env)); });
+
 noahRoutes.get("/noah/alerts", async (c) => {
   const user = currentUser(c), scope = await resolveAdminScope(c.env, user, c.req.query("universityId"), "overview.view"), kind = z.enum(alertKinds).safeParse(c.req.query("kind"));
   const [money, people] = await Promise.all([may(c, "finance.view", scope), may(c, "users.view", scope)]);
-  const hidden = [...(money ? [] : ["PAYMENT", "SUBSCRIPTION", "PAYOUT", "DIGEST"]), ...(people ? [] : ["SIGNUP"]), ...(scope === null ? [] : ["SYSTEM", "DIGEST"])];
+  const hidden = [...(user.operatorRoles.includes("PLATFORM_ADMIN") ? [] : ["STAFF", "SECURITY", "DIGEST"]), ...(money ? [] : ["PAYMENT", "SUBSCRIPTION", "PAYOUT", "DIGEST"]), ...(people ? [] : ["SIGNUP"]), ...(scope === null ? [] : ["SYSTEM", "DIGEST"])];
   const rows = firstRow(await database(c.env).execute<{ alerts: unknown[] | null; unread: number }>(sql`with visible as (select a.* from app_private.noah_alerts a where (${scope}::uuid is null or a.institution_id=${scope}::uuid) and not (a.kind=any(${sql.param(hidden)}::text[]))),
     mark as (select coalesce((select read_to from app_private.noah_alert_reads where user_id=${user.id}::uuid),0) read_to)
     select (select jsonb_agg(to_jsonb(x) order by x.id desc) from (select v.id,v.kind,v.title,v.body,v.path,v.created_at,u.name school,v.id>(select read_to from mark) fresh from visible v left join public.universities u on u.id=v.institution_id
@@ -127,7 +163,6 @@ noahRoutes.put("/settings/:key", async (c) => {
   return c.json(await saveSetting(c.env, user.id, key.data, change.value, change.revision, change.reason));
 });
 
-const apiOrigin = (c: AppContext) => c.env.PUBLIC_API_ORIGIN?.replace(/\/+$/, "") || new URL(c.req.url).origin;
 noahRoutes.get("/noah/settings", async (c) => {
   owner(currentUser(c));
   const settings = await noahSettings(c.env);

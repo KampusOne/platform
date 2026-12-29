@@ -25,8 +25,20 @@ export function hideFilesLater(c: AppContext, kind: FileOwner, id: string) {
   try { c.executionCtx.waitUntil(work); } catch { /* Local tests have no execution context. */ }
 }
 
+/** Pictures and videos of an account that was just deleted leave every edge location too. */
+export function forgetAccountFiles(c: AppContext, person: string) {
+  let shared: Shared;
+  try { shared = c.executionCtx as Shared; } catch { return; }
+  c.executionCtx.waitUntil((async () => {
+    const files = await database(c.env).execute<{ id: string }>(sql`select id from public.media_objects where owner_user_id=${person}::uuid and deleted_at>now()-interval '10 minutes' limit 500`);
+    await forgetPublicFiles(shared, files.rows.map((row) => row.id));
+  })().catch(() => console.warn(JSON.stringify({ level: "warn", event: "account.files_not_forgotten" }))));
+}
+
 const audience = "kampusone-review-file", key = (env: Bindings) => new TextEncoder().encode(env.JWT_SECRET);
 export type ReviewFile = { url: string; type: string };
+/** Where this API answers, for addresses that a browser opens itself. */
+export const apiOrigin = (c: { env: Bindings; req: { url: string } }) => c.env.PUBLIC_API_ORIGIN?.replace(/\/+$/, "") || new URL(c.req.url).origin;
 /** Pictures for staff who review content. A hidden file gets a link that lasts fifteen minutes. */
 export async function reviewFiles(env: Bindings, origin: string, items: { kind: string; id: string }[]) {
   const wanted = items.filter((item) => owners.has(item.kind)), found = new Map<string, ReviewFile[]>();

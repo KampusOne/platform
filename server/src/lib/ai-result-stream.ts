@@ -40,7 +40,7 @@ export const aiLiveStreamType = 'application/vnd.kampusone.ai-live+json';
 const lookups: Record<string, string> = {
   find_events: 'Checking campus events', search_products: 'Checking the marketplace', search_vendors: 'Checking campus shops', search_tutors: 'Looking for tutors', search_materials: 'Looking through materials',
   find_communities: 'Checking communities', find_place: 'Checking the campus map', campus_news: 'Reading campus news', get_my_timetable: 'Checking your timetable', get_my_alarms: 'Checking your alarms', get_my_calendar: 'Checking your calendar',
-  my_orders: 'Checking your orders', my_plan: 'Checking your plan', calculate: 'Working it out', take_over: 'Thinking it through', remember: 'Saving that', forget: 'Clearing that', prepare_alarm: 'Setting up your alarm', prepare_timetable_entry: 'Preparing your class', prepare_calendar_event: 'Preparing your date',
+  my_orders: 'Checking your orders', my_plan: 'Checking your plan', calculate: 'Working it out', take_over: 'Thinking it through', contact_support: 'Telling the team', remember: 'Saving that', forget: 'Clearing that', prepare_alarm: 'Setting up your alarm', prepare_timetable_entry: 'Preparing your class', prepare_calendar_event: 'Preparing your date',
 };
 /**
  * Sends an answer while it is being written, one JSON object per line:
