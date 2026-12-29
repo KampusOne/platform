@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { settledNames } from "./database";
-import { settledQuestions } from "./settled-schema";
+import { settledNames } from "../src/lib/database";
+import { settledQuestions } from "../src/lib/settled-schema";
 
 describe("questions about the schema", () => {
   it("answers a question that production settled, however it is spaced", () => {
@@ -20,6 +20,6 @@ describe("questions about the schema", () => {
   });
   it("keeps no question that the source no longer asks", () => {
     expect(Object.keys(settledQuestions).length).toBeGreaterThan(40);
-    expect(execFileSync(process.execPath, [fileURLToPath(new URL("../../scripts/settled-schema.mjs", import.meta.url)), "check"], { encoding: "utf8" })).toContain("settled questions");
+    expect(execFileSync(process.execPath, [fileURLToPath(new URL("../scripts/settled-schema.mjs", import.meta.url)), "check"], { encoding: "utf8" })).toContain("settled questions");
   });
 });

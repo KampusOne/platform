@@ -148,7 +148,7 @@ export async function advance(env: Bindings, settings: NoahSettings, staff: Auth
     }
     job.used.push(...reply.calls.map((call) => call.name));
     void note(db, job.threadId, label[reply.calls[0]!.name] ?? "Working on it");
-    job.messages.push({ role: "assistant", content: reply.content || null, tool_calls: reply.calls.map((call) => ({ id: call.id, type: "function", function: { name: call.name, arguments: call.arguments } })) });
+    job.messages.push({ role: "assistant", content: reply.content, tool_calls: reply.calls.map((call) => ({ id: call.id, type: "function", function: { name: call.name, arguments: call.arguments } })) });
     const results = await Promise.all(reply.calls.slice(0, 5).map(async (call) => {
       const tool = toolByName.get(call.name);
       if (!tool) return { error: "There is no such tool." };

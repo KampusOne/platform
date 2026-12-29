@@ -478,7 +478,7 @@ export async function runStudentAssistant(env: Bindings, user: AuthenticatedUser
     }
     if (!reply.calls.length || !offered) return finish(reply);
     input.onLookup?.(reply.calls.map((call) => call.function.name));
-    messages.push({ role: "assistant", content: reply.text || null, tool_calls: reply.calls });
+    messages.push({ role: "assistant", content: reply.text || "", tool_calls: reply.calls });
     // Independent lookups run together. Results go back in the order the model asked for them.
     const results = await Promise.all(reply.calls.map(async (call): Promise<{ id: string; result: Awaited<ReturnType<typeof runKiraTool>> }> => {
       let args: unknown;

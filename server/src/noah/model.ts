@@ -3,7 +3,7 @@ import { AppError } from "../lib/errors";
 import type { NoahSettings } from "./settings";
 
 export type ToolCall = { id: string; name: string; arguments: string };
-export type ChatMessage = { role: "system" | "user" | "assistant" | "tool"; content: string | null; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[]; tool_call_id?: string };
+export type ChatMessage = { role: "system" | "user" | "assistant" | "tool"; content: string; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[]; tool_call_id?: string };
 export type ToolSpec = { type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } };
 type Reply = { content: string; calls: ToolCall[]; neurons: number };
 
@@ -33,7 +33,8 @@ export async function think(env: Bindings, settings: NoahSettings, messages: Cha
   const left = () => Math.max(1500, deadline - Date.now());
   const options: (() => Promise<Reply>)[] = [];
   if (settings.model) options.push(() => compatible(settings.model!.url.replace(/\/+$/, "").replace(/\/v1$/, "") + "/v1/chat/completions", settings.model!.key, { ...body, model: settings.model!.name, max_tokens: 1800 }, Math.min(left(), 20_000)));
-  if (env.AI) options.push(async () => readReply(await env.AI!.run(NOAH_MODEL, { ...body, max_tokens: room[effort], reasoning_effort: effort }, { signal: AbortSignal.timeout(left()) })));
+  // Cloudflare refuses a whole request when one message has no words (null), which every message with a tool call had. Empty words are fine.
+  if (env.AI) options.push(async () => readReply(await env.AI!.run(NOAH_MODEL, { ...body, messages: messages.map((message) => ({ ...message, content: message.content ?? "" })), max_tokens: room[effort], reasoning_effort: effort }, { signal: AbortSignal.timeout(left()) })));
   if (env.GROQ_API_KEY) options.push(() => compatible("https://api.groq.com/openai/v1/chat/completions", env.GROQ_API_KEY!, { ...body, model: "openai/gpt-oss-120b", max_completion_tokens: 2200, reasoning_effort: "low" }, left()));
   for (const option of options) {
     if (deadline - Date.now() < 1500) break;

@@ -37,6 +37,7 @@ Comments, a post view, the own profile, the streak, the list of what needs atten
 ## Repaired
 - Two first requests of one person at the same moment could fail with an error in `consume_request_rate_limit`. Found by this test.
 - `email_rate_windows` got a row every minute since October and was never cleaned (123,000 rows, the largest table). Old counters are removed daily.
+- Kira and Noah lost their own model at the second step of every answer that needed a tool: the message with the tool call carried `content: null`, and Cloudflare refuses the whole request for it (error 5006). They fell back to the small free allowance of another service, which often refused too. Empty words are sent now.
 - Of a sign-in that ended a month ago only the first row stays: when, where and on which device.
 
 ## What still limits the app
@@ -48,4 +49,4 @@ Comments, a post view, the own profile, the streak, the list of what needs atten
 `20261229210000_room_for_ten_thousand`: indexes, two statistics, three functions replaced, three columns on `app_private.year_counting`. No data changes.
 
 ## Tests
-`server/tests/busy-campus.test.ts`, `server/src/lib/settled-schema.test.ts`, `tests/mobile-47.test.mjs`, `server/tests/campus-activities-mentions.test.ts`.
+`server/tests/busy-campus.test.ts`, `server/tests/settled-schema.test.ts`, `tests/mobile-47.test.mjs`, `server/tests/campus-activities-mentions.test.ts`.
