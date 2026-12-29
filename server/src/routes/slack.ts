@@ -9,12 +9,13 @@ import { deliver, handOver } from "../noah/desk";
 import { solveSupport, threadRequest } from "../noah/support";
 import { noahSettings, type NoahSettings } from "../noah/settings";
 import { postSlack, signedBySlack, slack, type Block } from "../noah/slack";
+import { chooseChannel } from "../noah/slack-check";
 import type { AuthenticatedUser, Bindings, Variables } from "../types";
 
 type AppContext = Context<{ Bindings: Bindings; Variables: Variables }>;
 /** Slack calls these addresses. Every request is checked against the signing secret first. */
 export const slackRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
-type Event = { type: string; subtype?: string; bot_id?: string; user?: string; text?: string; channel?: string; channel_type?: string; ts?: string; thread_ts?: string };
+type Event = { type: string; subtype?: string; bot_id?: string; user?: string; inviter?: string; text?: string; channel?: string; channel_type?: string; ts?: string; thread_ts?: string };
 
 async function verified(c: AppContext) {
   const body = await c.req.raw.clone().text(), settings = await noahSettings(c.env);
@@ -45,6 +46,10 @@ async function reply(env: Bindings, settings: NoahSettings, event: { user: strin
   }
   const staff = await staffFor(env, settings, event.user);
   if (!staff) return say("I answer only to the owner of Campus One. If that is you, open Noah and Slack in the dashboard, press “Connect my Slack”, then send me the code here as: link 123456");
+  // Works in any channel, also when the app may not list channels: Slack names the channel in the message itself.
+  if (!event.direct && /^(?:please\s+)?(?:use|choose|take|post in|send alerts (?:to|in))\s+(?:this|the)\s*(?:channel|one|here)?[.!]?$/i.test(question)) {
+    try { await chooseChannel(env, settings, event.channel); return; } catch (error) { return say(error instanceof AppError ? error.message : "That did not work. Try again in a minute."); }
+  }
   if (!question) return say("Hi. Ask me about sales, people, content or news, or tell me what to prepare.");
   if (event.ts) await slack(token, "reactions.add", { channel: event.channel, timestamp: event.ts, name: "eyes" }).catch(() => null);
   const to = { channel: event.channel, thread: event.thread, ...(event.ts ? { ts: event.ts } : {}) };
@@ -68,6 +73,11 @@ slackRoutes.post("/events", async (c) => {
   const { body, settings } = await verified(c), payload = JSON.parse(body) as { type: string; event_id?: string; team_id?: string; event?: Event };
   const event = payload.event;
   if (payload.type !== "event_callback" || !event || !payload.event_id || payload.team_id !== settings.team?.id) return c.json({ ok: true });
+  // The owner invited Noah somewhere and no channel is chosen yet: that is the channel.
+  if (event.type === "member_joined_channel" && event.user === settings.botUser && event.channel && event.inviter && !settings.channel) {
+    later(c, (async () => { if (await staffFor(c.env, settings, event.inviter!)) await chooseChannel(c.env, settings, event.channel!); })());
+    return c.json({ ok: true });
+  }
   const direct = event.type === "message" && event.channel_type === "im";
   if (!(direct || event.type === "app_mention") || event.subtype || event.bot_id || !event.user || !event.channel || event.user === settings.botUser) return c.json({ ok: true });
   // Slack repeats an event it thinks was missed. The first delivery wins.
@@ -79,7 +89,13 @@ slackRoutes.post("/events", async (c) => {
 slackRoutes.post("/commands", async (c) => {
   const { body, settings } = await verified(c), form = new URLSearchParams(body), user = form.get("user_id") ?? "", channel = form.get("channel_id") ?? "", text = form.get("text")?.trim() ?? "";
   if (form.get("team_id") !== settings.team?.id) return c.json({ response_type: "ephemeral", text: "This workspace is not connected." });
-  if (!text) return c.json({ response_type: "ephemeral", text: "Try: /noah how are sales this week?" });
+  if (!text) return c.json({ response_type: "ephemeral", text: "Try: /noah how are sales this week? Or send “/noah here” to get alerts in this channel." });
+  if (/^here$/i.test(text)) {
+    if (!(await staffFor(c.env, settings, user))) return c.json({ response_type: "ephemeral", text: "Only the owner of Campus One can choose the channel. Link your account first: open Noah and Slack in the dashboard." });
+    const answerTo = form.get("response_url") ?? "", tell = (words: string) => (/^https:\/\/hooks\.slack\.com\//.test(answerTo) ? fetch(answerTo, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ response_type: "ephemeral", text: words }), signal: AbortSignal.timeout(8000) }) : Promise.resolve(null));
+    later(c, chooseChannel(c.env, settings, channel, form.get("channel_name") ?? undefined).then(() => null, (error) => tell(error instanceof AppError ? error.message : "That did not work. Try again in a minute.")));
+    return c.json({ response_type: "ephemeral", text: "Trying this channel. I say hello here when it works." });
+  }
   // The answer goes to a direct message, so business figures never appear in a busy channel.
   later(c, (async () => {
     const opened = await slack(settings.token!, "conversations.open", { users: user }), direct = (opened.channel as { id?: string } | undefined)?.id ?? channel;

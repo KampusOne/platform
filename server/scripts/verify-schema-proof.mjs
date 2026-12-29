@@ -10,7 +10,7 @@ const compatiblePrerequisites = new Set([
 const manifest = JSON.parse(readFileSync(new URL("../../database/verification/2026-09-30-migration-manifest.json", import.meta.url), "utf8"));
 
 export const groups = {
-  december29: ["20261229100000_lesson_files", "20261229101000_voice_calls", "20261229120000_noah_desk", "20261229121000_account_deletion"],
+  december29: ["20261229100000_lesson_files", "20261229101000_voice_calls", "20261229120000_noah_desk", "20261229121000_account_deletion", "20261229125000_slack_state"],
   tutorialRelease: ["20261228130000_tutorial_engagement"],
   noahRelease: [
     "20261228090000_job_health",

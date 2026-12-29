@@ -459,3 +459,11 @@ button.d-line { width: 100%; }
 /* Storage and repairs. */
 .d-meter { display: grid; gap: 8px; } .d-meter [role=meter] { height: 12px; border-radius: 6px; background: var(--wall-2); overflow: hidden; } .d-meter i { display: block; height: 100%; border-radius: 6px; }
 .d-fixline { display: flex; align-items: flex-start; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--rule); } .d-fixline .grow { flex: 1; min-width: 0; }
+/* Slack setup */
+.d-text-button { appearance: none; border: 0; background: none; padding: 0; color: var(--ink); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.d-repair { border: 1px solid var(--rule-2); border-radius: 12px; padding: 16px; display: grid; gap: 12px; background: var(--wall); }
+.d-repair h4 { margin: 0; font: 700 16px/1.25 var(--head); }
+.d-repair ol { margin: 0; padding-left: 20px; list-style: decimal; display: grid; gap: 6px; color: var(--ink-2); }
+.d-repair ol li { padding: 0; }
+.d-repair details summary { cursor: pointer; color: var(--ink-2); font-size: 14px; }
+.d-repair details textarea { margin-top: 10px; font: 12px/1.45 ui-monospace, monospace; }
