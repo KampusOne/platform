@@ -3,15 +3,16 @@ package app.kampusone.voice
 import android.app.*
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.net.TrafficStats
 import android.os.*
 import androidx.core.app.NotificationCompat
 import android.graphics.Bitmap
 import com.twilio.audioswitch.AudioDevice
-import io.livekit.android.LiveKit
 import io.livekit.android.audio.AudioSwitchHandler
-import io.livekit.android.room.Room
 import kotlinx.coroutines.*
+import org.json.JSONObject
 
 /** One microphone foreground service, started only after an explicit action and foreground permission grant. */
 class VoiceService : Service() {
@@ -22,7 +23,10 @@ class VoiceService : Service() {
     private var thread=""
     private var title=""
     private var user=""
-    private var room:Room?=null
+    private var peer:VoicePeer?=null
+    private var audio:AudioSwitchHandler?=null
+    private var tone:ToneGenerator?=null
+    private var ear:PowerManager.WakeLock?=null
     private var startedAt=0L
     private var confirmedAt=0L
     private var offlineAt=0L
@@ -138,15 +142,6 @@ class VoiceService : Service() {
                 if (now-confirmedAt>31000 || now-startedAt>45*60*1000 || CallEvents.account(this@VoiceService).getString("user",null)!=user) {
                     CallEvents.emit("lost"); close(); break
                 }
-                val state=room?.state
-                if(connected && state!=Room.State.CONNECTED){
-                    if (offlineAt==0L){ offlineAt=now; runCatching { show() }; CallEvents.emit("reconnecting") }
-                    if (now-offlineAt>21000 || state==Room.State.DISCONNECTED){
-                        CallEvents.emit("lost"); close(); break
-                    }
-                } else if(connected && offlineAt!=0L) {
-                    offlineAt=0L; runCatching { show() }; CallEvents.emit("connected")
-                }
                 // RN timers pause in the background. Native pulses keep the authenticated
                 // control lease alive without persisting access tokens or recording audio.
                 CallEvents.emit("pulse")
@@ -154,37 +149,72 @@ class VoiceService : Service() {
         }
         return START_NOT_STICKY
     }
-    suspend fun connect(url:String,token:String) {
-        check(room==null && !ended)
-        val fresh=LiveKit.create(appContext=applicationContext)
-        room=fresh
-        withTimeout(20000){
-            fresh.connect(url,token)
-            check(!ended && fresh.localParticipant.setMicrophoneEnabled(true))
+    /** Opens the microphone and starts looking for the other phone. */
+    suspend fun open(servers:String,starter:Boolean) {
+        check(peer==null && !ended)
+        // Held to the ear like any call, unless a headset is there.
+        audio=AudioSwitchHandler(applicationContext).apply {
+            loggingEnabled=false
+            preferredDeviceList=listOf(AudioDevice.BluetoothHeadset::class.java,AudioDevice.WiredHeadset::class.java,
+                AudioDevice.Earpiece::class.java,AudioDevice.Speakerphone::class.java)
+            start()
         }
-        check(!ended)
-        connected=true
-        since=System.currentTimeMillis()
-        val audio=fresh.audioHandler as? AudioSwitchHandler
-        if(audio?.selectedAudioDevice is AudioDevice.Speakerphone) {
-            audio.availableAudioDevices.firstOrNull { it is AudioDevice.Earpiece }?.let{audio.selectDevice(it)}
-        }
-        show()
+        val room=id
+        val fresh=withContext(Dispatchers.Default) { VoicePeer(applicationContext,servers,starter,scope,object:VoicePeer.Listener {
+            override fun send(kind:String,data:JSONObject) { CallEvents.emit("signal|$room|"+JSONObject().put("kind",kind).put("data",data)) }
+            override fun quality(level:String) { CallEvents.emit("quality|$room|$level") }
+            override fun link(state:String) { linked(state) }
+        }) }
+        if(ended) { fresh.close(); error("Call has ended") }
+        peer=fresh
+        if(starter) ringing(true)
+        fresh.begin()
     }
-    suspend fun mute(on:Boolean) { check(room?.localParticipant?.setMicrophoneEnabled(!on)==true) }
+    private fun linked(state:String) {
+        if(ended) return
+        if(state=="connected") {
+            ringing(false)
+            offlineAt=0L
+            if(!connected) { connected=true; since=System.currentTimeMillis(); near(true) }
+        } else if(state=="reconnecting" && offlineAt==0L) offlineAt=SystemClock.elapsedRealtime()
+        runCatching { show() }
+        CallEvents.emit("link|$id|$state")
+    }
+    fun receive(signals:String) { peer?.receive(signals) }
+    fun answered() { ringing(false); peer?.answered() }
+    /** The caller hears the other phone ring, in the earpiece. */
+    private fun ringing(on:Boolean) {
+        if(on && tone==null) tone=runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL,55).apply { startTone(ToneGenerator.TONE_SUP_RINGTONE) } }.getOrNull()
+        else if(!on) { tone?.let { old -> runCatching { old.stopTone();old.release() } }; tone=null }
+    }
+    /** Turns the screen off while the phone is held to the ear, so a cheek cannot press a button. */
+    private fun near(on:Boolean) {
+        if(on && ear==null) {
+            val power=getSystemService(PowerManager::class.java)
+            if(power.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK))
+                ear=power.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK,"kampusone:call").apply { setReferenceCounted(false);acquire(46*60*1000L) }
+        } else if(!on) { ear?.let { old -> runCatching { if(old.isHeld) old.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY) } }; ear=null }
+    }
+    fun mute(on:Boolean) { checkNotNull(peer).mute(on) }
     fun speaker(on:Boolean) {
-        val audio=room?.audioHandler as? AudioSwitchHandler ?: error("Audio unavailable")
-        val device=audio.availableAudioDevices.firstOrNull { if (on) it is AudioDevice.Speakerphone else it is AudioDevice.Earpiece }
+        val switch=checkNotNull(audio)
+        val devices=switch.availableAudioDevices
+        val device=if(on) devices.firstOrNull { it is AudioDevice.Speakerphone }
+            else devices.firstOrNull { it is AudioDevice.BluetoothHeadset } ?: devices.firstOrNull { it is AudioDevice.WiredHeadset } ?: devices.firstOrNull { it is AudioDevice.Earpiece }
         check(device!=null)
-        audio.selectDevice(device)
+        switch.selectDevice(device)
+        if(connected) near(!on)
     }
     private fun release(){
         if(ended)return
         ended=true
+        ringing(false)
+        near(false)
+        peer?.close()
+        peer=null
+        runCatching { audio?.stop() }
+        audio=null
         scope.cancel()
-        runCatching {room?.disconnect()}
-        runCatching {room?.release()}
-        room=null
         if(current===this)current=null
     }
     fun close(){ release(); stopSelf() }

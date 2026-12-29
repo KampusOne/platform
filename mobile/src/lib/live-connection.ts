@@ -48,7 +48,7 @@ export class LiveConnection {
           const data=JSON.parse(event.data);
           if(!Number.isSafeInteger(data.sequence)||data.sequence<0)return;
           if(data.type==='ready'){this.sequence=data.sequence;this.ready(true);this.reconcile();return;}
-          if(data.type!=='change'||data.sequence<=this.sequence||!Array.isArray(data.prefixes)||data.prefixes.length>8||!data.prefixes.every((p:unknown)=>typeof p==='string'&&/^\/v1\/(messages\/(?:inbox|threads\/[a-f0-9-]{36})|notifications\/inbox|agents)$/.test(p)))return;
+          if(data.type!=='change'||data.sequence<=this.sequence||!Array.isArray(data.prefixes)||data.prefixes.length>8||!data.prefixes.every((p:unknown)=>typeof p==='string'&&/^\/v1\/(messages\/(?:inbox|threads\/[a-f0-9-]{36})|notifications\/inbox|agents|voice)$/.test(p)))return;
           if(this.sequence>=0&&data.sequence!==this.sequence+1)this.reconcile();
           this.sequence=data.sequence;this.change(data.prefixes);
         }catch{/* Ignore malformed or unauthorized event shapes. */}

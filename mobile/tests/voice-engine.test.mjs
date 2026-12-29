@@ -13,11 +13,14 @@ const room = {
   starter: "a",
   title: "Student",
 };
-function setup({ mic = true, respond } = {}) {
+const offer = { id: 4, kind: "offer", data: { round: 1, sdp: "offer" } };
+const answer = { id: 9, kind: "answer", data: { round: 1, sdp: "answer" } };
+function setup({ mic = true, respond, live } = {}) {
   const commands = [],
     banners = [],
     invites = [],
     actions = [],
+    signals = [],
     labels = [];
   let frame = null;
   const native = {
@@ -26,9 +29,13 @@ function setup({ mic = true, respond } = {}) {
     prepare: async (id) => {
       actions.push("prepare:" + id);
     },
-    connect: async (id, url, token) => {
-      actions.push("connect:" + id + ":" + token);
+    speakers: true,
+    open: async (id, ice, starter) => {
+      actions.push("open:" + id + ":" + (starter ? "starter" : "peer") + ":" + ice.length);
     },
+    receive: (id, signals) => actions.push("receive:" + signals.map((signal) => signal.kind).join()),
+    answered: (id) => actions.push("answered:" + id),
+    release: () => actions.push("release"),
     confirm: async () => 24,
     stop: async (id) => {
       actions.push("stop:" + id);
@@ -41,14 +48,18 @@ function setup({ mic = true, respond } = {}) {
   const engine = new VoiceEngine({
     user: "a",
     native,
+    live,
+    signal: async (at, kind, data) => {
+      signals.push({ room: at.id, kind, data });
+      return { kept: signals.length };
+    },
     send: async (cmd) => {
       commands.push(cmd);
       if (respond) return respond(cmd);
-      if (cmd.op === "start") return { room };
-      if (cmd.op === "ring") return { room: { ...room, status: "ringing" } };
-      if (cmd.op === "pass")
-        return { room: { ...room, status: "active" }, pass: { url: "url", token: "token" } };
-      if (cmd.op === "accept" || cmd.op === "tick") return { room: { ...room, status: "active" } };
+      if (cmd.op === "start") return { room, ice: [{ urls: ["stun:example.invalid"] }] };
+      if (cmd.op === "ring") return { room: { ...room, status: "ringing", starter: "b" } };
+      if (cmd.op === "accept") return { room: { ...room, status: "active", starter: "b" }, signals: [offer], ice: [] };
+      if (cmd.op === "tick") return { room: { ...room, status: "active" }, signals: [answer] };
       return { result: "ended" };
     },
     requestMic: async () => {
@@ -61,30 +72,77 @@ function setup({ mic = true, respond } = {}) {
     toast: (text) => labels.push(text),
     refresh: () => {},
   });
-  return { engine, commands, actions, labels, banners, invites, frame: () => frame };
+  return { engine, commands, actions, signals, labels, banners, invites, frame: () => frame };
 }
-test("calling never opens a microphone before acceptance and passes stay out of the view state", async () => {
-  const { engine, commands, actions, frame } = setup();
+test("the caller prepares the connection while it rings and is connected only when the phones really speak", async () => {
+  const { engine, commands, actions, signals, frame } = setup();
   await engine.start("direct", "t", "key");
   assert.equal(callLabel(frame(), 0), "Calling…");
-  assert.deepEqual(actions, ["permission", "prepare:r"]);
+  assert.deepEqual(actions, ["permission", "prepare:r", "open:r:starter:1"]);
+  await engine.signal("r", "offer", { round: 1, sdp: "offer" });
+  assert.deepEqual(signals, [{ room: "r", kind: "offer", data: { round: 1, sdp: "offer" } }]);
   await engine.pulse(true);
-  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(actions.slice(3), ["receive:answer", "answered:r"]);
+  assert.equal(callLabel(frame(), 0), "Connecting…");
+  assert.equal(frame().connected, false);
+  engine.linked("another-room", "connected");
+  assert.equal(frame().connected, false);
+  engine.linked("r", "connected");
   assert.equal(frame().connected, true);
   assert.equal(callLabel(frame(), frame().since + 65000), "01:05");
-  assert.ok(!JSON.stringify(frame()).includes("token"));
+  await engine.pulse(true);
+  assert.equal(commands.at(-1).after, 9);
+  assert.equal(actions.filter((a) => a === "receive:answer").length, 1);
   await engine.toggle("muted");
   await engine.toggle("speaker");
   assert.ok(actions.includes("mute:true"));
   assert.ok(actions.includes("speaker:true"));
   engine.minimize(true);
   assert.equal(frame().minimized, true);
-  engine.connection(false);
+  engine.quality("r", "weak");
+  assert.equal(frame().quality, "weak");
+  engine.linked("r", "reconnecting");
   assert.equal(callLabel(frame(), 0), "Reconnecting…");
+  engine.linked("r", "connected");
+  assert.equal(frame().reconnecting, false);
   await engine.leave();
   assert.equal(frame(), null);
   assert.equal(commands.at(-1).op, "leave");
   assert.equal(commands.at(-1).used, 123);
+});
+test("a call that never connects or loses its network for good ends by itself", async () => {
+  const { engine, commands, labels, frame } = setup();
+  await engine.start("direct", "t", "key");
+  engine.linked("r", "lost");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(frame(), null);
+  assert.deepEqual(labels, ["Connection lost"]);
+  assert.equal(commands.at(-1).op, "leave");
+});
+test("a weak network gets three tries to leave a message, and a finished call none", async () => {
+  let tries = 0;
+  const engine = new VoiceEngine({
+    user: "a", native: { prepare: async () => {}, open: async () => {}, receive() {}, answered() {}, stop: async () => 0, confirm: async () => 0 },
+    send: async (cmd) => cmd.op === "start" ? { room } : { result: "ended" },
+    signal: async () => { if (++tries < 3) throw new Error("offline"); return {}; },
+    requestMic: async () => true, update() {}, toast() {}, refresh() {},
+  });
+  await engine.start("direct", "t", "key");
+  await engine.signal("r", "offer", { round: 1, sdp: "offer" });
+  assert.equal(tries, 3);
+  await engine.leave();
+  await engine.signal("r", "candidates", { round: 1, candidates: [] });
+  assert.equal(tries, 3);
+});
+test("a connected call asks the server far less often than one that is connecting", async () => {
+  const slow = setup({ live: () => true });
+  await slow.engine.start("direct", "t", "key");
+  await slow.engine.pulse(true);
+  slow.engine.linked("r", "connected");
+  const before = slow.commands.length;
+  for (let n = 0; n < 5; n++) await slow.engine.pulse();
+  assert.equal(slow.commands.length, before);
+  await slow.engine.leave();
 });
 test("ringing and declining request no microphone access", async () => {
   const { engine, commands, actions, frame } = setup();
@@ -109,42 +167,41 @@ test("denied permission declines an invite and prevents outgoing calls", async (
   );
   assert.equal(actions.includes("prepare:r"), false);
 });
-test("recipient must receive a separate scoped pass before joining", async () => {
+test("the recipient opens the microphone on answering and starts from the caller's waiting offer", async () => {
   const { engine, commands, actions } = setup();
   await engine.incoming("t", "r");
   await engine.accept();
   assert.deepEqual(
     commands.map((c) => c.op),
-    ["ring", "accept", "pass"],
+    ["ring", "accept"],
   );
-  assert.deepEqual(actions, ["permission", "dismiss:r", "prepare:r", "connect:r:token"]);
+  assert.deepEqual(actions, ["permission", "dismiss:r", "prepare:r", "open:r:peer:0", "receive:offer", "answered:r"]);
 });
-test("a late media pass after hangup cannot reconnect audio", async () => {
+test("hanging up while the audio is still opening leaves nothing running", async () => {
   let release;
-  const delayed = new Promise((resolve) => {
+  const opening = new Promise((resolve) => {
     release = resolve;
   });
-  const { engine, actions, frame } = setup({
-    respond: (cmd) =>
-      cmd.op === "pass"
-        ? delayed
-        : cmd.op === "start"
-          ? { room: { ...room, kind: "group", status: "active" } }
-          : { result: "ended" },
-  });
-  const starting = engine.start("group", "t", "key");
+  const { engine, actions, frame } = setup();
+  engine.deps.native.open = async () => {
+    actions.push("open");
+    await opening;
+  };
+  const starting = engine.start("direct", "t", "key");
   await new Promise((resolve) => setImmediate(resolve));
   await engine.leave();
-  release({ room, pass: { url: "url", token: "token" } });
+  release();
   await starting;
   assert.equal(frame(), null);
-  assert.ok(!actions.includes("connect:r:token"));
+  assert.ok(actions.includes("stop:r"));
+  assert.ok(!actions.some((a) => a.startsWith("receive") || a.startsWith("answered")));
 });
 test("busy calls surface the reason and call controls never invalidate all message caches", async () => {
-  const { engine, labels, frame } = setup({ respond: () => ({ error: "busy" }) });
+  const { engine, labels, frame, actions } = setup({ respond: () => ({ error: "busy" }) });
   await engine.start("direct", "t", "key");
   assert.match(labels[0], /another call/);
   assert.equal(frame(), null);
+  assert.deepEqual(actions, ["permission", "release"]);
   assert.deepEqual(invalidationTargets("/v1/voice/action"), []);
 });
 test("dialing shows the DM photo and waits for a ring receipt before switching status", async () => {
@@ -165,7 +222,7 @@ test("notification controls keep the room and timer, reject stale actions and ha
   const { engine, frame, actions, banners, commands } = setup();
   await engine.start("direct", "t", "key");
   await engine.pulse(true);
-  await new Promise((resolve) => setImmediate(resolve));
+  engine.linked("r", "connected");
   const since = frame().since;
   engine.minimize(true);
   await engine.notificationControl("leave", "old-room");

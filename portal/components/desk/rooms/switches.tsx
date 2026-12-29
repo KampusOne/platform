@@ -15,7 +15,7 @@ const parts: { key: Key; title: string; off: string }[] = [
   { key: "kira", title: "Kira", off: "Kira stops answering and making audio. Old chats stay readable." },
   { key: "feedPosting", title: "Posting to the feed", off: "People can read the feed but not post or comment." },
   { key: "stories", title: "Stories", off: "No new stories. The ones already up stay until they expire." },
-  { key: "voiceRooms", title: "Voice rooms", off: "Rooms cannot be opened or joined." },
+  { key: "voiceRooms", title: "Voice calls", off: "Nobody can start or answer a voice call." },
 ];
 export default function Switches() {
   const read = useRead<Setting<Controls>>("/v1/admin/settings/app_controls");

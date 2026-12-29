@@ -1,4 +1,5 @@
 import Constants from "expo-constants";
+import { voiceSupported } from "./voice-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Platform } from "react-native";
 import { api } from "./api";
@@ -243,7 +244,8 @@ export async function registerPushDevice(userId: string, userInitiated = false) 
         nativeToken,
         platform: Platform.OS,
         label: `KampusOne ${Platform.OS}`,
-        buildVersion: Constants.expoConfig?.version ?? "unknown",
+        // "+calls" tells the server that this app can answer a direct voice call.
+        buildVersion: (Constants.expoConfig?.version ?? "unknown") + (voiceSupported ? "+calls" : ""),
       }),timeoutMs:8000,
     },
   );

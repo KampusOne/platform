@@ -23,6 +23,8 @@ export type Bindings = import("./lib/kira-inference").InferenceSettings & {
   NEWSLETTER_AUTHOR_ID?: string;
   NEWSLETTER_SUGGESTIONS?: string;
   VOICE_PILOT_MODE?: string;
+  /** Cloudflare relay for direct voice calls: the key's number, a colon and its secret. */
+  TURN_RELAY?: string;
   LIVEKIT_URL?: string;
   LIVEKIT_API_KEY?: string;
   LIVEKIT_API_SECRET?: string;

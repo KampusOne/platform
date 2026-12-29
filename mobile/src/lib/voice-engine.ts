@@ -1,3 +1,4 @@
+import type { CallLink, CallQuality, CallSignal, IceServer, SignalData } from "./call-peer";
 export type VoiceKind = "direct" | "group";
 export type Member = { id: string; name: string; imageUrl: string | null; muted: boolean };
 export type VoiceRoom = {
@@ -23,41 +24,55 @@ export type Frame = {
   since: number;
   // The invitee is not seated until acceptance. Keep the existing DM portrait for dialing.
   previewImage: string | null;
+  quality: CallQuality["level"];
 };
 export type Reply = {
   room?: VoiceRoom;
   available?: boolean;
-  pass?: { url: string; token: string };
+  /** What the other phone left for this one, and the addresses that help two phones find each other. */
+  signals?: CallSignal[];
+  ice?: IceServer[];
   error?: string;
   result?: string;
 };
 export type Command = {
-  op: "peek" | "ring" | "tick" | "start" | "pass" | "leave" | "accept" | "decline";
+  op: "peek" | "ring" | "tick" | "start" | "leave" | "accept" | "decline";
   kind: VoiceKind;
   threadId: string;
   roomId?: string;
   muted?: boolean;
   used?: number;
   requestId?: string;
+  after?: number;
 };
 export type NativeVoice = {
   account: (user: string) => void;
   pending: () => Promise<string | null>;
   dismiss: (id: string) => void;
   prepare: (id: string, thread: string, user: string, title: string) => Promise<boolean>;
-  connect: (id: string, url: string, token: string) => Promise<boolean>;
+  /** Starts the direct connection. The one who called makes the offer, so it is ready before the other phone answers. */
+  open: (id: string, ice: IceServer[], starter: boolean) => Promise<boolean>;
+  receive: (id: string, signals: CallSignal[]) => void;
+  answered: (id: string) => void;
+  /** False where the browser alone decides which speaker is used. */
+  speakers: boolean;
   confirm: (id: string) => Promise<number>;
   invite?: (id: string, thread: string, user: string, caller: string, expires: number, avatar: string) => void;
   presentation?: (id: string, state: string, muted: boolean, since: number, avatar: string) => void;
   stop: (id: string) => Promise<number>;
   mute: (id: string, on: boolean) => Promise<boolean>;
   speaker: (id: string, on: boolean) => Promise<boolean>;
+  /** Lets go of a microphone that was opened for a call which did not start. */
+  release?: () => void;
 };
 type Dependencies = {
   user: string;
   native: NativeVoice;
   send: (command: Command) => Promise<Reply>;
+  signal: (room: VoiceRoom, kind: CallSignal["kind"], data: SignalData) => Promise<Reply>;
   requestMic: () => Promise<boolean>;
+  /** True while the server says by itself when something about the call changed. */
+  live?: () => boolean;
   update: (frame: Frame | null) => void;
   toast: (text: string) => void;
   refresh: (thread: string) => void;
@@ -102,12 +117,13 @@ export class VoiceEngine {
   private readonly deps: Dependencies;
   private disposed = false;
   private action = false;
-  private joining = false;
   private refreshing = false;
   private lastTick = 0;
   private nativeRecovering = false;
   private sequence = 0;
   private used = 0;
+  private heard = 0;
+  private open = false;
   private frame: Frame | null = null;
   constructor(deps: Dependencies) {
     this.deps = deps;
@@ -141,6 +157,7 @@ export class VoiceEngine {
       minimized: false,
       since: Date.now() - room.seconds * 1000,
       previewImage,
+      quality: "good",
     };
     this.deps.update(this.frame);
   }
@@ -176,10 +193,11 @@ export class VoiceEngine {
         this.deps.toast(this.failure(out));
         return;
       }
-      await this.prepare(out.room, previewImage);
+      await this.prepare(out, previewImage);
     } catch {
       if (!this.disposed) this.deps.toast("Could not start the call. Check your connection and try again.");
     } finally {
+      if (!this.frame) this.deps.native.release?.();
       this.action = false;
     }
   }
@@ -218,17 +236,21 @@ export class VoiceEngine {
         await this.finish(this.failure(out));
         return;
       }
-      await this.prepare(out.room);
+      await this.prepare(out);
     } catch {
       if (!this.disposed) await this.finish("Could not answer the call.");
     } finally {
+      if (!this.frame) this.deps.native.release?.();
       this.action = false;
     }
   }
-  private async prepare(room: VoiceRoom, previewImage: string | null = null) {
+  private async prepare(out: Reply, previewImage: string | null = null) {
+    const room = out.room!;
     this.setRoom(room, false, previewImage);
     this.used = 0;
     this.lastTick = 0;
+    this.heard = 0;
+    this.open = false;
     const at = ++this.sequence;
     try {
       await this.deps.native.prepare(room.id, room.threadId, this.deps.user, room.title);
@@ -237,30 +259,55 @@ export class VoiceEngine {
         return;
       }
       this.present();
-      if (room.status === "active") await this.connect(room);
+      await this.deps.native.open(room.id, out.ice ?? [], room.starter === this.deps.user);
+      if (this.sequence !== at) return;
+      this.open = true;
+      this.hear(room, out.signals);
     } catch {
       if (this.sequence === at) await this.leave("Could not start call audio.");
     }
   }
-  private async connect(room: VoiceRoom) {
-    if (this.joining || !this.frame || this.frame.connected || this.disposed) return;
-    this.joining = true;
-    const at = this.sequence;
-    try {
-      const out = await this.deps.send({ op: "pass", ...scope(room) });
-      if (at !== this.sequence) return;
-      if (!out.pass || !out.room) {
-        await this.finish(this.failure(out));
-        return;
-      }
-      await this.deps.native.connect(room.id, out.pass.url, out.pass.token);
-      if (at === this.sequence)
-        this.update({ connected: true, since: Date.now() - out.room.seconds * 1000, reconnecting: false });
-    } catch {
-      if (at === this.sequence) await this.leave("Could not connect audio. Please try again.");
-    } finally {
-      this.joining = false;
+  /** Hands what the other phone left to the connection, once and in order. */
+  private hear(room: VoiceRoom, signals: CallSignal[] = []) {
+    if (!this.open) return;
+    const fresh = signals.filter((signal) => (signal.id ?? 0) > this.heard);
+    if (fresh.length) {
+      this.heard = Math.max(...fresh.map((signal) => signal.id ?? 0));
+      this.deps.native.receive(room.id, fresh);
     }
+    if (room.status === "active") this.deps.native.answered(room.id);
+  }
+  /** Leaves a message for the other phone. Without it the call cannot connect, so a weak network gets three tries. */
+  async signal(id: string, kind: CallSignal["kind"], data: SignalData) {
+    for (let turn = 0; turn < 3; turn++) {
+      const room = this.room;
+      if (!room || room.id !== id || this.disposed) return;
+      try {
+        await this.deps.signal(room, kind, data);
+        return;
+      } catch {
+        await new Promise((next) => setTimeout(next, 500 * (turn + 1)));
+      }
+    }
+  }
+  linked(id: string, state: CallLink) {
+    const frame = this.frame;
+    if (!frame || this.disposed || frame.room.id !== id) return;
+    if (state === "lost") {
+      void this.leave("Connection lost");
+      return;
+    }
+    if (state === "reconnecting") {
+      this.connection(false);
+      // Look for the other phone's new offer at once.
+      this.lastTick = 0;
+      return;
+    }
+    this.nativeRecovering = false;
+    this.update({ connected: true, reconnecting: false, since: frame.connected ? frame.since : Date.now() });
+  }
+  quality(id: string, level: CallQuality["level"]) {
+    if (this.frame?.room.id === id && this.frame.quality !== level) this.update({ quality: level });
   }
   async pulse(force = false) {
     if (this.disposed || !this.frame || this.refreshing || this.action) return;
@@ -270,13 +317,17 @@ export class VoiceEngine {
       await this.finish("Missed voice call");
       return;
     }
-    if (!force && now - this.lastTick < (room.status === "active" ? 5000 : 1700)) return;
+    // Quick while the phones are still finding each other, slow once they speak. The seat in the
+    // call is kept for 35 seconds, so even two lost requests in a row do not end it.
+    const settled = this.frame.connected && !this.frame.reconnecting, live = !!this.deps.live?.();
+    const wait = settled ? (live ? 10_000 : 5000) : incoming ? 1700 : room.status === "active" ? (live ? 1100 : 650) : live ? 2300 : 1300;
+    if (!force && now - this.lastTick < wait) return;
     this.lastTick = now;
     const at = this.sequence;
     this.refreshing = true;
     try {
       const out = await this.deps.send(
-        incoming ? { op: "peek", ...scope(room) } : { op: "tick", ...scope(room), muted, used: this.used },
+        incoming ? { op: "peek", ...scope(room) } : { op: "tick", ...scope(room), muted, used: this.used, after: this.heard },
       );
       if (at !== this.sequence || this.action) return;
       if (!out.room || (incoming && out.room.status === "active")) {
@@ -288,7 +339,7 @@ export class VoiceEngine {
         if (at !== this.sequence) return;
       }
       this.update({ room: out.room, reconnecting: this.nativeRecovering });
-      if (!incoming && out.room.status === "active" && !this.frame?.connected) void this.connect(out.room);
+      if (!incoming) this.hear(out.room, out.signals);
     } catch (e) {
       if (at !== this.sequence) return;
       if (e instanceof Error && "status" in e && [401, 403, 404].includes(Number(e.status)))

@@ -116,7 +116,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 123
+          "line": 124
         }
       ],
       "classification": "mutation",
@@ -134,7 +134,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 100
+          "line": 101
         }
       ],
       "classification": "mutation",
@@ -152,7 +152,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 64
+          "line": 65
         }
       ],
       "classification": "private-operational",
@@ -188,7 +188,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 479
+          "line": 480
         }
       ],
       "classification": "private-operational",
@@ -224,7 +224,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 336
+          "line": 337
         }
       ],
       "classification": "mutation",
@@ -242,7 +242,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 330
+          "line": 331
         }
       ],
       "classification": "private-operational",
@@ -260,7 +260,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 95
+          "line": 96
         }
       ],
       "classification": "mutation",
@@ -278,7 +278,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 90
+          "line": 91
         }
       ],
       "classification": "mutation",
@@ -296,7 +296,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 165
+          "line": 166
         }
       ],
       "classification": "mutation",
@@ -314,7 +314,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 342
+          "line": 343
         }
       ],
       "classification": "security",
@@ -332,7 +332,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 217
+          "line": 218
         }
       ],
       "classification": "mutation",
@@ -350,7 +350,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 211
+          "line": 212
         }
       ],
       "classification": "security",
@@ -368,7 +368,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 58
+          "line": 59
         }
       ],
       "classification": "private-operational",
@@ -386,7 +386,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 83
+          "line": 84
         }
       ],
       "classification": "mutation",
@@ -404,7 +404,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 465
+          "line": 466
         }
       ],
       "classification": "mutation",
@@ -422,7 +422,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 458
+          "line": 459
         }
       ],
       "classification": "private-operational",
@@ -440,7 +440,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 469
+          "line": 470
         }
       ],
       "classification": "mutation",
@@ -458,7 +458,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 461
+          "line": 462
         }
       ],
       "classification": "mutation",
@@ -476,7 +476,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 315
+          "line": 316
         }
       ],
       "classification": "mutation",
@@ -494,7 +494,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 261
+          "line": 262
         }
       ],
       "classification": "private-operational",
@@ -512,7 +512,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 252
+          "line": 253
         }
       ],
       "classification": "private-operational",
@@ -530,7 +530,7 @@
       "sources": [
         {
           "file": "server/src/routes/account.ts",
-          "line": 267
+          "line": 268
         }
       ],
       "classification": "mutation",
@@ -8473,7 +8473,7 @@
       "sources": [
         {
           "file": "server/src/routes/live.ts",
-          "line": 48
+          "line": 52
         }
       ],
       "classification": "mutation",
@@ -8491,7 +8491,7 @@
       "sources": [
         {
           "file": "server/src/routes/live.ts",
-          "line": 13
+          "line": 16
         }
       ],
       "classification": "mutation",
@@ -8509,7 +8509,7 @@
       "sources": [
         {
           "file": "server/src/routes/live.ts",
-          "line": 26
+          "line": 29
         }
       ],
       "classification": "private-operational",
@@ -12816,7 +12816,7 @@
       "sources": [
         {
           "file": "server/src/routes/voice.ts",
-          "line": 98
+          "line": 122
         }
       ],
       "classification": "mutation",
@@ -12834,7 +12834,7 @@
       "sources": [
         {
           "file": "server/src/routes/voice.ts",
-          "line": 17
+          "line": 19
         }
       ],
       "classification": "mutation",
@@ -12852,7 +12852,7 @@
       "sources": [
         {
           "file": "server/src/routes/voice.ts",
-          "line": 55
+          "line": 60
         }
       ],
       "classification": "private-operational",
@@ -12870,7 +12870,7 @@
       "sources": [
         {
           "file": "server/src/routes/voice.ts",
-          "line": 42
+          "line": 47
         }
       ],
       "classification": "private-operational",
@@ -12888,12 +12888,30 @@
       "sources": [
         {
           "file": "server/src/routes/voice.ts",
-          "line": 32
+          "line": 34
         }
       ],
       "classification": "private-operational",
       "backend": "fresh",
       "authorization": "Source-specific auth or capability; new routes default fresh",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
+      "path": "/v1/voice/signal",
+      "sources": [
+        {
+          "file": "server/src/routes/voice.ts",
+          "line": 109
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
       "mobile": {
         "freshMs": 0,
         "retainMs": 0

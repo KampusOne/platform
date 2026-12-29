@@ -8,6 +8,8 @@ export class ReadCoordinator {
   private online = true;
   private epoch = 0;
   private realtime = false;
+  /** True while the server says by itself when to look again. */
+  get live(){return this.realtime;}
   setRealtime(value:boolean){if(value===this.realtime)return;this.realtime=value;for(const row of this.rows)if(!row.running)row.due=this.now()+Math.min(300_000,row.interval*(value?5:1));this.plan();}
   reconcile(){this.event([...new Set([...this.rows].map(row=>row.path))]);}
   constructor(private invalidate: (prefixes: readonly string[]) => void, private now = Date.now,

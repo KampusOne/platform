@@ -53,6 +53,7 @@ const settingsSchema = z
     haptics: z.boolean(),
     hideCgpa: z.boolean(),
     hideReposts: z.boolean().optional(),
+    voiceCalls: z.boolean().optional(),
   })
   .strict();
 accountRoutes.get("/settings", async (c) => {
