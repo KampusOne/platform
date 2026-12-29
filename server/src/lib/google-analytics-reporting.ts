@@ -66,7 +66,7 @@ function credentials(env: Bindings) {
 async function fetchJson(url: string, options: RequestInit) {
   const response = await fetch(url, {
     ...options,
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(8000),
   });
   if (!response.ok)

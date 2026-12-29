@@ -28,7 +28,8 @@ liveRoutes.post('/ticket',requireAuth,async c=>{
 });
 liveRoutes.get('/',async c=>{
   enabled(c.env);
-  const origin=c.req.header('Origin');if(origin&&!allowedOrigins(c.env).has(origin))throw new AppError(403,'FORBIDDEN','This origin is not allowed.');
+  // A phone names the server itself as its origin. The ticket, not the origin, is what lets someone in.
+  const origin=c.req.header('Origin');if(origin&&!allowedOrigins(c.env).has(origin)&&origin!==new URL(c.env.PUBLIC_API_ORIGIN??c.req.url).origin&&origin!==new URL(c.req.url).origin)throw new AppError(403,'FORBIDDEN','This origin is not allowed.');
   if(c.req.header('Upgrade')?.toLowerCase()!=='websocket')throw new AppError(400,'BAD_REQUEST','Use a WebSocket upgrade.');
   const protocols=(c.req.header('Sec-WebSocket-Protocol')??'').split(',').map(v=>v.trim());
   const value=protocols.find(v=>v.startsWith('ticket.'))?.slice(7);

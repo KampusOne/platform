@@ -33,7 +33,7 @@ export async function requestWritingEstimate(
   const timeout = setTimeout(() => controller.abort(), 35_000);
   try {
     const response = await fetch(config.url, {
-      method: "POST", redirect: "error", signal: controller.signal,
+      method: "POST", redirect: "manual", signal: controller.signal,
       headers: { Authorization: "Bearer " + config.token, "Content-Type": "application/json", "Idempotency-Key": id },
       body: JSON.stringify({ requestId: id, documentHash, text }),
     });

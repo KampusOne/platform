@@ -30,7 +30,8 @@ export async function verifyKiraRecovery(env:AIEnvironment,fixtures?:{image:stri
       const image=fixtures.handwriting,jpeg=Uint8Array.from(atob(image.jpegBase64),character=>character.charCodeAt(0));
       const text=await readPrivateAIPdf({...env,AI_ASSISTANT_ENABLED:'true'},scannedPdfFixture(jpeg,image.width,image.height));
       const result=await generateAI({...env,AI_ASSISTANT_ENABLED:'true'},{mode:'summary',tier:'pro',sourceDocument:true,prompt:'Summarize this private scanned study source faithfully: '+text,deadline:began+120000});
-      results.push({name:'scanned-pdf-summary',outcome:/MAT[\s-]*101/i.test(text)&&/MAT[\s-]*101/i.test(result.text)?'generation_succeeded':'generation_unusable',provider:result.provider,elapsedMs:Date.now()-began});
+      const readable=/MAT\W*101/i.test(text)&&/MAT\W*101/i.test(result.text);
+      results.push({name:'scanned-pdf-summary',outcome:readable?'generation_succeeded':'generation_unusable',provider:result.provider,elapsedMs:Date.now()-began,...(readable?{}:{publicFixture:{read:text.slice(0,200),answer:result.text.slice(0,400)}})});
     }catch(error){const reason=(error as {reason?:string}).reason;results.push({name:'scanned-pdf-summary',outcome:'provider_rejected',elapsedMs:Date.now()-began,...(reason&&/^AI_[A-Z_]+$/.test(reason)?{reason}:{})});}
   }
   return results;

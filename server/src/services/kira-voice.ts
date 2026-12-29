@@ -32,7 +32,7 @@ export async function expressiveVoice(env: Bindings, text: string, voice: VoiceN
   if (!env.GEMINI_API_KEY) throw new Error("Expressive voice is not set up");
   const { voice: voiceName, style } = speakers[voice];
   const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent", {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(timeoutMs), headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+    method: "POST", redirect: "manual", signal: AbortSignal.timeout(timeoutMs), headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
     body: JSON.stringify({ contents: [{ role: "user", parts: [{ text, speech_metadata: { style } }] }], generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } }, responseFormat: { audio: { mimeType: "AUDIO_MULAW", sampleRate: RATE } } } }),
   });
   if (!response.ok) { await response.body?.cancel().catch(() => undefined); throw new Error("Expressive voice answered " + response.status); }
