@@ -15,12 +15,14 @@ export type NoahChart = { title: string; type: "bar" | "line" | "pie"; unit?: Ch
 export type Action = { id: string; kind: string; title: string; preview: { lines: { label: string; value: string }[]; body?: string; warning?: string }; status: string; result: string | null; createdAt?: string; person?: string | null; decidedBy?: string | null };
 type Extra = { charts?: NoahChart[]; actions?: Action[]; sources?: { title: string; url: string }[] };
 type Message = { id: string; role: "user" | "assistant"; text: string; data: Extra };
-type Noah = { open: boolean; setOpen(open: boolean): void; ask(text: string): void; messages: Message[]; busy: boolean; error: string; thread: string | null; start(): void; load(id: string): Promise<void>; settle(action: Action): void };
+type Noah = { mine: boolean; open: boolean; setOpen(open: boolean): void; ask(text: string): void; messages: Message[]; busy: boolean; error: string; thread: string | null; start(): void; load(id: string): Promise<void>; settle(action: Action): void };
 const NoahContext = createContext<Noah | null>(null);
 export function useNoah() { const noah = useContext(NoahContext); if (!noah) throw new Error("useNoah needs the dashboard around it"); return noah; }
 
 /** One conversation follows the person from page to page. */
 export function NoahProvider({ children }: { children: ReactNode }) {
+  // Noah works for the owner alone. The API checks this again.
+  const { owner: mine } = useDesk();
   const [open, setOpen] = useState(false), [messages, setMessages] = useState<Message[]>([]), [thread, setThread] = useState<string | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const running = useRef(false), current = useRef<string | null>(null), next = useRef(1);
   const ask = useCallback((text: string) => {
@@ -41,7 +43,7 @@ export function NoahProvider({ children }: { children: ReactNode }) {
     setMessages(saved.messages.map((message) => ({ id: message.id, role: message.role, text: message.content, data: { ...message.data, actions: message.data?.actions?.map((action) => latest.get(action.id) ?? action) } })));
   }, []);
   const settle = useCallback((action: Action) => setMessages((old) => old.map((message) => message.data.actions?.some((item) => item.id === action.id) ? { ...message, data: { ...message.data, actions: message.data.actions.map((item) => item.id === action.id ? action : item) } } : message)), []);
-  const value = useMemo(() => ({ open, setOpen, ask, messages, busy, error, thread, start, load, settle }), [open, ask, messages, busy, error, thread, start, load, settle]);
+  const value = useMemo(() => ({ mine, open: open && mine, setOpen, ask, messages, busy, error, thread, start, load, settle }), [mine, open, ask, messages, busy, error, thread, start, load, settle]);
   return <NoahContext.Provider value={value}>{children}</NoahContext.Provider>;
 }
 

@@ -21,6 +21,11 @@ import type { AuthenticatedUser, Bindings, Variables } from "../types";
 type AppContext = Context<{ Bindings: Bindings; Variables: Variables }>;
 /** Mounted under /v1/admin, which signs the person in and checks the permission for each path. */
 export const noahRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+/** Noah works for the owner alone. Other staff keep the alerts their own access includes. */
+noahRoutes.use("/noah/*", async (c, next) => {
+  if (!/\/noah\/alerts(\/read)?$/.test(c.req.path) && !currentUser(c).operatorRoles.includes("PLATFORM_ADMIN")) throw new AppError(403, "FORBIDDEN", "Noah answers only to the owner of Campus One.");
+  await next();
+});
 const owner = (user: AuthenticatedUser) => { if (!user.operatorRoles.includes("PLATFORM_ADMIN")) throw new AppError(403, "FORBIDDEN", "Only a platform administrator can change this."); };
 const sharedCache = (c: AppContext) => { try { return c.executionCtx as Parameters<typeof confirmAction>[3]; } catch { return undefined; } };
 const may = (c: AppContext, permission: string, scope: string | null) => resolveAdminScope(c.env, currentUser(c), scope ?? undefined, permission).then((found) => found === scope).catch(() => false);

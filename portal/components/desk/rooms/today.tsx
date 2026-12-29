@@ -24,7 +24,7 @@ const jobs: { keys: Queue[]; one: string; many: string; href: string; need: stri
 ];
 
 export default function Today() {
-  const { at, can, school, schoolName } = useDesk(), { ask, busy } = useNoah(), [text, setText] = useState(""), [notice, setNotice] = useState(false);
+  const { at, can, school, schoolName } = useDesk(), { mine, ask, busy } = useNoah(), [text, setText] = useState(""), [notice, setNotice] = useState(false);
   const now = useRead<Insights>(at("/v1/admin/insights", { period: "today" }), { every: 60_000 }), month = useRead<Insights>(at("/v1/admin/insights", { period: "30d" })), alerts = useRead<{ alerts: Alert[] }>(at("/v1/admin/noah/alerts"), { every: 60_000 });
   const waiting = jobs.filter((job) => can(job.need)).map((job) => ({ ...job, n: job.keys.reduce((sum, key) => sum + (now.data?.queues[key] ?? 0), 0) })).filter((job) => job.n);
   const total = waiting.reduce((sum, job) => sum + job.n, 0);
@@ -32,7 +32,7 @@ export default function Today() {
     <h1 className="sr">Today</h1>
     <section className="d-board" aria-label="Today in one line">
       {now.data ? <p className="d-board__say"><Sentence data={now.data} waiting={total} place={school ? schoolName(school) : ""} /></p> : now.error ? <p className="d-board__say">Today’s numbers did not load. <button type="button" onClick={now.reload}>Try again</button></p> : <p className="d-board__say" aria-busy="true">Reading today’s numbers…</p>}
-      <form className="d-board__ask" onSubmit={(event) => { event.preventDefault(); if (text.trim() && !busy) { ask(text); setText(""); } }}><input value={text} onChange={(event) => setText(event.target.value)} placeholder="Ask Noah, or tell him what to do" aria-label="Ask Noah" maxLength={4000} /><button type="submit" aria-label="Ask" disabled={busy || !text.trim()}><Icon name="up" /></button></form>
+      {mine ? <form className="d-board__ask" onSubmit={(event) => { event.preventDefault(); if (text.trim() && !busy) { ask(text); setText(""); } }}><input value={text} onChange={(event) => setText(event.target.value)} placeholder="Ask Noah, or tell him what to do" aria-label="Ask Noah" maxLength={4000} /><button type="submit" aria-label="Ask" disabled={busy || !text.trim()}><Icon name="up" /></button></form> : null}
     </section>
     <div className="d-stack">
       <div className="d-cols">

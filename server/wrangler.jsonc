@@ -28,7 +28,6 @@
     "ENVIRONMENT": "production",
     "SHARED_READ_CACHE_ENABLED": "true",
     "VERSIONED_READ_CACHE_ENABLED": "true",
-    "READ_CACHE_METRICS_ENABLED": "true",
     "ALLOWED_ORIGINS": "https://kampusone.app,https://www.kampusone.app,https://mobile.kampusone.app,https://kampusone-mobile-preview.vercel.app,https://kampusone-platform-preview.vercel.app,https://a7f3c9e1b6d2f8a4c5e9b1d7f3a6c2e8.kampusone.app,https://agents.kampusone.app,https://agentinvite.kampusone.app,https://vendors.kampusone.app,https://engineering.kampusone.app",
     "MINIMUM_APP_VERSION": "0.2.0",
     "MAINTENANCE_MODE": "false",
@@ -47,9 +46,6 @@
     "AI_ASSISTANT_ENABLED": "true",
     "KIRA_SUBSCRIPTIONS_ENABLED": "true",
     "BACHS_PRICED_CHECKOUT_ENABLED": "true",
-    "CONTRIBUTE_CHECKOUT_ENABLED": "true",
-    "REPORT_CHECKOUT_ENABLED": "true",
-    "WRITING_REVIEW_ENABLED": "true",
     "PUBLIC_API_ORIGIN": "https://platformp.divine-haze-54eb.workers.dev",
     "APP_ORIGIN": "https://mobile.kampusone.app",
     "RESEND_FROM_EMAIL": "KampusOne <hello@kampusone.app>",
@@ -65,13 +61,12 @@
     "HF_TRANSCRIPTION_FALLBACK_MODEL": "openai/whisper-large-v3-turbo",
     "GROQ_TRANSCRIPTION_MODEL": "whisper-large-v3",
     "GEMINI_TRANSCRIPTION_MODEL": "gemini-3.8-flash",
-    "KIRA_YOUTUBE_ENABLED": "true",
     "KAMPUSONE_PUBLIC_LAUNCH_DATE": "2026-10-26",
     "KAMPUSONE_AGENT_APPLICATION_URL": "https://kampusone.app/agents",
     "AI_CHAT_WINDOW_LIMIT": "15",
     "AI_STUDY_TRIAL_LIMIT": "5",
     // One value for reviewed switches: the Worker is at its limit of 64 variables and secrets.
-    "KAMPUSONE_FEATURES": "{\"KIRA_WORKERS_SCAN\":\"true\",\"KIRA_WORKERS_TRANSCRIBE\":\"true\",\"KIRA_WORKERS_SPEECH\":\"true\",\"KIRA_LESSON_JOBS\":\"true\",\"KIRA_STUDY_V2_ENABLED\":\"true\",\"KIRA_USAGE_METRICS\":\"true\",\"FEED_DISCOVERY_V2\":\"true\",\"FEED_SPOTLIGHT_ENABLED\":\"true\",\"FEED_REVIEW_ENABLED\":\"true\"}",
+    "KAMPUSONE_FEATURES": "{\"KIRA_WORKERS_SCAN\":\"true\",\"KIRA_WORKERS_TRANSCRIBE\":\"true\",\"KIRA_WORKERS_SPEECH\":\"true\",\"KIRA_LESSON_JOBS\":\"true\",\"KIRA_STUDY_V2_ENABLED\":\"true\",\"KIRA_USAGE_METRICS\":\"true\",\"FEED_DISCOVERY_V2\":\"true\",\"FEED_SPOTLIGHT_ENABLED\":\"true\",\"FEED_REVIEW_ENABLED\":\"true\",\"READ_CACHE_METRICS_ENABLED\":\"true\",\"KIRA_YOUTUBE_ENABLED\":\"true\",\"WRITING_REVIEW_ENABLED\":\"true\",\"REPORT_CHECKOUT_ENABLED\":\"true\",\"CONTRIBUTE_CHECKOUT_ENABLED\":\"true\"}",
   },
   "env": {
     "staging": {

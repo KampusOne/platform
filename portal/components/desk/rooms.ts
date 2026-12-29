@@ -57,7 +57,7 @@ export const rooms: Room[] = [
     { path: "controls/audit", label: "Audit log", title: "Audit log", need: "audit.view", also: "history who changed" },
   ] },
 ];
-export const noahPage: Section = { path: "noah", label: "Noah", title: "Noah", need: "overview.view", also: "assistant ask chat operations" };
+export const noahPage: Section = { path: "noah", label: "Noah", title: "Noah", need: "overview.view", owner: true, also: "assistant ask chat operations" };
 export const sections = [...rooms.flatMap((room) => room.sections), noahPage];
 export const sectionAt = (path: string) => sections.find((section) => section.path === path);
 export const roomOf = (path: string) => rooms.find((room) => room.sections.some((section) => section.path === path));

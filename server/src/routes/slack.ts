@@ -25,7 +25,8 @@ const toSlack = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt
 
 async function staffFor(env: Bindings, settings: NoahSettings, slackUser: string): Promise<AuthenticatedUser | null> {
   const linked = firstRow(await database(env).execute<{ user_id: string }>(sql`select user_id from app_private.noah_slack_people where team_id=${settings.team!.id} and slack_user_id=${slackUser}`));
-  return linked ? staffMember(env, linked.user_id) : null;
+  const person = linked ? await staffMember(env, linked.user_id) : null;
+  return person?.operatorRoles.includes("PLATFORM_ADMIN") ? person : null;
 }
 async function link(env: Bindings, settings: NoahSettings, slackUser: string, code: string) {
   const row = firstRow(await database(env).execute<{ name: string | null }>(sql`with matched as (delete from app_private.noah_link_codes where code_hash=${await sha256("noah:" + code)} and expires_at>now() and attempts<8 returning user_id),
@@ -52,7 +53,7 @@ async function reply(env: Bindings, settings: NoahSettings, event: { user: strin
     return say(!event.direct ? "Send me that in a direct message, please." : name ? "You are connected, " + name + ". Ask me anything, for example: how are sales this week?" : "That code is wrong or has expired. Get a new one from the Noah page in the dashboard.");
   }
   const staff = await staffFor(env, settings, event.user);
-  if (!staff) return say("I only work with KampusOne staff. Open Noah in the dashboard, press “Connect my Slack”, then send me the code here as: link 123456");
+  if (!staff) return say("I answer only to the owner of Campus One. If that is you, open Noah and Slack in the dashboard, press “Connect my Slack”, then send me the code here as: link 123456");
   if (!question) return say("Hi. Ask me about sales, people, content or news, or tell me what to prepare.");
   if (event.ts) await slack(token, "reactions.add", { channel: event.channel, timestamp: event.ts, name: "eyes" }).catch(() => null);
   try {
@@ -103,7 +104,7 @@ slackRoutes.post("/interactivity", async (c) => {
   later(c, (async () => {
     const token = settings.token!, channel = payload.channel?.id ?? "", ts = payload.message?.ts ?? "", staff = await staffFor(c.env, settings, payload.user!.id!);
     const tell = (text: string) => slack(token, "chat.postEphemeral", { channel, user: payload.user!.id!, text }).catch(() => null);
-    if (!staff) return tell("Only linked KampusOne staff can confirm this.");
+    if (!staff) return tell("Only the owner of Campus One can confirm this.");
     const swap = async (blocks: Block[]) => { if (channel && ts) await slack(token, "chat.update", { channel, ts, text: payload.message?.text ?? "Noah", blocks }).catch(() => null); };
     const all = payload.message?.blocks ?? [], mine = (block: Block) => block.block_id === "noah:" + pressed!.value;
     await swap(all.map((block) => (mine(block) ? { type: "context", elements: [{ type: "mrkdwn", text: "Working on it…" }] } : block)));

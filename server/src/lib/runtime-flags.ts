@@ -13,6 +13,11 @@ const switches = [
   "FEED_REVIEW_ENABLED",
   "CONTRIBUTE_NEW_ORDERS_PAUSED",
   "GIPHY_ANDROID_ENABLED",
+  "READ_CACHE_METRICS_ENABLED",
+  "KIRA_YOUTUBE_ENABLED",
+  "WRITING_REVIEW_ENABLED",
+  "REPORT_CHECKOUT_ENABLED",
+  "CONTRIBUTE_CHECKOUT_ENABLED",
   // Set to "true" after moving to the paid Workers plan, which allows far more outside calls in one run.
   "WORKERS_PAID",
 ] as const;
