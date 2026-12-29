@@ -97,6 +97,8 @@ async function runTool(turn: Turn, name: string, input: unknown) {
   if (!found) return { error: "There is no such tool." };
   return found.run(turn, input).catch((error) => { if (!(error instanceof AppError)) console.error(JSON.stringify({ level: "error", event: "noah.tool_failed", tool: name, message: error instanceof Error ? error.message.slice(0, 160) : "unknown" })); return { error: readable(error) }; });
 }
+/** Something that was said without a job, so that "it" means the same thing in the next message. */
+export const keepTalk = (env: Bindings, threadId: string, question: string, answer: string) => database(env).execute(sql`with added as (insert into app_private.noah_messages(thread_id,role,content,data) values(${threadId}::uuid,'user',${question.slice(0, 11_000)},'{}'),(${threadId}::uuid,'assistant',${answer.slice(0, 11_000)},'{}') returning 1) update app_private.noah_threads set updated_at=now() where id=${threadId}::uuid`);
 /** Writes the question and the answer into the chat. */
 async function finish(env: Bindings, job: Job, answer: Answer, about: About | undefined, kind: "thought" | "quick" | "rescued"): Promise<Answer> {
   const words = ourName(answer.text).replace(/[\u202f\u00a0]/g, " ").replace(/【[^】]*】/g, "").trim().slice(0, 11_000), last: Answer = { ...answer, text: words };

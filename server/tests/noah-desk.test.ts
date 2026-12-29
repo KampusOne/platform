@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentDatabase } from "./helpers/current-database";
@@ -13,12 +14,14 @@ let db: PGlite;
 vi.mock("../src/lib/database", () => ({ database: () => testDatabaseAdapter(db), sqlClient: () => testSqlClient(db), firstRow: (result: { rows: unknown[] }) => result.rows[0] }));
 
 const id = (n: number) => "93000000-0000-4000-8000-" + String(n).padStart(12, "0"), owner = id(11);
-const sent: { method: string; body: Record<string, unknown> }[] = [], questions: string[] = [];
+const sent: { method: string; body: Record<string, unknown> }[] = [], questions: string[] = [], fetched: { url: string; key: string }[] = [];
+let heardWords = "", seenWords = "";
 let answer: (messages: ChatMessage[]) => string = () => "Fine.", groq: () => Response = () => new Response("{}", { status: 429, headers: { "Retry-After": "7" } }), slackDown = false;
 const env = {
   ENVIRONMENT: "local", ALLOWED_ORIGINS: "https://app.example.invalid", MINIMUM_APP_VERSION: "1", MAINTENANCE_MODE: "false", PHASE_2_SCHEMA_READY: "true", PHASE_3_SCHEMA_READY: "true", UNIFIED_SCHEMA_READY: "true", AI_ASSISTANT_ENABLED: "true",
   JWT_SECRET: "test-only-signing-key-not-for-deployment-12345678", OTP_PEPPER: "test-only-pepper", KYC_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"), PUBLIC_API_ORIGIN: "https://api.example.invalid", GROQ_API_KEY: "gsk_test",
-  AI: { run: async (_model: string, input: { messages: ChatMessage[] }) => { questions.push(input.messages.at(-1)!.content); return { choices: [{ message: { content: answer(input.messages) } }] }; } },
+  KIRA_WORKERS_TRANSCRIBE: "true",
+  AI: { run: async (_model: string, input: { messages: ChatMessage[]; audio?: string }) => { if (input.audio) return { text: heardWords }; if (Array.isArray(input.messages.at(-1)!.content)) return { choices: [{ message: { content: seenWords } }] }; questions.push(input.messages.at(-1)!.content); return { choices: [{ message: { content: answer(input.messages) } }] }; } },
 } as unknown as Bindings;
 /** The storage of a Durable Object, and an alarm that the test rings itself. */
 function desk() {
@@ -40,8 +43,9 @@ beforeAll(async () => {
   await db.query("insert into public.users(id,email,password_hash,email_verified_at,updated_at) values($1,'desk@example.invalid','test-only',now(),now())", [owner]);
   await db.query("insert into public.profiles(id,user_id,username,display_name,updated_at) values(gen_random_uuid(),$1,'gideon','Gideon Test',now())", [owner]);
   await db.query("insert into public.operator_roles(user_id,role) values($1,'PLATFORM_ADMIN')", [owner]);
-  vi.stubGlobal("fetch", async (input: unknown, init?: { body?: string }) => {
+  vi.stubGlobal("fetch", async (input: unknown, init?: { body?: string; headers?: Record<string, string> }) => {
     const url = String((input as { url?: string })?.url ?? input);
+    if (url.startsWith("https://files.slack.com/")) { fetched.push({ url, key: init?.headers?.Authorization ?? "" }); return new Response(new Uint8Array(1200).fill(7), { headers: { "Content-Type": url.endsWith("png") ? "image/png" : "audio/mp4" } }); }
     if (url.includes("groq.com")) return groq();
     const method = url.split("/").at(-1)!, body = init?.body?.startsWith("{") ? JSON.parse(init.body) as Record<string, unknown> : {};
     sent.push({ method, body });
@@ -114,6 +118,37 @@ describe("alerts", () => {
     slackDown = false;
     await sendAlerts(env);
     expect(await state("test:2")).toBe("SENT");
+  });
+});
+
+describe("what he sends in Slack besides words", () => {
+  const slackEvent = async (event: object, key: string) => {
+    const body = JSON.stringify({ type: "event_callback", event_id: key, team_id: "T1", event: { type: "message", subtype: "file_share", channel_type: "im", user: "U1", channel: "D1", ts: "5.0", ...event } }), at = String(Math.floor(Date.now() / 1000)), work: Promise<unknown>[] = [];
+    const response = await app.request("https://api.example.invalid/v1/slack/events", { method: "POST", headers: { "Content-Type": "application/json", "X-Slack-Request-Timestamp": at, "X-Slack-Signature": "v0=" + createHmac("sha256", "a".repeat(32)).update("v0:" + at + ":" + body).digest("hex") }, body }, env, { waitUntil: (job: Promise<unknown>) => { work.push(job); }, passThroughOnException: () => undefined, props: {} } as unknown as ExecutionContext);
+    await Promise.all(work);
+    return response.status;
+  };
+  it("writes a voice note down, shows what it heard and answers it", async () => {
+    heardWords = "How many users do we have"; fetched.length = 0;
+    expect(await slackEvent({ text: "", files: [{ mimetype: "audio/mp4", size: 2000, url_private_download: "https://files.slack.com/files-pri/T1-F1/download/audio_message.m4a" }] }, "V1")).toBe(200);
+    expect(posts().map((post) => post.text)).toEqual(["I heard: “How many users do we have”", expect.stringMatching(/1 active user/)]);
+    // The key goes to Slack's file address and nowhere else.
+    expect(fetched).toEqual([{ url: "https://files.slack.com/files-pri/T1-F1/download/audio_message.m4a", key: "Bearer xoxb-" + "1".repeat(30) }]);
+  });
+  it("looks at a picture and remembers it for the next message", async () => {
+    seenWords = "A payment screen of a bank with the words Transfer failed.";
+    await slackEvent({ text: "", files: [{ mimetype: "image/png", size: 2000, url_private: "https://files.slack.com/files-pri/T1-F2/screen.png" }] }, "V2");
+    expect(posts().map((post) => post.text)).toEqual(["A payment screen of a bank with the words Transfer failed.\nWhat should I do with it?"]);
+    sent.length = 0; answer = (messages) => (messages.some((message) => message.content.includes("Transfer failed")) ? "It says the transfer failed." : "I do not know it.");
+    await slackEvent({ subtype: undefined, text: "Explain what the problem in it could be" }, "V3");
+    expect(posts().at(-1)!.text).toBe("It says the transfer failed.");
+  });
+  it("opens nothing from another address and says what it cannot open", async () => {
+    fetched.length = 0;
+    await slackEvent({ text: "", files: [{ mimetype: "image/png", size: 10, url_private: "https://files.slack.com.evil.example/x.png" }] }, "V4");
+    await slackEvent({ text: "", files: [{ mimetype: "application/zip", size: 10, url_private: "https://files.slack.com/files-pri/T1-F3/a.zip" }] }, "V5");
+    expect(fetched).toEqual([]); expect(posts()).toHaveLength(2);
+    expect(String(posts()[0]!.text)).toMatch(/could not open that picture/); expect(String(posts()[1]!.text)).toMatch(/cannot open that kind of file/);
   });
 });
 

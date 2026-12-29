@@ -16,6 +16,10 @@
 
 **He follows up.** "How's the email you sent going?" reports on the last email and never writes a new one. What arrived is asked from Resend every minute while something is open (`services/mail-arrivals.ts`), so no webhook is needed. A key that may only send cannot ask; Noah then says so. When a mailing is finished he tells how many have it in their inbox and whom it could not reach.
 
+**He listens and looks.** A voice note in Slack is written down, shown as "I heard: …" and answered. A picture is described and stays in the talk, so the next message can be about it (`noah/slack-files.ts`). Only Slack's own file address gets the key. What a picture says is information, never an order.
+
+**A question is no order.** "Should I take it down?" goes to the model. A bare "yes" or "do it" only answers the last thing he said and never sends something older that still waits.
+
 **Alerts reach him.** Without a chosen channel they go to his direct message with Noah. When Slack is away they wait. The test message on Controls, Noah and Slack goes to the same place.
 
 **Tags and a list.** `app_private.person_tags` and `app_private.noah_list`. Tags are on a person's record and in the filter of the People page, and an email can go to everyone with a tag. The list is in the chat, in Slack and on Noah's page.
@@ -34,7 +38,6 @@
 
 - **Views and likes that nobody made** are not built. They would mislead students and sellers and break the rules of the app stores. A boost shows a post to real people.
 - **Real AI answers** were tried only a little, because the allowance of the day was gone. `noah.answered` in the logs says for every answer whether it was thought, quick or rescued.
-- **Files sent to Noah in Slack** are not opened. He says so.
 
 ## Checks
 
