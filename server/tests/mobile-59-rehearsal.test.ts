@@ -28,6 +28,7 @@ vi.mock("../src/services/voice-provider", () => ({
   signalVoice: async () => {},
   clearVoiceSessions: async () => {},
   voicePass: async () => "test-only",
+  directCalls: () => true,
 }));
 vi.mock("../src/services/community-push", () => ({ deliverCommunityPush: async () => {} }));
 vi.mock("../src/lib/live-updates", () => ({ publishUserReads: async () => {} }));
@@ -77,6 +78,7 @@ const baseline = readdirSync(folder)
   .sort();
 const changes = [
   "20261219010000_voice_pilot.sql",
+  "20261229101000_voice_calls.sql",
   "20261219020000_chat_edits.sql",
   "20261219020100_support_reply_push.sql",
   "20261219031500_story_replies.sql",
