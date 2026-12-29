@@ -86,6 +86,9 @@ async function decide(q: Q): Promise<Quick | null> {
   if (q.asks || !(agree.test(said) || refuse.test(said)) || said.split(" ").length > 9) return null;
   const open = q.memory.acts.filter((act) => act.here && act.status === "PENDING" && !act.expired);
   if (!open.length) return q.sure ? null : { text: "Nothing is waiting for your yes at the moment." };
+  // A bare "yes", "do it" or "no" answers the last thing Noah said. It never sends something older that still waits.
+  const last = [...q.memory.history].reverse().find((past) => past.role === "assistant"), asked = open.some((act) => last?.data.actions?.some((action) => action.id === act.id)) || open.length === 1 && /“send it”/.test(last?.content ?? "");
+  if (!asked && !/\b(?:send|sending|confirm(?:ed)?|approved?|post|posting|publish|release|cancel|scrap|abort|drop)\b/.test(said)) return null;
   // The card he is looking at comes first. An older one only counts when it is the only one.
   const shown = new Set([...q.memory.history].reverse().find((past) => past.role === "assistant" && past.data.actions?.length)?.data.actions?.map((action) => action.id) ?? []), near = open.filter((act) => shown.has(act.id));
   const wanted = near.length ? near : open, place = /\b(\d{1,2})$/.exec(said)?.[1], every = /\b(?:all|both|them)\b/.test(said);
@@ -129,8 +132,10 @@ const back = /\b(?:put|bring|take)\b[^?]{0,24}\bback\b|\brestore\b|\bundo\b|\bre
 const thing = /^(?:take|taking|pull|bring|put|back|down|remove|delete|unpublish|hide|comot|commot|restore|undo|reinstate|post|posts|am|it|them|video|videos|comment|comments|product|products|story|event|material|materials|tutorial|tutorials|group|chat|community|page|content|picture|photo|link|immediately|here|asap|again|too|as|well|from|feed|one|then|quick|quickly|fast|let|let's|lets|should|must|need|here's|na|sef)$/;
 const pointing = /^(?:this|that|it|here|see|na)?\s*(?:is|it is|the|na|one|am)?\s*(?:the|this)?\s*(?:post|link|one|video|it|group|product|thing)?$/;
 const why = /\b(?:because|bcos|cos|cuz|since|reason|as|for|it's|its|he's|she's|they|he|she|e)\b\s+(.{4,})$/;
+/** Words that talk about a change instead of ordering it now. "Can you" and "will you" are polite orders. */
+const talksAbout = /^(?:how|why|who|whom|when|where|what|which|if|whether|did|do i|do we|does|was|were|is|are|am|has|have|had|should|shall|must|may|might|(?:would|could|can|will) (?!you\b|u\b)|(?:we|they|he|she) (?:should|may|might|could|can|would))\b|\b(?:don't|dont|do not|never|not|no need|instead of|without|before|after|until|unless|if|tomorrow|tonight|later|maybe|perhaps)\b/;
 async function links(q: Q): Promise<Quick | null> {
-  const wantsDown = down.test(q.flat) && !/^(?:how|why|who|when|did|was|were|is|has|have|what)\b/.test(q.flat), wantsBack = back.test(q.flat) && !/^(?:how|why|who|when|did|was|were|is|has|have|what)\b/.test(q.flat) && !/\btake\b.{0,20}\bdown\b/.test(q.flat);
+  const order = !talksAbout.test(q.flat), wantsDown = order && down.test(q.flat), wantsBack = order && back.test(q.flat) && !/\btake\b.{0,20}\bdown\b/.test(q.flat);
   // A link from half an hour ago may be a different post than the one he is looking at now.
   const inWords = linksIn(lately(q, wantsBack ? 4320 : 30, 8).map((past) => past.content).join("\n")).at(-1), target = q.links.at(-1) ?? inWords;
   // The link came alone. If he ordered a takedown just before without a link, this is the missing half of it.
@@ -328,8 +333,10 @@ async function stories(q: Q): Promise<Quick | null> {
     // The numbers move when a story leaves the list, so the ones to drop are dropped by what they are.
     const out = chosen(skip ? skip[1] : both?.[2]), dropped = out.length ? await skipStories(q.turn.env, q.turn.staff.id, out.flatMap((number) => ready[number - 1]?.id ?? [])) : [], keep = both ? chosen(both[1]).flatMap((number) => ready[number - 1]?.id ?? []) : [];
     if (both && !keep.length) return { text: `There ${ready.length === 1 ? "is only one story" : `are only ${ready.length} stories`} in the list. Which one do you mean?\n` + ready.map((story, index) => `${index + 1}. ${story.headline}`).join("\n"), links: link };
-    const names = new Map((await database(q.turn.env).execute<{ id: string; name: string }>(sql`select id,name from public.universities where deleted_at is null`)).rows.map((school) => [school.id, school])), result = keep.length ? await postStories(q.turn.env, q.turn.staff.id, keep) : null;
-    return { text: [result ? sayResult("post_news", { posted: result.done.map((item) => ({ headline: item.headline, for: readersOf(ready.find((story) => story.id === item.id)!, names) })), notPosted: result.left }) : "", dropped.length ? "Dropped: " + dropped.map((headline) => quoted(headline, 80)).join(", ") + "." : ""].filter(Boolean).join("\n") || "Those stories were dealt with already.", links: link };
+    const names = new Map((await database(q.turn.env).execute<{ id: string; name: string }>(sql`select id,name from public.universities where deleted_at is null`)).rows.map((school) => [school.id, school])), result = keep.length ? await postStories(q.turn.env, q.turn.staff.id, keep) : null, rest = await listStories(q.turn.env);
+    return { text: [result ? sayResult("post_news", { posted: result.done.map((item) => ({ headline: item.headline, for: readersOf(ready.find((story) => story.id === item.id)!, names) })), notPosted: result.left }) : "", dropped.length ? "Dropped: " + dropped.map((headline) => quoted(headline, 80)).join(", ") + "." : "",
+      // The numbers have moved, so he sees the new ones before he uses one again.
+      rest.length ? "Still waiting:\n" + rest.slice(0, 10).map((story, index) => `${index + 1}. ${story.headline}`).join("\n") : ""].filter(Boolean).join("\n") || "Those stories were dealt with already.", links: link };
   }
   if (/^(?:(?:show(?: me)?|what(?:'s| is| are)?|any|open|list|see|read(?: me)?|give me) )*(?:the |my |new |latest |today's |ready )*(?:campus |school )?(?:news|stories|newsroom)(?: (?:ready|waiting|today|now|is there|do you have|have you found|in the newsroom))*$/.test(said) && !/^what(?:'s| is)? (?:the )?(?:latest )?news$/.test(said)) return { text: sayResult("newsroom", await q.run("newsroom", {})) ?? "No campus story is waiting now.", links: link };
   if (/^(?:(?:show(?: me)?|what(?:'s| is| are)?|which posts? (?:is|are)|see|list) )?(?:the |currently |now )*(?:trending|hot|popular)(?: (?:posts?|topics?|now|today|currently|on campus|in the app|in the feed|on the feed|this week|here))*$/.test(said)) return { text: sayResult("trending_now", await q.run("trending_now", {})) ?? "Nothing rises at the moment.", links: [{ title: "Open the feed", path: "/admin/content/feed" }] };

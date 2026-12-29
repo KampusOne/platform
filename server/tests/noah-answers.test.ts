@@ -98,6 +98,16 @@ describe("Noah answers his boss", () => {
     expect(asked).toHaveLength(0);
   });
 
+  it("does not take a question about a post for an order", async () => {
+    const item = await post(47, "Room to share", "Two rooms near the main gate");
+    await say(link(item));
+    for (const words of ["should I take it down?", "can I take this down?", "we should take it down", "don't take it down", "why was it taken down?", "take it down tomorrow", "who took it down", "what happens when I take down a post"]) {
+      steps = ["Let me think about it."];
+      expect((await say(words)).text, words).toBe("Let me think about it.");
+      expect((await rows<{ status: string }>("select status from public.feed_posts where id=$1", [item]))[0]!.status, words).toBe("PUBLISHED");
+    }
+  });
+
   it("uses his reason, also when it cannot be worded by a model", async () => {
     const item = await post(42, "Hostel", "This hostel agent is a thief");
     const down = await say(link(item) + " take it down because he is insulting somebody");
@@ -158,6 +168,17 @@ describe("Noah answers his boss", () => {
     steps = "gone";
     expect((await say("no cancel it")).text).toMatch(/Nothing went out/);
     expect(await rows("select 1 from public.in_app_notifications where title='Second notice'")).toHaveLength(0);
+  });
+
+  it("takes a bare yes for the last question only, never for something older that still waits", async () => {
+    const waiting = async () => (await rows<{ status: string }>("select status from app_private.noah_actions where thread_id=$1 order by created_at desc limit 1", [thread]))[0]!.status;
+    steps = [[["prepare_notice", { title: "Exam week", message: "Good luck to everyone this week.", school: "ALL" }]], "It is ready."];
+    expect((await say("Prepare a notice that wishes everyone good luck")).actions).toHaveLength(1);
+    expect(await waiting()).toBe("PENDING");
+    steps = ["Two students asked about hostels. Shall I look up who they are?"]; await say("Explain what students talk about this week");
+    for (const answer of ["yes", "do it", "okay go ahead", "no"]) { steps = ["Here they are."]; expect((await say(answer)).text, answer).toBe("Here they are."); expect(await waiting(), answer).toBe("PENDING"); }
+    // Naming what he wants done is clear, however long it has waited.
+    expect((await say("cancel the notice")).text).toMatch(/Nothing went out/); expect(await waiting()).toBe("CANCELLED");
   });
 
   it("says what he did when the model stops after the work", async () => {
