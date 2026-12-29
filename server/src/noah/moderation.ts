@@ -5,6 +5,7 @@ import { hideFiles } from "../lib/content-files";
 import { database, firstRow } from "../lib/database";
 import { phraseSignal } from "../lib/feed-moderation";
 import { setting } from "../lib/platform-settings";
+import { tellByEmail } from "../lib/support-mail";
 
 export const contentKinds = ["POST", "COMMENT", "PRODUCT", "STORE", "MATERIAL", "TUTORIAL", "STORY", "EVENT", "PRODUCT_REVIEW", "PROFILE"] as const;
 export type ContentKind = (typeof contentKinds)[number];
@@ -114,10 +115,17 @@ export async function reviewQueue(env: Bindings, scope: string | null, state: st
     order by case when r.state='OPEN' then 0 else 1 end,case when r.state='OPEN' then r.severity end desc nulls last,coalesce(r.decided_at,r.created_at) desc limit ${limit}`)).rows;
 }
 
+const nouns: Record<ContentKind, string> = { POST: "post", COMMENT: "comment", PRODUCT: "product", STORE: "store", MATERIAL: "study material", TUTORIAL: "tutorial", STORY: "story", EVENT: "event", PRODUCT_REVIEW: "review", PROFILE: "profile text" };
+/** The app already told the person. An email reaches them when they are not in the app, and can be answered. */
+async function tellAuthor(env: Bindings, kind: ContentKind, id: string, reason: string) {
+  const item = firstRow(await database(env).execute<{ author_id: string | null; title: string | null }>(sql`select author_id,title from app_private.public_content where kind=${kind} and id=${id}::uuid`));
+  if (item) await tellByEmail(env, { userId: item.author_id, what: nouns[kind], kind, id, title: kind === "COMMENT" || kind === "PROFILE" ? "" : item.title ?? "", reason });
+}
 export async function decideContent(env: Bindings, actor: string, scope: string | null, kind: ContentKind, contentId: string, action: "REMOVE" | "KEEP" | "RESTORE", reason: string, shared?: Parameters<typeof hideFiles>[4]) {
   const review = firstRow(await database(env).execute<{ review: { id: string; kind: ContentKind; contentId: string; state: string; title: string; notified: boolean } | null }>(
     sql`select app_private.decide_content(${actor}::uuid,${scope}::uuid,${kind},${contentId}::uuid,${action},${reason}) review`))?.review ?? null;
   // The pictures go with it, and come back with it.
+  if (review && action === "REMOVE") await tellAuthor(env, kind, contentId, reason);
   if (review && action !== "KEEP") await hideFiles(env, kind, contentId, action === "REMOVE", shared).catch(() => console.warn(JSON.stringify({ level: "warn", event: "content.files_not_changed", kind, id: contentId })));
   return review;
 }

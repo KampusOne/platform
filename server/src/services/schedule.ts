@@ -46,6 +46,8 @@ async function tidy(env: Bindings) {
     sql`delete from app_private.noah_slack_events where received_at < now() - interval '2 days'`,
     sql`delete from app_private.noah_link_codes where expires_at < now()`,
     sql`delete from app_private.website_visits where created_at < now() - interval '400 days'`,
+    // The words of an email live on in the support request it joined. The mail itself is kept for a year, or until the account goes.
+    sql`delete from app_private.support_emails e where e.received_at < now() - interval '365 days' or (e.state='IGNORED' and e.received_at < now() - interval '30 days') or exists(select 1 from public.users u where u.id=e.user_id and u.deleted_at is not null)`,
     // The locked record of a deleted account ends on the day the person was told it would.
     sql`delete from app_private.deleted_accounts where keep_until < now()`,
     queueLessons,

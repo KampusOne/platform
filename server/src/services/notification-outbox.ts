@@ -3,6 +3,7 @@ import type { Bindings } from "../types";
 import { database } from "../lib/database";
 import { batch } from "../lib/database-batch";
 import { renderTransactionalEmail } from "../lib/email-template";
+import { inboxAddress, mailThread } from "../lib/support-mail";
 import { runtimeFor, runtimeRows, type RuntimeRow } from "./notification-runtime";
 
 type Row = { id: string; user_id: string; subject: string; body: string; dedupe_key: string; email: string | null; university_id: string | null };
@@ -24,16 +25,19 @@ export async function deliverQueuedNotifications(env: Bindings) {
     runtimeRows,
   ]);
   if (!claimed.length) return { sent: 0 };
+  const inbox = claimed.some((row) => mailThread(row.dedupe_key)) ? await inboxAddress(env) : null, answersTo = inbox ?? env.RESEND_REPLY_TO;
   const results = await Promise.all(claimed.map(async (row): Promise<{ id: string; result: "SENT" | "PAUSED" | "LATER" }> => {
     if (!runtimeFor(runtime, row.university_id).email_enabled) return { id: row.id, result: "PAUSED" };
     if (!row.email) return { id: row.id, result: "LATER" };
+    // An answer from support or a decision can be replied to, and the reply finds its way back.
+    const thread = mailThread(row.dedupe_key), support = row.dedupe_key.startsWith("support-mail:");
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: "Bearer " + env.RESEND_API_KEY, "Content-Type": "application/json", "Idempotency-Key": row.dedupe_key },
       signal: AbortSignal.timeout(8000),
       body: JSON.stringify({
-        from: env.RESEND_FROM_EMAIL, to: [row.email], subject: row.subject,
-        ...renderTransactionalEmail({ subject: row.subject, label: "Account update", heading: row.subject, intro: row.body, note: "For help with your account, open Support in KampusOne settings." }),
+        from: env.RESEND_FROM_EMAIL, to: [row.email], subject: row.subject, ...(thread ? { headers: thread, ...(answersTo ? { reply_to: answersTo } : {}) } : {}),
+        ...renderTransactionalEmail({ subject: row.subject, label: support ? "Campus One Support" : "Account update", heading: support ? row.subject.replace(/^Re: /, "") : row.subject, intro: row.body, note: !thread ? "For help with your account, open Support in KampusOne settings." : inbox ? "Reply to this email to answer us." : "To answer us, open Help & support in the app." }),
       }),
     }).catch(() => null);
     await response?.body?.cancel().catch(() => undefined);

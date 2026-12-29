@@ -21,7 +21,7 @@ export async function sendAlerts(env: Bindings) {
   const waiting = await db.execute<Waiting>(sql`select a.id::text,a.kind,a.title,a.body,a.path,u.name school from app_private.noah_alerts a left join public.universities u on u.id=a.institution_id where a.slack_state='WAITING' order by a.id limit 12`);
   if (!waiting.rows.length) return { sent: relayed };
   const settings = await noahSettings(env), channel = settings.channel?.id, wanted = new Set<string>(settings.alerts);
-  const chosen = settings.enabled && settings.token && channel ? waiting.rows.filter((alert) => wanted.has(alert.kind) && alert.kind !== "SUPPORT") : [];
+  const chosen = settings.enabled && settings.token && channel ? waiting.rows.filter((alert) => wanted.has(alert.kind) && (alert.kind !== "SUPPORT" || alert.path?.includes("mail="))) : [];
   const skipped = waiting.rows.filter((alert) => !chosen.includes(alert)).map((alert) => alert.id);
   let state = "SENT";
   if (chosen.length) {

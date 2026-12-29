@@ -22,6 +22,7 @@ import { contentKinds, decideContent, reviewQueue, scanContent } from "../noah/m
 import { alertKinds, noahSettings, publicNoahSettings, removeSlack, saveChannel, saveModel, saveNoah, saveSlack } from "../noah/settings";
 import { slack, slackManifest, slackProblem } from "../noah/slack";
 import { channelId, checkSlack, chooseChannel, lastSlackEvent, postOrExplain, slackScopes } from "../noah/slack-check";
+import { answerStray, mailSettings, saveMailSettings, strayMails } from "../lib/support-mail";
 import { cancelFollowUp, waitingFollowUps } from "../noah/reminders";
 import type { AuthenticatedUser, Bindings, Variables } from "../types";
 
@@ -85,6 +86,20 @@ noahRoutes.delete("/noah/threads/:id", async (c) => {
 noahRoutes.get("/noah/actions", async (c) => c.json({ actions: await recentActions(c.env, currentUser(c)) }));
 noahRoutes.post("/noah/actions/:id/confirm", async (c) => c.json({ action: await confirmAction(c.env, currentUser(c), id(c.req.param("id")), sharedCache(c)) }));
 noahRoutes.post("/noah/actions/:id/cancel", async (c) => c.json({ action: await cancelAction(c.env, currentUser(c), id(c.req.param("id"))) }));
+
+/* Email to support: the address, its two keys, and mail from people without an account. */
+noahRoutes.get("/noah/mail", async (c) => { const { address, secret, key, state } = await mailSettings(c.env); return c.json({ address, connected: Boolean(address && secret), hasKey: Boolean(key), state, webhook: apiOrigin(c) + "/v1/email/webhooks/inbound" }); });
+noahRoutes.put("/noah/mail", async (c) => {
+  const user = currentUser(c), value = await input(c, z.object({ address: z.string().trim().toLowerCase().email().max(254), secret: z.string().trim().regex(/^whsec_[A-Za-z0-9+/=]{20,200}$/).nullable().default(null), key: z.string().trim().regex(/^re_[A-Za-z0-9_]{10,200}$/).nullable().default(null) }).strict().nullable() as z.ZodType<{ address: string; secret: string | null; key: string | null } | null>, { address: "Receiving address", secret: "Signing secret, which starts with whsec_", key: "Mail key, which starts with re_" });
+  owner(user);
+  if (value && !value.secret && !(await mailSettings(c.env)).secret) throw new AppError(400, "BAD_REQUEST", "Paste the signing secret of the webhook too.");
+  await saveMailSettings(c.env, user.id, value);
+  await recordAudit(c.env, { actorUserId: user.id, action: value ? "noah.mail.connected" : "noah.mail.removed", targetType: "noah", targetId: "mail", requestId: c.get("requestId") });
+  return c.json({ saved: true });
+});
+noahRoutes.get("/noah/mails", async (c) => c.json({ mails: await strayMails(c.env, true) }));
+noahRoutes.post("/noah/mails/:id/answer", async (c) => { const value = await input(c, z.object({ message: z.string().trim().min(2).max(3900) }).strict()), mail = await answerStray(c.env, id(c.req.param("id")), value.message); await recordAudit(c.env, { actorUserId: currentUser(c).id, action: "support.mail_answered", targetType: "support_email", targetId: mail.id, requestId: c.get("requestId") }); return c.json({ sent: true }); });
+noahRoutes.post("/noah/mails/:id/close", async (c) => { await database(c.env).execute(sql`update app_private.support_emails set state='IGNORED' where id=${id(c.req.param("id"))}::uuid and user_id is null`); return c.json({ closed: true }); });
 
 /* What he promised to do later. */
 noahRoutes.get("/noah/follow-ups", async (c) => c.json({ reminders: await waitingFollowUps(c.env, currentUser(c).id) }));

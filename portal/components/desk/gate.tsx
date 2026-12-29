@@ -4,6 +4,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { usePortalAuth } from "@/components/auth-provider";
 import { webAuth } from "@/lib/api";
 import { DeskProvider } from "./context";
+import { useLookKeeper } from "./look";
 import { NoahProvider } from "./noah";
 import { problem } from "./read";
 import { Shell } from "./shell";
@@ -12,6 +13,7 @@ import { Button, Field, Note, Text, Toasts, Trouble } from "./ui";
 /** Sign-in first, then staff access, then the dashboard. The API checks every request again. */
 export function DeskGate({ children }: { children: ReactNode }) {
   const { status, restoreError, retryRestore } = usePortalAuth();
+  useLookKeeper();
   if (status === "authenticated") return <DeskProvider><Toasts><NoahProvider><Shell>{children}</Shell></NoahProvider></Toasts></DeskProvider>;
   if (status === "loading") return <main className="d-door d-door--quiet" aria-busy={!restoreError}><p>{restoreError || "Opening the dashboard…"}</p>{restoreError ? <Button onClick={() => void retryRestore()}>Try again</Button> : null}</main>;
   return <SignIn />;

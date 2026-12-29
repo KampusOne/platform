@@ -1,3 +1,4 @@
+import { mailSettings, receive } from '../lib/support-mail';
 import { Hono, type Context } from 'hono';
 import { sql } from 'drizzle-orm';
 import { z } from '@kampusone/contracts';
@@ -188,6 +189,17 @@ emailPreferencesRoutes.post('/unsubscribe/:token',async c=>{
  const token=id(c.req.param('token'));
  const changed=firstRow(await database(c.env).execute(sql`with recipient as(select user_id from app_private.email_recipients where unsubscribe_token=${token}::uuid and kind='MARKETING'),updated as(insert into app_private.email_preferences(user_id,marketing_opt_in)select user_id,false from recipient on conflict(user_id)do update set marketing_opt_in=false,updated_at=now()returning user_id),events as(insert into app_private.email_preference_events(user_id,marketing_opt_in,source)select user_id,false,'email_unsubscribe' from updated)select user_id from updated`));
  if(!changed)throw new AppError(404,'NOT_FOUND','This email preference link is not available.');c.header('Cache-Control','no-store');return c.req.header('Accept')?.includes('text/html')?c.text('You are unsubscribed from KampusOne promotional email.',200):c.body(null,200);
+});
+/** An email to us: an answer to a decision, an appeal, a question. The mail service signs each call with the secret from the Noah page. */
+emailPreferencesRoutes.post('/webhooks/inbound',async c=>{
+ const raw=await c.req.text(),{secret,address}=await mailSettings(c.env);
+ if(!secret||!address)throw new AppError(503,'PROVIDER_UNAVAILABLE','Email to support is not connected.');
+ if(raw.length>262144||!await verifyResendSignature(raw,c.req.raw.headers,secret))throw new AppError(400,'BAD_REQUEST','Invalid email event signature.');
+ let parsed:unknown;try{parsed=JSON.parse(raw);}catch{throw new AppError(400,'BAD_REQUEST','Invalid email event.');}
+ const event=z.object({type:z.string().max(80),data:z.object({email_id:z.string().min(1).max(200)}).passthrough()}).passthrough().safeParse(parsed);
+ if(!event.success)throw new AppError(400,'BAD_REQUEST','Invalid email event.');
+ if(event.data.type!=='email.received')return c.json({received:true,ignored:true});
+ const {state}=await receive(c.env,event.data.data.email_id);return c.json({received:true,state});
 });
 emailPreferencesRoutes.post('/webhooks/resend',async c=>{
  if(!c.env.RESEND_WEBHOOK_SECRET)throw new AppError(503,'PROVIDER_UNAVAILABLE','Email event verification is not configured.');

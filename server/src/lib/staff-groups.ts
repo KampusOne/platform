@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { forgetClosedGroups } from "./closed-groups";
 import { database, firstRow } from "./database";
 import type { GroupKind } from "./open-link";
+import { tellByEmail } from "./support-mail";
 import type { Bindings } from "../types";
 
 export const groupSorts = ["COMMUNITY", "STUDY_GROUP", "STUDY_CIRCLE", "GROUP_CHAT", "INFO_GROUP", "CLASS"] as const;
@@ -44,7 +45,7 @@ export const publicWords = (env: Bindings, kind: GroupKind, id: string, limit = 
 export type GroupDecision = { id: string; kind: GroupKind; sort: GroupSort; name: string; ownerId: string | null; institutionId: string | null; membersTold: number; state: string };
 export async function decideGroup(env: Bindings, actor: string, scope: string | null, kind: GroupKind, id: string, action: "REMOVE" | "RESTORE", reason: string) {
   const decided = firstRow(await database(env).execute<{ decided: GroupDecision | null }>(sql`select app_private.decide_group(${actor}::uuid,${scope}::uuid,${kind},${id}::uuid,${action},${reason}) decided`))?.decided ?? null;
-  if (decided) forgetClosedGroups();
+  if (decided) { forgetClosedGroups(); if (action === "REMOVE") await tellByEmail(env, { userId: decided.ownerId, what: sortName[decided.sort], kind: "GROUP", id: decided.id, title: decided.name, reason }); }
   return decided;
 }
 export const sortName: Record<GroupSort, string> = { COMMUNITY: "community", STUDY_GROUP: "study group", STUDY_CIRCLE: "study group", GROUP_CHAT: "group chat", INFO_GROUP: "group", CLASS: "class group" };
