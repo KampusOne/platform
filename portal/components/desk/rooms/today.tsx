@@ -4,12 +4,12 @@ import { useState, type ReactNode } from "react";
 import { Trend } from "../charts";
 import { useDesk } from "../context";
 import { ago, count, money, plural } from "../format";
-import { Icon } from "../icons";
+import { Icon, type IconName } from "../icons";
 import { useNoah } from "../noah";
 import { fill, NoticeSheet } from "../parts";
 import { useRead } from "../read";
 import type { Alert, Insights } from "../types";
-import { Block, Bones, Button, Empty, Figures, Go, Show } from "../ui";
+import { Block, Bones, Empty, Figures, Go, Show } from "../ui";
 
 type Queue = keyof Insights["queues"];
 const jobs: { keys: Queue[]; one: string; many: string; href: string; need: string }[] = [
@@ -23,8 +23,12 @@ const jobs: { keys: Queue[]; one: string; many: string; href: string; need: stri
   { keys: ["jobs"], one: "background job failing", many: "background jobs failing", href: "/admin/controls/system", need: "overview.view" },
 ];
 
+const quick: { label: string; icon: IconName; href?: string; need: string; owner?: boolean }[] = [
+  { label: "Post news", icon: "news", href: "/admin/content/newsletter", need: "content.manage" }, { label: "Send email", icon: "mail", href: "/admin/content/email", need: "broadcasts.manage" }, { label: "Send notice", icon: "bell", need: "notifications.manage" }, { label: "Answer support", icon: "help", href: "/admin/support", need: "support.view" },
+  { label: "Check posts", icon: "shield", href: "/admin/moderation", need: "content.manage" }, { label: "Boost a post", icon: "boost", href: "/admin/content/feed", need: "content.manage" }, { label: "Write article", icon: "edit", href: "/admin/content/blog", need: "content.manage" }, { label: "Add staff", icon: "team", href: "/admin/people/staff", need: "staff.manage", owner: true },
+];
 export default function Today() {
-  const { at, can, school, schoolName } = useDesk(), { mine, ask, busy } = useNoah(), [text, setText] = useState(""), [notice, setNotice] = useState(false);
+  const { at, can, owner, school, schoolName } = useDesk(), { mine, ask, busy } = useNoah(), [text, setText] = useState(""), [notice, setNotice] = useState(false);
   const now = useRead<Insights>(at("/v1/admin/insights", { period: "today" }), { every: 60_000 }), month = useRead<Insights>(at("/v1/admin/insights", { period: "30d" })), alerts = useRead<{ alerts: Alert[] }>(at("/v1/admin/noah/alerts"), { every: 60_000 });
   const waiting = jobs.filter((job) => can(job.need)).map((job) => ({ ...job, n: job.keys.reduce((sum, key) => sum + (now.data?.queues[key] ?? 0), 0) })).filter((job) => job.n);
   const total = waiting.reduce((sum, job) => sum + job.n, 0);
@@ -34,13 +38,13 @@ export default function Today() {
       {now.data ? <p className="d-board__say"><Sentence data={now.data} waiting={total} place={school ? schoolName(school) : ""} /></p> : now.error ? <p className="d-board__say">Today’s numbers did not load. <button type="button" onClick={now.reload}>Try again</button></p> : <p className="d-board__say" aria-busy="true">Reading today’s numbers…</p>}
       {mine ? <form className="d-board__ask" onSubmit={(event) => { event.preventDefault(); if (text.trim() && !busy) { ask(text); setText(""); } }}><input value={text} onChange={(event) => setText(event.target.value)} placeholder="Ask Noah, or tell him what to do" aria-label="Ask Noah" maxLength={4000} /><button type="submit" aria-label="Ask" disabled={busy || !text.trim()}><Icon name="up" /></button></form> : null}
     </section>
+    <nav className="d-tiles" aria-label="Start something">{quick.filter((item) => can(item.need) && (!item.owner || owner)).map((item) => item.href ? <Link key={item.label} href={item.href} prefetch={false}><Icon name={item.icon} size={24} /><span>{item.label}</span></Link> : <button key={item.label} type="button" onClick={() => setNotice(true)}><Icon name={item.icon} size={24} /><span>{item.label}</span></button>)}</nav>
     <div className="d-stack">
       <div className="d-cols">
         <Block title="Waiting for you" className="w5" id="waiting">{now.data ? waiting.length ? <ul className="d-lines">{waiting.map((job) => <li key={job.href}><Link href={job.href} className="d-line" prefetch={false}><strong style={{ font: "900 22px/1.1 var(--head)", minWidth: 40 }}>{count(job.n)}</strong><span className="grow">{job.n === 1 ? job.one : job.many}</span><Icon name="right" size={18} /></Link></li>)}</ul> : <Empty title="Nothing is waiting">New reports, applications, payouts and messages will show here.</Empty> : <Bones rows={4} />}</Block>
         <Block title="Latest" className="w7" side={<Link className="d-link" href="/admin/alerts" prefetch={false}>All alerts</Link>}><Show read={alerts} rows={6}>{(data) => data.alerts.length ? <ul className="d-lines">{data.alerts.slice(0, 7).map((alert) => <li key={alert.id}><AlertLine alert={alert} /></li>)}</ul> : <Empty title="No alerts yet">Payments, new people, reports and support messages appear here as they happen.</Empty>}</Show></Block>
       </div>
       <Block title="Last 30 days" side={<><Go href="/admin/growth" kind="plain" small>Marketing</Go><Go href="/admin/growth/product" kind="plain" small>Product</Go>{can("finance.view") ? <Go href="/admin/growth/sales" kind="plain" small>Sales</Go> : null}</>}><Show read={month} rows={8}>{(data) => <Month data={data} />}</Show></Block>
-      <Block title="Do something"><div className="d-row">{can("notifications.manage") ? <Button icon="bolt" onClick={() => setNotice(true)}>Send a notice</Button> : null}{can("notifications.manage") ? <Go href="/admin/content/newsletter" icon="content">Post campus news</Go> : null}{can("broadcasts.manage") ? <Go href="/admin/content/email" icon="content">Write an email</Go> : null}{can("content.manage") ? <Go href="/admin/content/blog" icon="edit">Write a blog post</Go> : null}{can("content.manage") ? <Go href="/admin/content/songs" icon="music">Add a song</Go> : null}</div></Block>
     </div>
     {notice ? <NoticeSheet onClose={() => setNotice(false)} /> : null}
   </>;
@@ -62,7 +66,7 @@ function Month({ data }: { data: Insights }) {
       <div className="w4"><Trend title="People joined" kind="bar" height={180} series={[{ name: "Joined", color: 2 }]} points={fill(people.timeline, period, ["joined"])} /></div>
       {activity ? <div className="w4"><Trend title="People active each day" height={180} series={[{ name: "Active", color: 4 }]} points={fill(activity.timeline, period, ["active"])} /></div> : null}</div></div>;
 }
-export const alertIcons: Record<string, Parameters<typeof Icon>[0]["name"]> = { PAYMENT: "money", SUBSCRIPTION: "money", SIGNUP: "people", REPORT: "alert", CONTENT: "alert", APPLICATION: "people", SUPPORT: "noah", PAYOUT: "money", SYSTEM: "alert", DIGEST: "growth" };
+export const alertIcons: Record<string, Parameters<typeof Icon>[0]["name"]> = { PAYMENT: "money", SUBSCRIPTION: "money", SIGNUP: "people", REPORT: "alert", CONTENT: "alert", APPLICATION: "people", SUPPORT: "noah", PAYOUT: "money", SYSTEM: "alert", DIGEST: "growth", STAFF: "team", SECURITY: "shield" };
 export function AlertLine({ alert, long }: { alert: Alert; long?: boolean }) {
   const inside = <><Icon name={alertIcons[alert.kind] ?? "info"} size={20} /><span className="grow"><strong>{alert.title}</strong>{alert.body ? <span className="d-sub">{long || alert.body.length < 110 ? alert.body : `${alert.body.slice(0, 106)}…`}</span> : null}</span><time dateTime={alert.created_at}>{ago(alert.created_at)}</time></>;
   return alert.path?.startsWith("/admin") ? <Link href={alert.path} className="d-line" prefetch={false}>{inside}</Link> : <div className="d-line">{inside}</div>;

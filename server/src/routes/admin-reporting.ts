@@ -2,7 +2,7 @@ import { Hono, type Context } from "hono";
 import { sql } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
 import { database, firstRow } from "../lib/database";
-import { adminAccess, resolveAdminScope } from "../lib/admin-access";
+import { isOwner, resolveAdminScope } from "../lib/admin-access";
 import { AppError } from "../lib/errors";
 import { input } from "../lib/input";
 import { currentUser } from "../middleware/auth";
@@ -12,10 +12,8 @@ import type { Bindings, Variables } from "../types";
 export const adminReportingRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 const pending = { ready: false as const, message: "Daily reports and the expense ledger await the database update." };
 type ReportingContext = Context<{ Bindings: Bindings; Variables: Variables }>;
-async function permittedFinance(c: ReportingContext, scope: string | null) {
-  const access = await adminAccess(c.env, currentUser(c));
-  return access.grants.some(g => g.permissions.includes("finance.view") && (g.university_id === null || g.university_id === scope));
-}
+/** What came in, in total, is for the owner alone. */
+const permittedFinance = (c: ReportingContext) => isOwner(currentUser(c));
 
 adminReportingRoutes.get("/reports/daily", async c => {
   const scope = await resolveAdminScope(c.env, currentUser(c), c.req.query("universityId"), "analytics.view");
@@ -25,7 +23,7 @@ adminReportingRoutes.get("/reports/daily", async c => {
   // Today remains live. Recent history is refreshed by cron for late samples.
   const report = day === lagosDay() || c.req.query("refresh") === "true" || !latest ? await saveDailyReport(c.env, scope, day) : latest.report;
   const available = await database(c.env).execute<{ day: string }>(sql`select day::text from app_private.daily_app_reports where scope_key=${scope ?? "all"} order by day desc limit 366`);
-  return c.json({ ready: true, report: { ...report, finance: await permittedFinance(c, scope) ? report.finance : null }, availableDays: available.rows.map(r => r.day) });
+  return c.json({ ready: true, report: { ...report, finance: permittedFinance(c) ? report.finance : null }, availableDays: available.rows.map(r => r.day) });
 });
 
 adminReportingRoutes.get("/reports/workspace", async c => {
@@ -77,7 +75,7 @@ adminReportingRoutes.post("/finance/reporting/expenses", async c => {
 async function achievedMilestones(c: ReportingContext, scope: string | null) {
   const users = Number(firstRow(await database(c.env).execute<{ total: number }>(sql`select count(*)::int total from public.users u left join public.profiles p on p.user_id=u.id where u.deleted_at is null and(${scope}::uuid is null or p.university_id=${scope}::uuid)`))?.total ?? 0);
   const milestones = [50, 100, 500, 1000].filter(n => users >= n).map(n => ({ key: `signups_${n}`, label: `${n.toLocaleString()} accounts joined KampusOne`, value: n, kind: "signups" }));
-  if (await permittedFinance(c, scope)) {
+  if (permittedFinance(c)) {
     const revenue = (await financeReport(c.env, scope)).platform_revenue_kobo;
     for (const n of [10000000, 50000000, 100000000]) if (revenue >= n) milestones.push({ key: `revenue_${n}`, label: `₦${(n / 100).toLocaleString()} in recorded platform revenue`, value: n, kind: "revenue" });
   }

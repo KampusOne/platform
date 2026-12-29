@@ -11,6 +11,8 @@ type Desk = {
   period: string; setPeriod(period: string): void;
 };
 const DeskContext = createContext<Desk | null>(null);
+/** Opens the drawer with every tool. Noah's page uses it on phones, where it has no other bar. */
+export const ToolsContext = createContext<() => void>(() => {});
 export function useDesk() { const desk = useContext(DeskContext); if (!desk) throw new Error("useDesk needs the dashboard around it"); return desk; }
 
 const saved = (key: string) => { try { return sessionStorage.getItem(key) ?? ""; } catch { return ""; } };

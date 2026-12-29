@@ -103,6 +103,14 @@ notificationRoutes.post('/read-social',async c=>{
  return c.json({saved:true});
 });
 
+/** Phones keep an alarm's story until the server has it, so every event that is valid is confirmed by its ID. */
+notificationRoutes.post('/alarm-events',async c=>{
+ const {events}=await input(c,z.object({events:z.array(z.object({id:z.string().min(1).max(160),alarmId:z.string().max(160).default(''),kind:z.enum(['ringing','dismiss','snooze','missed']),firedAt:z.string().max(40)}).passthrough()).max(200)}) as z.ZodType<{events:{id:string;alarmId:string;kind:string;firedAt:string}[]}>);
+ const now=Date.now(),good=events.filter(event=>{const at=Date.parse(event.firedAt);return Number.isFinite(at)&&at>now-400*86_400_000&&at<now+86_400_000;});
+ if(good.length)await database(c.env).execute(sql`insert into app_private.alarm_events(user_id,event_id,alarm_id,kind,fired_at) select ${currentUser(c).id}::uuid,x.id,coalesce(x."alarmId",''),x.kind,x."firedAt"::timestamptz from jsonb_to_recordset(${JSON.stringify(good)}::jsonb) x(id text,"alarmId" text,kind text,"firedAt" text) on conflict do nothing`);
+ // An event with an impossible date is confirmed too, or the phone would send it for ever.
+ return c.json({acknowledged:events.map(event=>event.id)});
+});
 notificationRoutes.get('/devices',async c=>{
  const u=currentUser(c);
  // A token tied to an old/revoked login is not deliverable from the new session.

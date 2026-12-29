@@ -65,12 +65,17 @@ export async function resolveAdminScope(env:Bindings,user:AdminUser,requested?:s
  if(!first)throw new AppError(403,'FORBIDDEN','No university scope is assigned to this account.');
  return first;
 }
+/** The owner of KampusOne. Money totals, wallets of everyone together and deleted accounts are for this person alone. */
+export const isOwner=(user:Pick<AuthenticatedUser,'operatorRoles'>)=>user.operatorRoles.includes('PLATFORM_ADMIN');
+/** Pages that add up what came in. Finance staff still work with single orders, payouts and refunds. */
+export const ownerRoute=(path:string)=>/^\/(?:finance\/reporting(?:\/|$)|desk\/(?:payments|subscribers)$|workspaces\/finance(?:\/|$))/.test(path);
 export function permissionForAdminRoute(path:string,method:string):string|null{
  const read=method==='GET'||method==='HEAD';
  if(path==='/access')return 'access';
  if(path==='/newsletter'||path.startsWith('/newsletter/')||path==='/feed-control'||path.startsWith('/feed-control/'))return 'content.manage';
  if(path==='/attention'||path==='/insights'||path==='/queues')return 'overview.view';
  if(path.startsWith('/desk/people'))return read?'users.view':'users.manage';
+ if(path==='/desk/posted')return 'content.view';
  if(/^\/desk\/(products|stores|categories)$/.test(path))return 'marketplace.view';
  if(/^\/desk\/(disputes|payments|payment-events|subscribers)$/.test(path))return 'finance.view';
  if(path==='/desk/audit')return 'audit.view';

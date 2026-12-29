@@ -3,21 +3,24 @@ import type { Bindings } from "../types";
 import { database } from "../lib/database";
 import { insightPeriod, insights } from "../lib/insights";
 import { noahSettings } from "./settings";
+import { relaySupport } from "./support";
 import { postSlack, type Block } from "./slack";
 import { adminOrigin, naira } from "./words";
 
 type Waiting = { id: string; kind: string; title: string; body: string; path: string | null; school: string | null };
-const marks: Record<string, string> = { PAYMENT: ":moneybag:", SUBSCRIPTION: ":star:", SIGNUP: ":wave:", REPORT: ":triangular_flag_on_post:", CONTENT: ":warning:", APPLICATION: ":briefcase:", SUPPORT: ":speech_balloon:", PAYOUT: ":bank:", SYSTEM: ":rotating_light:", DIGEST: ":bar_chart:" };
+const marks: Record<string, string> = { PAYMENT: ":moneybag:", SUBSCRIPTION: ":star:", SIGNUP: ":wave:", REPORT: ":triangular_flag_on_post:", CONTENT: ":warning:", APPLICATION: ":briefcase:", SUPPORT: ":speech_balloon:", PAYOUT: ":bank:", SYSTEM: ":rotating_light:", DIGEST: ":bar_chart:", STAFF: ":busts_in_silhouette:", SECURITY: ":shield:" };
 const escape = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** Runs every minute: finds new events, then sends what is waiting as one Slack message. */
 export async function sendAlerts(env: Bindings) {
   const db = database(env);
   await db.execute(sql`select app_private.collect_noah_alerts()`);
+  // A person asking for help gets a full report and a thread of their own, not a line in the list.
+  const relayed = await noahSettings(env).then((settings) => relaySupport(env, settings)).catch((error) => { console.warn(JSON.stringify({ level: "warn", event: "noah.support_relay_failed", message: error instanceof Error ? error.message.slice(0, 120) : "unknown" })); return 0; });
   const waiting = await db.execute<Waiting>(sql`select a.id::text,a.kind,a.title,a.body,a.path,u.name school from app_private.noah_alerts a left join public.universities u on u.id=a.institution_id where a.slack_state='WAITING' order by a.id limit 12`);
-  if (!waiting.rows.length) return { sent: 0 };
+  if (!waiting.rows.length) return { sent: relayed };
   const settings = await noahSettings(env), channel = settings.channel?.id, wanted = new Set<string>(settings.alerts);
-  const chosen = settings.enabled && settings.token && channel ? waiting.rows.filter((alert) => wanted.has(alert.kind)) : [];
+  const chosen = settings.enabled && settings.token && channel ? waiting.rows.filter((alert) => wanted.has(alert.kind) && alert.kind !== "SUPPORT") : [];
   const skipped = waiting.rows.filter((alert) => !chosen.includes(alert)).map((alert) => alert.id);
   let state = "SENT";
   if (chosen.length) {

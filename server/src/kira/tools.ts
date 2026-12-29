@@ -33,6 +33,7 @@ export const campusTools = (): AITool[] => (everything ??= [
   tool("find_place", "Where a building, office, hostel, gate or shop is on this campus.", { name: text("The place") }, ["name"]),
   tool("campus_news", "Recent news the campus newsletter posted.", { topic: text("One or two words, only if they asked about something specific") }),
   tool("my_orders", "The student's own recent marketplace orders and where each one has reached."),
+  tool("contact_support", "Pass a problem to the people who run Campus One. Use it when the student asks for a person, an agent or support, or when their account, payment, order, delivery or safety problem needs staff. Ask one short question first if the problem is not clear yet.", { category: { type: "string", enum: ["ACCOUNT", "ORDER", "TUTORIAL", "DELIVERY", "PAYMENT", "SAFETY", "CONTENT", "APPEAL", "PRIVACY"] }, subject: text("A few words"), details: text("What happened, in the student's own words, with any order, amount, date or name they gave") }, ["category", "subject", "details"]),
   tool("my_plan", "The student's own Kira plan and credits: messages, study sessions and imports left, and when each starts again."),
   ...studyTools,
 ]);
@@ -68,6 +69,18 @@ export async function runKiraTool(env: Bindings, user: AuthenticatedUser, name: 
     if (!all && !words.length) return failed("Ask which fact to forget.");
     const gone = await db.execute<{ fact: string }>(sql`delete from app_private.kira_memories where user_id=${user.id}::uuid and (${all} or (select count(*) from unnest(${sql.param(words)}::text[]) word where strpos(lower(fact),word)>0)>=${Math.max(1, Math.ceil(words.length / 2))}) returning fact`);
     return { data: { forgotten: gone.rows.map((row) => row.fact) } };
+  }
+  if (name === "contact_support") {
+    const request = z.object({ category: z.enum(["ACCOUNT", "ORDER", "TUTORIAL", "DELIVERY", "PAYMENT", "SAFETY", "CONTENT", "APPEAL", "PRIVACY"]), subject: z.string().trim().min(3).max(160), details: z.string().trim().min(5).max(3500) }).safeParse(input);
+    if (!request.success) return failed("Ask what happened, in a sentence or two.");
+    const { category, subject, details } = request.data, body = details + "\n\n(Sent through Kira)";
+    // One conversation for one problem: more details join the request that is still open.
+    const recent = firstRow(await db.execute<{ open: string | null; today: number }>(sql`select (select id::text from public.support_requests where user_id=${user.id}::uuid and status<>'RESOLVED' and category=${category} and coalesce(last_message_at,created_at)>now()-interval '2 days' order by created_at desc limit 1) open,
+      (select count(*)::int from public.support_requests where user_id=${user.id}::uuid and created_at>now()-interval '1 day') today`));
+    if (!recent?.open && Number(recent?.today) >= 4) return failed("They opened several requests today. Ask them to add to one of those under Help and support.");
+    if (recent?.open) await db.execute(sql`select message_id from app_private.support_post_message(${recent.open}::uuid,${user.id}::uuid,'STUDENT',${body},${crypto.randomUUID()}::uuid,null)`);
+    else await db.execute(sql`select id from app_private.support_open_request(${user.id}::uuid,${user.universityId ?? null}::uuid,${category},${subject},${body},${crypto.randomUUID()}::uuid)`);
+    return { data: { sent: true, added: Boolean(recent?.open), note: "Tell them the team has it, that a person answers under Help and support in Settings, and that a notification comes with the reply. Do not promise a time." } };
   }
   if (name === "my_plan") {
     const [policy, usage] = await Promise.all([studentAIPolicy(env, user), studentAIUsage(env, user.id)]);

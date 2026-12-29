@@ -1,4 +1,5 @@
 export { LiveUser } from "./lib/live-updates";
+export { NoahDesk } from "./noah/desk";
 import { app } from "./app";
 import { edgeSafe } from "./lib/edge-cache";
 import { runtimeFlags } from "./lib/runtime-flags";

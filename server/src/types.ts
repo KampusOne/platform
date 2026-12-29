@@ -38,6 +38,7 @@ export type Bindings = import("./lib/kira-inference").InferenceSettings & {
   REPORT_CHECKOUT_ENABLED?: string;
   CONTRIBUTE_CHECKOUT_ENABLED?: string;
   LIVE_USERS?: DurableObjectNamespace;
+  NOAH_DESK?: DurableObjectNamespace;
   /** Remains disabled until the scoped hub passes staging and deployment verification. */
   LIVE_UPDATES_ENABLED?: string;
   AI?: import('./lib/ai-workers').WorkersAIBinding;

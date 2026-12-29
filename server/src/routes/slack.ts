@@ -4,9 +4,11 @@ import { AppError } from "../lib/errors";
 import { database, firstRow } from "../lib/database";
 import { sha256 } from "../lib/security";
 import { cancelAction, confirmAction } from "../noah/actions";
-import { askNoah, openThread, staffMember, type Answer } from "../noah/agent";
+import { askNoah, openThread, staffMember } from "../noah/agent";
+import { deliver, handOver } from "../noah/desk";
+import { solveSupport, threadRequest } from "../noah/support";
 import { noahSettings, type NoahSettings } from "../noah/settings";
-import { actionBlocks, chartBlock, postSlack, signedBySlack, slack, type Block } from "../noah/slack";
+import { postSlack, signedBySlack, slack, type Block } from "../noah/slack";
 import type { AuthenticatedUser, Bindings, Variables } from "../types";
 
 type AppContext = Context<{ Bindings: Bindings; Variables: Variables }>;
@@ -21,8 +23,6 @@ async function verified(c: AppContext) {
 }
 type Shared = Parameters<typeof confirmAction>[3];
 const later = (c: AppContext, work: Promise<unknown>) => c.executionCtx.waitUntil(work.catch((error) => console.error(JSON.stringify({ level: "error", event: "noah.slack_failed", name: error instanceof Error ? error.name : "unknown" }))));
-const toSlack = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\*\*([^*\n]+)\*\*/g, "*$1*").replace(/^#{1,4}\s+(.+)$/gm, "*$1*").replace(/^\s*[-*]\s+/gm, "• ").replace(/\[([^\]\n]+)\]\((https:\/\/[^)\s]+)\)/g, "<$2|$1>");
-
 async function staffFor(env: Bindings, settings: NoahSettings, slackUser: string): Promise<AuthenticatedUser | null> {
   const linked = firstRow(await database(env).execute<{ user_id: string }>(sql`select user_id from app_private.noah_slack_people where team_id=${settings.team!.id} and slack_user_id=${slackUser}`));
   const person = linked ? await staffMember(env, linked.user_id) : null;
@@ -34,15 +34,6 @@ async function link(env: Bindings, settings: NoahSettings, slackUser: string, co
     saved as (insert into app_private.noah_slack_people(team_id,slack_user_id,user_id) select ${settings.team!.id},${slackUser},user_id from matched on conflict(team_id,user_id) do update set slack_user_id=excluded.slack_user_id,linked_at=now() returning user_id)
     select coalesce(p.display_name,'there') name from saved join public.profiles p on p.user_id=saved.user_id`));
   return row?.name ?? null;
-}
-function answerBlocks(answer: Answer): Block[] {
-  const parts = toSlack(answer.text).match(/[\s\S]{1,2800}(?:\n|$)|[\s\S]{1,2800}/g) ?? [];
-  return [
-    ...parts.slice(0, 5).map((part) => ({ type: "section", text: { type: "mrkdwn", text: part.trim() || " " } })),
-    ...answer.charts.flatMap((chart) => { const block = chartBlock(chart); return block ? [block] : []; }),
-    ...(answer.sources.length ? [{ type: "context", elements: [{ type: "mrkdwn", text: ("Sources: " + answer.sources.slice(0, 6).map((source) => "<" + source.url.replace(/[<>|]/g, "") + "|" + source.title.replace(/[<>|&]/g, " ").slice(0, 90) + ">").join("  ·  ")).slice(0, 2900) }] }] : []),
-    ...answer.actions.flatMap((action) => [{ type: "divider" }, ...actionBlocks(action)]),
-  ];
 }
 async function reply(env: Bindings, settings: NoahSettings, event: { user: string; channel: string; text: string; thread: string | null; direct: boolean; ts?: string }) {
   const token = settings.token!, question = event.text.replace(new RegExp("<@" + settings.botUser + ">", "g"), "").trim();
@@ -56,16 +47,17 @@ async function reply(env: Bindings, settings: NoahSettings, event: { user: strin
   if (!staff) return say("I answer only to the owner of Campus One. If that is you, open Noah and Slack in the dashboard, press “Connect my Slack”, then send me the code here as: link 123456");
   if (!question) return say("Hi. Ask me about sales, people, content or news, or tell me what to prepare.");
   if (event.ts) await slack(token, "reactions.add", { channel: event.channel, timestamp: event.ts, name: "eyes" }).catch(() => null);
+  const to = { channel: event.channel, thread: event.thread, ...(event.ts ? { ts: event.ts } : {}) };
   try {
     const threadId = await openThread(env, staff, { slackKey: [settings.team!.id, event.channel, event.thread ?? "direct", staff.id].join(":") });
-    const answer = await askNoah(env, settings, staff, threadId, question.slice(0, 4000));
-    const posted = await say(answer.text, answerBlocks(answer));
-    if (posted.ok && answer.actions.length) await database(env).execute(sql`update app_private.noah_actions set slack_channel=${event.channel},slack_ts=${String(posted.ts)} where id=any(${sql.param(answer.actions.map((action) => action.id))}::uuid[])`);
-    return posted;
+    const about = await threadRequest(env, event.channel, event.thread), order = { threadId, staffId: staff.id, question: question.slice(0, 4000), about, slack: to };
+    const taken = await handOver(env, order);
+    if (taken === "busy") return deliver(env, settings, to, "I am still working on your last message here. I will answer it first, then send me this again.");
+    // Without a desk the answer has to be ready before this request may end.
+    if (!taken) await deliver(env, settings, to, await askNoah(env, settings, staff, threadId, order.question, { about, timeout: 24_000 }));
+    return;
   } catch (error) {
-    return say(error instanceof AppError ? error.message : "Something went wrong and nothing was changed. Try again in a minute.");
-  } finally {
-    if (event.ts) await slack(token, "reactions.remove", { channel: event.channel, timestamp: event.ts, name: "eyes" }).catch(() => null);
+    return deliver(env, settings, to, error instanceof AppError ? error.message : "Something went wrong and nothing was changed. Try again in a minute.");
   }
 }
 
@@ -100,11 +92,15 @@ slackRoutes.post("/interactivity", async (c) => {
   const { body, settings } = await verified(c);
   const payload = JSON.parse(new URLSearchParams(body).get("payload") ?? "{}") as { type?: string; team?: { id?: string }; user?: { id?: string }; channel?: { id?: string }; message?: { ts?: string; blocks?: Block[]; text?: string }; actions?: { action_id?: string; value?: string }[] };
   const pressed = payload.actions?.[0], action = pressed?.action_id;
-  if (payload.team?.id !== settings.team?.id || !["noah_confirm", "noah_cancel"].includes(action ?? "") || !/^[0-9a-f-]{36}$/.test(pressed?.value ?? "") || !payload.user?.id) return c.body(null, 200);
+  if (payload.team?.id !== settings.team?.id || !["noah_confirm", "noah_cancel", "noah_support_solved"].includes(action ?? "") || !/^[0-9a-f-]{36}$/.test(pressed?.value ?? "") || !payload.user?.id) return c.body(null, 200);
   later(c, (async () => {
     const token = settings.token!, channel = payload.channel?.id ?? "", ts = payload.message?.ts ?? "", staff = await staffFor(c.env, settings, payload.user!.id!);
     const tell = (text: string) => slack(token, "chat.postEphemeral", { channel, user: payload.user!.id!, text }).catch(() => null);
     if (!staff) return tell("Only the owner of Campus One can confirm this.");
+    if (action === "noah_support_solved") {
+      const changed = await solveSupport(c.env, staff, pressed!.value!).catch(() => false);
+      return postSlack(token, { channel, thread: ts, text: changed ? "Marked as solved. The person can still write again, and it comes back here." : "It was already solved." });
+    }
     const swap = async (blocks: Block[]) => { if (channel && ts) await slack(token, "chat.update", { channel, ts, text: payload.message?.text ?? "Noah", blocks }).catch(() => null); };
     const all = payload.message?.blocks ?? [], mine = (block: Block) => block.block_id === "noah:" + pressed!.value;
     await swap(all.map((block) => (mine(block) ? { type: "context", elements: [{ type: "mrkdwn", text: "Working on it…" }] } : block)));

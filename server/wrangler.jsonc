@@ -20,8 +20,8 @@
   // Delivery every minute. Upkeep separately, so each has its own request allowance.
   "triggers": { "crons": ["* * * * *", "*/5 * * * *"] },
   // One small hub for each signed-in student. It holds their open connection and says when to look again.
-  "durable_objects": { "bindings": [{ "name": "LIVE_USERS", "class_name": "LiveUser" }] },
-  "migrations": [{ "tag": "live-users-20261229", "new_sqlite_classes": ["LiveUser"] }],
+  "durable_objects": { "bindings": [{ "name": "LIVE_USERS", "class_name": "LiveUser" }, { "name": "NOAH_DESK", "class_name": "NoahDesk" }] },
+  "migrations": [{ "tag": "live-users-20261229", "new_sqlite_classes": ["LiveUser"] }, { "tag": "noah-desk-20261229", "new_sqlite_classes": ["NoahDesk"] }],
   "r2_buckets": [
     { "binding": "MEDIA_BUCKET", "bucket_name": "kampusone-media" },
     { "binding": "PRIVATE_BUCKET", "bucket_name": "kampusone-private" },

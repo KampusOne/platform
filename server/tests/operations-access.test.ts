@@ -28,7 +28,7 @@ afterAll(async()=>{await db?.close();});
 describe('requirements 15–20: server permissions and university scope',()=>{
  it('finance-only staff can load only authorized modules and their university list',async()=>{
   const access=await response(await request('/admin/access',finance));expect(access.permissions).toEqual(['finance.view','analytics.view']);expect(access.universities.map((s:{id:string})=>s.id)).toEqual([school]);
-  await response(await request('/admin/workspaces/finance',finance));await response(await request('/admin/workspaces/analytics',finance));
+  await response(await request('/admin/workspaces/finance',finance),403);await response(await request('/admin/finance/reporting',finance),403);await response(await request('/admin/workspaces/analytics',finance));
   for(const path of ['/admin/users','/admin/applications','/admin/dashboard','/admin/operations','/admin/audit','/admin/staff','/manage/users/'+student])await response(await request(path,finance),403);
   await response(await request('/admin/workspaces/finance?universityId='+otherSchool,finance),403);
   await response(await request('/admin/workspaces/analytics?universityId='+otherSchool,finance),403);

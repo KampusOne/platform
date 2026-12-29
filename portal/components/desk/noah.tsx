@@ -9,13 +9,14 @@ import { when } from "./format";
 import { Icon } from "./icons";
 import { problem } from "./read";
 import { RichText } from "./rich-text";
-import { Button, Status, useAct } from "./ui";
+import { Button, Status, useAct, useToast } from "./ui";
 
 export type NoahChart = { title: string; type: "bar" | "line" | "pie"; unit?: ChartUnit; points: { label: string; value: number }[] };
 export type Action = { id: string; kind: string; title: string; preview: { lines: { label: string; value: string }[]; body?: string; warning?: string }; status: string; result: string | null; createdAt?: string; person?: string | null; decidedBy?: string | null };
 type Extra = { charts?: NoahChart[]; actions?: Action[]; sources?: { title: string; url: string }[] };
 type Message = { id: string; role: "user" | "assistant"; text: string; data: Extra };
-type Noah = { mine: boolean; open: boolean; setOpen(open: boolean): void; ask(text: string): void; messages: Message[]; busy: boolean; error: string; thread: string | null; start(): void; load(id: string): Promise<void>; settle(action: Action): void };
+type Saved = { working: { step: string } | null; messages: { id: string; role: Message["role"]; content: string; data: Extra | null }[] | null; actions: Action[] | null };
+type Noah = { mine: boolean; open: boolean; step: string; setOpen(open: boolean): void; ask(text: string): void; messages: Message[]; busy: boolean; error: string; thread: string | null; start(): void; load(id: string): Promise<void>; settle(action: Action): void };
 const NoahContext = createContext<Noah | null>(null);
 export function useNoah() { const noah = useContext(NoahContext); if (!noah) throw new Error("useNoah needs the dashboard around it"); return noah; }
 
@@ -23,27 +24,46 @@ export function useNoah() { const noah = useContext(NoahContext); if (!noah) thr
 export function NoahProvider({ children }: { children: ReactNode }) {
   // Noah works for the owner alone. The API checks this again.
   const { owner: mine } = useDesk();
-  const [open, setOpen] = useState(false), [messages, setMessages] = useState<Message[]>([]), [thread, setThread] = useState<string | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [open, setOpen] = useState(false), [messages, setMessages] = useState<Message[]>([]), [thread, setThread] = useState<string | null>(null), [busy, setBusy] = useState(false), [step, setStep] = useState(""), [error, setError] = useState("");
   const running = useRef(false), current = useRef<string | null>(null), next = useRef(1);
+  const show = useCallback((saved: Saved) => {
+    const latest = new Map((saved.actions ?? []).map((action) => [action.id, action]));
+    setMessages((saved.messages ?? []).map((message) => ({ id: message.id, role: message.role, text: message.content, data: { ...message.data, actions: message.data?.actions?.map((action) => latest.get(action.id) ?? action) } })));
+  }, []);
+  /** Noah works on the server. The page asks how far he is, so closing it or losing the network never loses the answer. */
+  const follow = useCallback(async (id: string) => {
+    for (let lost = 0, from = Date.now(); Date.now() - from < 12 * 60_000;) {
+      await new Promise((done) => setTimeout(done, lost ? 3000 : 900));
+      try {
+        const saved = await portalApi<Saved>(`/v1/admin/noah/threads/${id}?wait=1`, { timeoutMs: 15_000, cache: "no-store" });
+        lost = 0;
+        if (current.current !== id) return;
+        if (saved.working) { setStep(saved.working.step); continue; }
+        show(saved); return;
+      } catch (caught) { if (++lost > 20) throw caught; }
+    }
+  }, [show]);
   const ask = useCallback((text: string) => {
     setOpen(true);
     if (running.current || !text.trim()) return;
-    running.current = true; setBusy(true); setError("");
+    running.current = true; setBusy(true); setStep(""); setError("");
     setMessages((old) => [...old, { id: `q${next.current++}`, role: "user", text: text.trim(), data: {} }]);
-    portalApi<{ threadId: string; answer: Extra & { text: string } }>("/v1/admin/noah/chat", { method: "POST", body: JSON.stringify({ threadId: current.current, message: text.trim() }), timeoutMs: 110_000 }).then(
-      ({ threadId, answer }) => { current.current = threadId; setThread(threadId); setMessages((old) => [...old, { id: `a${next.current++}`, role: "assistant", text: answer.text, data: answer }]); },
-      (caught: unknown) => setError(problem(caught)),
-    ).finally(() => { running.current = false; setBusy(false); });
-  }, []);
+    portalApi<{ threadId: string; working?: boolean; answer?: Extra & { text: string } }>("/v1/admin/noah/chat", { method: "POST", body: JSON.stringify({ threadId: current.current, message: text.trim() }), timeoutMs: 110_000 }).then(async ({ threadId, answer }) => {
+      current.current = threadId; setThread(threadId);
+      if (answer) setMessages((old) => [...old, { id: `a${next.current++}`, role: "assistant", text: answer.text, data: answer }]);
+      else await follow(threadId);
+    }).catch((caught: unknown) => setError(problem(caught))).finally(() => { running.current = false; setBusy(false); setStep(""); });
+  }, [follow]);
   const start = useCallback(() => { if (running.current) return; current.current = null; setThread(null); setMessages([]); setError(""); }, []);
   const load = useCallback(async (id: string) => {
     if (running.current) return;
-    const saved = await portalApi<{ messages: { id: string; role: Message["role"]; content: string; data: Extra | null }[]; actions: Action[] }>(`/v1/admin/noah/threads/${id}`), latest = new Map(saved.actions.map((action) => [action.id, action]));
-    current.current = id; setThread(id); setError("");
-    setMessages(saved.messages.map((message) => ({ id: message.id, role: message.role, text: message.content, data: { ...message.data, actions: message.data?.actions?.map((action) => latest.get(action.id) ?? action) } })));
-  }, []);
+    const saved = await portalApi<Saved>(`/v1/admin/noah/threads/${id}`, { cache: "no-store" });
+    current.current = id; setThread(id); setError(""); show(saved);
+    // The chat was left while he was still busy: pick it up again.
+    if (saved.working) { running.current = true; setBusy(true); setStep(saved.working.step); await follow(id).catch((caught: unknown) => setError(problem(caught))).finally(() => { running.current = false; setBusy(false); setStep(""); }); }
+  }, [show, follow]);
   const settle = useCallback((action: Action) => setMessages((old) => old.map((message) => message.data.actions?.some((item) => item.id === action.id) ? { ...message, data: { ...message.data, actions: message.data.actions.map((item) => item.id === action.id ? action : item) } } : message)), []);
-  const value = useMemo(() => ({ mine, open: open && mine, setOpen, ask, messages, busy, error, thread, start, load, settle }), [mine, open, ask, messages, busy, error, thread, start, load, settle]);
+  const value = useMemo(() => ({ mine, open: open && mine, setOpen, ask, messages, busy, step, error, thread, start, load, settle }), [mine, open, ask, messages, busy, step, error, thread, start, load, settle]);
   return <NoahContext.Provider value={value}>{children}</NoahContext.Provider>;
 }
 
@@ -59,31 +79,63 @@ export function ActionPaper({ action, onDone }: { action: Action; onDone(action:
     const failed = await act("POST", `/v1/admin/noah/actions/${action.id}/${what}`, {}, null, (result) => onDone(result.action as Action), 90_000);
     if (failed) setError(failed);
   }
-  return <section className={`d-noah__paper${waiting ? " d-act" : ""}`} aria-label={action.title}><div className="d-row d-row--apart"><h3 style={{ margin: 0 }}>{action.title}</h3>{waiting ? null : <Status value={action.status} />}</div>
+  return <section className={`d-paper${waiting ? " d-act" : ""}`} aria-label={action.title}><div className="d-row d-row--apart"><h3 style={{ margin: 0 }}>{action.title}</h3>{waiting ? null : <Status value={action.status} />}</div>
     <dl className="d-facts">{action.preview.lines.map((line) => [<dt key={`${line.label}-t`}>{line.label}</dt>, <dd key={`${line.label}-d`}>{line.value}</dd>])}</dl>
     {action.preview.body ? <><p className="d-quote" style={body ? undefined : { display: "-webkit-box", WebkitLineClamp: 6, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{action.preview.body}</p>{action.preview.body.length > 260 ? <button type="button" className="d-link" onClick={() => setBody(!body)}>{body ? "Show less" : "Show all of it"}</button> : null}</> : null}
     {action.preview.warning ? <p className="d-hint" style={{ marginTop: 8 }}>{action.preview.warning}</p> : null}{action.result ? <p style={{ marginTop: 8 }}>{action.result}</p> : null}{error ? <p role="alert" style={{ marginTop: 8, color: "var(--bad)" }}>{error}</p> : null}
     {waiting ? <div className="d-row" style={{ marginTop: 12 }}><Button kind="main" busy={busy} onClick={() => void decide("confirm")}>Yes, do it</Button><Button disabled={busy} onClick={() => void decide("cancel")}>No</Button></div> : null}</section>;
 }
 
-const tips = ["How are sales doing this month?", "What needs my attention today?", "Find campus news from today and prepare a post", "Look for insults or threats in the last 7 days"];
-export function NoahPanel({ onClose, page }: { onClose?(): void; page?: boolean }) {
-  const { messages, ask, busy, error, start, settle } = useNoah(), { can } = useDesk(), router = useRouter(), [text, setText] = useState(""), log = useRef<HTMLDivElement>(null), count = messages.length;
+const tips = ["What needs my attention today?", "How much did we make this month?", "Who is waiting for an answer from support?", "Find campus news from today and prepare a post", "How much storage is left?", "Create a dashboard login for my CMO"];
+
+/* Speaking instead of typing uses the browser's own ear, where it has one. */
+type Heard = { results: ArrayLike<ArrayLike<{ transcript: string }>> };
+type Ear = { lang: string; continuous: boolean; interimResults: boolean; onresult: ((event: Heard) => void) | null; onend: (() => void) | null; onerror: ((event: { error: string }) => void) | null; start(): void; stop(): void };
+const earOf = () => { const all = window as unknown as Record<string, (new () => Ear) | undefined>; return all.SpeechRecognition ?? all.webkitSpeechRecognition; };
+function Composer({ big }: { big?: boolean }) {
+  const { ask, busy } = useNoah(), toast = useToast(), [text, setText] = useState(""), [hears, setHears] = useState(false), [listening, setListening] = useState(false), ear = useRef<Ear | null>(null), field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { setHears(Boolean(earOf())); if (big && window.matchMedia("(min-width: 1021px)").matches) field.current?.focus(); return () => ear.current?.stop(); }, [big]);
+  const send = () => { if (!text.trim() || busy) return; ear.current?.stop(); ask(text); setText(""); };
+  const listen = () => {
+    if (listening) { ear.current?.stop(); return; }
+    const Made = earOf();
+    if (!Made) return;
+    const before = text.trim() ? `${text.trim()} ` : "", now = new Made();
+    // Chrome on Android repeats itself when it listens on and on, so there it stops at a pause.
+    now.lang = "en-NG"; now.interimResults = true; now.continuous = !/android/i.test(navigator.userAgent);
+    now.onresult = (event) => setText(before + Array.from(event.results, (part) => part[0]?.transcript.trim() ?? "").filter(Boolean).join(" "));
+    now.onerror = (event) => { if (event.error === "not-allowed" || event.error === "service-not-allowed") toast("The browser did not allow the microphone. You can allow it in the address bar.", true); };
+    now.onend = () => { setListening(false); ear.current = null; field.current?.focus(); };
+    ear.current = now;
+    try { now.start(); setListening(true); } catch { setListening(false); }
+  };
+  return <form className={`d-write${listening ? " is-listening" : ""}`} onSubmit={(event) => { event.preventDefault(); send(); }}>
+    <textarea ref={field} rows={1} value={text} placeholder={listening ? "Listening" : "Ask Noah, or tell him what to do"} aria-label="Ask Noah" maxLength={4000} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !/android|iphone|ipad/i.test(navigator.userAgent)) { event.preventDefault(); send(); } }} />
+    <div>{hears ? <button type="button" className="d-write__mic" aria-pressed={listening} aria-label={listening ? "Stop listening" : "Speak instead of typing"} title={listening ? "Stop" : "Speak"} onClick={listen}><Icon name={listening ? "stop" : "mic"} size={20} /></button> : null}<button type="submit" className="d-write__go" aria-label="Send" disabled={busy || !text.trim()}><Icon name="up" size={20} /></button></div></form>;
+}
+function Copy({ text }: { text: string }) {
+  const [done, setDone] = useState(false);
+  return <button type="button" className="d-chat__copy" onClick={() => void navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1600); })}><Icon name={done ? "check" : "copy"} size={16} />{done ? "Copied" : "Copy"}</button>;
+}
+const hello = () => { const hour = (new Date().getUTCHours() + 1) % 24; return hour < 5 ? "Still awake" : hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"; };
+
+/** The conversation itself. It fills its own page, or stands beside any other page. */
+export function NoahPanel({ onClose, page, name, before }: { onClose?(): void; page?: boolean; name?: string | null; before?: ReactNode }) {
+  const { messages, ask, busy, step, error, start, settle } = useNoah(), router = useRouter(), log = useRef<HTMLDivElement>(null), count = messages.length, empty = !count && !busy;
   useEffect(() => { const node = log.current; node?.scrollTo({ top: node.scrollHeight }); }, [count, busy, error]);
-  const send = () => { if (text.trim() && !busy) { ask(text); setText(""); } };
-  return <aside className={`d-noah${page ? " d-noah--page" : ""}`} aria-label="Noah">
-    <header className="d-noah__head"><h2>Noah</h2>{messages.length ? <button type="button" aria-label="New chat" title="New chat" onClick={start}><Icon name="edit" size={19} /></button> : null}
-      {page ? null : <><Link href="/admin/noah" aria-label="Open Noah on its own page" title="Open on its own page" prefetch={false} onClick={onClose}><Icon name="expand" size={19} /></Link><button type="button" aria-label="Close Noah" onClick={onClose}><Icon name="close" /></button></>}</header>
-    <div className="d-noah__log" ref={log} aria-live="polite">
-      {messages.length ? null : <><p>Ask about sales, people or anything waiting. I can also prepare emails, posts, notices and take-downs. Nothing goes out until you say yes.</p><div className="d-noah__tips">{tips.filter((_, index) => index !== 0 || can("finance.view")).map((tip) => <button key={tip} type="button" onClick={() => ask(tip)}>{tip}</button>)}</div></>}
-      {messages.map((message) => message.role === "user" ? <p key={message.id} className="d-noah__me">{message.text}</p> : <div key={message.id} className="d-noah__it">
-        <RichText text={message.text} />{message.data.charts?.map((chart) => <div key={chart.title} className="d-noah__paper"><NoahDrawing chart={chart} /></div>)}
+  return <section className={`d-chat__now${page ? "" : " d-chat__now--side"}${empty ? " is-empty" : ""}`} aria-label="Noah">
+    <header className="d-chat__head">{before}<h2>Noah</h2>{page ? null : <button type="button" aria-label="New chat" title="New chat" disabled={busy || !count} onClick={start}><Icon name="edit" size={19} /></button>}
+      {page ? null : <><Link href="/admin/noah" aria-label="Open Noah on his own page" title="Open on his own page" prefetch={false} onClick={onClose}><Icon name="expand" size={19} /></Link><button type="button" aria-label="Close Noah" onClick={onClose}><Icon name="close" /></button></>}</header>
+    <div className="d-chat__log" ref={log} aria-live="polite"><div>
+      {empty ? <div className="d-chat__hello"><h1>{hello()}{name ? `, ${name}` : ""}</h1><p>I know the money, the people, the posts and the code. Nothing public goes out until you say yes.</p></div> : null}
+      {messages.map((message) => message.role === "user" ? <p key={message.id} className="d-chat__me">{message.text}</p> : <div key={message.id} className="d-chat__it">
+        <RichText text={message.text} />{message.data.charts?.map((chart) => <div key={chart.title} className="d-paper"><NoahDrawing chart={chart} /></div>)}
         {message.data.actions?.map((action) => <ActionPaper key={action.id} action={action} onDone={(next) => { settle(next); router.refresh(); }} />)}
-        {message.data.sources?.length ? <p className="d-noah__soft">From {message.data.sources.map((source, index) => <span key={source.url}>{index ? ", " : ""}<a href={source.url} target="_blank" rel="noreferrer">{source.title}</a></span>)}</p> : null}</div>)}
-      {busy ? <div className="d-noah__wait" role="status" aria-label="Noah is working"><i /><i /><i /></div> : null}
-      {error ? <div className="d-noah__it" role="alert"><p>{error}</p></div> : null}
-    </div>
-    <form className="d-noah__send" onSubmit={(event) => { event.preventDefault(); send(); }}><textarea rows={1} value={text} placeholder="Ask Noah" aria-label="Ask Noah" maxLength={4000} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); } }} /><button type="submit" aria-label="Send" disabled={busy || !text.trim()}><Icon name="up" /></button></form>
-  </aside>;
+        <div className="d-chat__foot"><Copy text={message.text} />{message.data.sources?.length ? <span>From {message.data.sources.map((source, index) => <span key={source.url}>{index ? ", " : ""}<a href={source.url} target="_blank" rel="noreferrer">{source.title}</a></span>)}</span> : null}</div></div>)}
+      {busy ? <div className="d-chat__wait" role="status"><i /><i /><i /><span>{step || "Thinking"}</span></div> : null}
+      {error ? <div className="d-chat__it" role="alert"><p className="is-bad">{error}</p></div> : null}
+    </div></div>
+    <div className="d-chat__foot-in"><Composer big={page} />{empty ? <div className="d-chat__tips">{tips.map((tip) => <button key={tip} type="button" onClick={() => ask(tip)}>{tip}</button>)}</div> : null}</div>
+  </section>;
 }
 export const alertTime = when;

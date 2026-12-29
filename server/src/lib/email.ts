@@ -2,13 +2,15 @@ import type { Bindings } from "../types";
 import { AppError } from "./errors";
 import { renderTransactionalEmail } from "./email-template";
 
-type MailKind = "kira-receipt" | "academic-change" | "identity-change" | "verification" | "password-reset" | "agent-login" | "welcome" | "exam-awareness";
+type MailKind = "kira-receipt" | "academic-change" | "identity-change" | "verification" | "password-reset" | "agent-login" | "welcome" | "exam-awareness" | "staff-access" | "account-deletion";
 
 type MailInput = {
   to: string;
   firstName?: string | null;
   code?: string;
   kind: MailKind;
+  /** Where a new staff member signs in. */
+  link?: string;
   receipt?: { plan: string; amount: string; reference: string; paid: string; starts: string; ends: string };
   idempotencyKey: string;
 };
@@ -56,6 +58,18 @@ const copy = {
     intro: "Use this one-time code to continue with your existing KampusOne account.",
     note: "This code expires in 10 minutes and can be used once.",
   },
+  "account-deletion": {
+    subject: "Confirm that you want to delete your account", label: "Account security", heading: "Deleting your KampusOne account?",
+    intro: "Use this code only if you asked to delete your account. Your profile, posts and study history leave the app at once and cannot be brought back. For 24 months we keep one locked record of your details, posts, payments and support messages, for fraud, disputes and the law. Then it is deleted.",
+    note: "This code expires in 10 minutes. If you did not ask for it, change your password now and tell support.",
+  },
+  "staff-access": {
+    subject: "You can now open the KampusOne dashboard",
+    label: "Staff access",
+    heading: "Your dashboard is ready",
+    intro: "The owner of KampusOne gave you staff access with this email address. Open the dashboard, choose “Forgot your password?”, enter this address and set your own password with the code we send you.",
+    note: "If you did not expect this, ignore this email. Nobody at KampusOne will ever ask for your password.",
+  },
   welcome: {
     subject: "Welcome to KampusOne",
     label: "Welcome aboard",
@@ -80,7 +94,7 @@ function transactionalEmail(input: MailInput) {
     recipientEmail: input.to,
     ...(input.kind === "welcome"
       ? { actionLabel: "Open KampusOne", actionUrl: "https://kampusone.app/download" }
-      : {}),
+      : input.kind === "staff-access" && input.link ? { actionLabel: "Open the dashboard", actionUrl: input.link } : {}),
     ...("note" in content && content.note ? { note: content.note } : {}),
   });
 }

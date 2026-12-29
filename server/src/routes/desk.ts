@@ -1,7 +1,8 @@
 import { Hono } from "hono";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
-import { adminAccess, resolveAdminScope } from "../lib/admin-access";
+import { adminAccess, isOwner, resolveAdminScope } from "../lib/admin-access";
+import { apiOrigin, reviewFiles } from "../lib/content-files";
 import { recordAudit } from "../lib/audit";
 import { database, firstRow } from "../lib/database";
 import { batch } from "../lib/database-batch";
@@ -34,10 +35,16 @@ async function list(c: AppContext, source: SQL, order: SQL) {
   return { rows: result?.rows ?? [], total: result?.total ?? 0, page, size };
 }
 
-const kinds = ["all", "students", "sellers", "staff", "paying", "restricted", "unverified"] as const;
+const kinds = ["all", "students", "sellers", "staff", "paying", "restricted", "unverified", "deleted"] as const;
+/** The owner alone sees money totals and the records of deleted accounts. */
+const ownerOnly = (c: AppContext) => isOwner(currentUser(c));
 deskRoutes.get("/desk/people", async (c) => {
   const scope = await scopeOf(c, "users.view"), kind = z.enum(kinds).catch("all").parse(c.req.query("kind")), sort = z.enum(["new", "seen", "name"]).catch("new").parse(c.req.query("sort"));
-  const only = { all: sql`true`, students: sql`not exists(select 1 from public.agent_profiles a where a.user_id=u.id) and not exists(select 1 from app_private.staff_access s where s.user_id=u.id)`, sellers: sql`exists(select 1 from public.agent_profiles a where a.user_id=u.id)`,
+  const deleted = sql`select d.user_id id,d.email,d.name,d.username,null::text photo,d.school_id "schoolId",s.name school,d.record->'profile'->>'level' level,'DELETED' status,null::text restriction,'UNVERIFIED' verification,false badge,null::text plan,true confirmed,d.joined_at joined,d.deleted_at seen,null::text[] sells
+      from app_private.deleted_accounts d left join public.universities s on s.id=d.school_id where (${scope}::uuid is null or d.school_id=${scope}::uuid) and ${matches(sql`concat_ws(' ',d.email,d.name,d.username,d.record->'profile'->>'matric')`, c.req.query("q"))}`;
+  if (kind === "deleted") { if (!ownerOnly(c)) throw new AppError(403, "FORBIDDEN", "Only the owner can open deleted accounts."); return c.json(await list(c, deleted, sql`seen desc,id`)); }
+  const withDeleted = ownerOnly(c) && kind === "all" && words(c.req.query("q")).length > 0;
+  const only = { all: sql`true`, deleted: sql`false`, students: sql`not exists(select 1 from public.agent_profiles a where a.user_id=u.id) and not exists(select 1 from app_private.staff_access s where s.user_id=u.id)`, sellers: sql`exists(select 1 from public.agent_profiles a where a.user_id=u.id)`,
     staff: sql`(exists(select 1 from app_private.staff_access s where s.user_id=u.id and s.status='ACTIVE') or exists(select 1 from public.operator_roles r where r.user_id=u.id))`, paying: sql`plan.tier is not null`,
     restricted: sql`(u.status<>'ACTIVE' or ban.kind is not null)`, unverified: sql`u.email_verified_at is null` }[kind];
   const order = { new: sql`joined desc,id`, seen: sql`seen desc nulls last,id`, name: sql`name nulls last,id` }[sort];
@@ -47,12 +54,17 @@ deskRoutes.get("/desk/people", async (c) => {
     from public.users u left join public.profiles p on p.user_id=u.id and p.deleted_at is null left join public.universities s on s.id=p.university_id
       left join lateral (select kind from public.account_restrictions r where r.user_id=u.id and r.revoked_at is null and r.starts_at<=now() and (r.ends_at is null or r.ends_at>now()) order by r.starts_at desc limit 1) ban on true
       left join lateral (select tier from (select a.tier from app_private.ai_subscriptions a where a.user_id=u.id and a.status='ACTIVE' and a.current_period_end>now() union all select g.tier from app_private.plan_gifts g where g.user_id=u.id and g.ended_at is null and g.ends_at>now()) t order by tier='pro' desc limit 1) plan on true
-    where u.deleted_at is null and (${scope}::uuid is null or p.university_id=${scope}::uuid) and ${only} and ${matches(sql`concat_ws(' ',u.email,p.display_name,p.username,p.matriculation_number)`, c.req.query("q"))}`, order));
+    where u.deleted_at is null and (${scope}::uuid is null or p.university_id=${scope}::uuid) and ${only} and ${matches(sql`concat_ws(' ',u.email,p.display_name,p.username,p.matriculation_number)`, c.req.query("q"))}${withDeleted ? sql` union all ${deleted}` : sql``}`, order));
 });
 
 /** Everything about one person that is not on their public profile. The view itself is recorded. */
 deskRoutes.get("/desk/people/:id", async (c) => {
   const target = id(c.req.param("id")), user = currentUser(c), access = await adminAccess(c.env, user), money = access.permissions.includes("finance.view");
+  if (ownerOnly(c)) {
+    const gone = firstRow(await database(c.env).execute(sql`with opened as (update app_private.deleted_accounts set opened_at=now(),opened_by=${user.id}::uuid where user_id=${target}::uuid returning user_id)
+      select d.user_id id,d.email,d.name,d.username,d.school_id "schoolId",s.name school,d.joined_at joined,d.deleted_at "deletedAt",d.deleted_by "by",d.reason,d.keep_until "keepUntil",d.record from app_private.deleted_accounts d left join public.universities s on s.id=d.school_id where d.user_id=${target}::uuid and (select count(*) from opened)>=0`));
+    if (gone) { await recordAudit(c.env, { actorUserId: user.id, action: "user.deleted_record.viewed", targetType: "user", targetId: target, requestId: c.get("requestId") }); return c.json({ deleted: gone }); }
+  }
   const [basic, more] = await batch<[{ id: string; school: string | null }[], Record<string, unknown>[]]>(c.env, [
     sql`select u.id,p.university_id school from public.users u left join public.profiles p on p.user_id=u.id where u.id=${target}::uuid and u.deleted_at is null`,
     sql`select jsonb_build_object('id',u.id,'email',u.email,'status',u.status,'joined',u.created_at at time zone 'UTC','seen',u.last_login_at at time zone 'UTC','confirmed',u.email_verified_at is not null,'name',p.display_name,'username',p.username,'photo',p.profile_image_url,
@@ -61,7 +73,10 @@ deskRoutes.get("/desk/people/:id", async (c) => {
       (select jsonb_agg(jsonb_build_object('id',r.id,'kind',r.kind,'reason',r.reason,'from',r.starts_at,'until',r.ends_at,'ended',r.revoked_at) order by r.starts_at desc) from (select * from public.account_restrictions where user_id=u.id order by starts_at desc limit 20) r) restrictions,
       (select jsonb_agg(jsonb_build_object('id',a.id,'type',a.agent_type,'name',a.display_name,'status',a.status) order by a.created_at) from public.agent_profiles a where a.user_id=u.id) sells,
       (select jsonb_agg(jsonb_build_object('id',a.id,'type',a.agent_type,'status',a.status,'at',a.submitted_at) order by a.submitted_at desc) from public.agent_applications a where a.user_id=u.id) applications,
-      (select jsonb_agg(jsonb_build_object('id',o.id,'title',o.title,'status',o.status,'at',o.created_at) order by o.created_at desc) from (select * from public.feed_posts where author_user_id=u.id order by created_at desc limit 12) o) posts,
+      (select jsonb_agg(jsonb_build_object('id',o.id,'title',o.title,'status',o.status,'at',o.created_at,'views',(select count(*)::int from public.feed_post_views w where w.post_id=o.id),'likes',(select count(*)::int from public.feed_likes w where w.post_id=o.id)) order by o.created_at desc) from (select * from public.feed_posts where author_user_id=u.id order by created_at desc limit 12) o) posts,
+      (select jsonb_build_object('posts',(select count(*)::int from public.feed_posts where author_user_id=u.id),'comments',(select count(*)::int from public.feed_comments where author_user_id=u.id and deleted_at is null),'followers',(select count(*)::int from public.profile_follows where followed_id=u.id),'following',(select count(*)::int from public.profile_follows where follower_id=u.id),'stories',(select count(*)::int from app_private.stories where author_id=u.id),'events',(select count(*)::int from app_private.campus_events where owner=u.id))) totals,
+      (select jsonb_agg(jsonb_build_object('at',k.created_at,'kind',k.kind,'text',k.excerpt,'cleared',k.cleared_at is not null) order by k.created_at desc) from (select * from app_private.kira_strikes where user_id=u.id order by created_at desc limit 12) k) strikes,
+      case when ${money} then (select jsonb_agg(jsonb_build_object('wallet',w.account_code,'kobo',w.kobo)) from (select a.account_code,sum(case when l.direction::text='CREDIT' then l.amount_kobo else -l.amount_kobo end)::bigint kobo from public.ledger_accounts a join public.ledger_lines l on l.account_id=a.id where a.owner_user_id=u.id and a.account_type::text='LIABILITY' group by 1) w) end wallets,
       (select jsonb_build_object('tier',a.tier,'until',a.current_period_end,'paid',true) from app_private.ai_subscriptions a where a.user_id=u.id and a.status='ACTIVE' and a.current_period_end>now()) plan,
       (select jsonb_build_object('id',g.id,'tier',g.tier,'until',g.ends_at,'reason',g.reason) from app_private.plan_gifts g where g.user_id=u.id and g.ended_at is null and g.ends_at>now() order by g.ends_at desc limit 1) gift,
       (select jsonb_build_object('requests',count(*)::int,'likes',count(*) filter(where result->'feedback'->>'rating'='like')::int,'dislikes',count(*) filter(where result->'feedback'->>'rating'='dislike')::int,'last',max(created_at)) from app_private.ai_requests where user_id=u.id and created_at>now()-interval '30 days') kira,
@@ -80,6 +95,56 @@ deskRoutes.get("/desk/people/:id", async (c) => {
   if (!basic[0].school && !access.allUniversities) throw new AppError(403, "FORBIDDEN", "This person has not chosen a school yet.");
   await recordAudit(c.env, { actorUserId: user.id, universityId: basic[0].school, action: "user.record.viewed", targetType: "user", targetId: target, requestId: c.get("requestId") });
   return c.json(more[0] ?? {});
+});
+/** Everything people posted, from one person or from everyone, with what is needed to take it down. */
+const postedKinds = ["POST", "EVENT", "STORY", "COMMENT", "PRODUCT", "STORE", "MATERIAL", "TUTORIAL", "PRODUCT_REVIEW"] as const;
+deskRoutes.get("/desk/posted", async (c) => {
+  const scope = await scopeOf(c, "content.view"), kind = z.enum(postedKinds).nullable().catch(null).parse(c.req.query("kind") || null), person = z.string().uuid().nullable().catch(null).parse(c.req.query("person") || null), shown = z.enum(["live", "down"]).nullable().catch(null).parse(c.req.query("shown") || null);
+  const found = await list(c, sql`select v.kind,v.id,v.author_id "authorId",coalesce(p.display_name,p.username) author,s.name school,v.title,left(v.content,400) text,v.status,v.visible,v.changed_at at,r.state review,r.note,
+      case v.kind when 'POST' then (select count(*)::int from public.feed_post_views w where w.post_id=v.id) when 'STORY' then (select count(*)::int from app_private.story_views w where w.story_id=v.id) end views,case when v.kind='POST' then (select count(*)::int from public.feed_likes w where w.post_id=v.id) end likes
+    from app_private.public_content v left join public.profiles p on p.user_id=v.author_id left join public.universities s on s.id=v.institution_id left join app_private.content_reviews r on r.kind=v.kind and r.content_id=v.id
+    where v.kind<>'PROFILE' and (${kind}::text is null or v.kind=${kind}) and (${scope}::uuid is null or v.institution_id=${scope}::uuid) and (${person}::uuid is null or v.author_id=${person}::uuid) and (${shown}::text is null or v.visible=(${shown}='live')) and ${matches(sql`concat_ws(' ',v.title,v.content,p.display_name,p.username)`, c.req.query("q"))}`, sql`at desc,id`);
+  const rows = found.rows as { kind: string; id: string }[], files = await reviewFiles(c.env, apiOrigin(c), rows.map(({ kind: name, id: item }) => ({ kind: name, id: item }))).catch(() => new Map<string, never>());
+  return c.json({ ...found, rows: rows.map((row) => ({ ...row, files: files.get(row.id) ?? [] })) });
+});
+/** A warning that was wrong, or a person who has done better since. */
+deskRoutes.post("/desk/people/:id/warnings/clear", async (c) => {
+  const target = id(c.req.param("id")), user = currentUser(c), change = await input(c, z.object({ reason: z.string().trim().min(5).max(500) }).strict());
+  const person = firstRow(await database(c.env).execute<{ school: string | null }>(sql`select p.university_id school from public.users u left join public.profiles p on p.user_id=u.id where u.id=${target}::uuid and u.deleted_at is null`));
+  if (!person) throw new AppError(404, "NOT_FOUND", "This account does not exist any more.");
+  await resolveAdminScope(c.env, user, person.school ?? undefined, "users.manage");
+  const cleared = firstRow(await database(c.env).execute<{ total: number }>(sql`with done as (update app_private.kira_strikes set cleared_at=now(),cleared_by=${user.id}::uuid where user_id=${target}::uuid and cleared_at is null returning id) select count(*)::int total from done`))?.total ?? 0;
+  if (!cleared) throw new AppError(409, "CONFLICT", "There is no open warning.");
+  await recordAudit(c.env, { actorUserId: user.id, universityId: person.school, action: "user.warnings.cleared", targetType: "user", targetId: target, requestId: c.get("requestId"), metadata: { cleared, reason: change.reason } });
+  return c.json({ cleared });
+});
+const activityKinds = { sign_in: "Signed in", post: "Posted", comment: "Commented", like: "Liked a post", story: "Added a story", event: "Added an event", follow: "Followed someone", bought: "Paid", sold: "Sold", payout: "Asked for a payout", kira: "Asked Kira", tutorial: "Opened a lesson", support: "Wrote to support", restriction: "Was restricted", warning: "Was warned", app: "Used the app" } as const;
+/** What a person did, newest first, for a page or a file. It never includes private messages or what they wrote to Kira. */
+deskRoutes.get("/desk/people/:id/activity", async (c) => {
+  const target = id(c.req.param("id")), user = currentUser(c), file = c.req.query("file") === "1", access = await adminAccess(c.env, user), money = access.permissions.includes("finance.view");
+  const person = firstRow(await database(c.env).execute<{ school: string | null }>(sql`select p.university_id school from public.users u left join public.profiles p on p.user_id=u.id where u.id=${target}::uuid and u.deleted_at is null`));
+  if (!person) throw new AppError(404, "NOT_FOUND", "This account does not exist any more.");
+  await resolveAdminScope(c.env, user, person.school ?? undefined, "users.view");
+  const days = Math.max(1, Math.min(730, Math.trunc(Number(c.req.query("days"))) || 90)), kind = z.enum(Object.keys(activityKinds) as [keyof typeof activityKinds, ...(keyof typeof activityKinds)[]]).nullable().catch(null).parse(c.req.query("kind") || null), before = z.string().datetime({ offset: true }).nullable().catch(null).parse(c.req.query("before") || null);
+  const rows = await database(c.env).execute(sql`with span as (select now()-make_interval(days=>${days}) since), found(at,kind,detail,number) as (
+      select t.created_at at time zone 'UTC','sign_in',t.device_label,null::numeric from (select distinct on (family_id) created_at,device_label from public.refresh_tokens where user_id=${target}::uuid order by family_id,created_at) t
+      union all select f.created_at,'post',f.title,(select count(*) from public.feed_post_views w where w.post_id=f.id) from public.feed_posts f where f.author_user_id=${target}::uuid
+      union all select m.created_at,'comment',left(m.body,200),null from public.feed_comments m where m.author_user_id=${target}::uuid
+      union all select l.created_at,'like',(select title from public.feed_posts f where f.id=l.post_id),null from public.feed_likes l where l.user_id=${target}::uuid
+      union all select s.created_at,'story',s.kind::text,(select count(*) from app_private.story_views w where w.story_id=s.id) from app_private.stories s where s.author_id=${target}::uuid
+      union all select e.created_at,'event',e.title,null from app_private.campus_events e where e.owner=${target}::uuid
+      union all select w.created_at,'follow',(select display_name from public.profiles p where p.user_id=w.followed_id),null from public.profile_follows w where w.follower_id=${target}::uuid
+      union all select x.paid_at,case when x.buyer_id=${target}::uuid then 'bought' else 'sold' end,x.item,round(x.gross_kobo/100.0,2) from app_private.paid_sales x where ${money} and (x.buyer_id=${target}::uuid or x.seller_id=${target}::uuid)
+      union all select r.requested_at,'payout',r.status::text,round(r.amount_kobo/100.0,2) from public.payout_requests r where ${money} and r.requested_by_user_id=${target}::uuid
+      union all select a.created_at,'kira',a.mode::text,null from app_private.ai_requests a where a.user_id=${target}::uuid
+      union all select v.created_at,'tutorial',(select title from public.tutorial_resources t where t.id=v.resource_id),null from app_private.tutorial_resource_views v where v.user_id=${target}::uuid
+      union all select s.created_at,'support',s.subject,null from public.support_requests s where s.user_id=${target}::uuid
+      union all select r.starts_at,'restriction',r.kind||': '||r.reason,null from public.account_restrictions r where r.user_id=${target}::uuid
+      union all select k.created_at,'warning',k.excerpt,null from app_private.kira_strikes k where k.user_id=${target}::uuid
+      union all select max(g.ended_at),'app',g.screen||' on '||g.platform,round(sum(g.seconds)/60.0,1) from app_private.foreground_usage_samples g where g.user_id=${target}::uuid group by (g.started_at at time zone 'Africa/Lagos')::date,g.screen,g.platform
+    ) select at,kind,left(coalesce(detail,''),300) detail,number::float8 number from found,span where at>=span.since and (${kind}::text is null or kind=${kind}) and (${before}::timestamptz is null or at<${before}::timestamptz) order by at desc limit ${file ? 20_000 : 80}`);
+  await recordAudit(c.env, { actorUserId: user.id, universityId: person.school, action: file ? "user.activity.exported" : "user.activity.viewed", targetType: "user", targetId: target, requestId: c.get("requestId"), metadata: { days, ...(kind ? { kind } : {}) } });
+  return c.json({ rows: rows.rows, kinds: activityKinds });
 });
 deskRoutes.patch("/desk/people/:id", async (c) => {
   const user = currentUser(c), target = id(c.req.param("id"));
