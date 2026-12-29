@@ -123,6 +123,12 @@ describe('consent, suppression and provider reliability',()=>{
   await response(await request('/admin/broadcasts/personas',staff,'POST',{displayName:'Jeffrey'}),403);const p=await response(await request('/admin/broadcasts/personas',admin,'POST',{displayName:'Jeffrey'}),201);expect(p.display_name).toBe('Jeffrey');
   const message=composeBroadcastPayload({from:'Jeffrey <team@example.invalid>',senderName:'Jeffrey',subject:'Update',body:'<script>alert(1)</script> & goodbye',kind:'OPERATIONAL',postalAddress:'',apiOrigin:'https://api.example.invalid'},email(alice),crypto.randomUUID());expect(message.html).not.toContain('<script>');expect(message.html).toContain('&lt;script&gt;');expect(message.text).toContain('This sender identity is managed by KampusOne.');
  });
+ it('keeps a follow-up in the same conversation in the mailbox',()=>{
+  const content={from:'KampusOne <hello@example.invalid>',subject:'Re: Thank you',body:'We launch on Monday.',senderName:'KampusOne',kind:'OPERATIONAL' as const,postalAddress:'',apiOrigin:'https://api.example.invalid'};
+  expect(composeBroadcastPayload({...content,thread:{id:school,reply:true}},'a@example.invalid',other).headers).toEqual({References:`<campaign-${school}@kampusone.app>`,'In-Reply-To':`<campaign-${school}@kampusone.app>`});
+  expect(composeBroadcastPayload({...content,thread:{id:school,reply:false}},'a@example.invalid',other).headers).toEqual({References:`<campaign-${school}@kampusone.app>`});
+  expect(composeBroadcastPayload(content,'a@example.invalid',other).headers).toBeUndefined();
+ });
  it('retries uncertain delivery with unchanged payload and idempotency key; acceptance is not delivery',async()=>{
   const {c}=await queue([alice]);fetchMock.mockRejectedValueOnce(new Error('timeout'));await deliverQueuedBroadcasts(env);await db.exec('update app_private.email_recipients set next_attempt_at=now()');await deliverQueuedBroadcasts(env);expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(fetchMock.mock.calls[0]![1].body).toBe(fetchMock.mock.calls[1]![1].body);expect(fetchMock.mock.calls[0]![1].headers['Idempotency-Key']).toBe(fetchMock.mock.calls[1]![1].headers['Idempotency-Key']);expect((await response(await request('/admin/broadcasts/'+c.id))).delivery).toEqual([{is_test:false,status:'ACCEPTED',count:1}]);

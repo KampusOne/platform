@@ -1,4 +1,5 @@
 import { groupTags, mentionedMember, studyNotices } from "../lib/group-mentions";
+import { openGroupsOnly } from "../lib/closed-groups";
 import { groupEngagementRoutes, engagementFields,validQuote } from "./group-engagement";
 import {groupStudyRoutes} from "./group-study";
 import {deliverCommunityPush} from '../services/community-push';
@@ -14,6 +15,7 @@ import {currentUser,requireAuth} from '../middleware/auth';
 import type {Bindings,Variables} from '../types';
 export const studentGroupRoutes=new Hono<{Bindings:Bindings;Variables:Variables}>();
 studentGroupRoutes.use('/*',requireAuth);
+studentGroupRoutes.use('/:id/*',openGroupsOnly);
 type Group={id:string;institution_id:string;owner_user_id:string;kind:string;name:string;description:string;guidelines:string;guidelines_version:number;keywords:string[];avatar_media_id:string|null;cover_media_id:string|null;members_can_post:boolean;joined_at:string|null;member_role:string|null;notifications_enabled:boolean|null};
 const canPublish=(group:Group)=>!!group.joined_at&&(group.kind==='STUDY_GROUP'||group.member_role==='ADMIN');
 const mediaUrl=(c:any,mediaId:string|null)=>mediaId?`${(c.env?.PUBLIC_API_ORIGIN??new URL(c.req.url).origin).replace(/\/$/,'')}/v1/media/${mediaId}`:null;

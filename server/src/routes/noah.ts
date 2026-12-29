@@ -22,6 +22,7 @@ import { contentKinds, decideContent, reviewQueue, scanContent } from "../noah/m
 import { alertKinds, noahSettings, publicNoahSettings, removeSlack, saveChannel, saveModel, saveNoah, saveSlack } from "../noah/settings";
 import { slack, slackManifest, slackProblem } from "../noah/slack";
 import { channelId, checkSlack, chooseChannel, lastSlackEvent, postOrExplain, slackScopes } from "../noah/slack-check";
+import { cancelFollowUp, waitingFollowUps } from "../noah/reminders";
 import type { AuthenticatedUser, Bindings, Variables } from "../types";
 
 type AppContext = Context<{ Bindings: Bindings; Variables: Variables }>;
@@ -68,6 +69,9 @@ noahRoutes.get("/noah/threads/:id", async (c) => {
   // While Noah works, the page asks every second. That small question does not read the whole chat again.
   const working = firstRow(await database(c.env).execute<{ working: { step: string; at: string } | null }>(sql`select case when (working->>'at')::timestamptz>now()-interval '12 minutes' then working end working from app_private.noah_threads where id=${threadId}::uuid`))?.working ?? null;
   if (working && c.req.query("wait") === "1") return c.json({ threadId, working, messages: null, actions: null });
+  // An open chat asks now and then whether Noah said something by himself: a finished email, a reminder.
+  const since = /^\d{1,18}$/.test(c.req.query("since") ?? "") ? c.req.query("since")! : null;
+  if (since && !working && !firstRow(await database(c.env).execute(sql`select 1 from app_private.noah_messages where thread_id=${threadId}::uuid and id>${since}::bigint limit 1`))) return c.json({ threadId, working: null, messages: null, actions: null });
   const [messages, actions] = await Promise.all([
     database(c.env).execute(sql`select id::text,role,content,data,created_at from (select * from app_private.noah_messages where thread_id=${threadId}::uuid order by id desc limit 100) m order by m.id`),
     recentActions(c.env, currentUser(c), 100),
@@ -81,6 +85,10 @@ noahRoutes.delete("/noah/threads/:id", async (c) => {
 noahRoutes.get("/noah/actions", async (c) => c.json({ actions: await recentActions(c.env, currentUser(c)) }));
 noahRoutes.post("/noah/actions/:id/confirm", async (c) => c.json({ action: await confirmAction(c.env, currentUser(c), id(c.req.param("id")), sharedCache(c)) }));
 noahRoutes.post("/noah/actions/:id/cancel", async (c) => c.json({ action: await cancelAction(c.env, currentUser(c), id(c.req.param("id"))) }));
+
+/* What he promised to do later. */
+noahRoutes.get("/noah/follow-ups", async (c) => c.json({ reminders: await waitingFollowUps(c.env, currentUser(c).id) }));
+noahRoutes.delete("/noah/follow-ups/:id", async (c) => c.json({ cancelled: await cancelFollowUp(c.env, currentUser(c).id, id(c.req.param("id"))) }));
 
 /* What Kira and Noah were taught. */
 noahRoutes.get("/noah/lessons", async (c) => c.json({ lessons: await listLessons(c.env, (c.req.query("q") ?? "").slice(0, 120), z.enum(["KIRA", "NOAH"]).nullable().catch(null).parse(c.req.query("for") || null)) }));

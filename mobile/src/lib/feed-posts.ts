@@ -13,6 +13,8 @@ export type FeedPostData = {
   media_width?: number | null;
   media_height?: number | null;
   urgent: boolean;
+  /** Rising on this campus now, or held up by staff. */
+  trending?: boolean;
   sponsored: boolean;
   published_at: string;
   correction_note: string | null;

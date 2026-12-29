@@ -2,14 +2,15 @@ import { sql, type SQL } from 'drizzle-orm';
 import { database } from '../lib/database';
 import { AppError } from '../lib/errors';
 import { escapeEmailHtml as escapeTemplateHtml, renderBroadcastEmail } from '../lib/email-template';
+import { emailStyles, renderStyledEmail, type EmailDesign } from '../lib/email-styles';
 import { resolveAdminScope } from '../lib/admin-access';
 import type { Bindings } from '../types';
 
 export type EmailBindings = Bindings & { RESEND_WEBHOOK_SECRET?: string };
-export type EmailSegment = { role: 'ALL'|'STUDENT'|'AGENT'|'VENDOR'|'TUTOR'|'RIDER'|'BUYER'|'STAFF'; userIds: string[]; facultyId?: string; departmentId?: string; agentStatus?: 'ACTIVE'|'PAUSED'|'SUSPENDED' };
-export type Campaign = { id:string; institution_id:string|null; created_by:string; persona_id:string; kind:'OPERATIONAL'|'MARKETING'; subject:string; body:string; segment:EmailSegment; revision:number; status:string; scheduled_at:string|null; display_name:string; reviewed_snapshot_id:string|null };
+export type EmailSegment = { role: 'ALL'|'STUDENT'|'AGENT'|'VENDOR'|'TUTOR'|'RIDER'|'BUYER'|'STAFF'; userIds: string[]; facultyId?: string; departmentId?: string; agentStatus?: 'ACTIVE'|'PAUSED'|'SUSPENDED'; /** Only people who got this earlier email. */ follows?: string|undefined; /** The first email of the conversation, so mail apps keep the follow-ups together. */ thread?: string|undefined };
+export type Campaign = { id:string; institution_id:string|null; created_by:string; persona_id:string; kind:'OPERATIONAL'|'MARKETING'; subject:string; body:string; segment:EmailSegment; revision:number; status:string; scheduled_at:string|null; display_name:string; reviewed_snapshot_id:string|null; design?:Partial<EmailDesign>|null };
 export type AudienceMember = { user_id:string;email:string;display_name:string;institution_id:string|null;eligible:boolean;suppressed:boolean;consented:boolean };
-export type EmailContent = { from:string; reply_to?:string; subject:string; body:string; senderName:string; kind:'OPERATIONAL'|'MARKETING'; postalAddress:string; apiOrigin:string };
+export type EmailContent = { from:string; reply_to?:string; subject:string; body:string; senderName:string; kind:'OPERATIONAL'|'MARKETING'; postalAddress:string; apiOrigin:string; design?:EmailDesign; thread?:{id:string;reply:boolean} };
 export type EmailPayload = { from:string;to:string[];subject:string;html:string;text:string;reply_to?:string;headers?:Record<string,string> };
 
 export const escapeEmailHtml = escapeTemplateHtml;
@@ -27,21 +28,31 @@ export function freezeEmailContent(env:EmailBindings,campaign:Campaign,postalAdd
  let origin:URL;
  try{origin=new URL(env.PUBLIC_API_ORIGIN??'');}catch{throw new AppError(503,'PROVIDER_UNAVAILABLE','The public API origin is required for email preferences.');}
  if(origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash||(origin.protocol!=='https:'&&env.ENVIRONMENT!=='local'))throw new AppError(503,'PROVIDER_UNAVAILABLE','The public API origin must be an HTTPS origin.');
- return {from:`${campaign.display_name} <${address}>`,...(env.RESEND_REPLY_TO?{reply_to:env.RESEND_REPLY_TO}:{}),subject:campaign.subject,body:campaign.body,senderName:campaign.display_name,kind:campaign.kind,postalAddress:postalAddress??'',apiOrigin:origin.origin};
+ return {from:`${campaign.display_name} <${address}>`,...(env.RESEND_REPLY_TO?{reply_to:env.RESEND_REPLY_TO}:{}),subject:campaign.subject,body:campaign.body,senderName:campaign.display_name,kind:campaign.kind,postalAddress:postalAddress??'',apiOrigin:origin.origin,...(hasDesign(campaign.design)?{design:campaign.design}:{}),thread:{id:campaign.segment.thread??campaign.segment.follows??campaign.id,reply:Boolean(campaign.segment.follows)}};
 }
-export function composeBroadcastPayload(content:EmailContent,email:string,token:string,isTest=false):EmailPayload {
+const hasDesign=(design:Campaign['design']):design is EmailDesign=>Boolean(design?.style&&design.style!=='night'&&(emailStyles as readonly string[]).includes(design.style));
+/** Stands where `{name}` was typed, until each person's own first name takes its place. It needs no escaping in HTML or JSON. */
+export const nameMark='K1FIRSTNAMEMARK';
+export function firstName(name:string|null|undefined){const word=(name??'').replace(/[^\p{L}\p{M}\p{N} '’-]/gu,'').trim().split(/\s+/)[0]?.replace(/^['’-]+|['’-]+$/g,'').slice(0,30)??'';return word.length>1&&!/^(?:kampusone|deleted)$/i.test(word)?word:'there';}
+const named=(text:string)=>text.replace(/\{\s*(?:first ?)?name\s*\}/gi,nameMark);
+/** Everyone's copy is the same but for the address, the unsubscribe token and the first name. */
+export function composeBroadcastPayload(content:EmailContent,email:string,token:string,isTest=false,name?:string):EmailPayload {
  const unsubscribe=`${content.apiOrigin}/v1/email/unsubscribe/${token}`;
- const subject=`${isTest?'[Test] ':''}${content.subject}`;
- const rendered=renderBroadcastEmail({
-  subject:content.subject,
-  body:content.body,
+ const subject=`${isTest?'[Test] ':''}${named(content.subject)}`;
+ const render=content.design?(input:Parameters<typeof renderBroadcastEmail>[0])=>renderStyledEmail({...input,design:{...content.design!,...(content.design!.heading?{heading:named(content.design!.heading)}:{})}}):renderBroadcastEmail;
+ const rendered=render({
+  subject:named(content.subject),
+  body:named(content.body),
   senderName:content.senderName,
   kind:content.kind,
   ...(content.postalAddress?{postalAddress:content.postalAddress}:{}),
   ...(content.kind==='MARKETING'?{unsubscribeUrl:unsubscribe}:{}),
   ...(isTest?{isTest:true}:{}),
  });
- return {from:content.from,to:[email],subject,html:rendered.html,text:rendered.text,...(content.reply_to?{reply_to:content.reply_to}:{}),...(content.kind==='MARKETING'?{headers:{'List-Unsubscribe':`<${unsubscribe}>`,'List-Unsubscribe-Post':'List-Unsubscribe=One-Click'}}:{})};
+ const own=(text:string)=>name===undefined?text:text.replaceAll(nameMark,name);
+ const mark=content.thread?`<campaign-${content.thread.id}@kampusone.app>`:'';
+ const headers={...(content.kind==='MARKETING'?{'List-Unsubscribe':`<${unsubscribe}>`,'List-Unsubscribe-Post':'List-Unsubscribe=One-Click'}:{}),...(mark?{References:mark,...(content.thread!.reply?{'In-Reply-To':mark}:{})}:{})};
+ return {from:content.from,to:[email],subject:own(subject),html:own(rendered.html),text:own(rendered.text),...(content.reply_to?{reply_to:content.reply_to}:{}),...(Object.keys(headers).length?{headers}:{})};
 }
 
 /** Tenant membership includes assigned staff who do not hold a student profile at that campus. */
@@ -65,6 +76,7 @@ export async function audienceForCampaign(env:Bindings,c:Campaign):Promise<Audie
  where u.deleted_at is null and u.status::text='ACTIVE' and u.email_verified_at is not null
  and ${emailUniversityMembership(scope)}
  and ${role} ${s.userIds.length?sql`and u.id=any(${sql.param(s.userIds)}::uuid[])`:sql``}
+ ${s.follows?sql`and exists(select 1 from app_private.email_recipients got where got.campaign_id=${s.follows}::uuid and got.user_id=u.id and not got.is_test and got.status in ('ACCEPTED','DELIVERED'))`:sql``}
  ${s.facultyId?sql`and p.faculty_id=${s.facultyId}::uuid`:sql``} ${s.departmentId?sql`and p.department_id=${s.departmentId}::uuid`:sql``}
  order by u.id limit 10001`);
  if(rows.rows.length>10000)throw new AppError(409,'CONFLICT','This segment exceeds 10,000 accounts. Narrow the university or role selection.');

@@ -1,7 +1,11 @@
 name: Verify complete timetable extraction
 on:
+  # These checks use the same free daily AI allowance as the students. They run just before it is renewed at midnight UTC,
+  # and by hand after a change to Kira, instead of on every release.
+  schedule:
+    - cron: '45 23 * * 6'
   push:
-    branches: [main, fix/ai-upload-capacity-20261014, fix/ai-upload-completion-20261014, fix/timetable-accuracy-credit-recovery-20261014, fix/checkout-agent-orders-upload-20261014, fix/free-image-processing-20261014, fix/timetable-import-completion-20261014]
+    branches: [fix/ai-upload-capacity-20261014, fix/ai-upload-completion-20261014, fix/timetable-accuracy-credit-recovery-20261014, fix/checkout-agent-orders-upload-20261014, fix/free-image-processing-20261014, fix/timetable-import-completion-20261014]
     paths: ['scripts/kira-connection-check.mjs', 'scripts/fixtures/uniben-engineering-*', 'server/scripts/verify-academic-imports.ts', 'server/src/lib/ai*.ts', 'server/src/lib/timetable-*.ts', 'server/src/lib/remote-timetable-image.ts', 'server/src/lib/image-processing-auth.ts', 'portal/lib/private-timetable-image.ts', 'packages/contracts/src/timetable-pixels.ts', 'server/src/lib/academic-import*.ts', 'server/src/lib/schedule-document.ts', 'server/src/routes/ai.ts', '.github/workflows/timetable-accuracy-check.yml']
   workflow_dispatch:
 permissions:

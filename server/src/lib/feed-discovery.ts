@@ -55,7 +55,7 @@ export function discoveryPage(rows: Row[], limit: number, skip: string[], now: n
 }
 
 const today = sql`date_trunc('day', now() at time zone 'Africa/Lagos') at time zone 'Africa/Lagos'`;
-const isVideo = sql`(posts.audience->>'mediaType' like 'video%' or
+export const isVideo = sql`(posts.audience->>'mediaType' like 'video%' or
   exists(select 1 from jsonb_array_elements(case when jsonb_typeof(posts.audience->'media')='array' then posts.audience->'media' else '[]'::jsonb end) m where m->>'type' like 'video/%'))`;
 const playable = sql`not exists (
   select 1 from jsonb_array_elements(case
@@ -67,8 +67,8 @@ const playable = sql`not exists (
       and o.content_type in ('video/mp4','video/webm')
   ))`;
 
-export function discoverySQL(viewer: string, campus: string, cursor: { at: string; id: string } | null, skip: string[], limit: number, spotlight: boolean) {
-  const eligible = sql`${visiblePost(campus)}
+/** What this person may see at all: right school, not blocked, not reported by them, author still here, media ready. */
+export const eligiblePost = (viewer: string, campus: string) => sql`${visiblePost(campus)}
     and ${unblockedAuthor(viewer, sql`posts.author_user_id`)}
     and not exists(select 1 from public.feed_reports r where r.post_id=posts.id and r.status='OPEN' and r.reporter_user_id=${viewer}::uuid)
     and (posts.audience->>'studentPost' is distinct from 'true' or exists(
@@ -76,6 +76,8 @@ export function discoverySQL(viewer: string, campus: string, cursor: { at: strin
       where u.id=posts.author_user_id and u.status='ACTIVE' and p.deleted_at is null))
     and coalesce(posts.audience->>'mediaStatus','READY') in ('READY','ready')
     and (not coalesce(${isVideo},false) or ${playable})`;
+export function discoverySQL(viewer: string, campus: string, cursor: { at: string; id: string } | null, skip: string[], limit: number, spotlight: boolean) {
+  const eligible = eligiblePost(viewer, campus);
   const none = sql`select null::uuid as id where false`;
   const pinned: SQL = !cursor && spotlight ? sql`
     select posts.id from app_private.feed_pins p join public.feed_posts posts on posts.id=p.post_id

@@ -1,4 +1,5 @@
 import { inboxTag, mentionedMember } from "../lib/group-mentions";
+import { openGroupsOnly, withoutClosed } from "../lib/closed-groups";
 import { groupEngagementRoutes, engagementFields,validQuote } from "./group-engagement";
 import { groupStudyRoutes } from "./group-study";
 import { groupQuiz, recordQuiz, sameQuiz } from "../lib/group-quizzes";
@@ -13,6 +14,7 @@ import type { Bindings, Variables } from "../types";
 import { deliverCommunityPush } from "../services/community-push";
 
 export const circleRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+circleRoutes.use("/:id/*", openGroupsOnly);
 const missing = () => new AppError(404, "NOT_FOUND", "This group or invite is unavailable.");
 const fields = sql`g.id,g.name,g.owner,g.description,g.guidelines,g.kind,g.private,g.manual,m.state,m.notifications_enabled,m.is_admin admin,
  case when not g.private or m.state='joined' then g.avatar_media_id end avatar_media_id,
@@ -44,7 +46,7 @@ circleRoutes.get("/", async (c) => {
  where g.institution_id=${u.universityId}::uuid and (g.kind='chat')=${chats} and (not g.private or m.state in ('joined','pending'))
  and strpos(lower(g.name||' '||g.description),lower(${q}::text))>0
  order by (m.state='joined') desc nulls last,coalesce(last.created_at,g.created_at) desc limit 150`);
-  return c.json({ groups: groups.rows });
+  return c.json({ groups: await withoutClosed(c.env, groups.rows as { id: string }[]) });
 });
 circleRoutes.post("/", async (c) => {
   const u = currentUser(c),

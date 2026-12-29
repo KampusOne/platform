@@ -1,4 +1,5 @@
 import { rankFeedPage } from "../lib/feed-rank";
+import { reachCursor, reachPage, reachSQL } from "../lib/feed-reach";
 import { discoveryCursor, discoveryPage, discoverySQL } from "../lib/feed-discovery";
 import { queueFeedReview } from "../lib/feed-moderation";
 import {opportunityTypes} from '../../../packages/contracts/src/opportunities';
@@ -209,7 +210,7 @@ feedSocialRoutes.get("/", requireAuth, async (c, next) => {
   c.header("Cache-Control", "private, no-store");
   const user = currentUser(c);
   const university = campus(user);
-  const { cursor, skip } = discoveryCursor(c.req.query("cursor"));
+  const reached = reachCursor(c.req.query("cursor")), { cursor, skip } = discoveryCursor(reached ? undefined : c.req.query("cursor"));
   const author = c.req.query("author") ? id(c.req.query("author")!) : null;
   const repostedBy = c.req.query("repostedBy") ? id(c.req.query("repostedBy")!) : null;
   if (author && repostedBy) throw new AppError(400, "BAD_REQUEST", "Choose either posts or reposts for a profile.");
@@ -273,6 +274,18 @@ feedSocialRoutes.get("/", requireAuth, async (c, next) => {
   }
 
   const ranked = c.req.query("order") === "ranked" && !author && !category && !search && !opportunityType;
+  // Everything competes. A page that began with the older order also ends with it.
+  if (ranked && withViews && c.env.FEED_REACH === "true" && (reached || !c.req.query("cursor"))) {
+    const at = reached?.at ?? new Date().toISOString();
+    const page = await database(c.env).execute(sql`${reachSQL(user.id, university, reached, at, pageLimit)}
+      select ${c.env.FEED_REVIEW_ENABLED === "true"}::boolean as review_enabled,picked.score as rank_score,picked.boosted as rank_boosted,picked.pinned as rank_pinned,picked.trend as rank_trend,picked.watch as watch_enabled,
+        ${projection(user, withViews, withPublishing)}, posts.published_at as activity_at, to_char(posts.published_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at,
+        case when latest.user_id is null then null else jsonb_build_object('user_id', latest.user_id, 'name', latest.display_name) end as repost_by
+      from picked join public.feed_posts posts on posts.id=picked.id ${joins(user, quotedAuthorVisible)}
+      left join lateral (select r.user_id, p.display_name from public.feed_reposts r join public.profiles p on p.user_id = r.user_id and p.deleted_at is null where r.post_id = posts.id and ${repostActorVisible} order by r.created_at desc, r.user_id desc limit 1) latest on true
+      order by picked.score desc,picked.id desc`);
+    return c.json(reachPage(page.rows, pageLimit, at));
+  }
   // Discovery reserves places for a pin and new campus videos. Without it, the ranked page is unchanged.
   const discovery = ranked && withViews && c.env.FEED_DISCOVERY_V2 === "true"
     ? discoverySQL(user.id, university, cursor, skip, pageLimit, c.env.FEED_SPOTLIGHT_ENABLED === "true") : null;

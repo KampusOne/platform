@@ -7,17 +7,21 @@ import { AppError } from "../lib/errors";
 import { insightPeriod, insights, periods, saleKinds, type Insights } from "../lib/insights";
 import { settingRecord } from "../lib/platform-settings";
 import { newsletterSchools } from "../routes/newsletter";
-import { kindName, prepare, type Prepared } from "./actions";
+import { cancelAction, kindName, prepare, type Prepared } from "./actions";
+import { actState, oneAct, repeats, similar, wantsAnother } from "./acts";
 import type { ToolSpec } from "./model";
 import { contentKinds, reviewQueue, scanContent, type ContentKind } from "./moderation";
 import { campusNews, readStory, type School } from "./news";
 import type { ActionCard, Chart } from "./slack";
 import { staffCall } from "./staff-call";
 import { count, naira, percent } from "./words";
+import { webAddress } from "../lib/email-styles";
+/** Pictures of our own at kampusone.app/email. */
+const emailBanners = ["campus", "evening", "lecture", "exams", "calendar", "money", "market", "food", "party", "graduation", "jobs", "phone", "news", "sports"] as const;
 
 export type Source = { title: string; url: string };
 /** One question from one staff member. Every tool works inside that person's own permissions. */
-export type Turn = { env: Bindings; staff: AuthenticatedUser; threadId: string | null; charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: Set<string>; schools?: Promise<School[]>; /** The support request this chat is about. */ about?: string | null; /** Open once work on the code was asked for. */ code?: boolean };
+export type Turn = { env: Bindings; staff: AuthenticatedUser; threadId: string | null; charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: Set<string>; schools?: Promise<School[]>; /** The sets of tools in front of Noah. */ sets?: Set<string>; /** What the owner wrote now, and everything he wrote lately in this chat. Only these words can order something at once. */ question: string; said: string; /** The support request this chat is about. */ about?: string | null; /** Open once work on the code was asked for. */ code?: boolean };
 export type Tool = { spec: ToolSpec; run: (turn: Turn, input: unknown) => Promise<unknown> };
 
 export const text = (description: string) => ({ type: "string", description }), list = (description: string) => ({ type: "array", items: { type: "string" }, description });
@@ -107,6 +111,26 @@ export async function onePerson(turn: Turn, query: string, scope: string | null)
   const exact = found.filter((entry) => entry.id === query || plain(entry.name) === plain(query) || entry.username?.toLowerCase() === query.replace(/^@/, "").toLowerCase());
   if (found.length > 1 && exact.length !== 1) throw new AppError(400, "BAD_REQUEST", "Several people match “" + query + "”: " + found.map((entry) => entry.name + (entry.username ? " (@" + entry.username + ")" : "") + (entry.school ? ", " + entry.school : "")).join("; ") + ". Ask which one.");
   return exact.length === 1 ? exact[0]! : found[0]!;
+}
+/** Looks for the same thing prepared or sent before. A waiting one is replaced. One that is out is never sent twice unless he asks for that. */
+async function onceOnly(turn: Turn, kind: "email" | "notice" | "news_post", words: { title: string; body: string }, replaces: string | null | undefined) {
+  const drop = async (id: string) => { await cancelAction(turn.env, turn.staff, id, "Replaced by a newer version."); turn.actions.splice(0, turn.actions.length, ...turn.actions.filter((entry) => entry.id !== id)); };
+  if (replaces) {
+    const old = await oneAct(turn.env, turn.staff.id, replaces);
+    if (!old || old.kind !== kind) return { error: "There is nothing with that ID to replace." };
+    if (old.status !== "PENDING") return { prepared: false, state: actState(old), tellTheOwner: "It cannot be changed any more. Say how it ended, and offer a follow-up to the same people." };
+    await drop(old.id);
+    return null;
+  }
+  const twin = await repeats(turn.env, turn.staff.id, { kind } as Prepared, words);
+  if (!twin) return null;
+  if (twin.status === "PENDING") {
+    if (kind === "email" && twin.subject === words.title && similar(twin.body ?? "", words.body) > 0.97) return { prepared: false, id: twin.id.slice(0, 8), state: actState(twin), tellTheOwner: "This is already waiting for him to press Confirm. Do not prepare it again." };
+    await drop(twin.id);
+    return null;
+  }
+  if (wantsAnother(turn.question)) return null;
+  return { prepared: false, id: twin.id.slice(0, 8), alreadyDone: actState(twin), tellTheOwner: "You already did this, so nothing new was prepared. Tell him how it went. Offer a follow-up to the same people, or to send it again if he really wants that." };
 }
 export async function propose(turn: Turn, action: Prepared) {
   const card = await prepare(turn.env, turn.staff, turn.threadId, action);
@@ -224,6 +248,8 @@ export const tools: Tool[] = [
   }),
   tool("prepare_news_post", "Prepare posts for the official newsletter account. Each story goes to the schools it affects. The person confirms before anything is posted.", { stories: { type: "array", minItems: 1, maxItems: 10, items: { type: "object", properties: { title: text("Short headline in your own words"), body: text("2 to 5 short sentences in your own words, ending with Source: name"), schools: list("Affected schools by name, or [\"ALL\"] for every school") }, required: ["title", "body", "schools"] } } }, ["stories"],
     z.object({ stories: z.array(z.object({ title: z.string().trim().min(3).max(180), body: z.string().trim().min(20).max(2800), schools: z.array(z.string().max(160)).min(1).max(60) })).min(1).max(10) }), async (turn, value) => {
+      const stop = await onceOnly(turn, "news_post", { title: value.stories[0]!.title, body: value.stories.map((story) => story.title + "\n" + story.body).join("\n\n") }, null);
+      if (stop) return stop;
       const scope = await resolveAdminScope(turn.env, turn.staff, undefined, "content.manage"), { schools } = await newsletterSchools(turn.env, scope), open = new Map(schools.map((entry) => [entry.id, entry.name]));
       const items = await Promise.all(value.stories.map(async (story) => {
         const campuses = story.schools.some((name) => /^all\b/i.test(name)) ? [...open.keys()] : [...new Set((await Promise.all(story.schools.map((name) => findSchool(turn, name)))).flatMap((entry) => (entry ? [entry.id] : [])))];
@@ -236,23 +262,33 @@ export const tools: Tool[] = [
         lines: items.map((item) => ({ label: item.title, value: item.campuses.length > 4 ? count(item.campuses.length, "school") : item.campuses.map((id) => open.get(id)).join(", ") })).concat({ label: "Reach", value: count(reach.size, "school") }),
         body: items.map((item) => item.title + "\n" + item.body).join("\n\n"), warning: "Students at these schools see it in their feed, and followers of the newsletter get a notification." } });
     }),
-  tool("prepare_email", "Prepare an email to one school, to everyone, or to one group of people. The person confirms before it is sent.", { subject: text("Subject line"), body: text("Plain message with short paragraphs. No greeting placeholders."), school: text("School name, or ALL for every user"), group: { type: "string", enum: ["ALL", "STUDENT", "VENDOR", "TUTOR", "RIDER", "BUYER", "STAFF"] }, kind: { type: "string", enum: ["NEWS", "SERVICE"], description: "SERVICE for account, safety or service issues that everyone must get. NEWS for greetings, offers and updates: only people who accept news emails get it." } }, ["subject", "body", "school", "kind"],
-    z.object({ subject: z.string().trim().min(3).max(160).refine((line) => !/[\r\n]/.test(line)), body: z.string().trim().min(5).max(12000), school: z.string().trim().min(2).max(160), group: z.enum(["ALL", "STUDENT", "VENDOR", "TUTOR", "RIDER", "BUYER", "STAFF"]).nullish(), kind: z.enum(["NEWS", "SERVICE"]) }), async (turn, value) => {
-      const { scope, label } = await scoped(turn, value.school, "broadcasts.manage"), db = database(turn.env), query = scope ? "?universityId=" + scope : "";
+  tool("prepare_email", "Prepare a new email to one school, to everyone, or to one group of people. The person confirms before it is sent. To change an email that is still waiting, give replaces. To write again to the people who got an earlier email, give follows. Never use it to answer a question about an email you already prepared or sent: use check_action.", { replaces: text("Short ID of a waiting email that this version replaces"), follows: text("Short ID of a sent email. The new one goes to the same people as a follow-up, so school and group are not needed."), subject: text("Subject line"), body: text("Short paragraphs with an empty line between them. {name} becomes each reader's first name. Light marks work: ## heading, - list, **bold**, [words](https address). Lines such as When: Friday become a small table, and a line Code: ABC12 becomes a code box."), look: { type: "string", enum: ["poster", "news", "invite", "offer", "letter", "notice"], description: "poster for a feature or announcement, news for campus news, invite for events, offer for discounts, letter for a personal word, notice for payments and service changes" }, banner: { type: "string", enum: [...emailBanners, "none"], description: "The picture at the top" }, button_label: text("Words on the button, if there is one"), button_url: text("The https address it opens"), school: text("School name, or ALL for every user"), group: { type: "string", enum: ["ALL", "STUDENT", "VENDOR", "TUTOR", "RIDER", "BUYER", "STAFF"] }, kind: { type: "string", enum: ["NEWS", "SERVICE"], description: "SERVICE for account, safety or service issues that everyone must get. NEWS for greetings, offers and updates: only people who accept news emails get it." } }, ["subject", "body", "kind"],
+    z.object({ subject: z.string().trim().min(3).max(160).refine((line) => !/[\r\n]/.test(line)), body: z.string().trim().min(5).max(12000), replaces: z.string().trim().max(40).nullish(), follows: z.string().trim().max(40).nullish(), school: z.string().trim().max(160).nullish(), group: z.enum(["ALL", "STUDENT", "VENDOR", "TUTOR", "RIDER", "BUYER", "STAFF"]).nullish(), kind: z.enum(["NEWS", "SERVICE"]), look: z.enum(["poster", "news", "invite", "offer", "letter", "notice"]).nullish(), banner: z.enum([...emailBanners, "none"]).nullish(), button_label: z.string().trim().max(40).nullish(), button_url: z.string().trim().max(600).nullish() }), async (turn, value) => {
+      const db = database(turn.env), before = value.follows ? await oneAct(turn.env, turn.staff.id, value.follows) : null;
+      if (value.follows && (!before?.campaign_id || before.status !== "DONE")) return { error: before ? "That email has not gone out, so there is nothing to follow up. " + actState(before) : "There is no sent email with that ID. Use the short ID from the list of what you did." };
+      if (!before && !value.school) return { error: "Say which school, or ALL for everyone." };
+      const earlier = before ? firstRow(await db.execute<{ institution_id: string | null; segment: { thread?: string } | null }>(sql`select institution_id,segment from app_private.email_campaigns where id=${before.campaign_id}::uuid`)) : null;
+      if (before && !/^re:/i.test(value.subject)) value.subject = ("Re: " + before.subject).slice(0, 160);
+      const stop = await onceOnly(turn, "email", { title: value.subject, body: value.body }, value.replaces);
+      if (stop) return stop;
+      const { scope, label } = earlier ? { scope: await resolveAdminScope(turn.env, turn.staff, earlier.institution_id ?? undefined, "broadcasts.manage"), label: "" } : await scoped(turn, value.school ?? undefined, "broadcasts.manage"), query = scope ? "?universityId=" + scope : "";
       const persona = firstRow(await db.execute<{ id: string; display_name: string }>(sql`select id,display_name from app_private.email_personas where active order by case display_name when 'KampusOne' then 0 else 1 end,display_name limit 1`));
       if (!persona) throw new AppError(409, "CONFLICT", "Add a sender name in Email settings first.");
-      const draft = await staffCall<{ id: string }>(turn.env, turn.staff, "POST", "/v1/admin/broadcasts" + query, { personaId: persona.id, kind: value.kind === "NEWS" ? "MARKETING" : "OPERATIONAL", subject: value.subject, body: value.body, segment: { role: value.group ?? "ALL", userIds: [] } });
+      const look = value.look ?? (value.kind === "NEWS" ? "poster" : "notice"), banner = value.banner ?? (look === "letter" || look === "notice" ? "none" : look === "news" ? "news" : look === "invite" ? "party" : "campus");
+      const draft = await staffCall<{ id: string }>(turn.env, turn.staff, "POST", "/v1/admin/broadcasts" + query, { personaId: persona.id, kind: value.kind === "NEWS" ? "MARKETING" : "OPERATIONAL", subject: value.subject, body: value.body, segment: before ? { role: "ALL", userIds: [], follows: before.campaign_id!, thread: earlier?.segment?.thread ?? before.campaign_id! } : { role: value.group ?? "ALL", userIds: [] }, design: { style: look, ...(banner !== "none" ? { banner: `https://kampusone.app/email/${banner}.jpg` } : {}), ...(value.button_label && webAddress(value.button_url ?? "https://kampusone.app") ? { button: { label: value.button_label, url: value.button_url ?? "https://kampusone.app" } } : {}) } });
       const review = await staffCall<{ eligibleCount: number; excludedCount: number; notOptedInCount?: number }>(turn.env, turn.staff, "POST", "/v1/admin/broadcasts/" + draft.id + "/preview" + query, { revision: 1 });
       if (!review.eligibleCount) throw new AppError(409, "CONFLICT", value.kind === "NEWS" ? "Nobody in that group accepts news emails yet. A SERVICE email reaches everyone, but only for account, safety or service matters. An in-app notice also reaches everyone." : "No account matches that group.");
       const revision = firstRow(await db.execute<{ revision: number }>(sql`select revision from app_private.email_campaigns where id=${draft.id}::uuid`))?.revision ?? 1;
-      return propose(turn, { kind: "email", title: "Email " + count(review.eligibleCount, "person", "people") + (scope ? " at " + label : ""), payload: { campaignId: draft.id, revision, schoolId: scope }, preview: {
-        lines: [{ label: "Subject", value: value.subject }, { label: "To", value: (value.group && value.group !== "ALL" ? value.group.toLowerCase() + "s at " : "Everyone at ") + label }, { label: "People", value: String(review.eligibleCount) }, { label: "From", value: persona.display_name }], body: value.body,
+      return propose(turn, { kind: "email", title: (before ? "Follow up with " : "Email ") + count(review.eligibleCount, "person", "people") + (scope && label ? " at " + label : ""), payload: { campaignId: draft.id, revision, schoolId: scope }, preview: {
+        lines: [{ label: "Subject", value: value.subject }, { label: "To", value: before ? "Everyone who got “" + before.subject + "”" : (value.group && value.group !== "ALL" ? value.group.toLowerCase() + "s at " : "Everyone at ") + label }, { label: "People", value: String(review.eligibleCount) }, { label: "From", value: persona.display_name }, { label: "Look", value: look + (banner === "none" ? "" : ", banner: " + banner) + (value.button_label ? ", button: " + value.button_label : "") }], body: value.body, campaign: draft.id,
         ...(review.excludedCount ? { warning: count(review.excludedCount, "account") + " will not get it because of their email choices or a missing address." } : {}) } });
     }),
   tool("prepare_notice", "Prepare an in-app notification with a push to one or more named people, one school or everyone. Use it for 'tell this person to do this'.", { title: text("Up to 100 characters"), message: text("Up to 600 characters, clear and polite"), people: list("Names, @usernames or IDs. Leave out to reach a school or everyone."), school: text("School name, or ALL for every user. Ignored when people are named.") }, ["title", "message"],
     z.object({ title: z.string().trim().min(3).max(100), message: z.string().trim().min(3).max(600), people: z.array(person).max(20).nullish(), school: optional }), async (turn, value) => {
       const named = value.people ?? [];
       if (!named.length && !value.school) return { error: "Say who should get it: named people, a school, or ALL." };
+      const stop = await onceOnly(turn, "notice", { title: value.title, body: value.message }, null);
+      if (stop) return stop;
       const { scope, label } = await scoped(turn, named.length ? undefined : value.school, "notifications.manage");
       const found = await Promise.all(named.map((name) => onePerson(turn, name, scope)));
       const reach = found.length || (firstRow(await database(turn.env).execute<{ people: number }>(sql`select count(*)::int people from public.users u join public.profiles p on p.user_id=u.id and p.deleted_at is null where u.deleted_at is null and u.status::text='ACTIVE' and u.email_verified_at is not null and (${scope}::uuid is null or p.university_id=${scope}::uuid)`))?.people ?? 0);

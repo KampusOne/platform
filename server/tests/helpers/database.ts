@@ -62,6 +62,7 @@ export const unifiedMigrations = [
   "20261228108000_kira_memories.sql",
   "20261228109000_plan_gifts.sql",
   "20261228112000_email_batches.sql",
+  "20261229130000_email_design.sql",
 ];
 
 /** Paid plan columns that came after the schema snapshot, for tests that ask which plan is in force. */

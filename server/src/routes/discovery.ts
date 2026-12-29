@@ -12,6 +12,7 @@ import {
 } from "../lib/feed-social";
 import { feedExperienceReady } from "../lib/feed-experience";
 import { profileSafetyReady, unblockedAuthor } from "../lib/profile-safety";
+import { eligiblePost } from "../lib/feed-discovery";
 import { feedPostProjection, feedPostJoins, publishingFeedReady } from "./feed-social";
 import type { Bindings, Variables } from "../types";
 export const discoveryRoutes = new Hono<{
@@ -143,6 +144,21 @@ discoveryRoutes.get("/search", requireAuth, async (c) => {
       "Please wait before searching again.",
     );
   const limit = 30;
+  // A single dot lists what this person has already seen, newest first.
+  if (d.q === ".") {
+    if (effectiveTab === "PEOPLE") return c.json({ ready: true, tab: effectiveTab, results: [], nextCursor: null });
+    const seenAt = sql`date_trunc('milliseconds',seen.first_viewed_at)`;
+    const rows = await database(c.env).execute<{ id: string; at: string; result: unknown }>(sql`
+      select posts.id,${seenAt} as at,jsonb_build_object('kind','POST','id',posts.id,'seenAt',${seenAt},'post',(select to_jsonb(projection) from (select ${feedPostProjection(user, await feedExperienceReady(c.env), await publishingFeedReady(c.env))}) projection)) as result
+      from public.feed_post_views seen join public.feed_posts posts on posts.id=seen.post_id ${feedPostJoins(user, unblockedAuthor(user.id, sql`quoted.author_user_id`))}
+      where seen.user_id=${user.id}::uuid and posts.author_user_id is distinct from ${user.id}::uuid and ${eligiblePost(user.id, user.universityId)}
+        and (${effectiveTab !== "MEDIA"} or posts.image_url is not null or jsonb_array_length(coalesce(posts.audience->'media','[]'::jsonb))>0)
+        and (${d.since ?? null}::date is null or seen.first_viewed_at>=${d.since ?? null}::date) and (${d.until ?? null}::date is null or seen.first_viewed_at<${d.until ?? null}::date+interval '1 day')
+        and (${after === null} or (${seenAt},posts.id)<(${after?.at ?? null}::timestamptz,${after?.id ?? null}::uuid))
+      order by at desc,posts.id desc limit ${limit + 1}`);
+    const page = rows.rows.slice(0, limit), last = page.at(-1);
+    return c.json({ ready: true, tab: effectiveTab, history: true, results: page.map((row) => row.result), nextCursor: rows.rows.length > limit && last ? btoa(JSON.stringify({ key, score: 0, at: new Date(last.at).toISOString(), id: last.id, kind: "POST" })) : null });
+  }
   if (effectiveTab === "PEOPLE") {
     const prefix = d.q.startsWith("@"),
       pattern = prefix ? escaped(term) + "%" : "%" + escaped(term) + "%";
@@ -253,4 +269,18 @@ discoveryRoutes.get("/search", requireAuth, async (c) => {
           )
         : null,
   });
+});
+
+/** What rises on this person's campus. Staff can hold a post up or keep it out. */
+discoveryRoutes.get("/trending", requireAuth, async (c) => {
+  c.header("Cache-Control", "private, max-age=60");
+  const user = currentUser(c);
+  if (!user.universityId || c.env.FEED_REACH !== "true") return c.json({ posts: [] });
+  const rows = await database(c.env).execute(sql`
+    select posts.id,left(coalesce(nullif(posts.title,''),posts.body,'Post'),140) title,coalesce(a.display_name,(select src.name from public.content_sources src where src.id=posts.source_id),'Campus publisher') author,a.username,
+      case when posts.audience->>'mediaType' like 'video%' then null else posts.image_url end image,coalesce(posts.audience->>'mediaType','') like 'video%' video,h.likes,h.commenters comments,h.viewers views,posts.published_at,posts.audience->>'newsletter'='true' news
+    from app_private.post_heat h join public.feed_posts posts on posts.id=h.post_id left join app_private.post_trends t on t.post_id=h.post_id and t.until>now() left join public.profiles a on a.user_id=posts.author_user_id
+    where (h.institution_id=${user.universityId}::uuid or h.everywhere) and coalesce(t.state,'')<>'DOWN' and (t.state='UP' or (h.rising>=1.5 and h.published_at>now()-interval '10 days')) and ${eligiblePost(user.id, user.universityId)}
+    order by coalesce(t.state,'')='UP' desc,h.rising desc,h.published_at desc limit 10`);
+  return c.json({ posts: rows.rows });
 });

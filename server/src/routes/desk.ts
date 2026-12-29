@@ -35,7 +35,7 @@ async function list(c: AppContext, source: SQL, order: SQL) {
   return { rows: result?.rows ?? [], total: result?.total ?? 0, page, size };
 }
 
-const kinds = ["all", "students", "sellers", "staff", "paying", "restricted", "unverified", "deleted"] as const;
+const kinds = ["all", "students", "sellers", "staff", "paying", "badge", "restricted", "unverified", "deleted"] as const;
 /** The owner alone sees money totals and the records of deleted accounts. */
 const ownerOnly = (c: AppContext) => isOwner(currentUser(c));
 deskRoutes.get("/desk/people", async (c) => {
@@ -45,7 +45,7 @@ deskRoutes.get("/desk/people", async (c) => {
   if (kind === "deleted") { if (!ownerOnly(c)) throw new AppError(403, "FORBIDDEN", "Only the owner can open deleted accounts."); return c.json(await list(c, deleted, sql`seen desc,id`)); }
   const withDeleted = ownerOnly(c) && kind === "all" && words(c.req.query("q")).length > 0;
   const only = { all: sql`true`, deleted: sql`false`, students: sql`not exists(select 1 from public.agent_profiles a where a.user_id=u.id) and not exists(select 1 from app_private.staff_access s where s.user_id=u.id)`, sellers: sql`exists(select 1 from public.agent_profiles a where a.user_id=u.id)`,
-    staff: sql`(exists(select 1 from app_private.staff_access s where s.user_id=u.id and s.status='ACTIVE') or exists(select 1 from public.operator_roles r where r.user_id=u.id))`, paying: sql`plan.tier is not null`,
+    staff: sql`(exists(select 1 from app_private.staff_access s where s.user_id=u.id and s.status='ACTIVE') or exists(select 1 from public.operator_roles r where r.user_id=u.id))`, paying: sql`plan.tier is not null`, badge: sql`coalesce(p.public_badge_verified,false)`,
     restricted: sql`(u.status<>'ACTIVE' or ban.kind is not null)`, unverified: sql`u.email_verified_at is null` }[kind];
   const order = { new: sql`joined desc,id`, seen: sql`seen desc nulls last,id`, name: sql`name nulls last,id` }[sort];
   return c.json(await list(c, sql`select u.id,u.email,p.display_name name,p.username,p.profile_image_url photo,p.university_id "schoolId",s.name school,p.current_level level,u.status::text status,ban.kind restriction,

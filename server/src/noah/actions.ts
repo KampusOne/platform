@@ -12,9 +12,10 @@ import { contentKinds, decideContent, type ContentKind } from "./moderation";
 import type { ActionCard } from "./slack";
 import { dropFix, openFix, releaseFix } from "./code";
 import { staffCall } from "./staff-call";
+import { decideGroup } from "../lib/staff-groups";
 import { adminOrigin, count } from "./words";
 
-export type Preview = { lines: { label: string; value: string }[]; body?: string; warning?: string; people?: { id: string; name: string }[] };
+export type Preview = { lines: { label: string; value: string }[]; body?: string; warning?: string; people?: { id: string; name: string }[]; /** The saved email, so its card can show how it looks. */ campaign?: string };
 export type Prepared = { [K in keyof typeof payloads]: { kind: K; title: string; preview: Preview; payload: z.infer<(typeof payloads)[K]> } }[keyof typeof payloads];
 
 const uuid = z.string().uuid(), reason = z.string().trim().min(5).max(600), school = uuid.nullable();
@@ -28,18 +29,19 @@ export const payloads = {
   staff_access: z.object({ userId: uuid, permissions: z.array(z.string().max(60)).max(50), universityIds: z.array(uuid).max(500), allUniversities: z.boolean(), status: z.enum(["ACTIVE", "SUSPENDED"]), reason: z.string().trim().min(10).max(1000) }).strict(),
   staff_account: z.object({ email: z.string().trim().toLowerCase().email().max(254), name: z.string().trim().min(2).max(120), permissions: z.array(z.string().max(60)).min(1).max(50), universityIds: z.array(uuid).max(500), allUniversities: z.boolean(), reason: z.string().trim().min(10).max(1000) }).strict(),
   code_fix: z.object({ title: z.string().trim().min(6).max(100), why: z.string().trim().min(10).max(3000), edits: z.array(z.object({ path: z.string().min(1).max(240), find: z.string().min(1).max(12_000), replace: z.string().max(16_000) }).strict()).min(1).max(12) }).strict(),
+  group: z.object({ kind: z.enum(["GROUP", "CIRCLE", "CLASS"]), id: uuid, action: z.enum(["REMOVE", "RESTORE"]), reason, schoolId: school }).strict(),
   code_release: z.object({ number: z.number().int().positive(), drop: z.boolean() }).strict(),
   restrict: z.object({ userId: uuid, kind: z.enum(["SUSPENDED", "BANNED"]), endsAt: z.string().datetime().nullable(), reason: z.string().trim().min(3).max(1000), schoolId: school }).strict(),
   setting: z.object({ key: z.enum(["app_controls", "delivery_fee", "moderation", "kira"]), value: z.record(z.string(), z.unknown()), revision: z.number().int().min(0), reason }).strict(),
 } as const;
 const permissions: Record<keyof typeof payloads, string> = {
-  news_post: "content.manage", email: "broadcasts.send", notice: "notifications.manage", takedown: "content.manage", restore: "content.manage", staff_access: "staff.manage", staff_account: "staff.manage", code_fix: "system.view", code_release: "system.view", restrict: "users.manage", setting: "system.view",
+  news_post: "content.manage", email: "broadcasts.send", notice: "notifications.manage", takedown: "content.manage", restore: "content.manage", group: "content.manage", staff_access: "staff.manage", staff_account: "staff.manage", code_fix: "system.view", code_release: "system.view", restrict: "users.manage", setting: "system.view",
 };
 
 type Row = { id: string; kind: keyof typeof payloads; title: string; preview: Preview; payload: unknown; status: string; result: { message?: string } | null; error: string | null; created_at: string; decided_at: string | null; requested_by: string; expired: boolean; person?: string | null; decided_name?: string | null };
 export const card = (row: Row): ActionCard & { createdAt: string; decidedAt: string | null; person: string | null; decidedBy: string | null } => ({
   id: row.id, kind: row.kind, title: row.title, preview: row.preview, status: row.status === "PENDING" && row.expired ? "EXPIRED" : row.status,
-  result: row.status === "DONE" ? row.result?.message ?? "Done." : row.status === "FAILED" ? row.error ?? "This did not work." : row.status === "CANCELLED" ? "Cancelled. Nothing was changed." : row.status === "RUNNING" ? "Working on it." : row.expired ? "This expired. Ask Noah to prepare it again." : null,
+  result: row.status === "DONE" ? row.result?.message ?? "Done." : row.status === "FAILED" ? row.error ?? "This did not work." : row.status === "CANCELLED" ? row.result?.message ?? "Cancelled. Nothing was changed." : row.status === "RUNNING" ? "Working on it." : row.expired ? "This expired. Ask Noah to prepare it again." : null,
   createdAt: row.created_at, decidedAt: row.decided_at, person: row.person ?? null, decidedBy: row.decided_name ?? null,
 });
 const columns = sql`a.id,a.kind,a.title,a.preview,a.payload,a.status,a.result,a.error,a.created_at::text,a.decided_at::text,a.requested_by,a.expires_at<now() expired`;
@@ -97,6 +99,11 @@ async function run(env: Bindings, staff: AuthenticatedUser, id: string, kind: ke
     if (!done) throw new AppError(409, "CONFLICT", "Nothing changed. The content was already dealt with or edited.");
     const noun = kindName(change.items[0]!.kind, done !== 1), mixed = new Set(change.items.map((item) => item.kind)).size > 1;
     return done + " " + (mixed ? (done === 1 ? "item" : "items") : noun) + (kind === "takedown" ? " taken down. " + (done === 1 ? "The person who posted it was" : "The people who posted them were") + " told why." : " put back.") + (done < change.items.length ? " " + (change.items.length - done) + " had already changed." : "");
+  }
+  if (kind === "group") {
+    const change = payloads.group.parse(raw), scope = await resolveAdminScope(env, staff, change.schoolId ?? undefined, "content.manage"), done = await decideGroup(env, staff.id, scope, change.kind, change.id, change.action, change.reason);
+    if (!done) throw new AppError(409, "CONFLICT", "Nothing changed. The group was already dealt with.");
+    return change.action === "REMOVE" ? "“" + done.name + "” is down. The person who runs it was told why, and " + count(done.membersTold, "member") + " that it closed." : "“" + done.name + "” is open again.";
   }
   if (kind === "staff_access") {
     const { userId, ...access } = payloads.staff_access.parse(raw);
@@ -156,8 +163,8 @@ export async function confirmAction(env: Bindings, staff: AuthenticatedUser, id:
     return card(row);
   }
 }
-export async function cancelAction(env: Bindings, staff: AuthenticatedUser, id: string) {
-  const row = firstRow(await database(env).execute<Row>(sql`with changed as (update app_private.noah_actions set status='CANCELLED',decided_by=${staff.id}::uuid,decided_at=now() where id=${id}::uuid and status='PENDING' returning *) select ${columns} from changed a
+export async function cancelAction(env: Bindings, staff: AuthenticatedUser, id: string, note: string | null = null) {
+  const row = firstRow(await database(env).execute<Row>(sql`with changed as (update app_private.noah_actions set status='CANCELLED',decided_by=${staff.id}::uuid,decided_at=now(),result=case when ${note}::text is null then result else jsonb_build_object('message',${note}::text) end where id=${id}::uuid and status='PENDING' returning *) select ${columns} from changed a
     union all select ${columns} from app_private.noah_actions a where a.id=${id}::uuid and not exists(select 1 from changed)`));
   if (!row) throw new AppError(404, "NOT_FOUND", "Noah has no such change waiting.");
   return card(row);
