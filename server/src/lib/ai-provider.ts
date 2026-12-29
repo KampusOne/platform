@@ -6,6 +6,7 @@ import { workersAICompletion, workersAIConfiguration, type WorkersAIEnvironment 
 import {geminiAcademicCompletion} from './ai-gemini.ts';
 import {groqAcademicCompletion,groqCompletion} from './ai-groq.ts';
 import {academicGatewayConfigured,gatewayAcademicCompletion,gatewayAcademicTranscription} from './ai-gateway.ts';
+import { reliefPlaces, takeOver } from './ai-take-over.ts';
 /** All inference stays server-side behind provider adapters. */
 export type AIMode = "study" | "summary" | "explanation" | "quiz" | "notes" | "timetable";
 export type AITier = "standard" | "pro";
@@ -17,7 +18,7 @@ export type AIEnvironment = WorkersAIEnvironment & import("./kira-inference").In
   HF_REASONING_MODEL?: string; HF_VISION_MODEL?: string; HF_PRO_MODEL?: string; HF_TRANSCRIPTION_MODEL?: string;
   HF_TRANSCRIPTION_FALLBACK_MODEL?: string;
   GROQ_API_KEY?: string; GROQ_TRANSCRIPTION_MODEL?: string;
-  GEMINI_API_KEY?: string; GEMINI_MODEL?: string; GEMINI_TRANSCRIPTION_MODEL?: string;
+  GEMINI_API_KEY?: string; GEMINI_MODEL?: string; GEMINI_TRANSCRIPTION_MODEL?: string; KIRA_GOOGLE_BACKUP?: string;
   AI_DAILY_USER_LIMIT?: string; AI_DAILY_GLOBAL_LIMIT?: string;
 };
 export type AIMedia = { mimeType: string; data: string };
@@ -123,12 +124,15 @@ export function aiCompletionBudget(input: Pick<AIInput,"mode"|"tier"|"sourceDocu
   // short Ask turn. The deadline covers every model attempt, including fallback.
   return { maxTokens: input.tier === "pro" ? (detailed ? 8192 : 6144) : (detailed ? 6144 : 3072), timeoutMs: input.sourceDocument || detailed ? 120000 : 75000 };
 }
+let allowanceGone = 0;
+/** When this copy of the server last saw the daily allowance used up. */
+export const kiraAllowance = () => ({ restingUntil: allowanceGone > Date.now() ? allowanceGone : null });
 export async function completeAI(env: AIEnvironment, input: AIInput, messages: AIMessage[], tools?: AITool[], fetcher: typeof fetch = fetch): Promise<{ text: string; calls: AIToolCall[]; provider: AIProvider }> {
   const config = assertAIConfiguration(env, input.mode, input.media?.mimeType, input.provider, input.tier);
   const budget = aiCompletionBudget(input);
   const startedAt = Date.now();
-  // A conversation that carries private context stays with the provider that
-  // accepted it. Only a fresh, context-free question may move to another one.
+  // A conversation that carries private context does not wander between providers for speed or
+  // convenience. When its own model is down or out of allowance, Noah takes over below.
   const pinned = env.KIRA_STUDY_V2_ENABLED === "true" && input.mode !== "timetable" &&
     Boolean(input.sourceDocument || input.media || input.history?.length || input.systemContext || tools?.length);
   let attempts = 0, activeModel = config.model;
@@ -160,12 +164,15 @@ export async function completeAI(env: AIEnvironment, input: AIInput, messages: A
     let provider: AIProvider = config.provider;
     let payload: { choices?: { message?: { content?: unknown; tool_calls?: unknown }; finish_reason?: string }[]; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } };
     if (config.provider === 'workers-ai') {
+      // Once today's allowance is gone, asking again only costs the student time.
+      if (allowanceGone > Date.now() && input.mode !== 'timetable' && !input.media && reliefPlaces(env, pinned).length) throw new AIProviderError(503, 'AI_PROVIDER_QUOTA', 'Kira has reached its service allowance. Your draft is kept; please try again later.');
       try {
         const alternative = providerConfiguration({ ...env, AI_TEXT_PROVIDER: 'huggingface' }, input.mode, input.media?.mimeType, undefined, input.tier);
         // Dense tables need longer than short document answers. A configured
         // fallback must not cut the vision model off at 60 seconds; keep 30
         // seconds for recovery within the overall academic deadline.
-        const firstAttempt = !pinned && alternative.configured ? (input.mode === 'timetable' ? 120000 : input.sourceDocument ? 60000 : 45000) : budget.timeoutMs;
+        const relieved = input.mode !== 'timetable' && !input.media && reliefPlaces(env, pinned).length > 0;
+        const firstAttempt = relieved ? Math.max(40000, budget.timeoutMs - 25000) : !pinned && alternative.configured ? (input.mode === 'timetable' ? 120000 : input.sourceDocument ? 60000 : 45000) : budget.timeoutMs;
         attempts++;
         payload = await workersAICompletion(env, input, messages, tools, budget.maxTokens, Math.min(deadline - Date.now(), firstAttempt)) as typeof payload;
       } catch (error) {
@@ -239,6 +246,21 @@ export async function completeAI(env: AIEnvironment, input: AIInput, messages: A
     return answer;
   } catch (error) {
     if (attempts > 0) usage(config.provider, "");
+    // Kira is out of allowance, busy or down. Noah answers through another connected account, with the
+    // same rules and tools, and the student sees one answer.
+    if (input.mode !== "timetable" && error instanceof AIProviderError && error.status >= 500 && error.reason !== "AI_INCOMPLETE" && deadline - Date.now() > 3000) {
+      if (error.reason === "AI_PROVIDER_QUOTA" && allowanceGone < Date.now()) allowanceGone = Date.now() + 10 * 60_000;
+      const relief = await takeOver(env, messages, tools, budget.maxTokens, deadline, Boolean(input.sourceDocument || input.history?.length || input.systemContext), fetcher);
+      if (relief) {
+        console.warn(JSON.stringify({ event: "kira.noah_took_over", reason: error.reason, provider: relief.provider, model: relief.model }));
+        input.onLookup?.(["take_over"]);
+        attempts++;
+        activeModel = relief.model;
+        const answer = readAICompletion(relief.payload, input.mode, relief.provider);
+        usage(relief.provider, answer.text, relief.payload.usage);
+        return answer;
+      }
+    }
     if(!pinned&&input.mode!=='timetable'&&env.GROQ_API_KEY&&error instanceof AIProviderError&&error.status>=500&&deadline-Date.now()>1000){
       console.warn(JSON.stringify({event:'ai.provider.fallback',to:'groq',reason:error.reason}));
       try{return readAICompletion(await groqCompletion(env,input,messages,budget.maxTokens,deadline-Date.now(),fetcher,tools),input.mode,'groq');}

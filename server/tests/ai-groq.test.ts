@@ -45,8 +45,8 @@ describe('academic recovery with the existing Groq credential',()=>{
     const generated=await generateAI(env(),{mode:'study',tier:'pro',prompt:'Why?',history:[{prompt:'PRIVATE_HISTORY',text:'PRIVATE_ANSWER'}]},fetcher);
     expect(generated.provider).toBe('groq');
     const body=JSON.parse(String(fetcher.mock.calls.at(-1)![1]!.body));
-    expect(body.model).toBe('openai/gpt-oss-20b');expect(JSON.stringify(body.messages)).toContain('PRIVATE_HISTORY');expect(JSON.stringify(body.messages)).toContain('PRIVATE_ANSWER');
-    expect(body.response_format).toBeUndefined();expect(body.max_completion_tokens).toBe(4096);fetcher.mockClear();
+    expect(body.model).toBe('openai/gpt-oss-120b');expect(JSON.stringify(body.messages)).toContain('PRIVATE_HISTORY');expect(JSON.stringify(body.messages)).toContain('PRIVATE_ANSWER');
+    expect(body.response_format).toBeUndefined();expect(body.max_completion_tokens).toBeGreaterThan(4096);expect(body.max_completion_tokens).toBeLessThan(7800);fetcher.mockClear();
     await expect(groqAcademicCompletion(env(),{...input(),deadline:Date.now()-1},[],2048,150000,fetcher)).rejects.toMatchObject({reason:'AI_TIMEOUT'});
     expect(fetcher).not.toHaveBeenCalled();
   });

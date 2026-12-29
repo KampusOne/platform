@@ -4,6 +4,7 @@ import {
   AppState,
   Easing,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -188,15 +189,16 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
       if (s === "active") void (active ? reconcile() : checkPilot());
     });
     // Android may restore focus from the notification shade without an AppState transition.
-    const restored = AppState.addEventListener("focus", () => {
+    // Only Android has this event: a browser refuses to subscribe to it.
+    const restored = Platform.OS === "android" ? AppState.addEventListener("focus", () => {
       if (active && engine.room) void reconcile();
-    });
+    }) : undefined;
     void checkPilot();
     return () => {
       current = false;
       clearInterval(looking);
       focus.remove();
-      restored.remove();
+      restored?.remove();
       unsubscribe?.();
       engine.dispose();
       close();
