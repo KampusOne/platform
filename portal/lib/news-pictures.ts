@@ -1,5 +1,5 @@
 /**
- * Campus One's own pictures, drawn by code: flat shapes, one light source, six moods. A topic, a seed and a
+ * KampusOne's own pictures, drawn by code: flat shapes, one light source, six moods. A topic, a seed and a
  * mood always give the same picture, and another seed gives another one, so there are thousands of them.
  * Every drawing is original. No photo, logo or trademark is copied.
  */

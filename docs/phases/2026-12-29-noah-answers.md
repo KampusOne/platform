@@ -1,0 +1,41 @@
+# Noah answers
+
+29 December 2026. The owner wrote to Noah on Slack and in the dashboard for an evening. Noah did most of the work, and still answered nearly every message with "Noah could not think just now". This phase is about that, about alerts that never arrived, and about the name of the app.
+
+## Why it happened
+
+1. **A bug of ours.** After Noah used a tool, the next message to the model had no text (`content: null`). Cloudflare refused that second step with error 5006. The job was done, only the last sentence was lost. (Fixed on the same day in the release before this one, for Noah and for Kira.)
+2. **The free AI allowance ran out** at about 19:30 Nigerian time: 10,000 units a day for Kira, Noah and voice together. One long answer that was read aloud used about 60% of it. The standard voice now stops after 1,000 characters a day unless the owner raises it.
+3. **The backup was smaller than we thought.** Groq's free service allows 100 questions a day for each model since 14 December.
+
+## What changed
+
+**He knows more without a model.** `server/src/noah/quick.ts` answers from the data in a few milliseconds: people, money, posts, storage, what waits, who waits for support, one person's whole record, how an email is going, campus stories, trending posts, his list, tags, reminders, whether Slack works. An order that is beyond doubt is carried out the same way: a post link with "take it down" in the same or the next message, "put it back", "send it", "cancel", "post 1 and skip 2", "remind me tomorrow at 9 to …". Everything else goes to a model. When no model is free, a wider reading of the same rules is tried, then what his tools already found is told in words (`say.ts`), and only then the plain truth, with a promise that is kept: the question is answered later in the same chat.
+
+**He thinks in more places** (`model.ts`): his own server when one is set, Gemma 4 on Cloudflare, gpt-oss-120b on Cloudflare, then three models on Groq. A place that refused rests for as long as it said. His desk waits up to 130 seconds for a free place instead of giving up, and takes messages that arrive while he works.
+
+**He follows up.** "How's the email you sent going?" reports on the last email and never writes a new one. What arrived is asked from Resend every minute while something is open (`services/mail-arrivals.ts`), so no webhook is needed. A key that may only send cannot ask; Noah then says so. When a mailing is finished he tells how many have it in their inbox and whom it could not reach.
+
+**Alerts reach him.** Without a chosen channel they go to his direct message with Noah. When Slack is away they wait. The test message on Controls, Noah and Slack goes to the same place.
+
+**Tags and a list.** `app_private.person_tags` and `app_private.noah_list`. Tags are on a person's record and in the filter of the People page, and an email can go to everyone with a tag. The list is in the chat, in Slack and on Noah's page.
+
+**The name is KampusOne** in the dashboard, emails, notifications, the app and the map site. What Noah writes passes `ourName()`, so a model that splits the name is corrected.
+
+**Songs.** The file check read only the first bytes and refused songs that are MP4 inside, whatever the name says. `lib/sound-file.ts` reads the whole file and accepts every MP4 or M4A with sound and no video, and MP3 files with rubbish in front. A WebM, Ogg, AMR or video file is refused with its real name. The licence field explains itself when it names only where a file came from.
+
+**A crash.** An older chat whose prepared change was no longer among the latest hundred made Noah's page blank. A chat now loads its own changes.
+
+## Database
+
+`20261229220000_noah_notes`: two small tables, a view for Noah's own questions, a state column, one partial index. It only adds.
+
+## Not done, and why
+
+- **Views and likes that nobody made** are not built. They would mislead students and sellers and break the rules of the app stores. A boost shows a post to real people.
+- **Real AI answers** were tried only a little, because the allowance of the day was gone. `noah.answered` in the logs says for every answer whether it was thought, quick or rescued.
+- **Files sent to Noah in Slack** are not opened. He says so.
+
+## Checks
+
+`server/tests/noah-answers.test.ts` (his real messages while every model refuses), `noah-desk.test.ts` (the queue, waiting, alerts by direct message), `noah-operations.test.ts` (tags, list, old chats, songs through the API), `src/noah/when.test.ts`, `src/lib/sound-file.test.ts`.

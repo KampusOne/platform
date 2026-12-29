@@ -20,7 +20,7 @@ export async function codeAccess(env: Bindings): Promise<Access | null> {
   return row?.repo && token ? { repo: row.repo, token } : null;
 }
 async function call<T>(access: Access, method: string, path: string, body?: unknown, accept = "application/vnd.github+json"): Promise<T> {
-  const response = await fetch(API + path, { method, headers: { Authorization: "Bearer " + access.token, Accept: accept, "User-Agent": "campus-one-noah", "X-GitHub-Api-Version": "2022-11-28", ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15_000) });
+  const response = await fetch(API + path, { method, headers: { Authorization: "Bearer " + access.token, Accept: accept, "User-Agent": "kampusone-noah", "X-GitHub-Api-Version": "2022-11-28", ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15_000) });
   if (response.status === 404) throw new AppError(404, "NOT_FOUND", "GitHub does not know that file or change.");
   if (response.status === 401) throw new AppError(409, "CONFLICT", "GitHub refused the key. Create a new one and save it under Noah and Slack.");
   if (response.status === 403 || response.status === 429) throw new AppError(409, "CONFLICT", "GitHub refused this. The key may miss a permission, or GitHub is asking for a short pause.");

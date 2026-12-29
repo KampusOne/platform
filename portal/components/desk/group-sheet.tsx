@@ -10,7 +10,7 @@ export type GroupRow = { kind: "GROUP" | "CIRCLE" | "CLASS"; sort: string; id: s
 type Detail = { group: GroupRow; members: { id: string; name: string; username: string | null; image: string | null; role: string; joined_at: string | null }[]; words: { id: string; author_id: string; author: string | null; text: string; at: string }[]; readable: boolean; history: { reason: string; created_at: string; restored_at: string | null; restore_reason: string | null; staff: string; restored_by: string }[]; days: { day: string; value: number }[] };
 export const groupNames: Record<string, string> = { COMMUNITY: "Community", STUDY_GROUP: "Study group", STUDY_CIRCLE: "Study group", GROUP_CHAT: "Group chat", INFO_GROUP: "Information group", CLASS: "Class" };
 export const GroupState = ({ row }: { row: GroupRow }) => row.closed_at ? <Tag tone="bad">Taken down</Tag> : row.archived_at ? <Tag>Archived</Tag> : <Tag tone="good">Open</Tag>;
-const reasons = ["This group was used to insult or threaten people.", "This group shared sexual content, which is not allowed on Campus One.", "This group was used for exam malpractice.", "This group was used for a scam."];
+const reasons = ["This group was used to insult or threaten people.", "This group shared sexual content, which is not allowed on KampusOne.", "This group was used for exam malpractice.", "This group was used for a scam."];
 
 /** One group, with everything staff may know about it. What people write in a private group is not part of that. */
 export function GroupSheet({ row, extra, onClose, onDone }: { row: Pick<GroupRow, "kind" | "id" | "name">; extra?: ReactNode; onClose(): void; onDone?(): void }) {

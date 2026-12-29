@@ -10,7 +10,7 @@ import { tellByEmail } from "../lib/support-mail";
 export const contentKinds = ["POST", "COMMENT", "PRODUCT", "STORE", "MATERIAL", "TUTORIAL", "STORY", "EVENT", "PRODUCT_REVIEW", "PROFILE"] as const;
 export type ContentKind = (typeof contentKinds)[number];
 export const contentLabels = ["THREAT", "HARASSMENT", "PROFANITY", "SEXUAL", "SCAM", "HATE", "RECRUITMENT"] as const;
-type Label = (typeof contentLabels)[number];
+export type Label = (typeof contentLabels)[number];
 type Item = { kind: ContentKind; id: string; content: string; changed_at: string };
 export type Finding = { kind: ContentKind; id: string; label: Label; severity: number; reason: string; source: "WORDS" | "AI" };
 

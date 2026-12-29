@@ -35,5 +35,5 @@ export function LinkSheet({ link, onClose }: { link: string; onClose(): void }) 
 export function LinkBox({ title = "Open a link", note = "In the app, press Share on a post, product, group or profile and copy the link." }: { title?: string; note?: string }) {
   const [text, setText] = useState(""), [open, setOpen] = useState<string | null>(null), good = isAppLink(text);
   return <Block title={title} note={note}><form className="d-row" onSubmit={(event) => { event.preventDefault(); if (good) setOpen(text.trim()); }}><span style={{ flex: "1 1 240px" }}><Text value={text} onChange={setText} placeholder="https://kampusone.app/s/post/…" label="Link from the app" mode="url" /></span><Button type="submit" kind="main" disabled={!good}>Open it</Button></form>
-    {text.trim().length > 12 && !good ? <p className="d-hint" style={{ marginTop: 8 }}>That is not a Campus One link.</p> : null}{open ? <LinkSheet key={open} link={open} onClose={() => { setOpen(null); setText(""); }} /> : null}</Block>;
+    {text.trim().length > 12 && !good ? <p className="d-hint" style={{ marginTop: 8 }}>That is not a KampusOne link.</p> : null}{open ? <LinkSheet key={open} link={open} onClose={() => { setOpen(null); setText(""); }} /> : null}</Block>;
 }

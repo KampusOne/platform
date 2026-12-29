@@ -20,8 +20,9 @@ it("keeps a student's own conversation away from Google unless the owner allowed
   expect(reliefPlaces({ ...keys, KIRA_GOOGLE_BACKUP: "true" }, true).map((place) => place.name)).toContain("Google");
 });
 it("moves on when a place refuses, and leaves that place alone for a while", async () => {
-  const fetcher = vi.fn<typeof fetch>(async (_url, request) => String((request as RequestInit).body).includes("120b") ? new Response(null, { status: 429 }) : answer());
+  const fetcher = vi.fn<typeof fetch>(async (_url, request) => /120b|qwen/.test(String((request as RequestInit).body)) ? new Response(null, { status: 429 }) : answer());
   expect((await takeOver(keys, question, undefined, 2000, soon(), true, fetcher))?.model).toBe("openai/gpt-oss-20b");
+  expect(fetcher.mock.calls.map((call) => JSON.parse(String(call[1]!.body)).model)).toEqual(["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]);
   fetcher.mockClear();
   await takeOver(keys, question, undefined, 2000, soon(), true, fetcher);
   expect(fetcher).toHaveBeenCalledTimes(1);
@@ -30,7 +31,7 @@ it("tells another company's model about earlier tool calls in words", async () =
   const fetcher = vi.fn<typeof fetch>(async (url) => String(url).includes("groq") ? new Response(null, { status: 500 }) : answer());
   const talk: AIMessage[] = [...question, { role: "assistant", content: null, tool_calls: [{ id: "a", type: "function", function: { name: "calculate", arguments: "{}" } }] }, { role: "tool", tool_call_id: "a", content: "42" }];
   await takeOver(keys, talk, tools, 2000, soon(), false, fetcher);
-  const sent = JSON.parse(String(fetcher.mock.calls[1]![1]!.body)) as { messages: AIMessage[] };
+  const sent = JSON.parse(String(fetcher.mock.calls.find(([url]) => String(url).includes("googleapis"))![1]!.body)) as { messages: AIMessage[] };
   expect(sent.messages.some((message) => message.role === "tool" || message.tool_calls)).toBe(false);
   expect(String(sent.messages.at(-1)!.content)).toContain("42");
 });

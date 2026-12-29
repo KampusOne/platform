@@ -37,7 +37,7 @@ export async function newsCard(card: NewsCard) {
     <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", flexGrow: 1, padding: "40px 56px 40px" }}>
       <div style={{ display: "flex", fontFamily: "Lato", fontWeight: 900, fontSize: headlineSize(card.headline), lineHeight: 1.14, letterSpacing: "-0.02em" }}>{card.headline.slice(0, 150)}</div>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 29 }}>
-        <div style={{ display: "flex", alignItems: "center" }}><div style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 58, height: 58, marginRight: 16, borderRadius: 14, background: "#f8fbf5" }}><img src={dataUri(mark, "image/svg+xml")} width={38} height={38} alt="" /></div>Campus One News</div>
+        <div style={{ display: "flex", alignItems: "center" }}><div style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 58, height: 58, marginRight: 16, borderRadius: 14, background: "#f8fbf5" }}><img src={dataUri(mark, "image/svg+xml")} width={38} height={38} alt="" /></div>KampusOne News</div>
         <div style={{ display: "flex", color: "#b7cbbf" }}>{card.school.length > 40 ? card.school.slice(0, 39).trimEnd() + "…" : card.school}</div>
       </div>
     </div>
@@ -71,7 +71,7 @@ export async function yearCard(card: YearCard) {
     <img src={dataUri(scene, "image/jpeg")} width={size} height={566} alt="" />
     <div style={{ display: "flex", width: size, height: 12, background: clay.mid }} />
     <div style={{ display: "flex", flexDirection: "column", flexGrow: 1, justifyContent: "space-between", padding: "64px 72px 72px" }}>
-      <div style={{ display: "flex", flexDirection: "column" }}><div style={{ display: "flex", fontSize: 38, color: "#b7cbbf" }}>{(card.name ? card.name + "’s " : "My ") + card.year + " on Campus One"}</div><div style={{ display: "flex", marginTop: 14, fontFamily: "Lato", fontWeight: 900, fontSize: card.title.length > 18 ? 92 : 112, lineHeight: 1.02, letterSpacing: "-0.025em" }}>{card.title}</div></div>
+      <div style={{ display: "flex", flexDirection: "column" }}><div style={{ display: "flex", fontSize: 38, color: "#b7cbbf" }}>{(card.name ? card.name + "’s " : "My ") + card.year + " on KampusOne"}</div><div style={{ display: "flex", marginTop: 14, fontFamily: "Lato", fontWeight: 900, fontSize: card.title.length > 18 ? 92 : 112, lineHeight: 1.02, letterSpacing: "-0.025em" }}>{card.title}</div></div>
       <div style={{ display: "flex", flexDirection: "column" }}>{card.facts.map(([label, value]) => <div key={label} style={{ display: "flex", alignItems: "baseline", padding: "26px 0", borderTop: "2px solid #2b6252" }}><div style={{ display: "flex", width: 330, fontFamily: "Lato", fontWeight: 900, fontSize: 88, letterSpacing: "-0.02em", color: clay.sun }}>{grouped(value)}</div><div style={{ display: "flex", fontSize: 38 }}>{label}</div></div>)}
         {card.topic ? <div style={{ display: "flex", padding: "26px 0", borderTop: "2px solid #2b6252", fontSize: 38 }}><span style={{ color: "#b7cbbf", marginRight: 12 }}>Studied most:</span>{card.topic}</div> : null}</div>
       <div style={{ display: "flex", alignItems: "center", fontSize: 36 }}><div style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 74, height: 74, marginRight: 20, borderRadius: 18, background: "#f8fbf5" }}><img src={dataUri(mark, "image/svg+xml")} width={48} height={48} alt="" /></div>kampusone.app</div>
@@ -90,4 +90,4 @@ export async function privateYearCard(request: Request, getKey: JWTVerifyGetKey 
   try { return sent(await yearCard(card)); }
   catch (error) { console.error(JSON.stringify({ event: "year.card_failed", reason: error instanceof Error ? error.message.slice(0, 80) : "unknown" })); return new Response(null, { status: 502, headers }); }
 }
-export const sampleYear = async () => sent(await yearCard({ kind: "year", year: 2026, name: "Ada", title: "Night reader", facts: [["days on Campus One", 143], ["days in a row", 21], ["questions to Kira", 212], ["people saw your posts", 1804]], topic: "Chemistry" }), "public, max-age=3600, s-maxage=86400");
+export const sampleYear = async () => sent(await yearCard({ kind: "year", year: 2026, name: "Ada", title: "Night reader", facts: [["days on KampusOne", 143], ["days in a row", 21], ["questions to Kira", 212], ["people saw your posts", 1804]], topic: "Chemistry" }), "public, max-age=3600, s-maxage=86400");

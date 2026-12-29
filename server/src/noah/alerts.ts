@@ -3,7 +3,7 @@ import type { Bindings } from "../types";
 import { database } from "../lib/database";
 import { insightPeriod, insights } from "../lib/insights";
 import { noahSettings } from "./settings";
-import { relaySupport } from "./support";
+import { ownerChannel, ownerInSlack, relaySupport } from "./support";
 import { postSlack, type Block, type SlackReply } from "./slack";
 import { keepDelivery } from "./slack-check";
 import { adminOrigin, naira } from "./words";
@@ -20,7 +20,14 @@ export async function sendAlerts(env: Bindings) {
   const relayed = await noahSettings(env).then((settings) => relaySupport(env, settings)).catch((error) => { console.warn(JSON.stringify({ level: "warn", event: "noah.support_relay_failed", message: error instanceof Error ? error.message.slice(0, 120) : "unknown" })); return 0; });
   const waiting = await db.execute<Waiting>(sql`select a.id::text,a.kind,a.title,a.body,a.path,u.name school from app_private.noah_alerts a left join public.universities u on u.id=a.institution_id where a.slack_state='WAITING' order by a.id limit 12`);
   if (!waiting.rows.length) return { sent: relayed };
-  const settings = await noahSettings(env), channel = settings.channel?.id, wanted = new Set<string>(settings.alerts);
+  const settings = await noahSettings(env), wanted = new Set<string>(settings.alerts);
+  // Without a chosen channel they go to his own chat with Noah. An alert that nobody can see is no alert.
+  let channel = settings.enabled && settings.token ? settings.channel?.id ?? null : null;
+  if (!channel && settings.enabled && (await ownerInSlack(env, settings))) {
+    channel = await ownerChannel(env, settings).catch(() => null);
+    // Slack is away for a moment. The alerts wait for the next minute instead of being dropped.
+    if (!channel) return { sent: relayed };
+  }
   const chosen = settings.enabled && settings.token && channel ? waiting.rows.filter((alert) => wanted.has(alert.kind) && (alert.kind !== "SUPPORT" || alert.path?.includes("mail="))) : [];
   const skipped = waiting.rows.filter((alert) => !chosen.includes(alert)).map((alert) => alert.id);
   let state = "SENT";

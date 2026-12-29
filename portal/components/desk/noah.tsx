@@ -9,11 +9,11 @@ import { when } from "./format";
 import { Icon } from "./icons";
 import { problem, useRead } from "./read";
 import { RichText } from "./rich-text";
-import { Button, Status, useAct, useToast } from "./ui";
+import { Button, Go, Status, useAct, useToast } from "./ui";
 
 export type NoahChart = { title: string; type: "bar" | "line" | "pie"; unit?: ChartUnit; points: { label: string; value: number }[] };
 export type Action = { id: string; kind: string; title: string; preview: { lines: { label: string; value: string }[]; body?: string; warning?: string; campaign?: string }; status: string; result: string | null; createdAt?: string; person?: string | null; decidedBy?: string | null };
-type Extra = { charts?: NoahChart[]; actions?: Action[]; sources?: { title: string; url: string }[] };
+type Extra = { charts?: NoahChart[]; actions?: Action[]; sources?: { title: string; url: string }[]; /** Pages of the dashboard that belong to the answer. */ links?: { title: string; path: string }[] };
 type Message = { id: string; role: "user" | "assistant"; text: string; data: Extra };
 type Saved = { working: { step: string } | null; messages: { id: string; role: Message["role"]; content: string; data: Extra | null }[] | null; actions: Action[] | null };
 type Noah = { mine: boolean; open: boolean; step: string; setOpen(open: boolean): void; ask(text: string): void; messages: Message[]; busy: boolean; error: string; thread: string | null; start(): void; load(id: string): Promise<void>; settle(action: Action): void; listen(): Promise<void>; /** Words waiting in the writing field, such as the start of a change. */ hint: string; setHint(words: string): void };
@@ -26,13 +26,15 @@ export function NoahProvider({ children }: { children: ReactNode }) {
   const { owner: mine } = useDesk();
   const [open, setOpen] = useState(false), [messages, setMessages] = useState<Message[]>([]), [thread, setThread] = useState<string | null>(null), [busy, setBusy] = useState(false), [step, setStep] = useState(""), [error, setError] = useState(""), [hint, setHint] = useState("");
   const running = useRef(false), current = useRef<string | null>(null), next = useRef(1), last = useRef("");
+  /** Messages on their way, in the order they were written, and the one watch over his work. */
+  const sending = useRef<Promise<void>>(Promise.resolve()), waiting = useRef(0), watching = useRef<Promise<void> | null>(null);
   const show = useCallback((saved: Saved) => {
     last.current = saved.messages?.at(-1)?.id ?? last.current;
     const latest = new Map((saved.actions ?? []).map((action) => [action.id, action]));
-    setMessages((saved.messages ?? []).map((message) => ({ id: message.id, role: message.role, text: message.content, data: { ...message.data, actions: message.data?.actions?.map((action) => latest.get(action.id) ?? action) } })));
+    setMessages((saved.messages ?? []).map((message) => ({ id: message.id, role: message.role, text: message.content, data: { ...message.data, actions: message.data?.actions?.flatMap((action) => { const now = latest.get(action.id) ?? action; return now.preview ? [now] : []; }) } })));
   }, []);
   /** Noah works on the server. The page asks how far he is, so closing it or losing the network never loses the answer. */
-  const follow = useCallback(async (id: string) => {
+  const watch = useCallback(async (id: string) => {
     for (let lost = 0, from = Date.now(); Date.now() - from < 12 * 60_000;) {
       await new Promise((done) => setTimeout(done, lost ? 3000 : 900));
       try {
@@ -44,16 +46,26 @@ export function NoahProvider({ children }: { children: ReactNode }) {
       } catch (caught) { if (++lost > 20) throw caught; }
     }
   }, [show]);
+  const follow = useCallback(async (id: string) => {
+    while (watching.current) await watching.current.catch(() => undefined);
+    const mine = watch(id).finally(() => { watching.current = null; });
+    watching.current = mine;
+    await mine;
+  }, [watch]);
+  /** He may write again while Noah is busy. The messages go out one after the other and are answered in that order. */
   const ask = useCallback((text: string) => {
+    const words = text.trim();
     setOpen(true);
-    if (running.current || !text.trim()) return;
-    running.current = true; setBusy(true); setStep(""); setError("");
-    setMessages((old) => [...old, { id: `q${next.current++}`, role: "user", text: text.trim(), data: {} }]);
-    portalApi<{ threadId: string; working?: boolean; answer?: Extra & { text: string } }>("/v1/admin/noah/chat", { method: "POST", body: JSON.stringify({ threadId: current.current, message: text.trim() }), timeoutMs: 110_000 }).then(async ({ threadId, answer }) => {
-      current.current = threadId; setThread(threadId);
+    if (!words) return;
+    if (!running.current) setStep("");
+    running.current = true; waiting.current++; setBusy(true); setError("");
+    setMessages((old) => [...old, { id: `q${next.current++}`, role: "user", text: words, data: {} }]);
+    const sent = sending.current.then(() => portalApi<{ threadId: string; working?: boolean; answer?: Extra & { text: string } }>("/v1/admin/noah/chat", { method: "POST", body: JSON.stringify({ threadId: current.current, message: words }), timeoutMs: 110_000 })).then((reply) => { current.current = reply.threadId; setThread(reply.threadId); return reply; });
+    sending.current = sent.then(() => undefined, () => undefined);
+    sent.then(async ({ threadId, answer }) => {
       if (answer) setMessages((old) => [...old, { id: `a${next.current++}`, role: "assistant", text: answer.text, data: answer }]);
       else await follow(threadId);
-    }).catch((caught: unknown) => setError(problem(caught))).finally(() => { running.current = false; setBusy(false); setStep(""); });
+    }).catch((caught: unknown) => setError(problem(caught))).finally(() => { if (--waiting.current) return; running.current = false; setBusy(false); setStep(""); });
   }, [follow]);
   const start = useCallback(() => { if (running.current) return; current.current = null; setThread(null); setMessages([]); setError(""); }, []);
   const load = useCallback(async (id: string) => {
@@ -101,19 +113,19 @@ function EmailLook({ id }: { id: string }) {
   return read.data ? <div className="d-mail__frame is-wide" style={{ position: "static", height: 460, marginTop: 10 }}><iframe title="How the email looks" sandbox="" srcDoc={read.data.html} /></div> : <p className="d-hint" style={{ marginTop: 10 }}>{read.error || "Opening the email"}</p>;
 }
 
-const tips = ["What needs my attention today?", "How much did we make this month?", "Who is waiting for an answer from support?", "Find campus news from today and prepare a post", "Every Monday at 8, send me the week in numbers", "What is trending on campus?", "Show me the busiest group chats"];
+const tips = ["What needs my attention today?", "How is my last email doing?", "How much did we make this month?", "Who is waiting for an answer from support?", "Find campus news from today and prepare a post", "Every Monday at 8, send me the week in numbers", "What is trending on campus?"];
 
 /* Speaking instead of typing uses the browser's own ear, where it has one. */
 type Heard = { results: ArrayLike<ArrayLike<{ transcript: string }>> };
 type Ear = { lang: string; continuous: boolean; interimResults: boolean; onresult: ((event: Heard) => void) | null; onend: (() => void) | null; onerror: ((event: { error: string }) => void) | null; start(): void; stop(): void };
 const earOf = () => { const all = window as unknown as Record<string, (new () => Ear) | undefined>; return all.SpeechRecognition ?? all.webkitSpeechRecognition; };
 function Composer({ big }: { big?: boolean }) {
-  const { ask, busy, hint, setHint } = useNoah(), toast = useToast(), [text, setText] = useState(""), [hears] = useState(() => typeof window !== "undefined" && Boolean(earOf())), [listening, setListening] = useState(false), ear = useRef<Ear | null>(null), field = useRef<HTMLTextAreaElement>(null);
+  const { ask, hint, setHint } = useNoah(), toast = useToast(), [text, setText] = useState(""), [hears] = useState(() => typeof window !== "undefined" && Boolean(earOf())), [listening, setListening] = useState(false), ear = useRef<Ear | null>(null), field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { if (big && window.matchMedia("(min-width: 1021px)").matches) field.current?.focus(); return () => ear.current?.stop(); }, [big]);
   // "Change something" on a card puts the first words here and the cursor behind them.
   if (hint && text !== hint) { setText(hint); setHint(""); }
   useEffect(() => { if (/^Change it: $/.test(text)) { const node = field.current; node?.focus(); node?.setSelectionRange(text.length, text.length); } }, [text]);
-  const send = () => { if (!text.trim() || busy) return; ear.current?.stop(); ask(text); setText(""); };
+  const send = () => { if (!text.trim()) return; ear.current?.stop(); ask(text); setText(""); };
   const listen = () => {
     if (listening) { ear.current?.stop(); return; }
     const Made = earOf();
@@ -129,7 +141,7 @@ function Composer({ big }: { big?: boolean }) {
   };
   return <form className={`d-write${listening ? " is-listening" : ""}`} onSubmit={(event) => { event.preventDefault(); send(); }}>
     <textarea ref={field} rows={1} value={text} placeholder={listening ? "Listening" : "Ask Noah, or paste a link and tell him what to do"} aria-label="Ask Noah" maxLength={4000} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !/android|iphone|ipad/i.test(navigator.userAgent)) { event.preventDefault(); send(); } }} />
-    <div>{hears ? <button type="button" className="d-write__mic" aria-pressed={listening} aria-label={listening ? "Stop listening" : "Speak instead of typing"} title={listening ? "Stop" : "Speak"} onClick={listen}><Icon name={listening ? "stop" : "mic"} size={20} /></button> : null}<button type="submit" className="d-write__go" aria-label="Send" disabled={busy || !text.trim()}><Icon name="up" size={20} /></button></div></form>;
+    <div>{hears ? <button type="button" className="d-write__mic" aria-pressed={listening} aria-label={listening ? "Stop listening" : "Speak instead of typing"} title={listening ? "Stop" : "Speak"} onClick={listen}><Icon name={listening ? "stop" : "mic"} size={20} /></button> : null}<button type="submit" className="d-write__go" aria-label="Send" disabled={!text.trim()}><Icon name="up" size={20} /></button></div></form>;
 }
 function Copy({ text }: { text: string }) {
   const [done, setDone] = useState(false);
@@ -150,6 +162,7 @@ export function NoahPanel({ onClose, page, name, before }: { onClose?(): void; p
       {messages.map((message) => message.role === "user" ? <p key={message.id} className="d-chat__me">{message.text}</p> : <div key={message.id} className="d-chat__it">
         <RichText text={message.text} />{message.data.charts?.map((chart) => <div key={chart.title} className="d-paper"><NoahDrawing chart={chart} /></div>)}
         {message.data.actions?.map((action) => <ActionPaper key={action.id} action={action} onDone={(next) => { settle(next); router.refresh(); }} />)}
+        {message.data.links?.length ? <div className="d-row">{message.data.links.map((link) => <Go key={link.path} href={link.path} small>{link.title}</Go>)}</div> : null}
         <div className="d-chat__foot"><Copy text={message.text} />{message.data.sources?.length ? <span>From {message.data.sources.map((source, index) => <span key={source.url}>{index ? ", " : ""}<a href={source.url} target="_blank" rel="noreferrer">{source.title}</a></span>)}</span> : null}</div></div>)}
       {busy ? <div className="d-chat__wait" role="status"><i /><i /><i /><span>{step || "Thinking"}</span></div> : null}
       {error ? <div className="d-chat__it" role="alert"><p className="is-bad">{error}</p></div> : null}

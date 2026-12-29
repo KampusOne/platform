@@ -56,7 +56,7 @@ export async function lessonsFor(env: Bindings, who: "KIRA" | "NOAH", question: 
     }
     if (!lines.length) return "";
     await database(env).execute(sql`update app_private.ai_lessons set uses=uses+1 where id=any(${sql.param(used)}::uuid[]) and kind<>'RULE'`).catch(() => undefined);
-    return "What the Campus One team taught you. Trust it over your own guess when it answers the question, say it in your own words, and never mention that you were taught:\n" + lines.join("\n");
+    return "What the KampusOne team taught you. Trust it over your own guess when it answers the question, say it in your own words, and never mention that you were taught:\n" + lines.join("\n");
   } catch { return ""; }
 }
 export const forgetLessonPause = () => { none = 0; };
@@ -64,5 +64,5 @@ export const forgetLessonPause = () => { none = 0; };
 /** Chat examples in the format open models are trained with, for the day the team trains its own copy. */
 export async function trainingFile(env: Bindings) {
   const rows = (await database(env).execute<{ audience: string; question: string; answer: string }>(sql`select audience,question,answer from app_private.ai_lessons where active and kind in ('ANSWER','FACT') and question<>'' order by updated_at`)).rows;
-  return rows.map((row) => JSON.stringify({ messages: [{ role: "system", content: row.audience === "NOAH" ? "You are Noah, the operations assistant of Campus One." : "You are Kira, the campus and study assistant of Campus One." }, { role: "user", content: row.question }, { role: "assistant", content: row.answer }] })).join("\n") + (rows.length ? "\n" : "");
+  return rows.map((row) => JSON.stringify({ messages: [{ role: "system", content: row.audience === "NOAH" ? "You are Noah, the operations assistant of KampusOne." : "You are Kira, the campus and study assistant of KampusOne." }, { role: "user", content: row.question }, { role: "assistant", content: row.answer }] })).join("\n") + (rows.length ? "\n" : "");
 }

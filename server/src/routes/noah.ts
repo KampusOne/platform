@@ -11,10 +11,10 @@ import { insightPeriod, insights, waitingWork, type Waiting } from "../lib/insig
 import { saveSetting, settingRecord, settingSchemas, type SettingKey } from "../lib/platform-settings";
 import { sha256 } from "../lib/security";
 import { currentUser } from "../middleware/auth";
-import { cancelAction, confirmAction, prepare, recentActions, sendNotice } from "../noah/actions";
+import { cancelAction, confirmAction, prepare, recentActions, sendNotice, threadActions } from "../noah/actions";
 import { askNoah, openThread } from "../noah/agent";
 import { codeStatus, saveCodeAccess } from "../noah/code";
-import { handOver } from "../noah/desk";
+import { handOver, refreshCards } from "../noah/desk";
 import { forgetLessonPause, lessonShape, listLessons, removeLesson, saveLesson, trainingFile } from "../noah/lessons";
 import { kitList, kitNames, runKit } from "../noah/repairs";
 import { storageReport } from "../noah/storage";
@@ -24,6 +24,8 @@ import { slack, slackManifest, slackProblem } from "../noah/slack";
 import { channelId, checkSlack, chooseChannel, lastSlackEvent, postOrExplain, slackScopes } from "../noah/slack-check";
 import { answerStray, mailSettings, saveMailSettings, strayMails } from "../lib/support-mail";
 import { cancelFollowUp, waitingFollowUps } from "../noah/reminders";
+import { addToList, openList } from "../noah/notes";
+import { ownerChannel } from "../noah/support";
 import type { AuthenticatedUser, Bindings, Variables } from "../types";
 
 type AppContext = Context<{ Bindings: Bindings; Variables: Variables }>;
@@ -31,7 +33,7 @@ type AppContext = Context<{ Bindings: Bindings; Variables: Variables }>;
 export const noahRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 /** Noah works for the owner alone. Other staff keep the alerts their own access includes. */
 noahRoutes.use("/noah/*", async (c, next) => {
-  if (!/\/noah\/alerts(\/read)?$/.test(c.req.path) && !currentUser(c).operatorRoles.includes("PLATFORM_ADMIN")) throw new AppError(403, "FORBIDDEN", "Noah answers only to the owner of Campus One.");
+  if (!/\/noah\/alerts(\/read)?$/.test(c.req.path) && !currentUser(c).operatorRoles.includes("PLATFORM_ADMIN")) throw new AppError(403, "FORBIDDEN", "Noah answers only to the owner of KampusOne.");
   await next();
 });
 const owner = (user: AuthenticatedUser) => { if (!user.operatorRoles.includes("PLATFORM_ADMIN")) throw new AppError(403, "FORBIDDEN", "Only a platform administrator can change this."); };
@@ -75,7 +77,7 @@ noahRoutes.get("/noah/threads/:id", async (c) => {
   if (since && !working && !firstRow(await database(c.env).execute(sql`select 1 from app_private.noah_messages where thread_id=${threadId}::uuid and id>${since}::bigint limit 1`))) return c.json({ threadId, working: null, messages: null, actions: null });
   const [messages, actions] = await Promise.all([
     database(c.env).execute(sql`select id::text,role,content,data,created_at from (select * from app_private.noah_messages where thread_id=${threadId}::uuid order by id desc limit 100) m order by m.id`),
-    recentActions(c.env, currentUser(c), 100),
+    threadActions(c.env, threadId),
   ]);
   return c.json({ threadId, working, messages: messages.rows, actions });
 });
@@ -84,8 +86,10 @@ noahRoutes.delete("/noah/threads/:id", async (c) => {
   return c.json({ deleted: true });
 });
 noahRoutes.get("/noah/actions", async (c) => c.json({ actions: await recentActions(c.env, currentUser(c)) }));
-noahRoutes.post("/noah/actions/:id/confirm", async (c) => c.json({ action: await confirmAction(c.env, currentUser(c), id(c.req.param("id")), sharedCache(c)) }));
-noahRoutes.post("/noah/actions/:id/cancel", async (c) => c.json({ action: await cancelAction(c.env, currentUser(c), id(c.req.param("id"))) }));
+/** The same change may also stand in Slack with buttons. It loses them once it is decided here. */
+const tidySlack = (c: AppContext, action: string) => { const work = noahSettings(c.env).then((settings) => refreshCards(c.env, settings, [action])).catch(() => undefined); try { c.executionCtx.waitUntil(work); } catch { /* Local tests have no execution context. */ } };
+noahRoutes.post("/noah/actions/:id/confirm", async (c) => { const target = id(c.req.param("id")), action = await confirmAction(c.env, currentUser(c), target, sharedCache(c)); tidySlack(c, target); return c.json({ action }); });
+noahRoutes.post("/noah/actions/:id/cancel", async (c) => { const target = id(c.req.param("id")), action = await cancelAction(c.env, currentUser(c), target); tidySlack(c, target); return c.json({ action }); });
 
 /* Email to support: the address, its two keys, and mail from people without an account. */
 noahRoutes.get("/noah/mail", async (c) => { const { address, secret, key, state } = await mailSettings(c.env); return c.json({ address, connected: Boolean(address && secret), hasKey: Boolean(key), state, webhook: apiOrigin(c) + "/v1/email/webhooks/inbound" }); });
@@ -101,6 +105,15 @@ noahRoutes.get("/noah/mails", async (c) => c.json({ mails: await strayMails(c.en
 noahRoutes.post("/noah/mails/:id/answer", async (c) => { const value = await input(c, z.object({ message: z.string().trim().min(2).max(3900) }).strict()), mail = await answerStray(c.env, id(c.req.param("id")), value.message); await recordAudit(c.env, { actorUserId: currentUser(c).id, action: "support.mail_answered", targetType: "support_email", targetId: mail.id, requestId: c.get("requestId") }); return c.json({ sent: true }); });
 noahRoutes.post("/noah/mails/:id/close", async (c) => { await database(c.env).execute(sql`update app_private.support_emails set state='IGNORED' where id=${id(c.req.param("id"))}::uuid and user_id is null`); return c.json({ closed: true }); });
 
+/* His own list, which Noah keeps for him. */
+noahRoutes.get("/noah/list", async (c) => c.json({ items: await openList(c.env, currentUser(c).id) }));
+noahRoutes.post("/noah/list", async (c) => { const value = await input(c, z.object({ words: z.string().trim().min(2).max(500) }).strict()), made = await addToList(c.env, currentUser(c).id, value.words); return c.json({ ...made, items: await openList(c.env, currentUser(c).id) }, made.added ? 201 : 200); });
+noahRoutes.post("/noah/list/:id", async (c) => {
+  const value = await input(c, z.object({ state: z.enum(["DONE", "DROPPED"]) }).strict());
+  await database(c.env).execute(sql`update app_private.noah_list set state=${value.state},finished_at=now() where id=${id(c.req.param("id"))}::uuid and owner=${currentUser(c).id}::uuid and state='OPEN'`);
+  return c.json({ items: await openList(c.env, currentUser(c).id) });
+});
+
 /* What he promised to do later. */
 noahRoutes.get("/noah/follow-ups", async (c) => c.json({ reminders: await waitingFollowUps(c.env, currentUser(c).id) }));
 noahRoutes.delete("/noah/follow-ups/:id", async (c) => c.json({ cancelled: await cancelFollowUp(c.env, currentUser(c).id, id(c.req.param("id"))) }));
@@ -110,7 +123,7 @@ noahRoutes.get("/noah/lessons", async (c) => c.json({ lessons: await listLessons
 noahRoutes.post("/noah/lessons", async (c) => { const lesson = await input(c, lessonShape), saved = await saveLesson(c.env, currentUser(c).id, lesson); forgetLessonPause(); await recordAudit(c.env, { actorUserId: currentUser(c).id, action: "ai.lesson.saved", targetType: "ai_lesson", targetId: saved, requestId: c.get("requestId"), metadata: { audience: lesson.audience, kind: lesson.kind } }); return c.json({ id: saved }, 201); });
 noahRoutes.put("/noah/lessons/:id", async (c) => { const lesson = await input(c, lessonShape), saved = await saveLesson(c.env, currentUser(c).id, lesson, id(c.req.param("id"))); await recordAudit(c.env, { actorUserId: currentUser(c).id, action: "ai.lesson.saved", targetType: "ai_lesson", targetId: saved, requestId: c.get("requestId"), metadata: { audience: lesson.audience, kind: lesson.kind, active: lesson.active } }); return c.json({ id: saved }); });
 noahRoutes.delete("/noah/lessons/:id", async (c) => { const target = id(c.req.param("id")), removed = await removeLesson(c.env, target); if (removed) await recordAudit(c.env, { actorUserId: currentUser(c).id, action: "ai.lesson.removed", targetType: "ai_lesson", targetId: target, requestId: c.get("requestId") }); return c.json({ removed }); });
-noahRoutes.get("/noah/lessons-file", async (c) => { c.header("Content-Type", "application/x-ndjson; charset=utf-8"); c.header("Content-Disposition", 'attachment; filename="campus-one-training.jsonl"'); c.header("Cache-Control", "no-store"); return c.body(await trainingFile(c.env)); });
+noahRoutes.get("/noah/lessons-file", async (c) => { c.header("Content-Type", "application/x-ndjson; charset=utf-8"); c.header("Content-Disposition", 'attachment; filename="kampusone-training.jsonl"'); c.header("Cache-Control", "no-store"); return c.body(await trainingFile(c.env)); });
 /* Space left, repairs and the way into the code. */
 noahRoutes.get("/noah/storage", async (c) => c.json(await storageReport(c.env, c.req.query("fresh") === "1")));
 noahRoutes.get("/noah/repairs", async (c) => c.json({ kits: kitList(), code: await codeStatus(c.env) }));
@@ -247,8 +260,10 @@ noahRoutes.post("/noah/slack/test", async (c) => {
   owner(currentUser(c));
   const settings = await noahSettings(c.env);
   if (!settings.token) throw new AppError(409, "CONFLICT", "Paste the Slack keys first.");
-  if (!settings.channel) throw new AppError(409, "CONFLICT", "Choose a channel first.");
-  const ts = await postOrExplain(c.env, settings.token, settings.channel.id, "Test from the Campus One dashboard. If you can read this, alerts will arrive here.");
+  // Without a channel the alerts go to the owner's own chat with Noah, so the test goes there too.
+  const place = settings.channel?.id ?? (await ownerChannel(c.env, settings));
+  if (!place) throw new AppError(409, "CONFLICT", "Link your Slack account first, or choose a channel.");
+  const ts = await postOrExplain(c.env, settings.token, place, "Test from the KampusOne dashboard. If you can read this, alerts will arrive here.");
   return c.json({ sent: true, ts, channel: settings.channel, at: new Date().toISOString() });
 });
 /** The code is typed to Noah in Slack. It proves that this Slack account belongs to this staff member. */

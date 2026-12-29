@@ -46,7 +46,7 @@ export function fill(slots: readonly Slot[], period: Period, keys: string[]): Po
 export function NoticeSheet({ to = [], onClose }: { to?: Person[]; onClose(): void }) {
   const { school, schoolName, access } = useDesk(), [people, setPeople] = useState(to), [who, setWho] = useState(to.length ? "people" : "school"), [title, setTitle] = useState(""), [body, setBody] = useState("");
   const [requestId] = useState(() => crypto.randomUUID()), [sure, setSure] = useState(false), [error, setError] = useState(""), { act, busy } = useAct();
-  const everyone = who === "school", target = everyone ? school ? `everyone at ${schoolName(school)}` : "everyone on Campus One" : people.length === 1 ? people[0]!.display_name || people[0]!.email : `${people.length} people`;
+  const everyone = who === "school", target = everyone ? school ? `everyone at ${schoolName(school)}` : "everyone on KampusOne" : people.length === 1 ? people[0]!.display_name || people[0]!.email : `${people.length} people`;
   async function send() {
     setError("");
     const failed = await act("POST", "/v1/admin/notices", { requestId, userIds: everyone ? [] : people.map((person) => person.id), schoolId: everyone && school ? school : null, title: title.trim(), body: body.trim() }, "Notice sent", onClose);

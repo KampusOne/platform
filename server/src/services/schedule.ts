@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { database } from "../lib/database";
 import { batch } from "../lib/database-batch";
+import { checkArrivals } from "./mail-arrivals";
 import { flushKiraReceipts } from "../lib/kira-receipts";
 import { reconcileDueCollections } from "../lib/collection-reconciliation";
 import { prepareLessons, queueLessons } from "../lib/lesson-files";
@@ -97,6 +98,7 @@ export function deliveryJobs(env: Bindings): Jobs {
     "mail.kira_receipts": () => flushKiraReceipts(env),
     "push.delivery": () => deliverCommunityPush(env),
     "commerce.expiry": () => expireCommerce(env),
+    "mail.arrivals": () => checkArrivals(env),
     "noah.alerts": () => sendAlerts(env),
     "noah.follow_ups": async () => { await startFollowUps(env); await reportFinished(env); },
     "lessons.prepare": () => prepareLessons(env),

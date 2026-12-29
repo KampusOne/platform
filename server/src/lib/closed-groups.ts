@@ -21,7 +21,7 @@ export const openGroupsOnly: MiddlewareHandler<{ Bindings: Bindings; Variables: 
   const group = c.req.param("id")?.toLowerCase(), closed = closedGroups(c.env);
   // Reading may start at the same time: what it finds is thrown away when the group is closed. A change has to wait.
   if (c.req.method === "GET") await next();
-  if (group && (await closed).has(group)) throw new AppError(403, "FORBIDDEN", "Campus One took this group down. If you created it and think this is a mistake, write to us in Help & support.");
+  if (group && (await closed).has(group)) throw new AppError(403, "FORBIDDEN", "KampusOne took this group down. If you created it and think this is a mistake, write to us in Help & support.");
   if (c.req.method !== "GET") await next();
 };
 /** For lists that leave closed groups out: the short list is asked for together with the groups. */

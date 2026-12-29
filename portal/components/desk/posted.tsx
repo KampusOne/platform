@@ -11,7 +11,7 @@ export type Posted = { kind: string; id: string; authorId: string | null; author
 type Listing = { rows: Posted[]; total: number; page: number; size: number };
 /** The stored text often starts with the title. Show it once. */
 export const parts = (item: { title: string | null; excerpt: string | null; kind?: string }) => { const title = item.title?.trim() ?? "", text = item.excerpt?.trim() ?? "", own = title && title !== kindNames[item.kind ?? ""] ? title : ""; return { title: own, text: own && text.toLowerCase().startsWith(own.toLowerCase()) ? text.slice(own.length).replace(/^[\s.,:;–-]+/, "") : text }; };
-export const rulesBroken = ["This breaks the Campus One community rules.", "This threatens or insults another person.", "This has sexual content, which is not allowed on Campus One.", "This looks like a scam."];
+export const rulesBroken = ["This breaks the KampusOne community rules.", "This threatens or insults another person.", "This has sexual content, which is not allowed on KampusOne.", "This looks like a scam."];
 
 /** Blurred until pressed when it was flagged, because it may be hard to look at. */
 export function Pictures({ files, clear = false }: { files?: Shown[]; clear?: boolean }) {

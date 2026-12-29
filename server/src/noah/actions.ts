@@ -52,6 +52,14 @@ export async function prepare(env: Bindings, staff: AuthenticatedUser, threadId:
   const row = firstRow(await database(env).execute<Row>(sql`insert into app_private.noah_actions as a(thread_id,requested_by,kind,title,preview,payload) values(${threadId}::uuid,${staff.id}::uuid,${action.kind},${action.title.slice(0, 200)},${JSON.stringify(action.preview)}::jsonb,${JSON.stringify(payload)}::jsonb) returning ${columns}`));
   return card(row!);
 }
+/** The present state of some prepared changes, in the order they were asked for. */
+export async function actionCards(env: Bindings, ids: string[]) {
+  const rows = new Map((await database(env).execute<Row>(sql`select ${columns} from app_private.noah_actions a where a.id=any(${sql.param(ids)}::uuid[])`)).rows.map((row) => [row.id, card(row)]));
+  return ids.flatMap((id) => rows.get(id) ?? []);
+}
+/** The changes that belong to one chat, however old it is. */
+export const threadActions = async (env: Bindings, threadId: string) => (await database(env).execute<Row>(sql`select ${columns},p.display_name person,d.display_name decided_name from app_private.noah_actions a left join public.profiles p on p.user_id=a.requested_by left join public.profiles d on d.user_id=a.decided_by
+  where a.thread_id=${threadId}::uuid order by a.created_at desc limit 200`)).rows.map(card);
 export async function recentActions(env: Bindings, staff: AuthenticatedUser, limit = 40) {
   const all = await resolveAdminScope(env, staff, undefined, "audit.view").then((scope) => scope === null).catch(() => false);
   return (await database(env).execute<Row>(sql`select ${columns},p.display_name person,d.display_name decided_name from app_private.noah_actions a left join public.profiles p on p.user_id=a.requested_by left join public.profiles d on d.user_id=a.decided_by

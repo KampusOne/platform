@@ -47,12 +47,16 @@ export function supportReport(item: Fresh, portal: string): Block[] {
   ];
 }
 
+/** The owner's own account in Slack, once he linked it. */
+export async function ownerInSlack(env: Bindings, settings: NoahSettings) {
+  if (!settings.token || !settings.team) return null;
+  return firstRow(await database(env).execute<{ slack_user_id: string }>(sql`select s.slack_user_id from app_private.noah_slack_people s join public.operator_roles o on o.user_id=s.user_id and o.role='PLATFORM_ADMIN' and (o.expires_at is null or o.expires_at>now()) where s.team_id=${settings.team.id} order by s.linked_at limit 1`))?.slack_user_id ?? null;
+}
 /** Where the owner's private chat with Noah is. The first connected owner gets the support reports. */
 export async function ownerChannel(env: Bindings, settings: NoahSettings) {
-  if (!settings.token || !settings.team) return null;
-  const linked = firstRow(await database(env).execute<{ slack_user_id: string }>(sql`select s.slack_user_id from app_private.noah_slack_people s join public.operator_roles o on o.user_id=s.user_id and o.role='PLATFORM_ADMIN' and (o.expires_at is null or o.expires_at>now()) where s.team_id=${settings.team.id} order by s.linked_at limit 1`));
+  const linked = await ownerInSlack(env, settings);
   if (!linked) return null;
-  const opened = await slack(settings.token, "conversations.open", { users: linked.slack_user_id }).catch(() => null);
+  const opened = await slack(settings.token!, "conversations.open", { users: linked }).catch(() => null);
   return (opened?.channel as { id?: string } | undefined)?.id ?? null;
 }
 
@@ -85,7 +89,7 @@ export async function supportTalk(env: Bindings, requestId: string): Promise<Tal
       (select coalesce(jsonb_agg(jsonb_build_object('from',case m.author_role when 'STUDENT' then 'student' when 'STAFF' then 'us' else 'system' end,'text',left(m.body,1500),'at',m.created_at) order by m.position),'[]') from (select * from public.support_request_messages where request_id=r.id order by position desc limit 24) m) messages
     from public.support_requests r left join public.profiles p on p.user_id=r.user_id left join public.universities u on u.id=r.institution_id where r.id=${requestId}::uuid`)) ?? null;
 }
-export const talkText = (talk: Talk) => talk.messages.map((message) => (message.from === "student" ? talk.person : message.from === "us" ? "Campus One" : "Note") + " (" + when(message.at) + "): " + message.text).join("\n");
+export const talkText = (talk: Talk) => talk.messages.map((message) => (message.from === "student" ? talk.person : message.from === "us" ? "KampusOne" : "Note") + " (" + when(message.at) + "): " + message.text).join("\n");
 
 export async function threadRequest(env: Bindings, channel: string, ts: string | null) {
   if (!ts) return null;

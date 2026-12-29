@@ -15,8 +15,8 @@ describe("what Noah knows about his own work", () => {
     expect(actsText([act({})])).toContain("[8b907bd4] email “Thank You for Staying With Us”: SENT");
   });
   it("sees that two texts say the same", () => {
-    const first = "Hi {name}, thank you so much for staying with us through this journey, even before the launch. With love, the Campus One team";
-    expect(similar(first, "Hi {name}, thank you for staying with us through the whole journey even before launch. Love, Campus One team")).toBeGreaterThan(0.72);
+    const first = "Hi {name}, thank you so much for staying with us through this journey, even before the launch. With love, the KampusOne team";
+    expect(similar(first, "Hi {name}, thank you for staying with us through the whole journey even before launch. Love, KampusOne team")).toBeGreaterThan(0.72);
     expect(similar(first, "Resumption is on 11 January. Check your timetable and set your alarms in the app.")).toBeLessThan(0.4);
   });
   it("sends the same thing again only when he asks for that", () => {
@@ -42,7 +42,8 @@ describe("a look at his own answer", () => {
 it("opens the drawers that fit and keeps the rest closed", () => {
   expect(choose("send an email to everyone")).toContain("messages");
   expect(choose("take down this", { link: true })).toContain("content");
-  expect(choose("how much did we make today?")).toEqual([]);
+  expect(choose("how much did we make today?")).toEqual(["numbers"]);
+  expect(choose("good evening")).toEqual([]);
   const all = ["take_down", "prepare_email", "prepare_app_switch"].map((name) => ({ spec: { type: "function" as const, function: { name, description: "", parameters: {} } }, run: async () => null }));
   expect(menu(all, new Set(["messages"])).map((entry) => entry.spec.function.name)).toEqual(["take_down", "prepare_email"]);
 });

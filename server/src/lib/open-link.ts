@@ -26,7 +26,7 @@ export function readLink(value: string): LinkTarget | null {
   const page = url.pathname.split("/").filter(Boolean).at(-1)?.toLowerCase() ?? "", id = ["id", "postId", "post", "person", "productId", "listingId"].map((key) => url.searchParams.get(key)).find((entry) => entry && new RegExp("^" + uuid + "$", "i").test(entry));
   return id ? kinds[page]?.(id.toLowerCase()) ?? null : null;
 }
-/** Every Campus One link in a message, in the order it was written. */
+/** Every KampusOne link in a message, in the order it was written. */
 export const linksIn = (text: string) => [...text.matchAll(/(?:https:\/\/|kampusone:\/\/)[^\s<>"'|]+/gi)].flatMap((found) => { const target = readLink(found[0]); return target ? [target] : []; });
 
 export type OpenedContent = { kind: ContentKind; id: string; title: string; text: string; visible: boolean; status: string; author_id: string | null; author: string | null; username: string | null; school: string | null; school_id: string | null; at: string; decision: string | null; decided_reason: string | null; earlier: number; image: string | null; views: number | null; likes: number | null; reports: string[] | null };

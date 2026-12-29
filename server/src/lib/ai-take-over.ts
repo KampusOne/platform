@@ -31,7 +31,9 @@ export function reliefPlaces(env: ReliefEnvironment, personal = true): Place[] {
   const groqBody = (model: string) => (messages: AIMessage[], tools: AITool[] | undefined, most: number) => ({ model, messages, max_completion_tokens: most, temperature: 0.2, reasoning_effort: "low", ...(tools?.length ? { tools, tool_choice: "auto" } : {}) });
   return [
     // The free allowance is 8,000 tokens a minute, question and answer together.
-    ...(groq ? [{ name: "Groq", provider: "groq" as const, model: "openai/gpt-oss-120b", url: "https://api.groq.com/openai/v1/chat/completions", key: groq, room: 7800, body: groqBody("openai/gpt-oss-120b") }] : []),
+    ...(groq ? [{ name: "Groq", provider: "groq" as const, model: "openai/gpt-oss-120b", url: "https://api.groq.com/openai/v1/chat/completions", key: groq, room: 7800, body: groqBody("openai/gpt-oss-120b") },
+      // Each model there has its own allowance: 100 questions and 200,000 tokens a day.
+      { name: "Groq, second model", provider: "groq" as const, model: "qwen/qwen3.8-27b", url: "https://api.groq.com/openai/v1/chat/completions", key: groq, room: 7800, body: groqBody("qwen/qwen3.8-27b") }] : []),
     ...(gemini && (!personal || env.KIRA_GOOGLE_BACKUP === "true") && /^gemini-[a-z0-9.-]{1,80}$/.test(chosen) ? [...new Set([chosen, "gemini-3.5-flash-lite"])].map((model) => ({
       name: "Google", provider: "gemini" as const, model, url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", key: gemini, room: 200_000,
       body: (messages: AIMessage[], tools: AITool[] | undefined, most: number) => ({ model, messages: told(messages), max_tokens: most, temperature: 0.2, reasoning_effort: "low", ...(tools?.length ? { tools, tool_choice: "auto" } : {}) }),

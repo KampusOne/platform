@@ -19,7 +19,7 @@ const parts: { key: Key; title: string; off: string }[] = [
 ];
 export default function Switches() {
   const read = useRead<Setting<Controls>>("/v1/admin/settings/app_controls");
-  return <><Head title="App switches" lead="Turn a part of Campus One off and on again without a new app version. A change reaches every phone within a minute." /><Show read={read} rows={7}>{(setting) => <Board key={setting.revision} setting={setting} onSaved={read.reload} />}</Show></>;
+  return <><Head title="App switches" lead="Turn a part of KampusOne off and on again without a new app version. A change reaches every phone within a minute." /><Show read={read} rows={7}>{(setting) => <Board key={setting.revision} setting={setting} onSaved={read.reload} />}</Show></>;
 }
 function Board({ setting, onSaved }: { setting: Setting<Controls>; onSaved(): void }) {
   const { act } = useAct(), [value, setValue] = useState(setting.value), [ask, setAsk] = useState(false);

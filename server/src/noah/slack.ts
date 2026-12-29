@@ -106,3 +106,7 @@ export function slackManifest(api: string) {
   };
   return { manifest, url: "https://api.slack.com/apps?new_app=1&manifest_json=" + encodeURIComponent(JSON.stringify(manifest)) };
 }
+
+/** Slack sends links, addresses and channels in its own marks and hides three letters. This gives back what the person typed. */
+export const slackWords = (text: string) => text.replace(/<((?:https?|kampusone):[^|>\s]+)(?:\|[^>]*)?>/g, "$1").replace(/<(?:mailto|tel):([^|>\s]+)(?:\|[^>]*)?>/g, "$1").replace(/<#[A-Z0-9]+\|([^>]*)>/g, "#$1").replace(/<!(here|channel|everyone)(?:\|[^>]*)?>/g, "@$1")
+  .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");

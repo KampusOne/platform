@@ -7,6 +7,7 @@ import { nextTime, type Repeat } from "./reminders";
 import { handOver } from "./desk";
 import { ownerChannel } from "./support";
 import { noahSettings } from "./settings";
+import { mailState } from "./quick";
 import { postSlack } from "./slack";
 import { toSlack } from "./slack-answer";
 
@@ -27,14 +28,13 @@ export async function reportFinished(env: Bindings) {
   const rows = (await db.execute<Finished>(sql`select a.id,a.kind,a.title,a.status,false expired,a.created_at::text,a.decided_at::text,a.result->>'message' message,a.error,a.preview,a.thread_id,a.slack_channel,a.slack_ts,true here,c.id campaign_id,c.subject,null::text body,c.status campaign,r.people,r.accepted,r.delivered,r.failed,
       substring(a.result->>'message' from 'Repair (\\d+)')::int number
     from app_private.noah_actions a left join app_private.email_campaigns c on a.kind='email' and c.id=nullif(a.payload->>'campaignId','')::uuid
-      left join lateral (select count(*)::int people,count(*) filter (where x.status in ('ACCEPTED','DELIVERED'))::int accepted,count(*) filter (where x.status='DELIVERED')::int delivered,count(*) filter (where x.status in ('BOUNCED','COMPLAINED','FAILED'))::int failed from app_private.email_recipients x where x.campaign_id=c.id and x.status<>'PREVIEW' and not x.is_test) r on c.id is not null
-    where a.reported_at is null and a.status='DONE' and a.decided_at>now()-interval '2 days' and (a.kind='email' and c.status in ('COMPLETED','CANCELLED') or a.kind='code_fix' and a.decided_at<now()-interval '4 minutes') order by a.decided_at limit 3`)).rows;
+      left join lateral (select count(*)::int people,count(*) filter (where x.status in ('ACCEPTED','DELIVERED'))::int accepted,count(*) filter (where x.status='DELIVERED')::int delivered,count(*) filter (where x.status in ('BOUNCED','COMPLAINED','FAILED'))::int failed,coalesce(max(x.accepted_at),'epoch') last_out from app_private.email_recipients x where x.campaign_id=c.id and x.status<>'PREVIEW' and not x.is_test) r on c.id is not null
+    where a.reported_at is null and a.status='DONE' and a.decided_at>now()-interval '2 days' and (a.kind='email' and (c.status='CANCELLED' or c.status='COMPLETED' and (r.delivered+r.failed>=r.people or r.last_out<now()-interval '4 minutes')) or a.kind='code_fix' and a.decided_at<now()-interval '4 minutes') order by a.decided_at limit 3`)).rows;
   let told = 0;
   for (const act of rows) {
     let words = "";
     if (act.kind === "email") {
-      const all = act.people ?? 0, went = act.accepted ?? 0;
-      words = act.campaign === "CANCELLED" ? "The email “" + act.subject + "” was stopped. " + went + " of " + all + " had already gone out." : "Your email “" + act.subject + "” is finished: " + went + " of " + all + (all === 1 ? " person" : " people") + (act.failed ? ". " + act.failed + " did not go through." : ".") + " Tell me when you want a follow-up to the same people.";
+      words = await mailState(env, act, told + act.id.charCodeAt(0));
     } else if (act.number) {
       const status = await fixStatus(env, act.number).catch(() => null);
       if (!status || status.running.length) continue;
@@ -61,7 +61,7 @@ export async function startFollowUps(env: Bindings, now = new Date()) {
     // A Slack chat has a key made of team, channel and thread, so the answer can go back to the same place.
     const [, channel, thread] = (item.slack_key ?? "").split(":"), slack = channel ? { channel, thread: thread && thread !== "direct" ? thread : null } : undefined;
     const taken = await handOver(env, { threadId, staffId: item.owner, question: "Your reminder is due. Do this now and give me the result: " + item.task, about: null, ...(slack ? { slack } : {}), reminder: true });
-    if (taken === "started") started++;
+    if (taken === "started" || taken === "queued") started++;
     // The desk is busy or away: try again in two minutes, without losing the reminder.
     else await db.execute(sql`update app_private.noah_follow_ups set state='WAITING',due_at=now()+interval '2 minutes',runs=greatest(0,runs-1) where id=${item.id}::uuid and ${next === null}`);
   }

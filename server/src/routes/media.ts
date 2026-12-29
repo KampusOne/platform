@@ -18,6 +18,7 @@ import { adminAccess, resolveAdminScope } from "../lib/admin-access";
 import { recordAudit } from "../lib/audit";
 import {requireAdminWorkspace}from'../lib/admin-workspace';
 import { purchasedMaterialAccess } from '../lib/material-commerce';
+import { soundFile } from "../lib/sound-file";
 import type { Bindings, Variables } from "../types";
 import { SignJWT, jwtVerify } from "jose";
 import { findUserById, toAuthenticatedUser } from "../services/sessions";
@@ -495,8 +496,12 @@ mediaRoutes.post("/", requireAuth, async (c) => {
     mime = mime === "video/webm" ? "audio/webm" : "audio/mp4";
   }
   if(kind==='map-capture'&&!mime?.startsWith('image/'))throw new AppError(400,'BAD_REQUEST','Capture a JPG, PNG or WebP campus photo.');
-  if (song && !["audio/mpeg", "audio/wav", "audio/mp4"].includes(mime ?? ""))
-    throw new AppError(400, "BAD_REQUEST", "Choose an MP3, M4A or WAV file.");
+  if (song) {
+    // A song is read to the end: many files called .mp3 are something else inside.
+    const found = soundFile(byteView, originalName);
+    if (!found.mime) throw new AppError(400, "BAD_REQUEST", found.problem);
+    mime = found.mime;
+  }
   const finalLimit =
     ["post", "message"].includes(kind) && mime?.startsWith("video/")
       ? postVideoUploadLimit

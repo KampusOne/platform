@@ -423,7 +423,7 @@ export async function runStudentAssistant(env: Bindings, user: AuthenticatedUser
   const systemContext = [input.systemContext ?? '',
     `Now: ${localClock(now, timeZone)} (${new Intl.DateTimeFormat("en-GB", { weekday: "long", timeZone }).format(now)}), ${timeZone}. Use this for "today", "tonight", "next week" and one-off alarms. "This night by 10" is 22:00. Classes and repeating alarms use Africa/Lagos time. If only AM or PM is missing and the hour cannot decide it, ask that one question. Never say an alarm exists: a prepared card is saved only when the student taps it, and then it rings on their phone even without data. Never print a tool name.`,
     `Campus services: tutors and materials ${open(env.TUTORIALS_ENABLED, env.PHASE_2_SCHEMA_READY)}; marketplace ${open(env.STORE_ENABLED, env.PHASE_3_SCHEMA_READY)}; payments ${open(env.PAYMENTS_ENABLED)}; delivery ${open(env.LOGISTICS_ENABLED)}.`,
-    aboutApp ? "Public KampusOne information:\n" + kampusOnePublicContext(env) : "KampusOne (Campus One) is the student app you live in: classes, alarms, campus map, materials, tutors, marketplace, events and communities.",
+    aboutApp ? "Public KampusOne information:\n" + kampusOnePublicContext(env) : "KampusOne (that is how you always write it, also when somebody types Campus One) is the student app you live in: classes, alarms, campus map, materials, tutors, marketplace, events and communities.",
     profileContext,
     recommendationContext,
     ...(video ? [learningVideoContext(video)] : []),
