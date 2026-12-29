@@ -256,7 +256,13 @@ test("metadata stalls preserve play, recover once and renew expired access witho
    assert.equal(source().alternate,false,"paused until user opts into playback");
    render().find(n=>n.props.accessibilityLabel==="Play video").props.onPress();
    render();
-   await clock.advance(8001);
+   for(let loaded=1;loaded<=4;loaded++){
+     // A slow network still brings bytes. The player waits instead of starting again.
+     media.report({playing:false,position:0,duration:200,buffered:loaded,status:"loading"});
+     render();await clock.advance(15000);
+     assert.equal(source().alternate,false,"arriving bytes count as progress");
+   }
+   await clock.advance(20001);
    const fallback=source();
    assert.equal(fallback.alternate,true);
    assert.equal(calls.at(-1),"play");

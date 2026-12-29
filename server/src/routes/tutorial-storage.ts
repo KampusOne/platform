@@ -6,7 +6,7 @@ import {currentUser,requireAuth} from '../middleware/auth';
 import {input,id} from '../lib/input';
 import {AppError} from '../lib/errors';
 import {bunnyConfigured,bunnyRequest,bunnyUploadAuthorization,bunnyPlayback,reserveTutorialVideo,type TutorialAsset} from '../lib/tutorial-storage';
-import {canReadMedia} from './media';
+import {canReadMedia,fileLink} from './media';
 import {availableTutorialRenditions,parseTutorialQuality,tutorialRenditionsEnabled} from '../lib/tutorial-renditions';
 import {signedPlayback} from '../lib/direct-storage';
 import {resolveAdminScope} from '../lib/admin-access';
@@ -73,7 +73,8 @@ tutorialStorageRoutes.post('/playback/:id',async c=>{
  // any rendition. Never accept a client-supplied storage key or media ID.
  const variants=tutorialRenditionsEnabled(c.env)?await availableTutorialRenditions(c.env.PRIVATE_BUCKET,media).catch(()=>[]):[];
  const qualities=variants.map(v=>v.quality);
- if(!quality)return c.json({kind:'file',mediaId:media.id,qualities});
+ // The address comes with the first answer, so opening a lesson takes one trip less.
+ if(!quality)return c.json({kind:'file',mediaId:media.id,qualities,...await fileLink(c.env,new URL(c.req.url).origin,currentUser(c),media,c.get('requestId'),work=>c.executionCtx.waitUntil(work))});
  const selected=variants.find(v=>v.quality===quality);
  if(!selected)throw new AppError(404,'NOT_FOUND','That picture quality is not ready. Choose another quality.');
  const access=await signedPlayback(c.env,{object_key:selected.objectKey,content_type:'video/mp4',private:true});

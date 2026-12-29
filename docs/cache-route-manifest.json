@@ -9431,7 +9431,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 555
+          "line": 575
         }
       ],
       "classification": "mutation",
@@ -9449,7 +9449,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 588
+          "line": 587
         }
       ],
       "classification": "mutation",
@@ -9467,7 +9467,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 605
+          "line": 604
         }
       ],
       "classification": "volatile",
@@ -9485,7 +9485,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 327
+          "line": 328
         }
       ],
       "classification": "mutation",
@@ -9503,7 +9503,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 305
+          "line": 306
         }
       ],
       "classification": "mutation",
@@ -9521,7 +9521,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 299
+          "line": 300
         }
       ],
       "classification": "mutation",
@@ -9539,7 +9539,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 314
+          "line": 315
         }
       ],
       "classification": "mutation",
@@ -9557,7 +9557,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 350
+          "line": 353
         }
       ],
       "classification": "mutation",
@@ -9575,7 +9575,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 271
+          "line": 272
         }
       ],
       "classification": "mutation",
@@ -9593,7 +9593,7 @@
       "sources": [
         {
           "file": "server/src/routes/media.ts",
-          "line": 379
+          "line": 382
         }
       ],
       "classification": "mutation",

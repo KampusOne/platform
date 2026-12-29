@@ -4,6 +4,10 @@ import { WebView } from "react-native-webview";
 import { videoShape } from "@/src/lib/learning-playback";
 import type { SurfaceProps, VideoProgress } from "./tutorial-player";
 
+// A lesson is watched for a long time on networks that come and go. When the
+// connection is fast the player keeps up to two minutes in hand, so a weak
+// minute later does not stop it. The size limit protects phones with little memory.
+export const LESSON_BUFFER = { minBufferForPlayback: 0.8, preferredForwardBufferDuration: 120, maxBufferBytes: 32 * 1024 * 1024, prioritizeTimeOverSizeThreshold: false };
 export function LessonSurface(props: SurfaceProps) {
   return props.kind === "file" && !props.alternate ? <FileSurface {...props} /> : <EmbedSurface {...props} />;
 }
@@ -15,7 +19,7 @@ function FileSurface({ url, label, transport, report }: SurfaceProps) {
     p.seekTolerance = { toleranceBefore: 0, toleranceAfter: 0 };
     p.staysActiveInBackground = false;
     if ("allowsExternalPlayback" in p) p.allowsExternalPlayback = false;
-    p.bufferOptions = { minBufferForPlayback: 0.35, preferredForwardBufferDuration: 6, prioritizeTimeOverSizeThreshold: true };
+    p.bufferOptions = LESSON_BUFFER;
   });
   useEffect(() => {
     const size = player.videoTrack?.size ?? player.availableVideoTracks[0]?.size;

@@ -70,6 +70,7 @@ export function LessonSurface({ url, kind, label, transport, report }: SurfacePr
       ref={ref}
       aria-label={label}
       src={url}
+      preload="auto"
       playsInline
       controlsList="nodownload noremoteplayback"
       disablePictureInPicture

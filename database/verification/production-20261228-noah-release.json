@@ -1,0 +1,98 @@
+{
+  "environment": "production",
+  "projectId": "rough-breeze-36415261",
+  "branchId": "br-quiet-butterfly-ayrj264q",
+  "database": "neondb",
+  "approval": {
+    "productionMigrationApproved": true,
+    "at": "2026-12-28T03:29:00Z",
+    "basis": "The owner asked for Noah, the new dashboard, Kira, delivery fees, songs, Mapkap and the website to be built and deployed, and named Neon as one of the services to use."
+  },
+  "verifiedAt": "2026-12-29T09:04:47Z",
+  "migrations": [
+    {
+      "version": "20261228090000_job_health",
+      "sourceBlobSha": "2dde4b760a8da1d1dc51a131b26a06566112d5ed"
+    },
+    {
+      "version": "20261228100000_platform_settings",
+      "sourceBlobSha": "18da84905678ec0d33bb8767dfd459354699b8b7"
+    },
+    {
+      "version": "20261228101000_content_moderation",
+      "sourceBlobSha": "2b2b5be32b4fba1b73bd5ef661f0606cc5b056a3"
+    },
+    {
+      "version": "20261228102000_noah_operations",
+      "sourceBlobSha": "3445f9c4b518040e975c2d0f98efe9aa83246d2b"
+    },
+    {
+      "version": "20261228103000_website_visits",
+      "sourceBlobSha": "401149db6c5f749b79a05571d8fc7f8ca10ac376"
+    },
+    {
+      "version": "20261228104000_article_search_fields",
+      "sourceBlobSha": "262554dea17254dba4bc5bcafa856d445ab4f440"
+    },
+    {
+      "version": "20261228105000_delivery_fee_by_distance",
+      "sourceBlobSha": "ea0c90162aa4c89b3a4a11b42a128e96ef3ee640"
+    },
+    {
+      "version": "20261228106000_song_library",
+      "sourceBlobSha": "48089e65fabc1e9aadf765a48965f3508fa4a67d"
+    },
+    {
+      "version": "20261228107000_map_editors_and_sync",
+      "sourceBlobSha": "7bcaa93532f5cbe21c1065b382a3fa3495a31e5d"
+    },
+    {
+      "version": "20261228108000_kira_memories",
+      "sourceBlobSha": "f062fcdacd7cbf39a37ce1c2a7e26927a952244c"
+    },
+    {
+      "version": "20261228109000_plan_gifts",
+      "sourceBlobSha": "72d43db89ae709d1d125f95ac4d36d5681827000"
+    },
+    {
+      "version": "20261228110000_copy_school_prices",
+      "sourceBlobSha": "a82a446856faf8f181d42dfdbd5b0cb22e5b51f6"
+    },
+    {
+      "version": "20261228111000_content_files",
+      "sourceBlobSha": "ab4f7a4ddcb5fbb856b0c02e575680b0d82a226b"
+    },
+    {
+      "version": "20261228112000_email_batches",
+      "sourceBlobSha": "196f81b9e5891a37ecf97211dd464f41fb0dc47d"
+    }
+  ],
+  "checks": {
+    "noahRelease": "passed",
+    "fixturesRolledBack": true,
+    "isolatedBranchRehearsal": "passed",
+    "noProductionFixturesCreated": true,
+    "textMatchedBySha256": 14,
+    "schemaComparedWithRepository": "tables, columns, rules and functions",
+    "takedownAndRestoreOfARealPostOnTheRehearsalBranch": "passed",
+    "copyPricesToEverySchoolOnTheRehearsalBranch": 327,
+    "mapDeploymentOnTheRehearsalBranch": "passed",
+    "identityAndLedgerDigestsPreserved": true
+  },
+  "rehearsal": {
+    "branchId": "br-holy-mouse-aytcf4zf",
+    "parentBranchId": "br-quiet-butterfly-ayrj264q",
+    "freshProductionClone": true,
+    "mode": "Every file ran on a new copy of production first, in one statement that checks its text and records it."
+  },
+  "preserved": {
+    "users": 60,
+    "profiles": 60,
+    "journals": 31,
+    "identityDigest": "95d1f756e6ea4a33521b22d3b8fd53d9",
+    "ledgerDigest": "7028a9490b46c004878171bd8bbd43f0",
+    "ordersBefore": 22,
+    "ordersAfter": 24,
+    "note": "Two orders and some uploads were made by people between the first and the last step."
+  }
+}

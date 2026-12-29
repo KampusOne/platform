@@ -9,6 +9,7 @@ import { mayReviewFile } from "../lib/content-files";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { byteRange } from "../lib/http-range";
+import { lessonBody, lessonFile, lessonSize, playingLesson, prepareLessons, rememberPlaying } from "../lib/lesson-files";
 import { currentUser, requireAuth } from "../middleware/auth";
 import { id, input } from "../lib/input";
 import {z} from '@kampusone/contracts';
@@ -345,6 +346,8 @@ mediaRoutes.post('/message-uploads/:id/complete',requireAuth,async c=>{
  // Deterministic media ID plus a single SQL statement makes completion safe to retry.
  await database(c.env).execute(sql`with media as(insert into public.media_objects(id,owner_user_id,institution_id,kind,object_key,content_type,size_bytes,original_name) values(${session.id}::uuid,${user.id}::uuid,${session.institution_id}::uuid,${session.upload_kind==='tutorial'?'resource':session.upload_kind},${session.object_key},${session.content_type},${total},${session.original_name}) on conflict(id) do nothing) update app_private.media_upload_sessions set status='COMPLETE',media_id=${session.id}::uuid,content_type=${session.content_type} where id=${session.id}::uuid`);
  if(session.upload_kind==='tutorial')await database(c.env).execute(sql`update app_private.tutorial_video_assets set media_id=${session.id}::uuid,state='READY',updated_at=now() where id=${session.id}::uuid and owner_user_id=${user.id}::uuid`);
+ // A lesson without a list of its moments gets one straight away; a long one is finished by the minute job.
+ if(['tutorial','resource'].includes(session.upload_kind)&&/mp4$/.test(session.content_type??''))c.executionCtx.waitUntil(prepareLessons(c.env,session.id).catch(()=>undefined));
  return c.json({id:session.id,url:`${origin}/v1/media/${session.id}`,kind:session.upload_kind==='tutorial'?'resource':session.upload_kind,private:session.upload_kind!=='post'},201);
 });
 mediaRoutes.delete('/message-uploads/:id',requireAuth,async c=>{
@@ -552,6 +555,23 @@ mediaRoutes.post("/", requireAuth, async (c) => {
     201,
   );
 });
+/** A link to one private file for one person. Lessons stay open for a study session, because every part is checked again as it is read. */
+export async function fileLink(env: Bindings, requestOrigin: string, user: AuthenticatedUser, media: Media, requestId: string, later: (work: Promise<unknown>) => void) {
+  const plays = media.kind === "resource" && /^(video|audio)\//.test(media.content_type), indexed = plays && /mp4$/.test(media.content_type) && !media.object_key.startsWith("bunny:");
+  const known = indexed ? await lessonFile(env, media.id) : null;
+  if (known && !known.known) later(prepareLessons(env, media.id).catch(() => undefined));
+  if (storageEnabled(env) && !media.object_key.startsWith("bunny:") && !known?.lesson) {
+    if (privateKinds.has(media.kind)) await recordAudit(env, { actorUserId: user.id, action: "private.file.read", targetType: "media", targetId: media.id, requestId });
+    return signedPlayback(env, { ...media, private: privateKinds.has(media.kind) || media.object_key.startsWith("post-direct/") });
+  }
+  const expiresIn = plays ? 6 * 3600 : 90;
+  // "list" says which form of the file this link plays, so a lesson never changes shape while someone is watching.
+  const token = await new SignJWT({ viewer: user.id, ...(known?.lesson ? { list: 1 } : {}) })
+    .setProtectedHeader({ alg: "HS256" }).setSubject(media.id).setIssuer("kampusone-api").setAudience("kampusone-private-file")
+    .setIssuedAt().setExpirationTime(Math.floor(Date.now() / 1000) + expiresIn).sign(mediaKey(env));
+  const origin = (env.PUBLIC_API_ORIGIN ?? requestOrigin).replace(/\/$/, "");
+  return { url: `${origin}/v1/media/${media.id}?access=${encodeURIComponent(token)}`, expiresIn };
+}
 mediaRoutes.post("/:id/access", requireAuth, async (c) => {
   const user = currentUser(c);
   const media = firstRow(
@@ -561,29 +581,8 @@ mediaRoutes.post("/:id/access", requireAuth, async (c) => {
   );
   if (!media) throw new AppError(404, "NOT_FOUND", "File not found.");
   await canReadMedia(c.env, user, media);
-  if(storageEnabled(c.env)&&!media.object_key.startsWith('bunny:')){
-    if(privateKinds.has(media.kind))await recordAudit(c.env,{actorUserId:user.id,action:'private.file.read',targetType:'media',targetId:media.id,requestId:c.get('requestId')});
-    c.header('Cache-Control','private, no-store');
-    return c.json(await signedPlayback(c.env,{...media,private:privateKinds.has(media.kind)||media.object_key.startsWith('post-direct/')}));
-  }
-  const token = await new SignJWT({ viewer: user.id })
-    .setProtectedHeader({ alg: "HS256" })
-    .setSubject(media.id)
-    .setIssuer("kampusone-api")
-    .setAudience("kampusone-private-file")
-    .setIssuedAt()
-    .setExpirationTime(media.kind==='resource'&&media.content_type.startsWith('video/')?'2h':'90s')
-    .sign(mediaKey(c.env));
-  const origin = (c.env.PUBLIC_API_ORIGIN ?? new URL(c.req.url).origin).replace(
-    /\/$/,
-    "",
-  );
   c.header("Cache-Control", "private, no-store");
-  return c.json({
-    url:
-      origin + "/v1/media/" + media.id + "?access=" + encodeURIComponent(token),
-    expiresIn:media.kind==='resource'&&media.content_type.startsWith('video/')?7200:90,
-  });
+  return c.json(await fileLink(c.env, new URL(c.req.url).origin, user, media, c.get("requestId"), (work) => c.executionCtx.waitUntil(work)));
 });
 mediaRoutes.post('/:id/playback',requireAuth,async c=>{
  const media=firstRow(await database(c.env).execute<Media&{hidden?:boolean}>(sql`select id,owner_user_id,institution_id,kind,object_key,content_type,to_jsonb(m)->>'hidden_at' is not null hidden from public.media_objects m where id=${id(c.req.param('id'))}::uuid and deleted_at is null`));
@@ -604,8 +603,11 @@ mediaRoutes.post('/:id/playback',requireAuth,async c=>{
 });
 mediaRoutes.get("/:id", async (c) => {
   const mediaId = id(c.req.param("id"));
-  const range = c.req.header("Range");
-  let media = range ? readPublicRangeMetadata(mediaId) : undefined;
+  const range = c.req.header("Range"), link = c.req.query("access");
+  // The next part of a lesson that this link opened a moment ago.
+  const watching = link && range ? playingLesson<StreamableMedia>(link) : null;
+  let media = watching?.media.id === mediaId ? watching.media : range ? readPublicRangeMetadata(mediaId) : undefined;
+  let lesson = media && watching ? watching.lesson : null;
   let withdrawn = false;
   if (!media) {
     const result = await database(c.env).execute<StreamableMedia>(
@@ -621,9 +623,10 @@ mediaRoutes.get("/:id", async (c) => {
     if (media && range && !withdrawn && !privateKinds.has(media.kind)) rememberPublicRangeMetadata(media);
   }
   if (!media) throw new AppError(404, "NOT_FOUND", "File not found.");
-  if (privateKinds.has(media.kind)) {
+  if (privateKinds.has(media.kind) && media !== watching?.media) {
     let user: AuthenticatedUser;
-    const signed = c.req.query("access");
+    let linkEnds = 0;
+    const signed = link;
     if (signed) {
       let viewer: string;
       try {
@@ -639,6 +642,8 @@ mediaRoutes.get("/:id", async (c) => {
         )
           throw new Error("Invalid viewer");
         viewer = payload.viewer;
+        linkEnds = Number(payload.exp ?? 0) * 1000;
+        if (payload.list === 1) lesson = (await lessonFile(c.env, media.id)).lesson;
       } catch {
         throw new AppError(
           401,
@@ -662,6 +667,7 @@ mediaRoutes.get("/:id", async (c) => {
       user = currentUser(c);
     }
     await canReadMedia(c.env, user, media);
+    if (signed && linkEnds && media.kind === "resource" && /^(video|audio)\//.test(media.content_type)) rememberPlaying(signed, media, lesson, linkEnds);
     if(!range)await recordAudit(c.env, {
       actorUserId: user.id,
       action: "private.file.read",
@@ -673,10 +679,14 @@ mediaRoutes.get("/:id", async (c) => {
   const bucket = (privateKinds.has(media.kind)||media.object_key.startsWith("post-direct/"))
     ? c.env.PRIVATE_BUCKET
     : c.env.MEDIA_BUCKET;
-  const selected=range?byteRange(range,Number(media.size_bytes)):null;
-  if(range && !selected) { c.header("Content-Range",`bytes */${media.size_bytes}`);return c.body(null,416); }
-  const object = await bucket?.get(media.object_key, selected ? {range:selected} : undefined);
-  if (!object) throw new AppError(404, "NOT_FOUND", "File not found.");
+  const size = lesson ? lessonSize(lesson) : Number(media.size_bytes);
+  const selected=range?byteRange(range,size):null;
+  if(range && !selected) { c.header("Content-Range",`bytes */${size}`);return c.body(null,416); }
+  const part = selected ?? { offset: 0, length: size };
+  const object = lesson && bucket ? null : await bucket?.get(media.object_key, selected ? {range:selected} : undefined);
+  const body = lesson && bucket ? await lessonBody(bucket, media.object_key, lesson, part.offset, part.length) : object?.body;
+  if (!body) throw new AppError(404, "NOT_FOUND", "File not found.");
+  const total = object?.size ?? size;
   c.header("Content-Type", media.content_type);
   c.header("X-Content-Type-Options", "nosniff");
   c.header("Referrer-Policy", "no-referrer");
@@ -689,12 +699,12 @@ mediaRoutes.get("/:id", async (c) => {
   if (media.content_type === "application/pdf")
     c.header("Content-Disposition", 'inline; filename="document.pdf"');
   c.header("Accept-Ranges","bytes");
-  if(object.httpEtag)c.header("ETag",object.httpEtag);
+  if(object?.httpEtag)c.header("ETag",object.httpEtag);
+  else if(lesson)c.header("ETag",`"${media.id}-${lesson.header_bytes}"`);
   if(selected) {
-    const {offset,length}=selected;
-    c.header("Content-Range",`bytes ${offset}-${offset+length-1}/${object.size}`);
-    c.header("Content-Length",String(length));return c.body(object.body,206);
+    c.header("Content-Range",`bytes ${part.offset}-${part.offset+part.length-1}/${total}`);
+    c.header("Content-Length",String(part.length));return c.body(body,206);
   }
-  c.header("Content-Length",String(object.size));
-  return c.body(object.body);
+  c.header("Content-Length",String(total));
+  return c.body(body);
 });

@@ -3,6 +3,7 @@ import { database } from "../lib/database";
 import { batch } from "../lib/database-batch";
 import { flushKiraReceipts } from "../lib/kira-receipts";
 import { reconcileDueCollections } from "../lib/collection-reconciliation";
+import { prepareLessons, queueLessons } from "../lib/lesson-files";
 import { materialCommerceReady } from "../lib/material-commerce";
 import { reconcileDuePayouts } from "../lib/payouts";
 import { runJobs, type Jobs } from "../lib/jobs";
@@ -35,6 +36,7 @@ async function tidy(env: Bindings) {
     sql`delete from app_private.noah_slack_events where received_at < now() - interval '2 days'`,
     sql`delete from app_private.noah_link_codes where expires_at < now()`,
     sql`delete from app_private.website_visits where created_at < now() - interval '400 days'`,
+    queueLessons,
   ]);
 }
 
@@ -74,6 +76,7 @@ export function deliveryJobs(env: Bindings): Jobs {
     "push.delivery": () => deliverCommunityPush(env),
     "commerce.expiry": () => expireCommerce(env),
     "noah.alerts": () => sendAlerts(env),
+    "lessons.prepare": () => prepareLessons(env),
   };
 }
 

@@ -160,9 +160,10 @@ function OwnedLearningViewer() {
               signal: controller.signal,
             },
           )
-        : { kind: "file" as const };
+        : { kind: "file" as const, url: undefined };
+      // Newer servers send the address with the first answer.
       const url =
-        media.kind === "embed"
+        media.kind === "embed" || ("url" in media && media.url)
           ? media.url
           : (
               await api<{ url: string }>(`/v1/media/${part.mediaId}/access`, {

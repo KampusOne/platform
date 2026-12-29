@@ -1,4 +1,4 @@
-begin;
+-- Who watched, liked and commented on a lesson. One view for each person.
 create table if not exists app_private.tutorial_resource_views (
  resource_id uuid not null references public.tutorial_resources(id) on delete cascade,
  user_id uuid not null references public.users(id) on delete cascade,
@@ -23,4 +23,3 @@ create table if not exists app_private.tutorial_resource_comments (
 );
 create index if not exists tutorial_resource_comments_recent on app_private.tutorial_resource_comments(resource_id,created_at desc,id) where deleted_at is null;
 revoke all on app_private.tutorial_resource_views,app_private.tutorial_resource_likes,app_private.tutorial_resource_comments from public;
-commit;

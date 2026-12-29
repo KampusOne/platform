@@ -199,7 +199,8 @@ export function TutorialPlayer({
     if (stalled || renewing || status === "provider" || protection === "pending" || protection === "denied") return;
     if (status !== "error" && !requested && !playing) return;
     // Measure forward progress, including a decoder that reports playing at 0:00.
-    // A paused, loaded lesson never times out.
+    // A paused, loaded lesson never times out. Bytes that still arrive are progress
+    // too: starting again on a slow network would throw away what already came.
     const timer = setTimeout(() => {
       transport.current?.pause();
       const freshGrant = !!refresh.current && Date.now() - grantAt.current >= 45000;
@@ -209,14 +210,15 @@ export function TutorialPlayer({
         pendingSeek.current = null;
         scrub(null);
         setState(initial);
-        setAlternate(true);
+        // An old link is renewed in the same player first. The second player is only for a phone whose own one cannot play the file.
+        if (status === "error" || !freshGrant) setAlternate(true);
         setVisible(true);
       } else {
         timeout(true);
       }
-    }, status === "error" ? 0 : canRecover ? 8000 : 15000);
+    }, status === "error" ? 0 : canRecover ? 20000 : 30000);
     return () => clearTimeout(timer);
-  }, [status, duration, requested, playing, state.position, canRecover, stalled, protection, renewing, refreshable]);
+  }, [status, duration, requested, playing, state.position, state.buffered, canRecover, stalled, protection, renewing, refreshable]);
   useFocusEffect(
     useCallback(() => {
       if (!full) return;
