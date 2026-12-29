@@ -73,8 +73,10 @@ export async function academicImportUsage(env: Bindings, user: AuthenticatedUser
     ((date_trunc('week',now() at time zone 'Africa/Lagos')+interval '7 days') at time zone 'Africa/Lagos') as resets_at
     from app_private.academic_import_usage usage where user_id=${user.id}::uuid
     and created_at>=(date_trunc('week',now() at time zone 'Africa/Lagos') at time zone 'Africa/Lagos')
-    and not exists(select 1 from app_private.ai_requests request where request.user_id=usage.user_id and request.idempotency_key=usage.request_id
-      and (request.status='FAILED' or (request.status='PROCESSING' and request.created_at<now()-interval '5 minutes')))
+    and not (exists(select 1 from app_private.ai_requests request where request.user_id=usage.user_id and (request.idempotency_key=usage.request_id or request.result->>'mediaId'=usage.request_id::text)
+        and (request.status='FAILED' or (request.status='PROCESSING' and request.created_at<now()-interval '5 minutes')))
+      and not exists(select 1 from app_private.ai_requests request where request.user_id=usage.user_id and (request.idempotency_key=usage.request_id or request.result->>'mediaId'=usage.request_id::text)
+        and (request.status='COMPLETED' or (request.status='PROCESSING' and request.created_at>=now()-interval '5 minutes'))))
   `));
   const used = Number(usage?.used ?? 0), calendarUsed = Number(usage?.calendar_used ?? 0);
   return { ...limits, available: true, used, remaining: Math.max(0, limits.limit-used), calendar: { limit: limits.calendarLimit, used: calendarUsed, remaining: Math.max(0, limits.calendarLimit-calendarUsed) }, resetsAt: usage?.resets_at ?? null };
@@ -89,11 +91,15 @@ export async function consumeAcademicImportQuota(env: Bindings, user: Authentica
   // still hold one reservation. Serialise cleanup with the existing quota lock,
   // then let reserve_academic_import recheck the fresh counts in this transaction.
   // This also restores allowances spent on failures before this fix shipped.
+  // A file holds its credit under the file's own id, so a second try with the
+  // same file is free. The credit goes back when no try with it succeeded.
   const results = await client.transaction([
     client`select pg_advisory_xact_lock(hashtextextended(${user.id}::text||':academic-import',0))`,
-    client`delete from app_private.academic_import_usage usage using app_private.ai_requests request
-      where usage.user_id=${user.id}::uuid and request.user_id=usage.user_id and request.idempotency_key=usage.request_id
-      and (request.status='FAILED' or (request.status='PROCESSING' and request.created_at<now()-interval '5 minutes'))`,
+    client`delete from app_private.academic_import_usage usage where usage.user_id=${user.id}::uuid and usage.request_id<>${requestId}::uuid
+      and exists(select 1 from app_private.ai_requests request where request.user_id=usage.user_id and (request.idempotency_key=usage.request_id or request.result->>'mediaId'=usage.request_id::text)
+        and (request.status='FAILED' or (request.status='PROCESSING' and request.created_at<now()-interval '5 minutes')))
+      and not exists(select 1 from app_private.ai_requests request where request.user_id=usage.user_id and (request.idempotency_key=usage.request_id or request.result->>'mediaId'=usage.request_id::text)
+        and (request.status='COMPLETED' or (request.status='PROCESSING' and request.created_at>=now()-interval '5 minutes')))`,
     client`select app_private.reserve_academic_import(${user.id}::uuid,${user.universityId}::uuid,${requestId}::uuid,${kind},${limits.limit},${limits.calendarLimit}) as status`,
   ], {isolationLevel:'ReadCommitted'});
   const result = results[2]?.[0] as {status:string} | undefined;

@@ -112,6 +112,16 @@ describe('requirements 70–74, 121, 144–156 and 10',()=>{
   const event={requestId:crypto.randomUUID(),event:'screen_view',screen:'today'};await response(await request('/student/events',student,'POST',event),202);await response(await request('/student/events',student,'POST',event),202);
   expect((await db.query('select * from public.product_events where user_id=$1',[student])).rows).toHaveLength(1);
  });
+ it('takes many events in one request, dates them back, and drops only the ones it cannot read',async()=>{
+  const id=()=>crypto.randomUUID(),again=id(),good=(requestId:string,screen:string)=>({requestId,event:'screen_view',screen});
+  const sent=await response(await request('/student/events/batch',student,'POST',{events:[{ago:90,event:good(again,'feed')},{ago:0,event:good(id(),'map')},{ago:3,event:{...good(id(),'today'),prompt:'private study question'}},{ago:3,event:{requestId:id(),event:'scroll_depth',screen:'feed'}}]}),202);
+  expect(sent).toMatchObject({status:'recorded',taken:2});
+  await response(await request('/student/events/batch',student,'POST',{events:[{ago:95,event:good(again,'feed')}]}),202);
+  const rows=(await db.query<{screen:string;age:number}>("select screen,extract(epoch from now()-created_at)::int age from public.product_events where user_id=$1 and screen in ('feed','map') order by age desc",[student])).rows;
+  expect(rows.map(row=>row.screen)).toEqual(['feed','map']);expect(rows[0]!.age).toBeGreaterThanOrEqual(89);expect(rows[0]!.age).toBeLessThan(110);
+  await response(await request('/student/events/batch',student,'POST',{events:[]}),400);
+  await response(await request('/student/events/batch',student,'POST',{events:Array.from({length:61},()=>({ago:0,event:good(id(),'feed')}))}),400);
+ });
  it('application drafts remain private and cannot set approval or permissions',async()=>{
   await response(await request('/applications/draft',student,'PUT',{step:2,values:{displayName:'Real applicant',status:'APPROVED',permissions:['staff.manage']}}));
   const own=await response(await request('/applications/draft',student));expect(own.draft.values).toEqual({displayName:'Real applicant'});

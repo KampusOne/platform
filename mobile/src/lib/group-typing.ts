@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { useActiveScreen } from "./use-active-screen";
-import { startPulse, type Pulse, type Typist } from "./typing-pulse";
+import { liveReads } from "./live-updates";
+import { pulsePace, startPulse, type Pulse, type Typist } from "./typing-pulse";
+import { onTypingSignal } from "./typing-signals";
 
 export function useTypingPulse(
   id: string,
@@ -27,9 +29,12 @@ export function useTypingPulse(
         }),
       show,
       () => latest.current?.(),
+      () => pulsePace(liveReads.live, kind === "direct"),
     );
     pulse.current = p;
+    const signals = onTypingSignal(id, () => p.look());
     return () => {
+      signals();
       pulse.current = undefined;
       p.stop();
     };

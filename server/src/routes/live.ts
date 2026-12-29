@@ -5,7 +5,8 @@ import { requireAuth,currentUser } from '../middleware/auth';
 import { allowedOrigins } from '../lib/config';
 import { database,firstRow } from '../lib/database';
 import { AppError } from '../lib/errors';
-import { liveLease,liveScope } from '../lib/live-updates';
+import { liveLease,liveScope,signalTyping } from '../lib/live-updates';
+import { afterAnswer } from '../lib/after-answer';
 import type { Bindings,Variables } from '../types';
 export const liveRoutes=new Hono<{Bindings:Bindings;Variables:Variables}>();
 const secret=(env:Bindings)=>{if(!env.JWT_SECRET||env.JWT_SECRET.length<32)throw new AppError(503,'FEATURE_DISABLED','Live updates are unavailable.');return new TextEncoder().encode(env.JWT_SECRET);};
@@ -68,20 +69,21 @@ liveRoutes.post('/pulse', requireAuth, async c => {
     select t.status='ACCEPTED' and (t.suspended_until is null or t.suspended_until<=now())
       and (not t.padi_intro or t.recipient_id=${me} or exists(select 1 from public.direct_messages d
         where d.thread_id=t.id and d.sender_id=t.recipient_id)) writable,
+      case when t.initiator_id=${me} then t.recipient_id else t.initiator_id end peer,
       concat(t.status,':',(select concat(m.id,':',m.unsent_at,':',m.edited_at) from public.direct_messages m
         where m.thread_id=t.id order by m.created_at desc,m.id desc limit 1)) stamp
     from public.direct_threads t where t.id=${key} and t.institution_id=${campus}
       and ${me} in (t.initiator_id,t.recipient_id) and t.status<>'DECLINED'
       and not ${blocked(sql`case when t.initiator_id=${me} then t.recipient_id else t.initiator_id end`)}`
   : kind==='legacy' ? sql`
-    select (g.kind='STUDY_GROUP' or m.role='ADMIN') writable,
+    select (g.kind='STUDY_GROUP' or m.role='ADMIN') writable,null::uuid peer,
       (select ${groupStamp(true)} from public.student_group_posts a where a.group_id=g.id
         and not ${blocked(sql`a.author_user_id`)}
         order by a.created_at desc,a.id desc limit 1) stamp
     from public.student_groups g join public.student_group_members m on m.group_id=g.id
     where m.user_id=${me} and g.id=${key} and g.institution_id=${campus}`
   : sql`
-    select (g.kind<>'info' or g.owner=m.user_id or m.is_admin) writable,
+    select (g.kind<>'info' or g.owner=m.user_id or m.is_admin) writable,null::uuid peer,
       (select ${groupStamp(false)} from app_private.circle_messages a where a.circle_id=g.id and a.deleted_at is null
         and not ${blocked(sql`a.author`)}
         order by a.created_at desc,a.id desc limit 1) stamp
@@ -94,15 +96,17 @@ liveRoutes.post('/pulse', requireAuth, async c => {
         room_id=excluded.room_id,expires_at=excluded.expires_at),`
     : sql`changed as (delete from app_private.chat_presence where user_id=${me}
       and room_id=${key} and kind=${kind} and institution_id=${campus}),`;
-  const result=firstRow(await database(c.env).execute<{stamp:string;typing:unknown[]}>(sql`
+  const result=firstRow(await database(c.env).execute<{stamp:string;typing:unknown[];peer:string|null}>(sql`
     with permitted as (${membership}), ${change}
     peers as (select f.display_name,f.profile_image_url avatar_url
       from app_private.chat_presence p join public.profiles f on f.user_id=p.user_id and f.university_id=p.institution_id
       where p.kind=${kind} and p.room_id=${key} and p.institution_id=${campus}
         and p.user_id<>${me} and p.expires_at>now() and f.deleted_at is null and not ${blocked(sql`p.user_id`)}
       order by p.expires_at desc limit 3)
-    select coalesce(stamp,'') stamp,coalesce((select jsonb_agg(peers) from peers),'[]'::jsonb) typing from permitted`));
+    select coalesce(stamp,'') stamp,coalesce((select jsonb_agg(peers) from peers),'[]'::jsonb) typing,peer from permitted`));
   if(!result)throw new AppError(404,'NOT_FOUND','Conversation unavailable.');
   c.header('Cache-Control','private, no-store');
-  return c.json(result);
+  // The other side hears of it at once and does not have to keep asking.
+  if(result.peer&&typing!==undefined)afterAnswer(c,signalTyping(c.env,result.peer,u.universityId??null,room));
+  return c.json({stamp:result.stamp,typing:result.typing});
 });

@@ -1,10 +1,16 @@
 export type Typist = { display_name: string; avatar_url: string | null };
 export type Pulse = { typing: Typist[]; stamp: string };
 type Transport = (typing: boolean | undefined) => Promise<Pulse>;
+export type Pace = { talking: number; recent: number; idle: number; quiet: number };
+/** Without the live channel a chat has to look by itself. With it, new messages come by themselves, and in a private chat typing does too. */
+export const pulsePace = (live: boolean, direct: boolean): Pace =>
+  !live ? { talking: 1600, recent: 1600, idle: 4000, quiet: 10_000 }
+  : direct ? { talking: 3000, recent: 12_000, idle: 30_000, quiet: 60_000 }
+  : { talking: 2000, recent: 5000, idle: 12_000, quiet: 25_000 };
 
 // Network work is serial. Only the boolean transition leaves the phone, never
 // a draft or even its length. A delayed request cannot re-enable a cleared draft.
-export function startPulse(call: Transport, show: (people: Typist[]) => void, changed: () => void) {
+export function startPulse(call: Transport, show: (people: Typist[]) => void, changed: () => void, pace: () => Pace = () => pulsePace(false, true)) {
   let closed = false,
     fetching = false,
     published = false,
@@ -35,7 +41,7 @@ export function startPulse(call: Transport, show: (people: Typist[]) => void, ch
     clearTimeout(next);
     const now = Date.now();
     const transition = typing !== published || (typing && now - applied >= 3000) ? typing : undefined;
-    let delay = 1600;
+    let delay = pace().recent;
     try {
       const response = await call(transition);
       if (transition !== undefined) {
@@ -52,7 +58,8 @@ export function startPulse(call: Transport, show: (people: Typist[]) => void, ch
       }
       stamp = response.stamp;
       if (people.length || typing) lastActivity = Date.now();
-      if (Date.now() - lastActivity > 25000) delay = 4000;
+      const still = Date.now() - lastActivity, step = pace();
+      delay = people.length || typing ? step.talking : still <= 25_000 ? step.recent : still <= 180_000 ? step.idle : step.quiet;
     } catch {
       // Even if a response was lost, the presence write might have reached the server.
       if (transition === true) published = true;
@@ -77,6 +84,10 @@ export function startPulse(call: Transport, show: (people: Typist[]) => void, ch
   void poll();
   return {
     onTyping,
+    /** Looks now, because the server said that something changed. */
+    look() {
+      if (!closed && !fetching) void poll();
+    },
     stop() {
       if (closed) return;
       closed = true;

@@ -194,9 +194,11 @@ describe('complete academic import routes',()=>{
       return {response:JSON.stringify(value)};
     });env.AI={run};
     const body={mode:'timetable',documentKind:'class',prompt:'',mediaId,idempotencyKey:crypto.randomUUID(),consent:true};
-    const result=await json(await request('/ai','POST',body));expect(result.entries).toHaveLength(20);expect(run).toHaveBeenCalledTimes(6);
+    const result=await json(await request('/ai','POST',body));expect(result.entries).toHaveLength(20);
+    // Six calls of the careful reader, and the two looks that copy the page beside it.
+    expect(run).toHaveBeenCalledTimes(8);
     expect((await json(await request('/ai/status'))).imports.used).toBe(1);
-    expect(await json(await request('/ai','POST',body))).toEqual(result);expect(run).toHaveBeenCalledTimes(6);
+    expect(await json(await request('/ai','POST',body))).toEqual(result);expect(run).toHaveBeenCalledTimes(8);
     await db.query('update public.profiles set current_level=null where user_id=$1',[owner]);
   });
   it.each(['length','partial','invalid-row'] as const)('refunds a %s timetable attempt, then charges the full retry and its receipt only once',async failure=>{
@@ -248,7 +250,8 @@ describe('complete academic import routes',()=>{
       const body={mode:'timetable',documentKind:kind,prompt:'',notes:'I am in 100 level',mediaId,idempotencyKey:crypto.randomUUID(),consent:true};
       const result=await json(await request('/ai','POST',body));
       expect(result.documentType).toBe(expected.documentType);expect(kind==='calendar'?result.events:result.entries).toHaveLength(1);
-      expect(await json(await request('/ai','POST',body))).toEqual(result);expect(run).toHaveBeenCalledTimes(1);
+      // A picture of a class timetable is also copied twice; nothing is asked again for the same request.
+      expect(await json(await request('/ai','POST',body))).toEqual(result);expect(run).toHaveBeenCalledTimes(kind==='class'&&mime==='image/png'?3:1);
       expect((await json(await request('/ai/requests/'+body.idempotencyKey))).status).toBe('completed');
       await json(await request('/ai/requests/'+body.idempotencyKey,'GET',undefined,other),404);
     }
