@@ -1,4 +1,5 @@
 import {storageEnabled} from '../lib/storage-env';
+import { afterAnswer } from "../lib/after-answer";
 import {signedUploadPart,listUploadParts,signedPlayback} from '../lib/direct-storage';
 import {reserveTutorialVideo} from '../lib/tutorial-storage';
 import {verifyPostVideo} from '../lib/video-duration';
@@ -347,7 +348,7 @@ mediaRoutes.post('/message-uploads/:id/complete',requireAuth,async c=>{
  await database(c.env).execute(sql`with media as(insert into public.media_objects(id,owner_user_id,institution_id,kind,object_key,content_type,size_bytes,original_name) values(${session.id}::uuid,${user.id}::uuid,${session.institution_id}::uuid,${session.upload_kind==='tutorial'?'resource':session.upload_kind},${session.object_key},${session.content_type},${total},${session.original_name}) on conflict(id) do nothing) update app_private.media_upload_sessions set status='COMPLETE',media_id=${session.id}::uuid,content_type=${session.content_type} where id=${session.id}::uuid`);
  if(session.upload_kind==='tutorial')await database(c.env).execute(sql`update app_private.tutorial_video_assets set media_id=${session.id}::uuid,state='READY',updated_at=now() where id=${session.id}::uuid and owner_user_id=${user.id}::uuid`);
  // A lesson without a list of its moments gets one straight away; a long one is finished by the minute job.
- if(['tutorial','resource'].includes(session.upload_kind)&&/mp4$/.test(session.content_type??''))c.executionCtx.waitUntil(prepareLessons(c.env,session.id).catch(()=>undefined));
+ if(['tutorial','resource'].includes(session.upload_kind)&&/mp4$/.test(session.content_type??''))afterAnswer(c,prepareLessons(c.env,session.id));
  return c.json({id:session.id,url:`${origin}/v1/media/${session.id}`,kind:session.upload_kind==='tutorial'?'resource':session.upload_kind,private:session.upload_kind!=='post'},201);
 });
 mediaRoutes.delete('/message-uploads/:id',requireAuth,async c=>{
@@ -582,7 +583,7 @@ mediaRoutes.post("/:id/access", requireAuth, async (c) => {
   if (!media) throw new AppError(404, "NOT_FOUND", "File not found.");
   await canReadMedia(c.env, user, media);
   c.header("Cache-Control", "private, no-store");
-  return c.json(await fileLink(c.env, new URL(c.req.url).origin, user, media, c.get("requestId"), (work) => c.executionCtx.waitUntil(work)));
+  return c.json(await fileLink(c.env, new URL(c.req.url).origin, user, media, c.get("requestId"), (work) => afterAnswer(c, work)));
 });
 mediaRoutes.post('/:id/playback',requireAuth,async c=>{
  const media=firstRow(await database(c.env).execute<Media&{hidden?:boolean}>(sql`select id,owner_user_id,institution_id,kind,object_key,content_type,to_jsonb(m)->>'hidden_at' is not null hidden from public.media_objects m where id=${id(c.req.param('id'))}::uuid and deleted_at is null`));

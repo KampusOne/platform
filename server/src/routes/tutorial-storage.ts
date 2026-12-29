@@ -1,4 +1,5 @@
 import {Hono} from 'hono';
+import {afterAnswer} from '../lib/after-answer';
 import {sql} from 'drizzle-orm';
 import {z} from '@kampusone/contracts';
 import {database,firstRow} from '../lib/database';
@@ -74,7 +75,7 @@ tutorialStorageRoutes.post('/playback/:id',async c=>{
  const variants=tutorialRenditionsEnabled(c.env)?await availableTutorialRenditions(c.env.PRIVATE_BUCKET,media).catch(()=>[]):[];
  const qualities=variants.map(v=>v.quality);
  // The address comes with the first answer, so opening a lesson takes one trip less.
- if(!quality)return c.json({kind:'file',mediaId:media.id,qualities,...await fileLink(c.env,new URL(c.req.url).origin,currentUser(c),media,c.get('requestId'),work=>c.executionCtx.waitUntil(work))});
+ if(!quality)return c.json({kind:'file',mediaId:media.id,qualities,...await fileLink(c.env,new URL(c.req.url).origin,currentUser(c),media,c.get('requestId'),work=>afterAnswer(c,work))});
  const selected=variants.find(v=>v.quality===quality);
  if(!selected)throw new AppError(404,'NOT_FOUND','That picture quality is not ready. Choose another quality.');
  const access=await signedPlayback(c.env,{object_key:selected.objectKey,content_type:'video/mp4',private:true});
