@@ -86,7 +86,9 @@ export async function workerPage(env: Bindings, media: AIMedia, deadline: number
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error("timeout")), budget); }),
     ]) as { choices?: { message?: { content?: string }; finish_reason?: string }[]; response?: string } | undefined;
     const choice = result?.choices?.[0], text = (choice?.message?.content ?? result?.response)?.trim();
-    if (!text || choice?.finish_reason === "length" || text.length > 45000 || /\[illegible\]/i.test(text))
+    // A few unclear words do not make a page useless. They stay marked, so nobody mistakes them for a reading.
+    const unclear = text?.match(/\[illegible\]/gi)?.length ?? 0;
+    if (!text || choice?.finish_reason === "length" || text.length > 45000 || unclear > 25 || unclear * 40 > text.length)
       throw new AIProviderError(422, "AI_UNREADABLE_DOCUMENT", "Some text is unclear. Try a closer image of this page. Completed pages are kept.");
     return text;
   } catch (error) {

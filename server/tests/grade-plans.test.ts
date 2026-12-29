@@ -136,7 +136,7 @@ it("uses a single private vision request and keeps the result editable without w
     );
   const response = (row: number) => ({
     provider: "huggingface" as const,
-    text: JSON.stringify({ row, courses: [{ code: "CPE211", units: 3, grade: "B" }] }),
+    text: `COURSE | CPE 211 | CPE 213 | CPE 215\nUNITS | 3 | 2 | 3\n${row} | B | A | -`,
   });
   vi.mocked(generateAI).mockResolvedValueOnce(response(64)).mockResolvedValueOnce(response(65));
   expect((await scan({ ...input, consent: false })).status).toBe(400);
@@ -145,9 +145,14 @@ it("uses a single private vision request and keeps the result editable without w
   const body = await firstScan.json();
   expect(firstScan.status, JSON.stringify(body)).toBe(200);
   expect(firstScan.headers.get("cache-control")).toContain("no-store");
-  expect(body).toEqual({
+  expect(body).toMatchObject({
     row: 64,
-    courses: [{ course_code: "CPE211", title: "CPE211", units: 3, grade: "B" }],
+    courses: [
+      { course_code: "CPE 211", title: "CPE 211", units: 3, grade: "B" },
+      { course_code: "CPE 213", title: "CPE 213", units: 2, grade: "A" },
+      { course_code: "CPE 215", title: "CPE 215", units: 3, grade: null },
+    ],
+    averages: { total: { units: 5, points: 22, average: 4.4 }, missing: [{ code: "CPE 215", needs: "grade" }] },
   });
   expect((await scan(input)).status).toBe(409);
   expect(generateAI).toHaveBeenCalledTimes(1);
@@ -167,4 +172,16 @@ it("uses a single private vision request and keeps the result editable without w
     { status: "FAILED", result: { resultScan: true } },
   ]);
   expect((await db.query("select * from app_private.student_grade_plans")).rows).toHaveLength(0);
+});
+it("reads the text of a PDF by rule, without a model, a quota or anything saved", async () => {
+  const { generateAI } = await import("../src/lib/ai-provider");
+  vi.mocked(generateAI).mockClear();
+  const read = (body: unknown) => app.request("/learning/grade-plans/read", { method: "POST", headers: { actor: first, campus, "Content-Type": "application/json" }, body: JSON.stringify(body) }, {});
+  const answer = await read({ text: "2023/2024 FIRST SEMESTER\nMTH 110 | ALGEBRA | 3 | B\nPHY 111 | MECHANICS | 3 | A\nSECOND SEMESTER\nCHM 122 | CHEMISTRY | 2 | F" });
+  const body = await answer.json() as { terms: unknown[]; averages: { terms: { average: number }[] } };
+  expect(answer.status, JSON.stringify(body)).toBe(200);
+  expect(body.terms).toHaveLength(2);
+  expect(body.averages.terms.map((term) => term.average)).toEqual([4.5, 0]);
+  expect(generateAI).not.toHaveBeenCalled();
+  expect((await read({ text: "There is nothing about any course on this page." })).status).toBe(400);
 });

@@ -4909,7 +4909,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 342
+          "line": 344
         }
       ],
       "classification": "mutation",
@@ -4927,7 +4927,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 419
+          "line": 421
         }
       ],
       "classification": "mutation",
@@ -4945,7 +4945,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 470
+          "line": 472
         }
       ],
       "classification": "mutation",
@@ -4963,7 +4963,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 322
+          "line": 324
         }
       ],
       "classification": "mutation",
@@ -4981,7 +4981,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 434
+          "line": 436
         }
       ],
       "classification": "mutation",
@@ -4999,7 +4999,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 288
+          "line": 290
         }
       ],
       "classification": "volatile",
@@ -5017,7 +5017,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 256
+          "line": 258
         }
       ],
       "classification": "volatile",
@@ -5035,7 +5035,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 456
+          "line": 458
         }
       ],
       "classification": "mutation",
@@ -5053,7 +5053,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 100
+          "line": 102
         }
       ],
       "classification": "mutation",
@@ -5071,7 +5071,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 99
+          "line": 101
         }
       ],
       "classification": "volatile",
@@ -5089,7 +5089,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 78
+          "line": 80
         }
       ],
       "classification": "volatile",
@@ -5107,7 +5107,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 85
+          "line": 87
         }
       ],
       "classification": "mutation",
@@ -5125,7 +5125,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 460
+          "line": 462
         }
       ],
       "classification": "mutation",
@@ -5143,7 +5143,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 247
+          "line": 249
         }
       ],
       "classification": "volatile",
@@ -5161,7 +5161,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 106
+          "line": 108
         }
       ],
       "classification": "volatile",
@@ -5179,7 +5179,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 158
+          "line": 160
         }
       ],
       "classification": "mutation",
@@ -5197,7 +5197,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 150
+          "line": 152
         }
       ],
       "classification": "mutation",
@@ -5215,7 +5215,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 154
+          "line": 156
         }
       ],
       "classification": "mutation",
@@ -5233,7 +5233,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 149
+          "line": 151
         }
       ],
       "classification": "financial",
@@ -5251,7 +5251,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 296
+          "line": 298
         }
       ],
       "classification": "volatile",
@@ -5269,7 +5269,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 162
+          "line": 164
         }
       ],
       "classification": "mutation",
@@ -5287,7 +5287,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 496
+          "line": 499
         }
       ],
       "classification": "mutation",
@@ -8361,11 +8361,29 @@
     },
     {
       "method": "POST",
+      "path": "/v1/learning/grade-plans/read",
+      "sources": [
+        {
+          "file": "server/src/routes/grade-plans.ts",
+          "line": 137
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "POST",
       "path": "/v1/learning/grade-plans/scan",
       "sources": [
         {
           "file": "server/src/routes/grade-plans.ts",
-          "line": 127
+          "line": 128
         }
       ],
       "classification": "mutation",
@@ -8383,7 +8401,7 @@
       "sources": [
         {
           "file": "server/src/routes/grade-plans.ts",
-          "line": 56
+          "line": 57
         }
       ],
       "classification": "private-display",
@@ -8401,7 +8419,7 @@
       "sources": [
         {
           "file": "server/src/routes/grade-plans.ts",
-          "line": 68
+          "line": 69
         }
       ],
       "classification": "mutation",

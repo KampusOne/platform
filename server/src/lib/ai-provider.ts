@@ -93,6 +93,8 @@ export function aiSystemInstruction(mode: AIMode): string {
 export function studentSafeText(text: string): string {
   // Defence in depth only: access control is in tool code, not this presentation filter.
   return text
+    // Ordinary spaces and hyphens: "MAT 101" with a special space cannot be searched, copied or matched to a course.
+    .replace(/[\u00a0\u2007\u2009\u202f]/g, " ").replace(/\u2011/g, "-")
     .replace(/https?:\/\/[^\s)\]>]*(?:\/admin(?:\/|\b)|\/engineering(?:\/|\b)|admin\.|engineering\.|workers\.dev)[^\s)\]>]*/gi, "[restricted link]")
     .replace(/https?:\/\/(?:www\.)?github\.com\/KampusOne\/platform(?:\/[^\s)\]>]*)?/gi, "[restricted link]")
     .replace(/(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\/[^\s)\]>]+/gi, "[redacted]")

@@ -19,7 +19,7 @@ const code = ts.transpileModule(
 ).outputText;
 const jsx = (type, props) => ({ type, props });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
-function photoSheet() {
+function photoSheet({ pdfType = "application/pdf" } = {}) {
   let revision = 1,
     finish;
   const host = hookRenderer(),
@@ -76,6 +76,11 @@ function photoSheet() {
       readDeviceText: async () => "EEE211 Circuits 3 B\nMTH 201 Calculus 2 A",
     },
     "@/src/lib/study-scan": studyScan,
+    "@/src/auth/auth-context": { useAuth: () => ({ user: { id: "student" } }) },
+    "@/src/lib/uploads": {
+      pickAttachment: async () => ({ uri: "local.pdf", name: "result.pdf", type: pdfType }),
+      uploadAttachment: async (file, owner) => ({ ...file, mediaId: owner, sourceText: "MTH 110 | ALGEBRA | 3 | B" }),
+    },
     "./product-ui": { useReducedMotionPreference: () => true },
     "@/src/lib/request-deadline": { withRequestDeadline: async (fn) => fn() },
     "@/src/lib/device-cache": { getDeviceCacheRevision: () => revision },
@@ -121,7 +126,8 @@ function photoSheet() {
     draft,
     logout: () => revision++,
     close: () => render().props.close(),
-    finish: (row) => finish({ row, courses: [{ course_code: "GET205", grade: "A", units: 2 }] }),
+    finish: (row, more = {}) => finish({ row, courses: [{ course_code: "GET205", grade: "A", units: 2 }], ...more }),
+    text: () => nodes(render()).flatMap((n) => [n.props.children].flat(9)).filter((value) => ["string", "number"].includes(typeof value)).join(" "),
   };
 }
 
@@ -188,4 +194,48 @@ test("a class list cannot be parsed as a personal record", async () => {
   await settle();
   sheet.find("Class list").onPress();
   assert.equal(sheet.find("Read on this phone"), undefined);
+});
+const semesters = {
+  terms: [
+    { session: "2022/2023", semester: 1, level: 100, courses: [{ code: "MTH 110", title: "ALGEBRA", units: 3, grade: "B" }, { code: "AUD 100", title: "AUDIT", units: 0, grade: "A" }] },
+    { session: "2022/2023", semester: 2, level: 100, courses: [{ code: "MTH 125", title: "", units: 3, grade: "C" }] },
+  ],
+  averages: { terms: [{ units: 3, points: 12, average: 4 }, { units: 3, points: 9, average: 3 }], total: { units: 6, points: 21, average: 3.5 }, missing: [] },
+};
+test("a page with two semesters shows the worked out CGPA and adds only the chosen semester", async () => {
+  const sheet = photoSheet();
+  sheet.find("Gallery").onPress();
+  await settle();
+  sheet.find("Send to Kira").onPress();
+  await settle();
+  sheet.finish(null, semesters);
+  await settle();
+  assert.equal(sheet.draft.length, 0);
+  assert.match(sheet.text(), /CGPA\s+3\.50/);
+  assert.equal(sheet.find("Send to Kira"), undefined);
+  sheet.find("Use 2022/2023, Second semester, 100 level").onPress();
+  assert.equal(sheet.draft[0].courses.length, 1);
+  assert.deepEqual({ ...sheet.draft[0].courses[0] }, { course_code: "MTH 125", title: "MTH 125", units: 3, grade: "C" });
+  // The other semester is still there without paying for a second look.
+  sheet.find("Use 2022/2023, First semester, 100 level").onPress();
+  assert.deepEqual(sheet.draft[1].courses.map((course) => course.course_code), ["MTH 110"]);
+  assert.equal(sheet.calls.length, 1);
+  sheet.find("Scan another page").onPress();
+  assert.ok(sheet.find("Gallery"));
+});
+test("a PDF is read by rule from its text, and a photo is not taken for a PDF", async () => {
+  const sheet = photoSheet();
+  sheet.find("PDF").onPress();
+  await settle();
+  await settle();
+  assert.equal(sheet.calls[0].path, "/v1/learning/grade-plans/read");
+  assert.deepEqual({ ...sheet.calls[0].input }, { text: "MTH 110 | ALGEBRA | 3 | B", row: null });
+  sheet.finish(null);
+  await settle();
+  assert.equal(sheet.draft[0].courses[0].course_code, "GET205");
+  const photo = photoSheet({ pdfType: "image/png" });
+  photo.find("PDF").onPress();
+  await settle();
+  assert.equal(photo.calls.length, 0);
+  assert.match(photo.text(), /Choose a PDF here/);
 });

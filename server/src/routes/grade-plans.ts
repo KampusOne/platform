@@ -1,4 +1,5 @@
-import { photoInput } from "../lib/result-scan";
+import { editableCourses, photoInput, textInput, unreadable } from "../lib/result-scan";
+import { readResultSource, schoolScale } from "../services/read-result";
 import { scanSemester } from "../services/scan-semester";
 import { Hono } from "hono";
 import { sql } from "drizzle-orm";
@@ -131,4 +132,14 @@ gradePlanRoutes.post("/scan", async (c) => {
   return c.json(await scanSemester(c.env, user, image, row, requestId), 200, {
     "Cache-Control": "private, no-store",
   });
+});
+// The text of a PDF is read by our own rules, so it costs nothing and is never stored.
+gradePlanRoutes.post("/read", async (c) => {
+  const user = currentUser(c);
+  if (!user.universityId) throw new AppError(409, "CONFLICT", "Choose your university first.");
+  const { text, row } = await input(c, textInput);
+  const read = readResultSource(text, await schoolScale(c.env, user.universityId), row);
+  if (!read) throw unreadable(row);
+  if (read.sheet.classList) throw new AppError(400, "BAD_REQUEST", "This is a class list. Enter your printed serial number.");
+  return c.json({ row, courses: editableCourses(read.sheet).slice(0, 40), terms: read.sheet.terms, averages: read.averages }, 200, { "Cache-Control": "private, no-store" });
 });
