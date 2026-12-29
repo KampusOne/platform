@@ -30,8 +30,8 @@ export const againPrompt = (codes: string[]) => [
   ...codes,
 ].join("\n");
 
-/** Reads one picture with the vision model on our own account, and with the other configured readers when it is down. */
-export async function lookAt(env: Bindings, media: AIMedia, instruction: string, deadline: number, maxTokens = 3500): Promise<string> {
+/** One look with the vision model on our own account. Null when it is off, down or silent. */
+export async function ownLook(env: Bindings, media: AIMedia, instruction: string, deadline: number, maxTokens = 3500): Promise<string | null> {
   const { model, configured } = workersAIConfiguration(env, "standard", true);
   if (configured && deadline - Date.now() > 1500) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -51,6 +51,12 @@ export async function lookAt(env: Bindings, media: AIMedia, instruction: string,
       console.warn(JSON.stringify({ event: "kira.look_failed", reason: error instanceof Error ? error.message.slice(0, 120) : "unknown" }));
     } finally { clearTimeout(timer); }
   }
+  return null;
+}
+/** Reads one picture with the vision model on our own account, and with the other configured readers when it is down. */
+export async function lookAt(env: Bindings, media: AIMedia, instruction: string, deadline: number, maxTokens = 3500): Promise<string> {
+  const own = await ownLook(env, media, instruction, deadline, maxTokens);
+  if (own) return own;
   const local = await paddleText(env, media, deadline);
   if (local) return local;
   if (academicGatewayConfigured(env) && deadline - Date.now() > 2000) return gatewayAcademicTranscription(env, media, deadline);

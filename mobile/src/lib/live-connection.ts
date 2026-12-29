@@ -11,6 +11,8 @@ export class LiveConnection {
   private epoch=0;
   private sequence=-1;
   private disabled=false;
+  /** Somebody in this chat started or stopped typing. */
+  onTyping?:(room:string)=>void;
   constructor(private ticket:(signal:AbortSignal)=>Promise<LiveTicket>,private open:(url:string,protocols:string[])=>Socket,
     private reconcile:()=>void,private change:(paths:string[])=>void,private ready:(value:boolean)=>void,
     private schedule=(callback:()=>void,delay:number)=>setTimeout(callback,delay),private cancel=(timer:ReturnType<typeof setTimeout>)=>clearTimeout(timer),private random=Math.random){}
@@ -48,6 +50,7 @@ export class LiveConnection {
         if(epoch!==this.epoch||typeof event.data!=='string'||event.data.length>4096)return;
         try{
           const data=JSON.parse(event.data);
+          if(data.type==='typing'){if(typeof data.room==='string'&&/^[a-f0-9-]{36}$/i.test(data.room))this.onTyping?.(data.room);return;}
           if(!Number.isSafeInteger(data.sequence)||data.sequence<0)return;
           if(data.type==='ready'){this.sequence=data.sequence;this.ready(true);this.reconcile();return;}
           if(data.type!=='change'||data.sequence<=this.sequence||!Array.isArray(data.prefixes)||data.prefixes.length>8||!data.prefixes.every((p:unknown)=>typeof p==='string'&&/^\/v1\/(messages\/(?:inbox|threads\/[a-f0-9-]{36})|notifications\/inbox|agents|voice)$/.test(p)))return;

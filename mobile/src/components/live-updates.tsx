@@ -5,6 +5,7 @@ import { useAuth } from '../auth/auth-context';
 import { api } from '../lib/api';
 import { LiveConnection,type LiveTicket } from '../lib/live-connection';
 import { liveReads } from '../lib/live-updates';
+import { tellTyping } from '../lib/typing-signals';
 import { cacheScopeForUser } from '../lib/request-policy';
 import {TextRetryCoordinator} from '../lib/text-retry-coordinator';
 import {queuedTextMessages,acknowledgePendingText,updatePendingTextRetry,onPendingTextChange,onTextDelivered} from '../lib/message-drafts';
@@ -29,6 +30,7 @@ export function LiveUpdates() {
     const delivered=onTextDelivered((account,thread)=>{if(account===user.id)liveReads.event(['/v1/messages/inbox','/v1/messages/threads/'+thread]);});
     const stream=new LiveConnection(signal=>api<LiveTicket>('/v1/live/ticket',{method:'POST',signal,timeoutMs:10_000}),
       (url,protocols)=>new WebSocket(url,protocols),()=>liveReads.reconcile(),paths=>liveReads.event(paths),ready=>liveReads.setRealtime(ready));
+    stream.onTyping=tellTyping;
     const active=()=>AppState.currentState==='active'&&(Platform.OS!=='web'||typeof document==='undefined'||document.visibilityState==='visible');
     const publish=()=>{const enabled=active()&&online;liveReads.setAvailable(active(),online);stream.setAvailable(enabled);texts.setAvailable(enabled);};
     const network=(value:Network.NetworkState)=>{if(!alive)return;online=value.isConnected!==false&&value.isInternetReachable!==false;publish();};

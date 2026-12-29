@@ -12,6 +12,8 @@ import {cacheScopeForUser} from '../lib/request-policy';
 import {getDeviceCacheRevision,isDeviceCacheOwner,readCache,writeCache} from '../lib/device-cache';
 import {ForegroundUsageSampler,validUsageSample,type UsageSample} from '../lib/foreground-usage';
 const writers=new Map<string,Promise<void>>();
+// Samples wait on the phone and leave together, at most once in this time. One request then does the work of ten.
+const gather=120_000,sentAt=new Map<string,number>();
 export function ForegroundUsageTracker(){
  const {user}=useAuth(),path=usePathname(),scope=user?cacheScopeForUser(user):null;
  useEffect(()=>{
@@ -36,10 +38,11 @@ export function ForegroundUsageTracker(){
    queue.push(...samples);
    const retained=queue.slice(-300);
    // A short telemetry batch cannot monopolize transport during startup or replay a whole backlog.
-   for(let count=0;active&&online&&foreground()&&owned()&&retained.length&&count<3;count++){
-    const transfer=new AbortController();controller=transfer;
-    try{await api('/v1/usage',{method:'POST',body:JSON.stringify(retained[0]),timeoutMs:12000,signal:transfer.signal});if(!owned()||transfer.signal.aborted)break;retained.shift();}
-    catch(error){if(error instanceof ApiError&&error.status===400){retained.shift();continue;}break;}
+   const due=()=>Date.now()-(sentAt.get(key)??0)>=gather||retained.length>=40;
+   for(let count=0;active&&online&&foreground()&&owned()&&retained.length&&count<3&&(count>0||due());count++){
+    const transfer=new AbortController(),part=retained.slice(0,50);controller=transfer;sentAt.set(key,Date.now());
+    try{await api('/v1/usage/batch',{method:'POST',body:JSON.stringify({samples:part}),timeoutMs:12000,signal:transfer.signal});if(!owned()||transfer.signal.aborted)break;retained.splice(0,part.length);}
+    catch(error){if(error instanceof ApiError&&error.status===400){retained.splice(0,part.length);continue;}break;}
     finally{if(controller===transfer)controller=null;}
    }
    if(owned())await writeCache(key,retained,48*3600000);

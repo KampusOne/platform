@@ -30,6 +30,16 @@ describe('shared weekly source imports',()=>{
   // The paid attempt audit remains intact even after the allowance is refunded.
   expect((await db.query('select status from app_private.ai_requests where user_id=$1',[user.id])).rows).toHaveLength(4);
  });
+ it('gives the credit of a file back when no reading of it succeeded, and keeps it once one did',async()=>{
+  const lost=crypto.randomUUID(),read=crypto.randomUUID(),live=crypto.randomUUID();
+  const attempt=(media:string,status:string,age=0)=>db.query("insert into app_private.ai_requests(user_id,idempotency_key,request_hash,mode,status,result,created_at) values($1,$2,repeat('a',64),'timetable',$3,jsonb_build_object('mediaId',$4::text),$5)",[user.id,crypto.randomUUID(),status,media,new Date(Date.now()-age)]);
+  for(const media of [lost,read,live])await consumeAcademicImportQuota(env,user,'timetable',media,false);
+  await attempt(lost,'FAILED');await attempt(lost,'PROCESSING',360000);await attempt(read,'FAILED');await attempt(read,'COMPLETED');await attempt(live,'FAILED');await attempt(live,'PROCESSING');
+  expect(await academicImportUsage(env,user,false)).toMatchObject({used:2,remaining:3});
+  await consumeAcademicImportQuota(env,user,'timetable',crypto.randomUUID(),false);
+  const rows=(await db.query('select request_id from app_private.academic_import_usage where user_id=$1',[user.id])).rows.map(row=>(row as {request_id:string}).request_id);
+  expect(rows).toHaveLength(3);expect(rows).toEqual(expect.arrayContaining([read,live]));expect(rows).not.toContain(lost);
+ });
  it('shares Standard five across timetable, calendar, image and document',async()=>{
   for(const kind of ['calendar','timetable','image','document','timetable'] as const)await consumeAcademicImportQuota(env,user,kind,crypto.randomUUID(),false);
   expect(await academicImportUsage(env,user,false)).toMatchObject({limit:5,used:5,remaining:0,calendar:{used:1,remaining:2}});

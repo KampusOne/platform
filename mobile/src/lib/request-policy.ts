@@ -20,7 +20,7 @@ export function invalidationTargets(path: string): string[] | null {
   const resource = path.split("?")[0] ?? "";
   if (resource === "/v1/voice/action" || resource === "/v1/link-preview") return [];
   if (/^\/v1\/student\/feed\/[^/]+\/view$/.test(resource) ||
-      ["/v1/student/events", "/v1/analytics/events", "/v1/notifications/alarm-events", "/v1/usage", "/v1/live/ticket", "/v1/live/pulse"].includes(resource)) return [];
+      ["/v1/student/events", "/v1/analytics/events", "/v1/notifications/alarm-events", "/v1/student/events/batch", "/v1/usage", "/v1/usage/batch", "/v1/live/ticket", "/v1/live/pulse"].includes(resource)) return [];
   if (/^\/v1\/notifications\/(?:devices|deliveries|attempts)(?:\/|$)/.test(resource)) return [];
   if (/^\/v1\/media\/[^/]+\/access$/.test(resource) || resource === "/v1/agents/location") return [];
   if (resource === "/v1/notifications/read-social") return ["/v1/notifications/inbox"];

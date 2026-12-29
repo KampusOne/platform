@@ -15,11 +15,27 @@ export async function publishUserReads(env:Bindings,userId:string,institutionId:
   const response=await stub.fetch('https://live.internal/change',{method:'POST',signal:AbortSignal.timeout(1500),body:JSON.stringify({id:change.id,prefixes:change.prefixes})});
   if(response&&!response.ok)throw new Error('Live invalidation could not be accepted.');
 }
+const roomId=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+/** Somebody starts or stops typing. A few seconds later it is worth nothing, so it is passed on and never kept. */
+export async function signalTyping(env:Bindings,userId:string,institutionId:string|null,room:string) {
+  if(env.LIVE_UPDATES_ENABLED!=='true'||!env.LIVE_USERS||!roomId.test(room))return;
+  const stub=env.LIVE_USERS.get(env.LIVE_USERS.idFromName(liveScope(userId,institutionId)));
+  await stub.fetch('https://live.internal/typing',{method:'POST',signal:AbortSignal.timeout(1500),body:JSON.stringify({room})}).catch(()=>undefined);
+}
 /** One authenticated user/tenant hub with hibernating sockets and short authorization leases. */
 export class LiveUser {
   constructor(private ctx:DurableObjectState) {}
   async fetch(request:Request) {
     const path=new URL(request.url).pathname;
+    if(path==='/typing'&&request.method==='POST') {
+      const {room}=await request.json() as {room?:unknown};if(typeof room!=='string'||!roomId.test(room))return new Response(null,{status:400});
+      for(const socket of this.ctx.getWebSockets()) {
+        const lease=socket.deserializeAttachment() as {expiresAt:number};
+        // Older apps do not know this kind of message and leave it alone.
+        if(lease&&lease.expiresAt>Date.now())try{socket.send(JSON.stringify({type:'typing',room}));}catch{/* The next look is a few seconds away. */}
+      }
+      return new Response(null,{status:204});
+    }
     if(path==='/change'&&request.method==='POST') {
       const change:unknown=await request.json();if(!validLiveChange(change))return new Response(null,{status:400});
       // Nobody is looking. Whoever connects next reads everything again, so nothing has to be kept.

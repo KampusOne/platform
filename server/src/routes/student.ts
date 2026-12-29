@@ -4,10 +4,10 @@ import { cataloguePage, cataloguePageInfo } from '../lib/catalogue-pagination';
 import { learningSearchTerms, learningTypeLabels } from '../../../packages/contracts/src/learning-search';
 import { ageOn } from "../lib/platform-policy";
 import {acquisitionSchema} from '../lib/acquisition';
+import {adminWorkspaceReady} from '../lib/admin-workspace';
 import {isSingleCourseCode,courseCodeIdentity} from "../lib/course-code";
 import { sql } from "drizzle-orm";
 import { Hono } from "hono";
-import {adminWorkspaceReady}from'../lib/admin-workspace';
 
 import {
   completionConfirmationSchema,
@@ -649,18 +649,30 @@ studentRoutes.post('/feed/:id/report',async c=>{
  if(!firstRow(result))throw new AppError(404,'NOT_FOUND','Post not found.');
  return c.json({status:'reported'},201);
 });
+const eventToken=z.string().regex(/^[a-z0-9][a-z0-9_-]{0,99}$/);
+const eventSchema=z.object({requestId:z.string().uuid(),event:z.enum(['screen_view','feature_started','feature_completed','feature_failed','timetable_import','study_session','application_submitted','ui_interaction','content_action','scroll_depth']),screen:z.string().regex(/^[a-zA-Z0-9_\/-]{1,100}$/).optional(),feature:z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/).optional(),errorCode:z.string().regex(/^[A-Z0-9_]{1,60}$/).optional(),platform:z.enum(['android','ios','web']).optional(),action:eventToken.optional(),component:eventToken.optional(),percentScrolled:z.union([z.literal(25),z.literal(50),z.literal(75),z.literal(90)]).optional()}).strict();
+type StudentEvent=z.infer<typeof eventSchema>&{at?:string};
+/** One statement for the hourly limit and all rows. */
+async function recordEvents(env:Bindings,user:{id:string;universityId?:string|null},events:StudentEvent[]){
+ // The answer is remembered for each environment, so this asks the database once and not for every event.
+ if(!await adminWorkspaceReady(env))return false;
+ const row=firstRow(await database(env).execute<{allowed:boolean}>(sql`with rate as materialized(select app_private.consume_request_rate_limit('PRODUCT_EVENT',${user.id},2000,3600,3600) allowed),
+   kept as(insert into public.product_events(user_id,institution_id,event_name,screen,feature,error_code,client_request_id,platform,action,component,percent_scrolled,created_at) select ${user.id}::uuid,${user.universityId??null}::uuid,x.event,x.screen,x.feature,x."errorCode",x."requestId",x.platform,x.action,x.component,x."percentScrolled",coalesce(x.at,now()) from jsonb_to_recordset(${JSON.stringify(events)}::jsonb) x("requestId" uuid,event text,screen text,feature text,"errorCode" text,platform text,action text,component text,"percentScrolled" smallint,at timestamptz),rate where rate.allowed on conflict(user_id,client_request_id) do nothing returning 1)
+  select allowed from rate`));
+ if(!row?.allowed)throw new AppError(429,'RATE_LIMITED','Too many activity events.');
+ return true;
+}
 studentRoutes.post('/events',async c=>{
- const token=z.string().regex(/^[a-z0-9][a-z0-9_-]{0,99}$/);
- const d=await validatedInput(c,z.object({requestId:z.string().uuid(),event:z.enum(['screen_view','feature_started','feature_completed','feature_failed','timetable_import','study_session','application_submitted','ui_interaction','content_action','scroll_depth']),screen:z.string().regex(/^[a-zA-Z0-9_\/-]{1,100}$/).optional(),feature:z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/).optional(),errorCode:z.string().regex(/^[A-Z0-9_]{1,60}$/).optional(),platform:z.enum(['android','ios','web']).optional(),action:token.optional(),component:token.optional(),percentScrolled:z.union([z.literal(25),z.literal(50),z.literal(75),z.literal(90)]).optional()}).strict());
- const u=currentUser(c);
+ const d=await validatedInput(c,eventSchema),u=currentUser(c);
  if(d.event==='scroll_depth'&&!d.percentScrolled)throw new AppError(400,'BAD_REQUEST','Choose a supported scroll milestone.');
- if(!firstRow(await database(c.env).execute<{ready:boolean}>(sql`select to_regclass('public.product_events')is not null ready`))?.ready)return c.json({status:'not_connected'},202);
- const allowed=firstRow(await database(c.env).execute<{allowed:boolean}>(sql`select app_private.consume_request_rate_limit('PRODUCT_EVENT',${u.id},2000,3600,3600) allowed`));
- if(!allowed?.allowed)throw new AppError(429,'RATE_LIMITED','Too many activity events.');
- const extended=await adminWorkspaceReady(c.env);
- if(!extended&&['ui_interaction','content_action','scroll_depth'].includes(d.event))return c.json({status:'not_connected'},202);
- await database(c.env).execute(sql`insert into public.product_events(user_id,institution_id,event_name,screen,feature,error_code,client_request_id${extended?sql`,platform,action,component,percent_scrolled`:sql``}) values(${u.id}::uuid,${u.universityId}::uuid,${d.event},${d.screen??null},${d.feature??null},${d.errorCode??null},${d.requestId}::uuid${extended?sql`,${d.platform??null},${d.action??null},${d.component??null},${d.percentScrolled??null}`:sql``}) on conflict(user_id,client_request_id) do nothing`);
- return c.json({status:'recorded'},202);
+ return c.json({status:await recordEvents(c.env,u,[d])?'recorded':'not_connected'},202);
+});
+/** Apps gather what happened for a short while and send it once, with how long ago each thing was. */
+studentRoutes.post('/events/batch',async c=>{
+ const {events}=await validatedInput(c,z.object({events:z.array(z.object({ago:z.number().min(0).max(3600),event:z.unknown()}).strict()).min(1).max(60)}).strict()),u=currentUser(c),now=Date.now();
+ const good=events.flatMap(({ago,event})=>{const read=eventSchema.safeParse(event);return read.success&&(read.data.event!=='scroll_depth'||read.data.percentScrolled)?[{...read.data,at:new Date(now-ago*1000).toISOString()}]:[];});
+ if(good.length)await recordEvents(c.env,u,good);
+ return c.json({status:'recorded',taken:good.length},202);
 });
 studentRoutes.put("/feed/:id/bookmark", async (context) => {
   const user = currentUser(context);
