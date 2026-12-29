@@ -3,16 +3,20 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {typescript as ts} from './helpers/typescript.mjs';
-function registration({projectId='00000000-0000-4000-8000-000000000001',native=async()=>({data:'native_fcm_token_for_fixture_device'}),expo=async()=>{throw Error('Expo unavailable');}}={}){
+function registration({calls:callable=false,projectId='00000000-0000-4000-8000-000000000001',native=async()=>({data:'native_fcm_token_for_fixture_device'}),expo=async()=>{throw Error('Expo unavailable');}}={}){
   let revision=1;const calls=[],saved=[],channels=[];
   const notifications={AndroidImportance:{HIGH:4},setNotificationChannelAsync:async(id,options)=>channels.push({id,...options}),setNotificationCategoryAsync:async()=>{},getPermissionsAsync:async()=>({granted:true}),getDevicePushTokenAsync:native,getExpoPushTokenAsync:expo};
-  const modules={'expo-constants':{__esModule:true,default:{appOwnership:'standalone',easConfig:{projectId},expoConfig:{version:'fixture'}}},'@react-native-async-storage/async-storage':{__esModule:true,default:{}},'react-native':{Platform:{OS:'android'}},'./api':{api:async(path,options)=>{calls.push({path,payload:JSON.parse(options.body)});return{device:{id:'fixture-id'}};}},'./device-cache':{getDeviceCacheRevision:()=>revision,isDeviceCacheOwner:owner=>owner==='fixture-owner',writeCache:async(...args)=>saved.push(args)},'./request-deadline':{withRequestDeadline:operation=>operation(new AbortController().signal)},'expo-notifications':notifications};
+  const modules={'expo-constants':{__esModule:true,default:{appOwnership:'standalone',easConfig:{projectId},expoConfig:{version:'fixture'}}},'@react-native-async-storage/async-storage':{__esModule:true,default:{}},'react-native':{Platform:{OS:'android'}},'./voice-native':{voiceSupported:callable},'./api':{api:async(path,options)=>{calls.push({path,payload:JSON.parse(options.body)});return{device:{id:'fixture-id'}};}},'./device-cache':{getDeviceCacheRevision:()=>revision,isDeviceCacheOwner:owner=>owner==='fixture-owner',writeCache:async(...args)=>saved.push(args)},'./request-deadline':{withRequestDeadline:operation=>operation(new AbortController().signal)},'expo-notifications':notifications};
   const exports={};const code=ts.transpileModule(readFileSync(new URL('../mobile/src/lib/push-registration.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
   runInNewContext(code,{exports,module:{exports},require:name=>{if(name in modules)return modules[name];throw Error(name);},process:{env:{}},Promise,Error,Date});
   return{...exports,calls,saved,channels,switchAccount(){revision++;}};
 }
 test('Android registers its native token even when the Expo relay token fails',async()=>{
   const r=registration();assert.equal(await r.registerPushDevice('fixture-owner'),'fixture-id');assert.equal(r.calls.length,1);assert.equal(r.calls[0].payload.expoPushToken,undefined);assert.equal(r.calls[0].payload.nativeToken,'native_fcm_token_for_fixture_device');
+});
+test('only an app that can answer a voice call says so when it registers',async()=>{
+  const old=registration(),next=registration({calls:true});await old.registerPushDevice('fixture-owner');await next.registerPushDevice('fixture-owner');
+  assert.equal(old.calls[0].payload.buildVersion,'fixture');assert.equal(next.calls[0].payload.buildVersion,'fixture+calls');
 });
 test('direct Android push does not require an EAS project id',async()=>{
   const r=registration({projectId:null});assert.equal(r.pushSetupAvailability().available,true);await r.registerPushDevice('fixture-owner');assert.equal(r.calls.length,1);

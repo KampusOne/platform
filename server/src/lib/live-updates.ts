@@ -1,10 +1,12 @@
 import type { Bindings } from '../types';
 export type LiveChange = { id: string; prefixes: string[] };
+/** How long one connection may stay open before the account is checked again. The stream only says "look again", and every look is checked. */
+export const liveLease = 15 * 60_000;
 /** Resource invalidations only: no message bodies, identities, prices, tokens or location data. */
 export function validLiveChange(value:unknown):value is LiveChange {
   if(!value||typeof value!=='object')return false;
   const change=value as LiveChange;
-  return Object.keys(change).every(key=>key==='id'||key==='prefixes')&&typeof change.id==='string'&&change.id.length>0&&change.id.length<=120&&Array.isArray(change.prefixes)&&change.prefixes.length>0&&change.prefixes.length<=8&&change.prefixes.every(path=>typeof path==='string'&&/^\/v1\/(messages\/(?:inbox|threads\/[a-f0-9-]{36})|notifications\/inbox|campus\/padi-messages|agents)$/.test(path));
+  return Object.keys(change).every(key=>key==='id'||key==='prefixes')&&typeof change.id==='string'&&change.id.length>0&&change.id.length<=120&&Array.isArray(change.prefixes)&&change.prefixes.length>0&&change.prefixes.length<=8&&change.prefixes.every(path=>typeof path==='string'&&/^\/v1\/(messages\/(?:inbox|threads\/[a-f0-9-]{36})|notifications\/inbox|campus\/padi-messages|agents|voice)$/.test(path));
 }
 export function liveScope(userId:string,institutionId:string|null) { return JSON.stringify([userId,institutionId]); }
 export async function publishUserReads(env:Bindings,userId:string,institutionId:string|null,change:LiveChange) {
@@ -20,6 +22,8 @@ export class LiveUser {
     const path=new URL(request.url).pathname;
     if(path==='/change'&&request.method==='POST') {
       const change:unknown=await request.json();if(!validLiveChange(change))return new Response(null,{status:400});
+      // Nobody is looking. Whoever connects next reads everything again, so nothing has to be kept.
+      if(!this.ctx.getWebSockets().length)return new Response(null,{status:204});
       const saved=await this.ctx.storage.get<{sequence:number;seen:string[]}>('cursor')??{sequence:0,seen:[]};
       if(saved.seen.includes(change.id))return new Response(null,{status:204});
       const sequence=saved.sequence+1;
@@ -34,7 +38,7 @@ export class LiveUser {
     }
     if(path!=='/connect'||request.headers.get('Upgrade')?.toLowerCase()!=='websocket')return new Response(null,{status:404});
     const expiresAt=Number(request.headers.get('X-Live-Expires'));
-    if(!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now()||expiresAt>Date.now()+65_000)return new Response(null,{status:401});
+    if(!Number.isSafeInteger(expiresAt)||expiresAt<=Date.now()||expiresAt>Date.now()+liveLease+5_000)return new Response(null,{status:401});
     if(this.ctx.getWebSockets().length>=8)return new Response(null,{status:429});
     const pair=new WebSocketPair(),[client,server]=Object.values(pair);
     this.ctx.acceptWebSocket(server!);

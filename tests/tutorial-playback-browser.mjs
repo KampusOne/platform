@@ -31,7 +31,7 @@ else if(path==='/v1/ai/subscription')body={subscription:{currentTier:'standard'}
 else body={notifications:[],messages:[],prompts:[],reviews:[],events:[],alarms:[],count:0,unreadCount:0};
 await route.fulfill({status:200,contentType:'application/json',headers,body:JSON.stringify(body)});return;}
 if(url.hostname==='localhost'||url.hostname==='127.0.0.1'||url.protocol==='data:')await route.continue();else await route.abort();});
-await page.goto(`http://localhost:8100/learning-viewer?id=${resource.id}`);await page.getByText(resource.title,{exact:true}).first().waitFor({timeout:45000});
+await page.goto(`http://localhost:8100/learning-viewer?id=${resource.id}`);try{await page.getByText(resource.title,{exact:true}).first().waitFor({timeout:45000});}catch(e){console.log(await page.locator('body').innerText(),errors);await page.screenshot({path:resolve(evidence,'not-opened.png')});throw e;}
 const video=page.locator('video');try{await video.waitFor({timeout:12000});}catch(e){console.log(await page.locator('body').innerText(),errors);await page.screenshot({path:resolve(evidence,'failed.png')});throw e;}await video.evaluate(v=>v.muted=true);await page.getByRole('button',{name:'Play video',exact:true}).click();
 await page.waitForFunction(()=>document.querySelector('video')?.currentTime>1.2);await page.getByRole('button',{name:'Pause video',exact:true}).click();
 const slider=page.getByRole('slider',{name:'Video position'});await slider.fill('10');await page.waitForFunction(()=>Math.abs(document.querySelector('video').currentTime-10)<0.2);

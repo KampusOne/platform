@@ -14,6 +14,25 @@ import { deviceOcrAvailable, readDeviceText } from "@/src/lib/device-ocr";
 import { reviewResultText } from "@/src/lib/study-scan";
 import { SkeletonBlock } from "./skeleton";
 import { useReducedMotionPreference } from "./product-ui";
+import { pickAttachment, uploadAttachment } from "@/src/lib/uploads";
+import { useAuth } from "@/src/auth/auth-context";
+
+type Read = { code: string; title: string; units: number | null; grade: string | null };
+type Term = { session: string | null; semester: number | null; level: number | null; courses: Read[] };
+type Average = { units: number; points: number; average: number | null };
+export type ScanReply = {
+  row: number | null; courses: Course[]; terms?: Term[];
+  averages?: { terms: Average[]; total: Average; missing: { code: string; needs: string }[] };
+};
+type Found = { row: number | null; terms: Term[]; averages: NonNullable<ScanReply["averages"]> };
+// A page with several semesters is read once. The others wait here until this account signs out or scans again.
+let lastScan: { revision: number; found: Found } | null = null;
+const names = ["", "First semester", "Second semester", "Third semester"];
+const termTitle = (term: Term, index: number) =>
+  [term.session, names[term.semester ?? 0], term.level ? term.level + " level" : ""].filter(Boolean).join(", ") || "Part " + (index + 1);
+const editable = (term: Term): Course[] => term.courses.filter((course) => course.units !== 0).slice(0, 40).map((course) => ({
+  course_code: course.code, title: course.title.length > 1 ? course.title : course.code, units: course.units, grade: course.grade,
+}) as Course);
 
 async function jpeg(asset: Picker.ImagePickerAsset) {
   const { width, height } = asset.width && asset.height ? asset : await Image.getSize(asset.uri);
@@ -64,7 +83,9 @@ export function ResultScan({
   const motion = useRef(new Animated.Value(0)).current;
   const reduced = useReducedMotionPreference();
   const busy = !!stage;
+  const { user } = useAuth();
   const [reading, setReading] = useState<string | null>(null);
+  const [found, setFound] = useState<Found | null>(() => lastScan?.revision === session ? lastScan.found : null);
   const preview = reading === null ? null : reviewResultText(reading, scale);
   const local = !!asset && !group && deviceOcrAvailable();
   useEffect(() => () => active.current?.abort(), []);
@@ -118,6 +139,7 @@ export function ResultScan({
       if (!picked || (picked.fileSize ?? 0) > 15 * 1024 * 1024)
         throw Error("Select a result photo under 15 MB.");
       setReading(null);
+      setFound(null);
       setAsset(picked);
     });
   }
@@ -141,16 +163,51 @@ export function ResultScan({
       check(signal);
       const serial = group ? Number(row) : null;
       setStage(serial ? "Reading row " + serial + "…" : "Reading your courses…");
-      const result = await api<{ row: number | null; courses: Course[] }>("/v1/learning/grade-plans/scan", {
+      const result = await api<ScanReply>("/v1/learning/grade-plans/scan", {
         method: "POST",
-        timeoutMs: 75000,
+        timeoutMs: 85000,
         signal,
         body: JSON.stringify({ requestId: randomUUID(), image, consent: true, row: serial }),
       });
       check(signal);
       if (result.row !== serial || !result.courses?.length)
         throw Error("Check the row number and try a clearer crop.");
-      onRead(result.courses, serial);
+      take(result);
+    });
+  }
+  /** One semester goes straight into the draft. With several, the owner says which one belongs here. */
+  function take(result: ScanReply) {
+    if ((result.terms?.length ?? 0) < 2 || !result.averages) {
+      onRead(result.courses, result.row);
+      return;
+    }
+    const next = { row: result.row, terms: result.terms!, averages: result.averages };
+    lastScan = { revision: session, found: next };
+    setFound(next);
+  }
+  function pdf() {
+    if (busy || !user) return;
+    void run(async (signal) => {
+      const file = await pickAttachment();
+      check(signal);
+      if (!file) return;
+      if (file.type !== "application/pdf") throw Error("Choose a PDF here. Use Gallery for a photo or screenshot.");
+      const serial = group && Number(row) ? Number(row) : null;
+      if (group && !serial) throw Error("Enter your serial number first.");
+      setAsset(null);
+      setReading(null);
+      setStage("Opening your PDF…");
+      const { sourceText } = await uploadAttachment(file, user.id, "", "standard", () => undefined, {
+        signal, onReadProgress: (label) => { if (!signal.aborted) setStage(label); },
+      });
+      check(signal);
+      if (!sourceText?.trim()) throw Error("No text was found in this PDF. Take a screenshot of the table and scan that.");
+      setStage("Working out your courses…");
+      const result = await api<ScanReply>("/v1/learning/grade-plans/read", {
+        method: "POST", timeoutMs: 20000, signal, body: JSON.stringify({ text: sourceText.slice(0, 40_000), row: serial }),
+      });
+      check(signal);
+      take(result);
     });
   }
   return (
@@ -158,9 +215,45 @@ export function ResultScan({
       <View style={styles.row}>
         <Text style={[styles.meta, styles.flex]}>{termLabel(semester)}</Text>
       </View>
-      {asset ? (
-        <View style={{ borderRadius: 18, overflow: "hidden", backgroundColor: theme.surfaceMuted }}>
-          <Image source={{ uri: asset.uri }} resizeMode="contain" style={{ width: "100%", height: 176 }} />
+      {found && !busy ? (
+        <View style={{ gap: 12 }}>
+          {found.averages.total.average !== null && (
+            <View style={{ gap: 2 }}>
+              <Text style={[styles.label, { fontSize: 28, lineHeight: 34 }]}>CGPA {found.averages.total.average.toFixed(2)}</Text>
+              <Text style={styles.meta}>
+                Worked out from {found.averages.total.units} units in {found.terms.length} semesters. Choose the one that belongs to {termLabel(semester)}.
+              </Text>
+            </View>
+          )}
+          {found.terms.map((term, index) => {
+            const sum = found.averages.terms[index];
+            return (
+              <Pressable
+                key={index}
+                accessibilityRole="button"
+                accessibilityLabel={"Use " + termTitle(term, index)}
+                onPress={() => onRead(editable(term), found.row)}
+                style={({ pressed }) => [styles.row, { minHeight: 56, paddingVertical: 10, borderBottomWidth: 1, borderColor: theme.border, opacity: pressed ? 0.6 : 1 }]}
+              >
+                <View style={styles.flex}>
+                  <Text style={styles.label}>{termTitle(term, index)}</Text>
+                  <Text style={styles.meta}>{term.courses.length} courses, {sum?.units ?? 0} units</Text>
+                </View>
+                <Text style={styles.label}>{sum?.average == null ? "Check" : sum.average.toFixed(2)}</Text>
+              </Pressable>
+            );
+          })}
+          {found.averages.missing.length > 0 && (
+            <Text style={styles.meta}>
+              Not counted yet: {found.averages.missing.slice(0, 6).map((item) => item.code + " (" + item.needs + ")").join(", ")}
+              {found.averages.missing.length > 6 ? " and more" : ""}. You can fill these in after choosing.
+            </Text>
+          )}
+          <Action label="Scan another page" onPress={() => { lastScan = null; setFound(null); setAsset(null); }} />
+        </View>
+      ) : asset || busy ? (
+        <View style={{ borderRadius: 18, overflow: "hidden", backgroundColor: theme.surfaceMuted, minHeight: 176 }}>
+          {asset && <Image source={{ uri: asset.uri }} resizeMode="contain" style={{ width: "100%", height: 176 }} />}
           {busy && (
             <View
               style={{
@@ -193,17 +286,18 @@ export function ResultScan({
         </View>
       ) : (
         <Text style={styles.body}>
-          Keep the course codes, units and grades in frame. For a class list, keep your serial number and
-          column headings visible. Cover other students’ details.
+          Any school’s result works: a photo, a screenshot or a PDF. Keep the course codes, units and grades
+          in view. For a class list, keep your serial number and the column headings visible.
         </Text>
       )}
-      {!busy && (
+      {!busy && !found && (
         <View style={styles.row}>
           <Action icon="camera-outline" label="Camera" onPress={() => pick(true)} />
           <Action icon="images-outline" label="Gallery" onPress={() => pick(false)} />
+          <Action icon="document-outline" label="PDF" onPress={pdf} />
         </View>
       )}
-      <View style={[styles.row, { padding: 4, backgroundColor: theme.surfaceMuted, borderRadius: 16 }]}>
+      {!found && <View style={[styles.row, { padding: 4, backgroundColor: theme.surfaceMuted, borderRadius: 16 }]}>
         {["My results", "Class list"].map((title, i) => (
           <Pressable
             key={title}
@@ -226,8 +320,8 @@ export function ResultScan({
             <Text style={[styles.label, group === !!i && styles.active]}>{title}</Text>
           </Pressable>
         ))}
-      </View>
-      {group && (
+      </View>}
+      {group && !found && (
         <TextInput
           accessibilityLabel="Result serial number"
           editable={!busy}
@@ -309,17 +403,12 @@ export function ResultScan({
             <Action label="Discard scanned text" onPress={() => setReading(null)} />
           </View>
         ) : (
-          <>
-            <Action primary label="Read on this phone" icon="phone-portrait-outline" onPress={readHere} />
-            <Text style={styles.meta}>
-              Your photo stays on this phone. Works best with one course per line.
-            </Text>
-          </>
+          null
         ))}
-      {reading === null && (
+      {reading === null && !found && !!asset && (
         <Text style={styles.meta}>
-          Choosing “Send to Kira” shares this image with Kira’s AI provider for one image import. Review and
-          edit the courses before saving.
+          Sending shares this image with Kira’s AI provider for one image import. She reads the units and
+          grades and works out the GPA herself. Check the courses before saving.
         </Text>
       )}
       {!!error && (
@@ -327,14 +416,20 @@ export function ResultScan({
           {error}
         </Text>
       )}
-      {reading === null && (
+      {reading === null && !found && (
         <Action
-          primary={!local}
+          primary
           icon="scan-outline"
           label={stage || "Send to Kira"}
           onPress={scan}
           disabled={!asset || busy || (group && !Number(row))}
         />
+      )}
+      {local && !busy && !found && reading === null && (
+        <>
+          <Action label="Read on this phone" icon="phone-portrait-outline" onPress={readHere} />
+          <Text style={styles.meta}>Keeps the photo on this phone. Works best with one course on each line.</Text>
+        </>
       )}
     </Sheet>
   );

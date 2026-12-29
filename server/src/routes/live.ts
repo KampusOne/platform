@@ -5,11 +5,14 @@ import { requireAuth,currentUser } from '../middleware/auth';
 import { allowedOrigins } from '../lib/config';
 import { database,firstRow } from '../lib/database';
 import { AppError } from '../lib/errors';
-import { liveScope } from '../lib/live-updates';
+import { liveLease,liveScope } from '../lib/live-updates';
 import type { Bindings,Variables } from '../types';
 export const liveRoutes=new Hono<{Bindings:Bindings;Variables:Variables}>();
 const secret=(env:Bindings)=>{if(!env.JWT_SECRET||env.JWT_SECRET.length<32)throw new AppError(503,'FEATURE_DISABLED','Live updates are unavailable.');return new TextEncoder().encode(env.JWT_SECRET);};
-function enabled(env:Bindings){if(env.LIVE_UPDATES_ENABLED!=='true'||!env.LIVE_USERS)throw new AppError(503,'FEATURE_DISABLED','Live updates are unavailable. Screens use bounded reconciliation.');}
+// When the channel itself fails, as it does once a day's allowance is used up, apps are told to
+// stop trying for a while. They look for changes themselves, as they did before the channel.
+let resting=0;
+function enabled(env:Bindings){if(env.LIVE_UPDATES_ENABLED!=='true'||!env.LIVE_USERS||resting>Date.now())throw new AppError(503,'FEATURE_DISABLED','Live updates are unavailable. Screens use bounded reconciliation.');}
 liveRoutes.post('/ticket',requireAuth,async c=>{
   enabled(c.env);const user=currentUser(c);
   if(!user.sessionFamilyId)throw new AppError(401,'UNAUTHENTICATED','Refresh your session.');
@@ -37,7 +40,8 @@ liveRoutes.get('/',async c=>{
   const valid=firstRow(await database(c.env).execute(sql`select 1 as valid from public.users u join public.profiles p on p.user_id=u.id and p.deleted_at is null where u.id=${claims.sub}::uuid and u.status::text='ACTIVE' and u.deleted_at is null and p.university_id is not distinct from ${claims.institutionId as string|null}::uuid and exists(select 1 from public.refresh_tokens t where t.user_id=u.id and t.family_id=${claims.family}::uuid and t.revoked_at is null and t.expires_at>now()) and not exists(select 1 from public.account_restrictions r where r.user_id=u.id and r.revoked_at is null and r.starts_at<=now() and(r.ends_at is null or r.ends_at>now()))`));
   if(!valid)throw new AppError(401,'UNAUTHENTICATED','Your session is no longer available.');
   const stub=c.env.LIVE_USERS!.get(c.env.LIVE_USERS!.idFromName(liveScope(claims.sub,claims.institutionId as string|null)));
-  return stub.fetch('https://live.internal/connect',{headers:{Upgrade:'websocket','X-Live-Expires':String(Math.min(Date.now()+60_000,Number(claims.exp)*1000))}});
+  try{return await stub.fetch('https://live.internal/connect',{headers:{Upgrade:'websocket','X-Live-Expires':String(Date.now()+liveLease)}});}
+  catch(error){resting=Date.now()+10*60_000;console.warn(JSON.stringify({level:'warn',event:'live.channel_resting',message:error instanceof Error?error.message.slice(0,160):'unknown'}));throw new AppError(503,'FEATURE_DISABLED','Live updates are resting. Screens keep refreshing by themselves.');}
 });
 
 import { z } from '@kampusone/contracts';

@@ -6,13 +6,17 @@
   "approval": {
     "productionMigrationApproved": true,
     "at": "2026-12-29T09:00:00Z",
-    "basis": "The owner asked for tutorial playback to be fixed and deployed."
+    "basis": "The owner asked for tutorial playback to be fixed, for voice calls in direct messages, and for everything to be deployed."
   },
-  "verifiedAt": "2026-12-29T09:41:20Z",
+  "verifiedAt": "2026-12-29T10:19:46Z",
   "migrations": [
     {
       "version": "20261229100000_lesson_files",
       "sourceBlobSha": "c91a5b6447b14fea3c891918b09901ef4f4bcd1e"
+    },
+    {
+      "version": "20261229101000_voice_calls",
+      "sourceBlobSha": "eab7ea9b718f809a0a87b2324e30ae68fa554b2b"
     }
   ],
   "checks": {

@@ -18,6 +18,8 @@ const switches = [
   "WRITING_REVIEW_ENABLED",
   "REPORT_CHECKOUT_ENABLED",
   "CONTRIBUTE_CHECKOUT_ENABLED",
+  // The live channel: "look again" the moment something changes, instead of asking every few seconds.
+  "LIVE_UPDATES_ENABLED",
   // Set to "true" after moving to the paid Workers plan, which allows far more outside calls in one run.
   "WORKERS_PAID",
 ] as const;

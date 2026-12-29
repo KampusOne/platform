@@ -3,9 +3,7 @@ import {
   Animated,
   AppState,
   Easing,
-  DeviceEventEmitter,
   Modal,
-  NativeModules,
   Platform,
   Pressable,
   ScrollView,
@@ -17,7 +15,6 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import { requestRecordingPermissionsAsync } from "expo-audio";
 import { randomUUID } from "expo-crypto";
 import { useFocusEffect } from "expo-router";
 import { useAuth } from "@/src/auth/auth-context";
@@ -30,23 +27,18 @@ import {
   callLabel,
   callPortrait,
   type Frame,
-  type NativeVoice,
   type VoiceKind,
   type Command,
   type Reply,
   type VoiceRoom,
 } from "@/src/lib/voice-engine";
+import { lookForCalls, nativeVoice, requestMic, voiceSupported } from "@/src/lib/voice-native";
 import { useToast } from "./toast";
 import { ProfileAvatar } from "./profile-avatar";
 import { useReducedMotionPreference } from "./visual-system";
 
-type Pilot = { engine: VoiceEngine; groups: boolean; send: (command: Command) => Promise<Reply> };
+type Pilot = { engine: VoiceEngine; groups: boolean; speakers: boolean; send: (command: Command) => Promise<Reply> };
 const Calls = createContext<Pilot | null>(null);
-const native: NativeVoice | undefined = Platform.OS === "android" ? NativeModules.KampusVoice : undefined;
-
-async function requestMic() {
-  return (await requestRecordingPermissionsAsync()).granted;
-}
 
 export function VoiceCalls({ children }: { children: ReactNode }) {
   const { user, state } = useAuth();
@@ -57,25 +49,46 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
   useEffect(() => {
     setPilot(null);
     setFrame(null);
-    if (!native) return;
+    if (!voiceSupported) return;
     if (!uid) {
-      if (state !== "loading") native.account("");
+      if (state !== "loading") {
+        const signedOut = nativeVoice({ signal: () => {}, link: () => {}, quality: () => {}, other: () => {} });
+        signedOut.voice.account("");
+        signedOut.close();
+      }
       return;
     }
     let current = true;
     const session = randomUUID();
-    const send = (cmd: Command) =>
-      api<Reply>("/v1/voice/action", {
+    const post = (path: string, body: object) =>
+      api<Reply>("/v1/voice/" + path, {
         method: "POST",
-        body: JSON.stringify({ ...cmd, session }),
+        body: JSON.stringify({ ...body, session }),
         cache: "no-store",
         timeoutMs: 7500,
       });
+    const send = (cmd: Command) => post("action", { ...cmd, engine: "direct" });
+    const { voice: native, close } = nativeVoice({
+      signal: (id, kind, data) => void engine.signal(id, kind, data),
+      link: (id, linked) => engine.linked(id, linked),
+      quality: (id, level) => engine.quality(id, level),
+      other: (event) => {
+        if (!active || !current) return;
+        if (event.startsWith("control:")) {
+          const [, action, id] = event.split(":");
+          if (action && id) void engine.notificationControl(action, id);
+        } else if (event === "pulse") void engine.pulse();
+        else if (event === "lost" || event === "failed") void engine.leave("Call disconnected.");
+        else void reconcile();
+      },
+    });
     const engine = new VoiceEngine({
       user: uid,
       native,
       send,
+      signal: (room, kind, data) => post("signal", { roomId: room.id, threadId: room.threadId, kind, data }),
       requestMic,
+      live: () => liveReads.live,
       update: (next) => {
         if (current) setFrame(next);
       },
@@ -96,7 +109,7 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
       checking = true;
       try {
         // Notification actions originate only from the app-private Android activity.
-        const stored = await native!.pending();
+        const stored = await native.pending();
         if (!current) return;
         const event = stored
           ? (JSON.parse(stored) as { room: string; thread: string; action: string; recipient: string })
@@ -148,19 +161,21 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
       lastAttempt = Date.now();
       resolving = true;
       try {
-        const policy = await api<{ enabled: boolean; groups?: boolean }>("/v1/voice/pilot", {
+        const policy = await api<{ enabled: boolean; groups?: boolean; engine?: string }>("/v1/voice/pilot?engine=direct", {
           cache: "no-store",
           timeoutMs: 5500,
         });
         if (!current) return;
-        if (!policy.enabled) {
-          native!.account("");
+        // A server from before direct calls answers without naming the engine.
+        if (!policy.enabled || policy.engine !== "direct") {
+          native.account("");
           return;
         }
-        native!.account(uid!);
+        native.account(uid!);
         active = true;
-        unsubscribe = liveReads.subscribe("/v1/messages/inbox", reconcile, 30_000);
-        setPilot({ engine, groups: !!policy.groups, send });
+        // The server says "look at the call" on its own path. The slow look behind it covers a lost event.
+        unsubscribe = liveReads.subscribe("/v1/voice", reconcile, 30_000);
+        setPilot({ engine, groups: !!policy.groups, speakers: native.speakers, send });
         void reconcile();
       } catch {
         /* Older Workers do not expose the pilot. Keep their chat experience intact. */
@@ -168,44 +183,40 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
         resolving = false;
       }
     }
-    const changes = DeviceEventEmitter.addListener("KampusVoice", (event: string) => {
-      if (!active || !current) return;
-      if (event.startsWith("control:")) {
-        const [, action, id] = event.split(":");
-        if (action && id) void engine.notificationControl(action, id);
-      }
-      else if (event === "pulse") void engine.pulse();
-      else if (event === "reconnecting" || event === "connected") engine.connection(event === "connected");
-      else if (event === "lost" || event === "failed") void engine.leave("Call disconnected.");
-      else void reconcile();
-    });
+    // Android wakes the app for a call. A web page has to look for one while it is open.
+    const looking = lookForCalls ? setInterval(() => { if (active && !engine.room && !liveReads.live) void reconcile(); }, lookForCalls) : undefined;
     const focus = AppState.addEventListener("change", (s) => {
       if (s === "active") void (active ? reconcile() : checkPilot());
     });
     // Android may restore focus from the notification shade without an AppState transition.
-    const restored = AppState.addEventListener("focus", () => {
+    // Only Android has this event: a browser refuses to subscribe to it.
+    const restored = Platform.OS === "android" ? AppState.addEventListener("focus", () => {
       if (active && engine.room) void reconcile();
-    });
+    }) : undefined;
     void checkPilot();
     return () => {
       current = false;
-      changes.remove();
+      clearInterval(looking);
       focus.remove();
-      restored.remove();
+      restored?.remove();
       unsubscribe?.();
       engine.dispose();
+      close();
     };
   }, [uid, state, toast]);
 
+  // The engine decides how often it really asks: quickly while connecting, slowly once both speak.
+  const connecting = !!frame && !frame.incoming && (!frame.connected || frame.reconnecting);
+  const inCall = !!frame;
   useEffect(() => {
-    if (!frame?.incoming || !pilot) return;
-    const timer = setInterval(() => void pilot.engine.pulse(), 2400);
+    if (!inCall || !pilot) return;
+    const timer = setInterval(() => void pilot.engine.pulse(), connecting ? 350 : 2400);
     return () => clearInterval(timer);
-  }, [frame?.incoming, pilot]);
+  }, [inCall, connecting, pilot]);
   return (
     <Calls.Provider value={pilot}>
       {/* Reserve space for a minimized call so header actions remain reachable. */}
-      {frame && pilot && uid ? <CallSurface me={uid} frame={frame} engine={pilot.engine} /> : null}
+      {frame && pilot && uid ? <CallSurface me={uid} frame={frame} engine={pilot.engine} speakers={pilot.speakers} /> : null}
       {children}
     </Calls.Provider>
   );
@@ -475,7 +486,27 @@ function CallPortrait({ name, imageUrl, size, animate }: {
   );
 }
 
-function CallSurface({ frame, me, engine }: { frame: Frame; me: string; engine: VoiceEngine }) {
+/** Three bars, like the signal of a phone. Words stand beside them when the call is suffering. */
+function CallSignalBars({ level }: { level: Frame["quality"] }) {
+  const { theme: t } = useAppearance();
+  const bars = level === "good" ? 3 : level === "weak" ? 2 : 1;
+  return (
+    <View accessible accessibilityLabel={"Call quality " + level} style={s.quality}>
+      <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 3 }}>
+        {[1, 2, 3].map((bar) => (
+          <View key={bar} style={{ width: 4, height: 4 + bar * 4, borderRadius: 2, backgroundColor: bar <= bars ? "#FFF" : "#FFFFFF4D" }} />
+        ))}
+      </View>
+      {level !== "good" && (
+        <Text style={{ color: "#FFECE1", fontFamily: t.font.medium, fontSize: 13 }}>
+          {level === "weak" ? "Weak network" : "Poor network"}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+function CallSurface({ frame, me, engine, speakers }: { frame: Frame; me: string; engine: VoiceEngine; speakers: boolean }) {
   const { theme: t, isDark } = useAppearance();
   const insets = useSafeAreaInsets();
   const { height, width } = useWindowDimensions();
@@ -531,7 +562,7 @@ function CallSurface({ frame, me, engine }: { frame: Frame; me: string; engine: 
             <Button icon={muted ? "mic-off" : "mic-outline"} active={muted}
               label={muted ? "Unmute" : "Mute"} onPress={muteToggle} mini />
           )}
-          {connected && (
+          {connected && speakers && (
             <Button icon={speaker ? "volume-high" : "volume-medium-outline"} active={speaker}
               label="Speaker" onPress={speakerToggle} mini />
           )}
@@ -580,7 +611,11 @@ function CallSurface({ frame, me, engine }: { frame: Frame; me: string; engine: 
             fontSize: small ? 24 : 29, marginTop: 22,
           }}>{room.title}</Text>
           <Text style={[s.time, { fontFamily: t.font.semibold, fontSize: connected && !reconnecting ? 30 : 18,
-            marginTop: 10, marginBottom: 18 }]}>{label}</Text>
+            marginTop: 10, marginBottom: connected && !reconnecting ? 8 : 18 }]}>{label}</Text>
+          {connected && !reconnecting && <CallSignalBars level={frame.quality} />}
+          {connected && !group && room.participants.some((p) => p.id !== me && p.muted) && (
+            <Text style={{ color: "#FFECE1", fontFamily: t.font.medium, fontSize: 14 }}>{room.title.split(" ")[0]} is muted</Text>
+          )}
           {group && (
             <>
               <View style={s.people}>
@@ -625,8 +660,8 @@ function CallSurface({ frame, me, engine }: { frame: Frame; me: string; engine: 
             </>
           ) : (
             <>
-              <Button icon={speaker ? "volume-high" : "volume-medium-outline"}
-                disabled={!connected} active={speaker} label="Speaker" onPress={speakerToggle} />
+              {speakers && <Button icon={speaker ? "volume-high" : "volume-medium-outline"}
+                disabled={!connected} active={speaker} label="Speaker" onPress={speakerToggle} />}
               <Button icon="call" danger label={group ? "Leave" : "End"} onPress={end} />
               <Button icon={muted ? "mic-off" : "mic-outline"} active={muted}
                 disabled={!connected} label={muted ? "Unmute" : "Mute"} onPress={muteToggle} />
@@ -737,4 +772,5 @@ const s = StyleSheet.create({
     alignItems: "center",
   },
   round: { borderRadius: 40, alignItems: "center", justifyContent: "center" },
+  quality: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 20, marginBottom: 12 },
 });

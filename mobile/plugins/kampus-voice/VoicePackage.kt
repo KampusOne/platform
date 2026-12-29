@@ -77,7 +77,9 @@ class VoiceModule(private val context: ReactApplicationContext) : ReactContextBa
     @ReactMethod fun presentation(id:String,state:String,muted:Boolean,since:Double,avatar:String) {
         scope.launch { VoiceService.current?.takeIf{it.id==id}?.present(state,muted,since.toLong(),avatar) }
     }
-    @ReactMethod fun connect(id:String,url:String,token:String,p:Promise)=job(p){service(id).connect(url,token);true}
+    @ReactMethod fun open(id:String,servers:String,starter:Boolean,p:Promise)=job(p){service(id).open(servers,starter);true}
+    @ReactMethod fun receive(id:String,signals:String) { scope.launch { runCatching { service(id).receive(signals) } } }
+    @ReactMethod fun answered(id:String) { scope.launch { runCatching { service(id).answered() } } }
     @ReactMethod fun mute(id:String,on:Boolean,p:Promise)=job(p){service(id).mute(on);true}
     @ReactMethod fun speaker(id:String,on:Boolean,p:Promise)=job(p){service(id).speaker(on);true}
     @ReactMethod fun confirm(id:String,p:Promise)=job(p){service(id).let{ it.confirm();it.bytes().toDouble() }}

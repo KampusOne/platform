@@ -20,7 +20,7 @@ import { useAuth } from "@/src/auth/auth-context";
 import { applyPreferences, defaultPreferences } from "@/src/lib/preferences";
 import { changeReadingPreferences, useReadingPreferences } from "@/src/lib/reading-preferences";
 
-const defaults = { ...defaultPreferences, hideReposts: false };
+const defaults = { ...defaultPreferences, hideReposts: false, voiceCalls: true };
 type Settings = typeof defaults;
 const pages = {
   privacy: "Privacy and safety",
@@ -189,11 +189,11 @@ export default function SettingsScreen() {
     const previous = settings;
     setSettings(next);
     setBusy(true);
-    const { notifications, marketing, hideReposts, hideCgpa, haptics } = next;
+    const { notifications, marketing, hideReposts, voiceCalls, hideCgpa, haptics } = next;
     try {
       await api("/v1/account/settings", {
         method: "PUT",
-        body: JSON.stringify({ appearance: mode, notifications, marketing, haptics, hideCgpa, hideReposts }),
+        body: JSON.stringify({ appearance: mode, notifications, marketing, haptics, hideCgpa, hideReposts, voiceCalls }),
       });
       applyPreferences(next);
       await writeCache("settings." + user.id, next).catch(() => {});
@@ -288,6 +288,7 @@ export default function SettingsScreen() {
         <>
           {toggle("hideCgpa", "Hide CGPA on my profile")}
           {toggle("hideReposts", "Hide my reposts on my profile")}
+          {toggle("voiceCalls", "Voice calls from people I chat with")}
           <SettingDivider />
           <SettingRow
             icon="person-outline"
