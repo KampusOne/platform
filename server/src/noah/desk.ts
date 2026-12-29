@@ -4,6 +4,7 @@ import { AppError } from "../lib/errors";
 import { runtimeFlags } from "../lib/runtime-flags";
 import { sql } from "drizzle-orm";
 import { advance, beginJob, staffMember, stopWorking, type Answer, type Job } from "./agent";
+import { finishNews, gatherNews, newsFailed } from "./newsroom";
 import { noahSettings, type NoahSettings } from "./settings";
 import { postSlack, slack } from "./slack";
 import { answerBlocks } from "./slack-answer";
@@ -38,6 +39,11 @@ export class NoahDesk {
   private env: Bindings;
   constructor(private state: DurableObjectState, env: Bindings) { this.env = runtimeFlags(env); }
   async fetch(request: Request) {
+    if (new URL(request.url).pathname === "/news" && request.method === "POST") {
+      await this.state.storage.put("news", { ...(await request.json<{ by: string | null; query?: string | null }>()), saved: null });
+      await this.state.storage.setAlarm(Date.now());
+      return new Response(null, { status: 202 });
+    }
     if (new URL(request.url).pathname !== "/start" || request.method !== "POST") return new Response(null, { status: 404 });
     const running = await this.state.storage.get<number>("since");
     if (running && running > Date.now() - 12 * 60_000) return Response.json({ busy: true }, { status: 409 });
@@ -46,7 +52,17 @@ export class NoahDesk {
     await this.state.storage.setAlarm(Date.now());
     return new Response(null, { status: 202 });
   }
+  /** Two turns, because one turn may ask only so many other services: first the stories, then their pictures. */
+  private async news(round: { by: string | null; query?: string | null; saved: number | null }) {
+    try {
+      if (round.saved === null) { await this.state.storage.put("news", { ...round, saved: await gatherNews(this.env, round) }); await this.state.storage.setAlarm(Date.now() + 5); return; }
+      await finishNews(this.env, round, round.saved);
+    } catch (error) { await newsFailed(this.env, error).catch(() => undefined); }
+    await this.state.storage.deleteAll();
+  }
   async alarm() {
+    const round = await this.state.storage.get<{ by: string | null; query?: string | null; saved: number | null }>("news");
+    if (round) return this.news(round);
     const order = await this.state.storage.get<Order>("order");
     if (!order) return;
     const settings = await noahSettings(this.env);

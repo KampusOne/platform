@@ -45,6 +45,10 @@
     {
       "version": "20261229160000_support_mail",
       "sourceBlobSha": "6a71f2548afe3be25aadfe9836357d740b3d9687"
+    },
+    {
+      "version": "20261229170000_newsroom",
+      "sourceBlobSha": "1d743e63f5a70cc1d8a13627cf494adc803ea94e"
     }
   ],
   "checks": {

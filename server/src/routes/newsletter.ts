@@ -14,7 +14,8 @@ import type { Bindings, Variables } from "../types";
 /** Mounted under /v1/admin, which authenticates and checks content.manage. */
 export const newsletterRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 export type NewsletterSchool = { id: string; name: string; slug: string; author?: string };
-export type NewsletterItem = { title: string; body: string; campuses: string[] };
+/** `everyone` is one post that each school sees, instead of the same post hundreds of times. */
+export type NewsletterItem = { title: string; body: string; campuses: string[]; everyone?: boolean; image?: string; imageWidth?: number; imageHeight?: number };
 const words = (value: string) => " " + value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\d]+/gu, " ").trim() + " ";
 
 /** One pasted edition becomes separate stories. A school is chosen only when its name is unambiguous. */

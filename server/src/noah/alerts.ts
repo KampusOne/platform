@@ -9,7 +9,7 @@ import { keepDelivery } from "./slack-check";
 import { adminOrigin, naira } from "./words";
 
 type Waiting = { id: string; kind: string; title: string; body: string; path: string | null; school: string | null };
-const marks: Record<string, string> = { PAYMENT: ":moneybag:", SUBSCRIPTION: ":star:", SIGNUP: ":wave:", REPORT: ":triangular_flag_on_post:", CONTENT: ":warning:", APPLICATION: ":briefcase:", SUPPORT: ":speech_balloon:", PAYOUT: ":bank:", SYSTEM: ":rotating_light:", DIGEST: ":bar_chart:", STAFF: ":busts_in_silhouette:", SECURITY: ":shield:" };
+const marks: Record<string, string> = { PAYMENT: ":moneybag:", SUBSCRIPTION: ":star:", SIGNUP: ":wave:", REPORT: ":triangular_flag_on_post:", CONTENT: ":warning:", APPLICATION: ":briefcase:", SUPPORT: ":speech_balloon:", PAYOUT: ":bank:", SYSTEM: ":rotating_light:", DIGEST: ":bar_chart:", STAFF: ":busts_in_silhouette:", SECURITY: ":shield:", NEWS: ":newspaper:" };
 const escape = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** Runs every minute: finds new events, then sends what is waiting as one Slack message. */

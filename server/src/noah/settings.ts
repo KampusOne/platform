@@ -5,7 +5,7 @@ import { seal, unseal } from "../lib/sealed";
 import type { SlackState } from "./slack-check";
 
 const PURPOSE = "noah-connections";
-export const alertKinds = ["PAYMENT", "SUBSCRIPTION", "SIGNUP", "REPORT", "CONTENT", "APPLICATION", "SUPPORT", "PAYOUT", "SYSTEM", "DIGEST", "STAFF", "SECURITY"] as const;
+export const alertKinds = ["PAYMENT", "SUBSCRIPTION", "SIGNUP", "REPORT", "CONTENT", "APPLICATION", "SUPPORT", "PAYOUT", "SYSTEM", "DIGEST", "STAFF", "SECURITY", "NEWS"] as const;
 export type AlertKind = (typeof alertKinds)[number];
 type Row = {
   enabled: boolean; slack_team_id: string | null; slack_team_name: string | null; slack_bot_user_id: string | null; slack_channel_id: string | null; slack_channel_name: string | null;
