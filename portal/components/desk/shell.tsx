@@ -8,10 +8,11 @@ import { ToolsContext, useDesk } from "./context";
 import { count } from "./format";
 import { Icon } from "./icons";
 import { LinkSheet, isAppLink } from "./link";
+import { chooseLook, useDark, useLook, type Look } from "./look";
 import { NoahPanel, useNoah } from "./noah";
 import { query, useRead, useSettled } from "./read";
 import { hrefOf, pathOf, roomOf, rooms, type Room, type Section } from "./rooms";
-import { Face, Sheet, useToast, type Person } from "./ui";
+import { Face, Segments, Sheet, useToast, type Person } from "./ui";
 
 type Queues = Partial<Record<string, number>>;
 type Allowed = Room & { sections: Section[] };
@@ -75,7 +76,7 @@ function Tools({ rooms: list, path, waiting, slim, typing, field, onSlim, onClos
   return <>
     <div className="d-tools__head"><Link href="/admin" className="d-tools__name" prefetch={false} onClick={onClose}><Image src="/brand/kampusone-symbol-gradient.svg" width={28} height={28} alt="" unoptimized /><span>Campus One</span></Link>
       {onClose ? <button type="button" className="d-tools__x" aria-label="Close" onClick={onClose}><Icon name="close" /></button> : <button type="button" className="d-tools__x" aria-label={slim ? "Show the names of the tools" : "Show only the icons"} title={slim ? "Wider" : "Narrower"} onClick={() => onSlim?.(!slim)}><Icon name="panel" /></button>}</div>
-    {slim ? null : <form className="d-tools__find" role="search" onSubmit={(event) => { event.preventDefault(); go(); }}><Icon name="search" size={18} /><input ref={field} value={text} autoFocus={typing} placeholder="Find a tool or person, or paste a link" aria-label="Find a tool or a person, or paste a link from the app" onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape" && text) { event.stopPropagation(); setText(""); } }} />{text ? <button type="button" aria-label="Clear" onClick={() => setText("")}><Icon name="close" size={16} /></button> : null}</form>}
+    {slim ? null : <form className="d-tools__find" role="search" onSubmit={(event) => { event.preventDefault(); go(); }}><Icon name="search" size={18} /><input ref={field} value={text} autoFocus={typing} placeholder="Find a tool, person or link" aria-label="Find a tool or a person, or paste a link from the app" onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape" && text) { event.stopPropagation(); setText(""); } }} />{text ? <button type="button" aria-label="Clear" onClick={() => setText("")}><Icon name="close" size={16} /></button> : null}</form>}
     <div className="d-tools__list">
       {mine && !text ? (path === "noah" || onClose ? <Link href="/admin/noah" className="d-tools__noah" prefetch={false} title="Noah" aria-current={path === "noah" ? "page" : undefined} onClick={onClose}><Icon name="noah" size={21} /><span>Ask Noah</span></Link> : <button type="button" className="d-tools__noah" aria-expanded={open} title="Ask Noah" onClick={() => setOpen(!open)}><Icon name="noah" size={21} /><span>Ask Noah</span></button>) : null}
       {shown.map((room) => <section key={room.id} aria-label={room.label}><h2>{room.label}</h2><div className="d-tools__set">{room.sections.map((section) => { const n = waiting(section); return <Link key={section.path} href={hrefOf(section.path)} className="d-tool" prefetch={false} title={slim ? section.title : undefined} aria-current={section.path === path ? "page" : undefined} onClick={done}><Icon name={section.icon} size={20} /><span>{section.label}</span>{n ? <b aria-label={`${n} waiting`}>{n > 99 ? "99+" : n}</b> : null}</Link>; })}</div></section>)}
@@ -95,7 +96,8 @@ function SchoolPick() {
   return <select className="d-input d-input--small" style={{ maxWidth: "min(230px, 40vw)" }} aria-label="School" value={school} onChange={(event) => setSchool(event.target.value)}>{access.allUniversities ? <option value="">All schools</option> : null}{schools.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>;
 }
 function Me({ slim }: { slim: boolean }) {
-  const { user, signOut } = usePortalAuth(), { owner } = useDesk(), toast = useToast(), [open, setOpen] = useState(false);
-  return <><button type="button" className="d-tools__me" aria-label="Your account" title={user?.email} onClick={() => setOpen(true)}><Face name={user?.email} />{slim ? null : <span>{user?.email}<small>{owner ? "Owner" : "Staff"}</small></span>}</button>
-    {open ? <Sheet title="Your account" lead={user?.email} onClose={() => setOpen(false)} foot={<button type="button" className="d-btn" onClick={() => void signOut().catch(() => toast("Sign out did not finish. Try again.", true))}><Icon name="out" size={18} />Sign out</button>}><p>{owner ? "You are the owner. You can open every tool and change every setting. Revenue totals, wallet totals and Noah are visible to you alone." : "You see the tools that your staff access includes. Ask the owner if you need another one."}</p></Sheet> : null}</>;
+  const { user, signOut } = usePortalAuth(), { owner } = useDesk(), toast = useToast(), dark = useDark(), look = useLook(), [open, setOpen] = useState(false);
+  return <><div className="d-tools__foot"><button type="button" className="d-tools__me" aria-label="Your account" title={user?.email} onClick={() => setOpen(true)}><Face name={user?.email} />{slim ? null : <span>{user?.email}<small>{owner ? "Owner" : "Staff"}</small></span>}</button>
+    <button type="button" className="d-tools__look" aria-label={dark ? "Light look" : "Dark look"} title={dark ? "Light look" : "Dark look"} onClick={() => chooseLook(dark ? "light" : "dark")}><Icon name={dark ? "sun" : "moon"} size={20} /></button></div>
+    {open ? <Sheet title="Your account" lead={user?.email} onClose={() => setOpen(false)} foot={<button type="button" className="d-btn" onClick={() => void signOut().catch(() => toast("Sign out did not finish. Try again.", true))}><Icon name="out" size={18} />Sign out</button>}><p>{owner ? "You are the owner. You can open every tool and change every setting. Revenue totals, wallet totals and Noah are visible to you alone." : "You see the tools that your staff access includes. Ask the owner if you need another one."}</p><div className="d-field" style={{ marginTop: 20 }}><span className="d-legend">Look</span><Segments label="Look" value={look} onChange={(value) => chooseLook(value as Look)} options={[{ value: "light", label: "Light" }, { value: "dark", label: "Dark" }, { value: "device", label: "Like this device" }]} /></div></Sheet> : null}</>;
 }

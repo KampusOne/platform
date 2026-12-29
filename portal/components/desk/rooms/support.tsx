@@ -5,6 +5,7 @@ import { useDesk } from "../context";
 import { ago, when, words } from "../format";
 import { useRead, useSettled } from "../read";
 import { Block, Bones, Button, Empty, Head, Note, Pick, Search, Segments, Sheet, Show, Status, Tag, Text, Trouble, useAct } from "../ui";
+import { StrayMails } from "./noah-mail";
 import { PersonSheet } from "./people";
 
 type Ticket = { id: string; user_id: string; email: string; display_name: string | null; category: string; subject: string; status: string; awaiting: string; handler: string; assigned_to: string | null; assignee_email: string | null; created_at: string; last_message_at: string; overdue: boolean; message_count: number; preview: string | null; last_author: string | null };
@@ -14,9 +15,9 @@ const topics = [["ALL", "Every topic"], ["ACCOUNT", "Account"], ["ORDER", "Order
 
 export default function Support() { return <Suspense fallback={<Bones rows={7} />}><Inbox /></Suspense>; }
 function Inbox() {
-  const { at } = useDesk(), first = useSearchParams().get("ticket"), [queue, setQueue] = useState("waiting"), [topic, setTopic] = useState("ALL"), [text, setText] = useState(""), [page, setPage] = useState(1), [open, setOpen] = useState<string | null>(first), q = useSettled(text.trim());
+  const { at, owner } = useDesk(), params = useSearchParams(), first = params.get("ticket"), [queue, setQueue] = useState("waiting"), [topic, setTopic] = useState("ALL"), [text, setText] = useState(""), [page, setPage] = useState(1), [open, setOpen] = useState<string | null>(first), q = useSettled(text.trim());
   const read = useRead<Queue>(at("/v1/manage/support", { queue, category: topic === "ALL" ? "" : topic, q, page: page > 1 ? page : "" }), { every: 40_000 });
-  return <><Head title="Support" lead="Messages from people who need help. Answers arrive in their app and by email." />
+  return <><Head title="Support" lead="Messages from people who need help. Answers arrive in their app. People who wrote by email get them by email too." />{owner ? <StrayMails first={params.get("mail")} /> : null}
     <Block><div className="d-row" style={{ marginBottom: 6 }}><Segments label="Queue" value={queue} onChange={(value) => { setQueue(value); setPage(1); }} options={queues.map(([value, label]) => ({ value, label, count: value === "all" || value === "resolved" ? undefined : read.data?.counts?.[value] }))} /><Pick small label="Topic" value={topic} onChange={(value) => { setTopic(value); setPage(1); }} options={topics} /><Search value={text} onChange={(value) => { setText(value); setPage(1); }} placeholder="Name, email or subject" /></div>
       <Show read={read} rows={8}>{(data) => data.rows.length ? <><ul className="d-lines">{data.rows.map((ticket) => <li key={ticket.id}><button type="button" className="d-line" onClick={() => setOpen(ticket.id)}><span className="grow"><strong>{ticket.subject}</strong><span className="d-sub">{ticket.display_name || ticket.email}, {words(ticket.category).toLowerCase()}{ticket.preview ? `: ${ticket.preview}` : ""}</span><span className="d-row" style={{ marginTop: 5 }}>{ticket.overdue ? <Tag tone="bad">Waiting over a day</Tag> : <Status value={ticket.status} />}{ticket.assignee_email ? <span className="d-hint">{ticket.assignee_email}</span> : ticket.status !== "RESOLVED" ? <span className="d-hint">Nobody has it</span> : null}</span></span><time>{ago(ticket.last_message_at)}</time></button></li>)}</ul>
         {page > 1 || data.hasMore ? <nav className="d-pager"><span>Page {page}</span><span className="d-row"><Button small icon="left" label="Previous page" disabled={page < 2} onClick={() => setPage(page - 1)} /><Button small icon="right" label="Next page" disabled={!data.hasMore} onClick={() => setPage(page + 1)} /></span></nav> : null}</> : <Empty title={queue === "waiting" ? "Nobody is waiting" : "Nothing here"}>{queue === "waiting" ? "New messages will show here as they arrive." : "Choose another queue to see more."}</Empty>}</Show></Block>

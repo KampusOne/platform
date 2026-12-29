@@ -3,6 +3,7 @@ import type { AuthenticatedUser, Bindings } from "../types";
 import { recordAudit } from "../lib/audit";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
+import { answerByEmail } from "../lib/support-mail";
 import type { NoahSettings } from "./settings";
 import { postSlack, slack, type Block } from "./slack";
 import { adminOrigin } from "./words";
@@ -106,6 +107,7 @@ export async function answerSupport(env: Bindings, staff: AuthenticatedUser, req
   const result = firstRow(await database(env).execute<{ message_id: string; created: boolean; status: string }>(sql`select message_id,created,status from app_private.support_post_message(${requestId}::uuid,${staff.id}::uuid,'STAFF',${message},${crypto.randomUUID()}::uuid,${solved ? "RESOLVED" : null})`));
   if (!result?.created) throw new AppError(409, "CONFLICT", "The reply was not saved. Open the request and try again.");
   await recordAudit(env, { actorUserId: staff.id, action: "support.replied", targetType: "support_request", targetId: requestId, metadata: { messageId: result.message_id, status: result.status, through: "noah" } });
+  await answerByEmail(env, requestId, message);
   return result.status;
 }
 export async function solveSupport(env: Bindings, staff: AuthenticatedUser, requestId: string) {

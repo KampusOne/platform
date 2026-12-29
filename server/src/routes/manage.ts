@@ -1,3 +1,4 @@
+import { answerByEmail } from "../lib/support-mail";
 import { Hono } from "hono";
 import { sql } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
@@ -415,6 +416,7 @@ manageRoutes.post("/support/:id/messages", async (c) => {
   const result = firstRow(await database(c.env).execute<{ message_id: string; created: boolean; status: string }>(sql`
     select message_id, created, status from app_private.support_post_message(${requestId}::uuid, ${actor.id}::uuid, 'STAFF', ${d.body}, ${d.clientRequestId}::uuid, ${d.status ?? null})`));
   if (result?.created) await recordAudit(c.env, { actorUserId: actor.id, action: "support.replied", targetType: "support_request", targetId: requestId, requestId: c.get("requestId"), metadata: { messageId: result.message_id, status: result.status } });
+  if (result?.created) await answerByEmail(c.env, requestId, d.body);
   return c.json({ messageId: result?.message_id, created: result?.created ?? false, status: result?.status }, result?.created ? 201 : 200);
 });
 manageRoutes.post("/support/:id/assign", async (c) => {
@@ -456,6 +458,7 @@ manageRoutes.patch("/support/:id", async (c) => {
       const result = firstRow(await database(c.env).execute<{ message_id: string; created: boolean }>(sql`
         select message_id, created from app_private.support_post_message(${requestId}::uuid, ${actor.id}::uuid, 'STAFF', ${d.reply}, gen_random_uuid(), ${d.status === "OPEN" ? "IN_REVIEW" : d.status})`));
       await recordAudit(c.env, { actorUserId: actor.id, action: "support.replied", targetType: "support_request", targetId: requestId, requestId: c.get("requestId"), metadata: { messageId: result?.message_id, status: d.status } });
+      await answerByEmail(c.env, requestId, d.reply);
       return c.json({ status: "saved" });
     }
     const result = firstRow(await database(c.env).execute<{ changed: boolean; status: string }>(sql`select changed, status from app_private.support_set_status(${requestId}::uuid, ${d.status})`));

@@ -8,6 +8,7 @@ import { dataGuide, readData } from "./data";
 import { forgetLessonPause, listLessons, removeLesson, saveLesson } from "./lessons";
 import { kitNames, kits, runKit } from "./repairs";
 import { staffCall } from "./staff-call";
+import { answerStray, strayMails } from "../lib/support-mail";
 import { size, storageReport } from "./storage";
 import { answerSupport, decisionsAbout, findRequest, supportTalk, talkText } from "./support";
 import { areaNames, chosenSchools, findSchool, onePerson, opened, optional, permissionsFor, propose, roleSets, school, text, tool, type Tool, type Turn } from "./tools";
@@ -38,8 +39,12 @@ export const deskTools: Tool[] = [
       const rows = await database(turn.env).execute(sql`select r.id request,coalesce(p.display_name,p.username) person,u.name school,lower(r.category) category,r.subject,r.status,r.awaiting='STAFF' and r.status<>'RESOLVED' needs_answer,r.last_message_at::text last_activity,
           (select left(m.body,300) from public.support_request_messages m where m.request_id=r.id and m.author_role='STUDENT' order by m.position desc limit 1) last_words
         from public.support_requests r left join public.profiles p on p.user_id=r.user_id left join public.universities u on u.id=r.institution_id where ${value.state === "ALL" ? sql`true` : sql`r.status<>'RESOLVED' and r.awaiting='STAFF'`} order by r.last_message_at desc nulls last limit 15`);
-      return { requests: rows.rows };
+      return { requests: rows.rows, emailsFromPeopleWithoutAnAccount: (await strayMails(turn.env)).map((mail) => ({ email: mail.id, from: mail.sender_name ?? "unknown name", subject: mail.subject, words: mail.body.slice(0, 600), at: mail.received_at, ...(mail.trusted ? {} : { warning: "The sender could not be confirmed." }) })) };
     }),
+  tool("reply_to_email", "Answer an email from somebody without an account, listed in support_inbox. It goes out at once, so use it only when the owner told you to answer.", { email: text("The email's ID from support_inbox"), message: text("The finished message, 1 to 8 sentences, as Campus One Support") }, ["email", "message"], z.object({ email: z.string().uuid(), message: z.string().trim().min(2).max(3900) }), async (turn, value) => {
+    const mail = await answerStray(turn.env, value.email, value.message);
+    return { sent: true, to: mail.sender_name ?? "them", message: value.message, tellTheOwner: "Show the exact words you sent." };
+  }),
   tool("read_support", "Read one support conversation from the start.", { request: text("Request ID, if known"), person: text("Or the person's name") }, [],
     z.object({ request: uuid, person: optional }), async (turn, value) => { const talk = await supportTalk(turn.env, await requestFor(turn, value)); return talk ? { person: talk.person, school: talk.school, subject: talk.subject, category: talk.category, status: talk.status, conversation: talkText(talk), recentDecisionsAboutThem: await decisionsAbout(turn.env, talk.person_id) } : { error: "That request is gone." }; }),
   tool("reply_to_support", "Send the owner's answer to the person who asked for support. It goes out at once, so use it only when the owner told you to tell, answer or reply to them. Put what the owner said into clear, warm, correct words without adding a promise, price, date or fact they did not give.", { message: text("The finished message, 1 to 6 sentences, written to the person as Campus One Support. Address them by first name once."), request: text("Request ID. Leave out inside a support thread."), person: text("Or the person's name"), solved: { type: "boolean", description: "true only when the owner says the matter is settled" } }, ["message"],
