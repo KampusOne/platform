@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, NativeModules, Platform, Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
+import { browserSpeaks } from "@/src/lib/browser-speech";
 import { type AudioPlan, chapterCount } from "@/src/lib/kira-audio";
 import { useReducedMotionPreference } from "./visual-system";
 import { useInk, KButton, IconKey, Reveal, Wave, type Glyph } from "./kira-design";
@@ -35,7 +36,7 @@ export function Studio({
   const [minutes, setMinutes] = useState<AudioPlan["minutes"]>(2);
   const [format, setFormat] = useState<AudioPlan["format"]>("narration");
   const supportsPodcast =
-    narrationEnabled || (Platform.OS === "android" && !!NativeModules.KiraStudy?.narratePart);
+    narrationEnabled || browserSpeaks() || (Platform.OS === "android" && !!NativeModules.KiraStudy?.narratePart);
   const plan: AudioPlan = { minutes, format: supportsPodcast ? format : "narration", coverage: "sequential" };
   return (
     <View style={{ gap: 15 }}>
@@ -130,7 +131,9 @@ export function Studio({
               ? plan.format === "podcast"
                 ? "Uses two installed English voices, or a different pitch if only one is available. "
                 : "Uses your Android voice. "
-              : "Creates a script you can read on this device. "}
+              : browserSpeaks()
+                ? "Uses this device’s own voice. "
+                : "Creates a script you can read on this device. "}
           Each chapter uses one Kira request. Length varies with the material.
         </Text>
       </View>
@@ -400,7 +403,8 @@ export function Creation({
   if (o.kind === "audio") {
     const written = o.chapters?.length ?? 0;
     const count = o.audioPlan ? chapterCount(o.audioPlan) : 1;
-    const canListen = narrationEnabled || Platform.OS === "android";
+    const ownVoice = Platform.OS === "android" || browserSpeaks(),
+      canListen = narrationEnabled || ownVoice;
     const podcast = o.audioPlan?.format === "podcast";
     return (
       <View style={{ gap: 14 }}>
@@ -446,7 +450,7 @@ export function Creation({
               {narrationEnabled && (
                 <KButton label="Play with Studio voice" icon="play" onPress={() => setPlay("studio")} />
               )}
-              {Platform.OS === "android" && (
+              {ownVoice && (
                 <KButton
                   label="Play on device"
                   icon="play"

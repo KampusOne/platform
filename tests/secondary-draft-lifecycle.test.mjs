@@ -64,7 +64,7 @@ function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFa
     '@/src/components/academic-roadmap':{AcademicRoadmap:'AcademicRoadmap'},
     '@/src/lib/alarm-refresh':{markTimetableChanged:async()=>{}},'@/src/lib/screen-read':{refreshScreenRead:async(path,publish)=>{const data=await api(path);publish(data);return data;}},
     '@/src/components/kira-design':{KiraSwitch:'KiraSwitch',TypingBubble:'TypingBubble',WorkStatus:'WorkStatus',HistoryCover:'HistoryCover',Bloom:'Bloom',Welcome:'Welcome',Reveal:'Reveal',useInk:()=>({ink:theme.text,paper:'#fff',clay:theme.brand})},
-    '@/src/components/kira-narration':{Narration:'Narration'},
+    '@/src/components/kira-narration':{Narration:'Narration'},'@/src/lib/browser-speech':{browserSpeaks:()=>false},
     '@/src/components/visual-system':{useReducedMotionPreference:()=>false},
     '@/src/components/kira-voice-input':{KiraVoiceInput:'KiraVoiceInput'},'@/src/components/kira-live-answer':{KiraLiveAnswer:'KiraLiveAnswer'},'@/src/components/kira-memory':{KiraMemory:'KiraMemory'},
     '@/src/lib/live-answer':load('src/lib/live-answer.ts',{}),'@/src/lib/offline-alarms':{isConnectionProblem:error=>error?.code==='NETWORK_UNAVAILABLE',keepAlarm:async(fields,id)=>{kept.push({...fields,id});return{id,alarms:[{id,label:fields.label,fires_at:fields.firesAt,days:fields.days,enabled:true}]};}},

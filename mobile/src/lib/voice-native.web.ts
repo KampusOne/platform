@@ -4,7 +4,7 @@ import type { VoiceEvents } from "./voice-native";
 
 export const voiceSupported = typeof RTCPeerConnection !== "undefined" && !!globalThis.navigator?.mediaDevices?.getUserMedia;
 /** A web page is not woken by a push, so it looks for a call while it is on screen. */
-export const lookForCalls = 6000;
+export const lookForCalls = 12_000;
 
 let microphone: MediaStream | null = null;
 const silence = () => { microphone?.getTracks().forEach((track) => track.stop()); microphone = null; };

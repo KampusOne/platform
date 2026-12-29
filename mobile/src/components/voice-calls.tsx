@@ -184,7 +184,8 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
       }
     }
     // Android wakes the app for a call. A web page has to look for one while it is open.
-    const looking = lookForCalls ? setInterval(() => { if (active && !engine.room && !liveReads.live) void reconcile(); }, lookForCalls) : undefined;
+    // The live channel tells about a call by itself, so this is only for networks that block it.
+    const looking = lookForCalls ? setInterval(() => { if (active && !engine.room && !liveReads.live && AppState.currentState === "active") void reconcile(); }, lookForCalls) : undefined;
     const focus = AppState.addEventListener("change", (s) => {
       if (s === "active") void (active ? reconcile() : checkPilot());
     });

@@ -3,7 +3,9 @@ import { Platform, Pressable, Text, View } from "react-native";
 import { lessonParts, lessonPosition, speechQueue, type LessonPosition } from "@/src/lib/kira-audio";
 import { lessonBookmark, prepareSpeech } from "@/src/lib/kira-playback";
 import { onDeviceCacheReset } from "@/src/lib/device-cache";
+import { browserSpeaks } from "@/src/lib/browser-speech";
 import { AudiobookPlayer } from "./audiobook-player";
+import { BrowserVoice } from "./browser-voice";
 import { KButton, useInk, Wave } from "./kira-design";
 
 type Props = {
@@ -18,6 +20,8 @@ type Selection = LessonPosition & { refresh?: boolean };
 export function Narration({ text, available, podcast = false, chapters, lessonId }: Props) {
   const { t, ink, muted, pale, line, clay } = useInk();
   const [remote, setRemote] = useState(available);
+  // On the web the browser's own voice takes over, without a server and without a daily limit.
+  const [own, setOwn] = useState(!available && browserSpeaks());
   const [selection, select] = useState<Selection>();
   const [clip, loaded] = useState<{ selection: Selection; uri: string }>();
   const [error, fail] = useState(""),
@@ -66,7 +70,7 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
     fail("");
     setPlaying(false);
     finish(false);
-    if (!selection || paused || closed) {
+    if (!selection || paused || closed || own) {
       queue.clear();
       return;
     }
@@ -79,7 +83,9 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
         if (active) loaded({ selection, uri });
       },
       (e) => {
-        if (active) fail(e instanceof Error ? e.message : "Could not prepare this part.");
+        if (!active) return;
+        if (browserSpeaks()) setOwn(true);
+        else fail(e instanceof Error ? e.message : "Could not prepare this part.");
       },
     );
     // Selection changes intentionally retain the warm slot. The queue discards
@@ -87,7 +93,7 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
     return () => {
       active = false;
     };
-  }, [queue, selection, paused, closed, parts]);
+  }, [queue, selection, paused, closed, own, parts]);
 
   if (closed) return null;
   const index = selection?.part ?? 0;
@@ -159,7 +165,7 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
               ? "Chapter " + (current + 1) + " of " + count
               : podcast
                 ? "Podcast"
-                : remote
+                : remote && !own
                   ? "Audio lesson"
                   : "Device voice"}
           </Text>
@@ -167,7 +173,9 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
             accessibilityLiveRegion="polite"
             style={{ fontFamily: t.font.body, color: muted, fontSize: 13 }}
           >
-            {complete
+            {own
+              ? "Reading aloud"
+              : complete
               ? "Lesson complete"
               : paused
                 ? "Paused"
@@ -187,7 +195,7 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
           </Text>
         </View>
       </View>
-      {count > 1 && (
+      {count > 1 && !own && (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {Array.from(
             { length: count },
@@ -219,7 +227,18 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
           )}
         </View>
       )}
-      {complete ? (
+      {own ? (
+        selection && (
+          <BrowserVoice
+            parts={parts}
+            from={index}
+            onPart={(part) => {
+              position.current = { part, seconds: 0, speed: position.current?.speed ?? 1 };
+              book.save(position.current);
+            }}
+          />
+        )
+      ) : complete ? (
         <KButton label="Play again" icon="play" onPress={() => go(0)} />
       ) : ready ? (
         <AudiobookPlayer
