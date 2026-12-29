@@ -16,6 +16,8 @@ export async function mailSettings(env: Bindings): Promise<MailSettings> {
   const [secret, key] = await Promise.all([unseal(env, PURPOSE, row?.mail_secret_cipher ?? null), unseal(env, PURPOSE, row?.mail_key_cipher ?? null)]);
   return { address: row?.mail_address ?? null, secret: secret ?? null, key: key ?? null, state: row?.mail_state ?? {} };
 }
+/** Where people may write back to, or null while no address is connected. */
+export const inboxAddress = (env: Bindings) => database(env).execute<{ mail_address: string | null }>(sql`select mail_address from app_private.noah_settings where singleton`).then((rows) => firstRow(rows)?.mail_address ?? null, () => null);
 export async function saveMailSettings(env: Bindings, actor: string, value: { address: string; secret: string | null; key: string | null } | null) {
   const [secret, key] = await Promise.all([value?.secret ? seal(env, PURPOSE, value.secret) : null, value?.key ? seal(env, PURPOSE, value.key) : null]);
   await database(env).execute(value
