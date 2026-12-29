@@ -161,3 +161,18 @@ it("makes a long talk fit into a small place without losing the question", () =>
   expect(talk).toHaveLength(16); expect(talk.at(-1)!.content).toHaveLength(12_000);
   expect(fit(talk, [], 100)).toBeNull();
 });
+
+it("answers a student in the owner's words from a Slack thread while no model is free, and still knows the numbers there", async () => {
+  const student = id(12), request = id(31);
+  await db.query("insert into public.users(id,email,password_hash,email_verified_at,updated_at) values($1,'anibe@example.invalid','test-only',now(),now())", [student]);
+  await db.query("insert into public.profiles(id,user_id,username,display_name,updated_at) values(gen_random_uuid(),$1,'storm','Anibe Test',now())", [student]);
+  await db.query("insert into public.support_requests(id,user_id,category,subject,body,last_message_at) values($1,$2,'ACCOUNT','Testing','Na ai be this?',now())", [request, student]);
+  await db.query("insert into app_private.noah_support_threads(request_id,slack_channel,slack_ts,sent_to) values($1,'D1','77.7',0)", [request]);
+  answer = () => { throw new Error("4006: you have used up your daily free allocation of 10,000 neurons"); };
+  groq = () => new Response("{}", { status: 429, headers: { "Retry-After": "3000" } });
+  const inThread = async (question: string) => { sent.length = 0; const work = desk(), threadId = await newThread(); await work.start({ threadId, staffId: owner, question, about: request, slack: { channel: "D1", thread: "77.7", ts: "1" } }); await work.finish(); return String(posts().at(-1)!.text); };
+  expect(await inThread("Reply it say yes na ai and i dey here to help you okay")).toMatch(/Yes na ai and i dey here to help you/);
+  expect((await rows<{ body: string }>("select body from public.support_request_messages where request_id=$1 and author_role='STAFF'", [request])).map((row) => row.body)).toEqual(["Yes na ai and i dey here to help you."]);
+  expect(await inThread("How many users do we have")).toMatch(/2 active users/);
+  expect(await inThread("I think he is only testing us")).toMatch(/Write “tell them: …”/);
+});

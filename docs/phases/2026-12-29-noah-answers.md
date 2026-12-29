@@ -48,3 +48,7 @@
 - **Reading aloud** was offered only while Cloudflare's voice worked, and the server spoke a test sentence every half hour to find out. The button vanished with the allowance, although the natural voice does not need it. Now real use decides: after every voice failed the button hides for twenty minutes, and nothing is spoken just to look.
 - Noah's check of delicate answers (`second-look.ts`) is limited to 15 a day on the free plan, because one look costs about as much as three answers.
 - "Lemme know when you're done" and "It's KampusOne, not Campus One" are answered without a model.
+- **Google refuses the natural voice** with 403, so every reading aloud went to the costly standard voice. The log and the owner's page (Kira, Her voice) now say Google's own reason, without the key. A sample that plays clears the note.
+- **The browser reads aloud by itself** when no studio voice is free: `lib/browser-speech.ts` and `components/browser-voice.tsx`. It costs nothing and prefers a Nigerian English voice. Lessons and podcasts can use it too. Android keeps its own device voice.
+- **Looking for calls** on the web runs every 12 seconds instead of 6, only while the page is on screen and only while the live channel is not connected.
+- Inside a support thread Noah still answers questions about numbers when no model is free.

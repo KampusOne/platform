@@ -10,6 +10,7 @@ import {sharedLink} from '@/src/lib/shared-links';
 import {shareContent} from '@/src/lib/share-content';
 import * as Clipboard from "expo-clipboard";
 import { Narration } from "@/src/components/kira-narration";
+import { browserSpeaks } from "@/src/lib/browser-speech";
 import { KiraVoiceInput } from "@/src/components/kira-voice-input";
 import { KiraLiveAnswer } from "@/src/components/kira-live-answer";
 import { KiraMemory } from "@/src/components/kira-memory";
@@ -837,7 +838,7 @@ function AccountAI() {
             {turn.personal==="alarm" && smallButton("View alarms",()=>router.push("/alarms"))}
             {turn.personal==="class" && smallButton("View timetable",()=>router.push("/(tabs)/timetable"))}
             {turn.notebookId && smallButton("Open note",()=>router.push({pathname:"/notebooks",params:{book:turn.notebookId}}))}
-            {!turn.quick && !turn.personal && <View style={{alignSelf:'flex-start',marginTop:0,marginLeft:-12,flexDirection:'row'}}>{feedbackButton('copy-outline','Copy answer',()=>void copy(turn.text))}{(status?.narrationEnabled||Platform.OS==="android")&&feedbackButton(reading===turn.requestId?'stop-circle-outline':'volume-medium-outline',reading===turn.requestId?'Stop reading':'Read aloud',()=>setReading(current=>current===turn.requestId?"":turn.requestId))}{feedbackButton('share-outline','Share answer',()=>void share(turn.text))}{feedbackButton(turn.feedback?.rating==='like'?'thumbs-up':'thumbs-up-outline','Helpful answer',()=>void rate(turn,'like'))}{feedbackButton(turn.feedback?.rating==='dislike'?'thumbs-down':'thumbs-down-outline','Unhelpful answer',()=>void rate(turn,'dislike'))}</View>}
+            {!turn.quick && !turn.personal && <View style={{alignSelf:'flex-start',marginTop:0,marginLeft:-12,flexDirection:'row'}}>{feedbackButton('copy-outline','Copy answer',()=>void copy(turn.text))}{(status?.narrationEnabled||Platform.OS==="android"||browserSpeaks())&&feedbackButton(reading===turn.requestId?'stop-circle-outline':'volume-medium-outline',reading===turn.requestId?'Stop reading':'Read aloud',()=>setReading(current=>current===turn.requestId?"":turn.requestId))}{feedbackButton('share-outline','Share answer',()=>void share(turn.text))}{feedbackButton(turn.feedback?.rating==='like'?'thumbs-up':'thumbs-up-outline','Helpful answer',()=>void rate(turn,'like'))}{feedbackButton(turn.feedback?.rating==='dislike'?'thumbs-down':'thumbs-down-outline','Unhelpful answer',()=>void rate(turn,'dislike'))}</View>}
             {reading===turn.requestId&&<Narration text={turn.text} available={!!status?.narrationEnabled}/>}
           </Reveal>;
         }):null}

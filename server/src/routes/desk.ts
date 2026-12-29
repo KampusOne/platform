@@ -13,7 +13,7 @@ import { setting } from "../lib/platform-settings";
 import { currentUser } from "../middleware/auth";
 import { allTags, tagName, tagPeople, tagsOf } from "../noah/notes";
 import { cloudSpeech, encoded, voiceService } from "../services/kira-studio";
-import { expressivePaused, expressiveVoice, reserveVoice } from "../services/kira-voice";
+import { expressivePaused, expressiveVoice, noteFault, reserveVoice, voiceFault } from "../services/kira-voice";
 import type { Bindings, Variables } from "../types";
 import type { Context } from "hono";
 
@@ -264,8 +264,8 @@ deskRoutes.get("/desk/kira", async (c) => {
     sql`select used from app_private.ai_daily_usage where scope='GLOBAL' and scope_key='VOICE' and day=(now() at time zone 'Africa/Lagos')::date`,
     sql`select count(distinct user_id)::int people,count(*)::int facts from app_private.kira_memories`,
   ]);
-  const { voiceCharacters } = await setting(c.env, "kira");
-  return c.json({ speed, voice: { used: used[0]?.used ?? 0, limit: voiceCharacters, expressive: Boolean(c.env.GEMINI_API_KEY), paused: expressivePaused(), standard: voiceService(c.env) }, memory: saved[0] ?? { people: 0, facts: 0 } });
+  const [{ voiceCharacters }, fault] = await Promise.all([setting(c.env, "kira"), voiceFault(c.env)]);
+  return c.json({ speed, voice: { fault, used: used[0]?.used ?? 0, limit: voiceCharacters, expressive: Boolean(c.env.GEMINI_API_KEY), paused: expressivePaused(), standard: voiceService(c.env) }, memory: saved[0] ?? { people: 0, facts: 0 } });
 });
 const samples = {
   alba: "Hi, I’m Kira. Let’s take supply and demand slowly. If fuel becomes scarce in Benin, what happens to the price of a bike ride to school? Think about it, then we’ll check it together.",
@@ -282,12 +282,15 @@ deskRoutes.post("/desk/kira/sample", async (c) => {
   try {
     if (voice === "expressive") {
       const spoken = await expressiveVoice(c.env, text, speaker, 60_000);
+      await noteFault(c.env, null);
       return c.json({ ...spoken, seconds: (Date.now() - started) / 1000 });
     }
     if (!voiceService(c.env) || !await reserveVoice(c.env, text.length)) throw new Error("The standard voice is switched off or has used today’s allowance");
     return c.json({ audio: encoded((await cloudSpeech(c.env, text, speaker === "marius")).bytes), type: "audio/mpeg", seconds: (Date.now() - started) / 1000 });
   } catch (error) {
-    // The provider's status helps staff see whether a key or a quota is the cause.
-    throw new AppError(503, "PROVIDER_UNAVAILABLE", `${error instanceof Error ? error.message.slice(0, 120) : "This voice did not answer"}. Students hear the other voice until it works again.`);
+    // The provider's own reason helps the owner see whether a key or an allowance is the cause.
+    const reason = error instanceof Error ? error.message.slice(0, 300) : "This voice did not answer";
+    if (voice === "expressive") await noteFault(c.env, reason);
+    throw new AppError(503, "PROVIDER_UNAVAILABLE", `${reason.replace(/[.]?$/, ".")} Students hear the other voice until it works again.`);
   }
 });
