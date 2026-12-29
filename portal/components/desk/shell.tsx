@@ -19,25 +19,24 @@ const kept = (key: string) => { try { return localStorage.getItem(key); } catch 
 
 export function Shell({ children }: { children: ReactNode }) {
   const path = pathOf(usePathname()), { can, owner, at } = useDesk(), { mine, open, setOpen } = useNoah();
-  const [menu, setMenu] = useState<"" | "tools" | "find">(""), [slim, setSlim] = useState(false), search = useRef<HTMLInputElement>(null);
+  const [menu, setMenu] = useState<"" | "tools" | "find">(""), [slim, setSlim] = useState(() => kept("k1-tools") === "slim"), search = useRef<HTMLInputElement>(null);
   const work = useRead<{ queues: Queues }>(can("overview.view") ? at("/v1/admin/queues") : null, { every: 60_000 });
   const allowed = useMemo(() => rooms.map((room) => ({ ...room, sections: room.sections.filter((section) => can(section.need) && (!section.owner || owner)) })).filter((room) => room.sections.length), [can, owner]);
   const waiting = useCallback((section: Section) => (section.badge ?? []).reduce((sum, key) => sum + (work.data?.queues[key] ?? 0), 0), [work.data]);
   const room = allowed.find((item) => item.id === roomOf(path)?.id), total = allowed.flatMap((item) => item.sections).reduce((sum, section) => sum + waiting(section), 0);
-  useEffect(() => { setSlim(kept("k1-tools") === "slim"); }, []);
   const narrow = (value: boolean) => { setSlim(value); try { localStorage.setItem("k1-tools", value ? "slim" : "wide"); } catch { /* private windows */ } };
-  /** On a wide screen the field is always there. On a phone the tools open first. */
-  const find = useCallback(() => { if (window.matchMedia("(max-width: 1020px)").matches) setMenu("find"); else { setSlim(false); requestAnimationFrame(() => search.current?.focus()); } }, []);
   useEffect(() => {
+    /** On a wide screen the field is always there. On a phone the tools open first. */
+    const find = () => { if (window.matchMedia("(max-width: 1020px)").matches) setMenu("find"); else { setSlim(false); requestAnimationFrame(() => search.current?.focus()); } };
     const keys = (event: KeyboardEvent) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); find(); } };
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
-  }, [find]);
+  }, []);
   // On a phone the row of pages is longer than the screen, so the open one is brought into view.
   useEffect(() => { document.querySelectorAll(".d-tab[aria-current]").forEach((tab) => { const row = tab.parentElement; if (row && row.scrollWidth > row.clientWidth) row.scrollLeft = (tab as HTMLElement).offsetLeft - row.clientWidth / 2 + (tab as HTMLElement).offsetWidth / 2; }); }, [path, room?.id]);
   const tabs = room && room.sections.length > 1 ? <nav className="d-tabs" aria-label={room.label}>{room.sections.map((section) => { const n = waiting(section); return <Link key={section.path} href={hrefOf(section.path)} className="d-tab" prefetch={false} aria-current={section.path === path ? "page" : undefined}>{section.label}{n ? <b aria-label={`${n} waiting`}>{count(n)}</b> : null}</Link>; })}</nav> : <span className="d-tabs" />;
   const phoneLink = (id: string) => { const item = allowed.find((entry) => entry.id === id); if (!item) return null; const n = item.sections.reduce((sum, section) => sum + waiting(section), 0); return <Link key={id} href={hrefOf(item.sections[0]!.path)} prefetch={false} aria-current={item.id === room?.id ? "true" : undefined}><Icon name={item.icon} size={22} />{item.label}{n ? <span className="d-count" aria-label={`${n} waiting`}>{n > 99 ? "99+" : n}</span> : null}</Link>; };
-  const beside = open && path !== "noah", openTools = useCallback(() => setMenu("tools"), []);
+  const beside = open && path !== "noah", openTools = () => setMenu("tools");
   return <ToolsContext.Provider value={openTools}><div className={`d-frame${slim ? " is-slim" : ""}${path === "noah" ? " is-chat" : ""}`}>
     <a className="d-skip" href="#d-main">Skip to the page</a>
     <div className="d-body">

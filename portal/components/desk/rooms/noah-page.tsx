@@ -20,8 +20,7 @@ function groups(threads: Past[]) {
 }
 export default function NoahPage() {
   const { thread, start, busy, messages } = useNoah(), openTools = useContext(ToolsContext), [side, setSide] = useState(false), [log, setLog] = useState(false);
-  const read = useRead<{ threads: Past[]; name: string | null }>(`/v1/admin/noah/threads?n=${thread ?? ""}${messages.length > 1 && !busy ? "&d=1" : ""}`), last = useRef(read.data), data = read.data ?? last.current;
-  useEffect(() => { if (read.data) last.current = read.data; }, [read.data]);
+  const read = useRead<{ threads: Past[]; name: string | null }>(`/v1/admin/noah/threads?n=${thread ?? ""}${messages.length > 1 && !busy ? "&d=1" : ""}`), data = read.data;
   const list = <PastChats threads={data?.threads ?? []} loading={!data} reload={read.reload} onDone={() => setSide(false)} />;
   return <div className="d-chat">
     <aside className="d-chat__past" aria-label="Your chats"><button type="button" className="d-chat__new" disabled={busy} onClick={start}><Icon name="edit" size={18} />New chat</button>{list}<div className="d-chat__more"><button type="button" onClick={() => setLog(true)}><Icon name="history" size={18} />What Noah did</button><Go href="/admin/controls/noah" kind="plain" icon="plug">Slack and alerts</Go></div></aside>

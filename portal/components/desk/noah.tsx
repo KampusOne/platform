@@ -93,8 +93,8 @@ type Heard = { results: ArrayLike<ArrayLike<{ transcript: string }>> };
 type Ear = { lang: string; continuous: boolean; interimResults: boolean; onresult: ((event: Heard) => void) | null; onend: (() => void) | null; onerror: ((event: { error: string }) => void) | null; start(): void; stop(): void };
 const earOf = () => { const all = window as unknown as Record<string, (new () => Ear) | undefined>; return all.SpeechRecognition ?? all.webkitSpeechRecognition; };
 function Composer({ big }: { big?: boolean }) {
-  const { ask, busy } = useNoah(), toast = useToast(), [text, setText] = useState(""), [hears, setHears] = useState(false), [listening, setListening] = useState(false), ear = useRef<Ear | null>(null), field = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { setHears(Boolean(earOf())); if (big && window.matchMedia("(min-width: 1021px)").matches) field.current?.focus(); return () => ear.current?.stop(); }, [big]);
+  const { ask, busy } = useNoah(), toast = useToast(), [text, setText] = useState(""), [hears] = useState(() => typeof window !== "undefined" && Boolean(earOf())), [listening, setListening] = useState(false), ear = useRef<Ear | null>(null), field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { if (big && window.matchMedia("(min-width: 1021px)").matches) field.current?.focus(); return () => ear.current?.stop(); }, [big]);
   const send = () => { if (!text.trim() || busy) return; ear.current?.stop(); ask(text); setText(""); };
   const listen = () => {
     if (listening) { ear.current?.stop(); return; }
