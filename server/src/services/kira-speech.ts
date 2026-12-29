@@ -5,7 +5,7 @@ import {AppError} from "../lib/errors";
 import {sha256} from "../lib/security";
 import {inferenceRequest,inferenceEndpoint} from "../lib/kira-inference";
 import {cloudSpeech,encoded,noteVoice,voiceService} from "./kira-studio";
-import {expressivePaused,expressiveVoice,noteFault,pauseExpressive,reserveVoice,savedVoice,type Spoken} from "./kira-voice";
+import {expressivePaused,expressiveVoice,noteFault,pauseExpressive,reportFault,reserveVoice,savedVoice,VoiceRefused,type Spoken} from "./kira-voice";
 import {setting} from "../lib/platform-settings";
 import {studentExperienceReady,studentAIPolicy} from "../lib/student-ai-policy";
 
@@ -21,7 +21,7 @@ async function synthesize(env:Bindings, user:AuthenticatedUser, request:Speech, 
   if(!allowed?.ok)throw new AppError(429,"RATE_LIMITED","Audio generation is paused. Your transcript is saved.");
   if(env.GEMINI_API_KEY && !expressivePaused() && (await setting(env,"kira")).voice==="expressive") {
     try {const spoken=await expressiveVoice(env,request.text,request.voice);await Promise.all([saved.keep(spoken),noteVoice(env,true)]);return spoken;}
-    catch(error) {pauseExpressive();const reason=error instanceof Error?error.message.slice(0,300):"unknown";console.warn(JSON.stringify({event:"kira.voice.fallback",reason}));await noteFault(env,reason);}
+    catch(error) {pauseExpressive();const reason=error instanceof Error?error.message.slice(0,300):"unknown";console.warn(JSON.stringify({event:"kira.voice.fallback",reason}));await noteFault(env,reason);if(error instanceof VoiceRefused)await reportFault(env,reason);}
   }
   const own=!inferenceEndpoint(env,"speech") && voiceService(env);
   if(own && !await reserveVoice(env,request.text.length)) {

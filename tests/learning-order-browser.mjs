@@ -179,9 +179,15 @@ try {
     assert.deepEqual(s.errors, []); results.push({ width, bookmarks: true, pinnedAction: true, timeline: true, review: true });
     await s.context.close();
   }
+  // The marketplace opens with the shops. Products are inside a shop.
+  const enterShop = async page => {
+    await page.getByRole('button', { name: /^Shop Campus Audio/ }).click();
+    await page.getByRole('button', { name: 'Back to shops', exact: true }).waitFor();
+  };
   for (const pickupReady of [true, false]) {
     const s = await scenario({ width: 390, pickupReady });
     await s.open('/store', 'Top campus brands');
+    await enterShop(s.page);
     await s.page.getByRole('button', { name: 'Add Campus headphones to cart', exact: true }).click();
     await s.page.getByRole('button', { name: 'Open cart with 1 item', exact: true }).click();
     await s.page.getByRole('button', { name: 'Proceed to checkout', exact: true }).click();
@@ -234,7 +240,7 @@ try {
   }
   for(const width of [320,390]){
     const s=await scenario({width,catalogueSize:55,tutorialCount:65});
-    await s.open('/store','Top campus brands');
+    await s.open('/store','Top campus brands');await enterShop(s.page);
     const pageTwo=s.page.getByRole('button',{name:'Products page 2',exact:true});await pageTwo.scrollIntoViewIfNeeded();
     await s.page.getByRole('button',{name:'Add Campus product 24 to cart',exact:true}).waitFor();
     assert.equal(await s.page.getByRole('button',{name:'Add Campus product 25 to cart',exact:true}).count(),0);
@@ -244,8 +250,8 @@ try {
     await s.page.getByRole('button',{name:'Add Campus product 25 to cart',exact:true}).click();
     await s.page.getByRole('button',{name:'Products page 3',exact:true}).click();await s.page.getByRole('button',{name:'Add Campus product 49 to cart',exact:true}).waitFor();
     await s.page.getByRole('button',{name:'Open cart with 1 item',exact:true}).waitFor();
-    await s.page.getByRole('textbox',{name:'Search products or vendors',exact:true}).fill('Campus product 55');await s.page.getByText('1 result for “Campus product 55”',{exact:true}).waitFor();
-    assert.equal(await s.page.getByRole('button',{name:'Products page 2',exact:true}).count(),0);
+    await s.page.getByRole('textbox',{name:'Search products or vendors',exact:true}).fill('Campus product 55');await s.page.getByRole('button',{name:'Products page 2',exact:true}).waitFor({state:'detached'});
+    await s.page.getByRole('button',{name:'Add Campus product 55 to cart',exact:true}).waitFor();assert.equal(await s.page.getByRole('button',{name:'Add Campus product 49 to cart',exact:true}).count(),0);
     await s.open('/tutorials','Video lesson 01');
     const videoCard = await s.page.getByRole('button',{name:/^Video lesson 01,/}).boundingBox();
     assert.ok(videoCard && videoCard.width >= width - 64, 'Video uses a whole row');

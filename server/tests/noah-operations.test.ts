@@ -5,6 +5,7 @@ import { currentDatabase } from "./helpers/current-database";
 import { testDatabaseAdapter, testSqlClient } from "./helpers/database";
 import { app } from "../src/app";
 import { sweepContent, wordFinding } from "../src/noah/moderation";
+import { reportFault } from "../src/services/kira-voice";
 import { createSession } from "../src/services/sessions";
 import type { Bindings } from "../src/types";
 
@@ -115,6 +116,14 @@ describe("staff work through the dashboard, Noah and Slack", () => {
     expect((await send(song, "Spirit.mp3", reader)).status).toBe(403); expect(kept).toHaveLength(1);
   });
 
+  it("tells the owner once when Google refuses the natural voice", async () => {
+    await reportFault(env, "Google refused the expressive voice (403). PERMISSION_DENIED: billing is off.");
+    await reportFault(env, "Google refused the expressive voice (403). PERMISSION_DENIED: billing is off.");
+    const alerts = await rows<{ title: string; body: string; path: string }>("select title,body,path from app_private.noah_alerts where dedupe_key like 'voice:%'");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ title: "Google refuses Kira’s natural voice", path: "/admin/controls/kira" });
+    expect(alerts[0]!.body).toMatch(/billing is off/);
+  });
   it("tells threats and insults from ordinary campus words", async () => {
     expect(wordFinding("I will kill you if you come to my hostel")).toMatchObject({ label: "THREAT", severity: 3 });
     expect(wordFinding("Useless girl, everybody should avoid her")).toMatchObject({ label: "HARASSMENT" });

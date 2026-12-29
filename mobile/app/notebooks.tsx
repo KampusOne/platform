@@ -606,7 +606,7 @@ function Library({ owner, campus, entry }: { owner: string; campus: string | nul
                       </Text>
                       <Text style={{ ...sub, fontSize: 12 }}>
                         {quantity(b.sources.length)} · {b.outputs.length} saved ·{" "}
-                        {new Date(b.updated).toLocaleDateString()}
+                        {new Date(b.updated).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" })}
                       </Text>
                     </View>
                     {selection.active && <SelectionMark selection={selection} id={b.id} />}

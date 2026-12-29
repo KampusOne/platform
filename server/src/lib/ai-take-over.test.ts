@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { reliefPlaces, restingPlaces, takeOver } from "./ai-take-over";
+import { lookElsewhere, reliefPlaces, restingPlaces, takeOver } from "./ai-take-over";
 import type { AIMessage, AITool } from "./ai-provider";
 const keys = { GROQ_API_KEY: "synthetic-groq", GEMINI_API_KEY: "synthetic-google" };
 const question: AIMessage[] = [{ role: "system", content: "You are Kira." }, { role: "user", content: "What is Ohm's law?" }];
@@ -35,9 +35,33 @@ it("tells another company's model about earlier tool calls in words", async () =
   expect(sent.messages.some((message) => message.role === "tool" || message.tool_calls)).toBe(false);
   expect(String(sent.messages.at(-1)!.content)).toContain("42");
 });
-it("gives up for a picture, a question that is too long, no key and no time", async () => {
+it("shows a picture only to the model that can see, and keeps its thoughts out of the answer", async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => answer("A transformer."));
+  const photo: AIMessage[] = [question[0]!, { role: "user", content: [{ type: "text", text: "What is this?" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "high" } }] }];
+  expect((await takeOver(keys, photo, tools, 3000, soon(), true, fetcher))?.model).toBe("qwen/qwen3.8-27b");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(String(fetcher.mock.calls[0]![1]!.body));
+  expect(body.reasoning_format).toBe("hidden"); expect(body.tools).toHaveLength(1);
+  expect(body.messages[1].content[1]).toEqual({ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } });
+  // With long tools there would be no room for the answer.
+  await takeOver(keys, photo, [{ ...tools[0]!, function: { ...tools[0]!.function, description: "x".repeat(16_000) } }], 3000, soon(), true, fetcher);
+  expect(JSON.parse(String(fetcher.mock.calls[1]![1]!.body)).tools).toBeUndefined();
+});
+it("copies a page with the spare picture model, and rests when that refuses", async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => answer("MON | MTH 101 | -"));
+  expect(await lookElsewhere(keys, { mimeType: "image/jpeg", data: "AAAA" }, "Copy the table.", soon(), 3600, fetcher)).toBe("MON | MTH 101 | -");
+  const body = JSON.parse(String(fetcher.mock.calls[0]![1]!.body));
+  expect(body).toMatchObject({ model: "qwen/qwen3.8-27b", reasoning_effort: "none", temperature: 0, max_completion_tokens: 3600 });
+  expect(await lookElsewhere({}, { mimeType: "image/jpeg", data: "AAAA" }, "Copy.", soon(), 3600, fetcher)).toBeNull();
+  fetcher.mockResolvedValue(new Response(null, { status: 429 }));
+  expect(await lookElsewhere(keys, { mimeType: "image/jpeg", data: "AAAA" }, "Copy.", soon(), 3600, fetcher)).toBeNull();
+  fetcher.mockClear();
+  expect(await lookElsewhere(keys, { mimeType: "image/jpeg", data: "AAAA" }, "Copy.", soon(), 3600, fetcher)).toBeNull();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+it("gives up for too many pictures, a question that is too long, no key and no time", async () => {
   const fetcher = vi.fn<typeof fetch>(async () => answer());
-  expect(await takeOver(keys, [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:" } }] }], undefined, 2000, soon(), false, fetcher)).toBeNull();
+  expect(await takeOver(keys, [{ role: "user", content: Array.from({ length: 4 }, () => ({ type: "image_url", image_url: { url: "data:" } })) }], undefined, 2000, soon(), false, fetcher)).toBeNull();
   expect(await takeOver({ GROQ_API_KEY: "synthetic" }, [{ role: "user", content: "x".repeat(40_000) }], undefined, 2000, soon(), true, fetcher)).toBeNull();
   expect(await takeOver({}, question, undefined, 2000, soon(), false, fetcher)).toBeNull();
   expect(await takeOver(keys, question, undefined, 2000, Date.now() + 900, false, fetcher)).toBeNull();

@@ -599,7 +599,7 @@ export default function VendorOrders() {
                     }}
                   >
                     {order.id.slice(0, 8).toUpperCase()} ·{" "}
-                    {new Date(order.created_at).toLocaleDateString()}
+                    {new Date(order.created_at).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" })}
                   </Text>
                 </View>
                 <Text style={{ ...text, fontFamily: theme.font.semibold }}>

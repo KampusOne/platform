@@ -4,6 +4,7 @@ import { averages, readResultText, type ResultAverages, type ResultCourse, type 
 import { academicGatewayConfigured, gatewayAcademicTranscription } from "../lib/ai-gateway";
 import { AIProviderError } from "../lib/ai-error";
 import { generateAI, type AIMedia } from "../lib/ai-provider";
+import { lookElsewhere } from "../lib/ai-take-over";
 import { workersAIConfiguration } from "../lib/ai-workers";
 import { database, firstRow } from "../lib/database";
 import { paddleText } from "../lib/kira-inference";
@@ -30,8 +31,8 @@ export const againPrompt = (codes: string[]) => [
   ...codes,
 ].join("\n");
 
-/** One look with the vision model on our own account. Null when it is off, down or silent. */
-export async function ownLook(env: Bindings, media: AIMedia, instruction: string, deadline: number, maxTokens = 3500): Promise<string | null> {
+/** One look with the vision model on our own account, or with the spare one when ours is off, down or silent. */
+export async function ownLook(env: Bindings, media: AIMedia, instruction: string, deadline: number, maxTokens = 3500, spare = true): Promise<string | null> {
   const { model, configured } = workersAIConfiguration(env, "standard", true);
   if (configured && deadline - Date.now() > 1500) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -51,7 +52,7 @@ export async function ownLook(env: Bindings, media: AIMedia, instruction: string
       console.warn(JSON.stringify({ event: "kira.look_failed", reason: error instanceof Error ? error.message.slice(0, 120) : "unknown" }));
     } finally { clearTimeout(timer); }
   }
-  return null;
+  return spare ? lookElsewhere(env, media, instruction, deadline, maxTokens) : null;
 }
 /** Reads one picture with the vision model on our own account, and with the other configured readers when it is down. */
 export async function lookAt(env: Bindings, media: AIMedia, instruction: string, deadline: number, maxTokens = 3500): Promise<string> {

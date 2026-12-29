@@ -17,7 +17,8 @@ function together(first: TimetableCopy, second: TimetableCopy | null, scope: Tim
 /** Looks at the picture twice, asks differently each time, and works the week out in code. It never throws: no answer means nothing could be read. */
 export async function readTimetablePicture(env: Bindings, media: AIMedia, scope: TimetableScope, deadline: number): Promise<ReadTimetable | null> {
   try {
-    const [table, list] = await Promise.all([ownLook(env, media, tablePrompt, deadline, 3600), ownLook(env, media, listPrompt, deadline, 3000)]);
+    // The spare picture model has room for one look a minute. It goes to the table, which holds everything.
+    const [table, list] = await Promise.all([ownLook(env, media, tablePrompt, deadline, 3600), ownLook(env, media, listPrompt, deadline, 3000, false)]);
     const read = together(readTimetableCopy(table ?? "", scope), list ? readTimetableCopy(list, scope) : null, scope);
     console.log(JSON.stringify({ event: "timetable.copy", table: Boolean(table), list: Boolean(list), classes: read?.entries.length ?? 0, sure: read?.sure ?? false, doubts: read?.warnings.length ?? 0, wrongLevel: Boolean(read?.problem) }));
     return read;

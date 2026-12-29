@@ -32,7 +32,7 @@ export function wavHeader(bytes: number, rate = RATE) {
 /** Google says why it refuses: a blocked key, a service that is off, or an empty allowance. A key never gets into these words. */
 export async function googleReason(response: Response, key: string) {
   const fault = ((await response.json().catch(() => null)) as { error?: { status?: string; message?: string; details?: { reason?: string }[] } } | null)?.error;
-  return [fault?.details?.find((entry) => entry.reason)?.reason ?? fault?.status, fault?.message?.replaceAll(key, "[key]").replace(/AIza[\w-]+|\bkey[=:]\s*\S+/gi, "[key]").replace(/\s+/g, " ").slice(0, 200)].filter(Boolean).join(": ");
+  return [fault?.details?.find((entry) => entry.reason)?.reason ?? fault?.status, fault?.message?.replaceAll(key, "[key]").replace(/AIza[\w-]+|\bkey[=:]\s*\S+/gi, "[key]").replace(/\s+/g, " ").slice(0, 240).replace(/(?<=[.!?]) [^.!?]*$/, "")].filter(Boolean).join(": ");
 }
 export class VoiceRefused extends Error {
   constructor(readonly status: number, readonly reason: string) { super("Google refused the expressive voice (" + status + ")" + (reason ? ". " + reason : "")); }
@@ -41,6 +41,9 @@ const FAULT = "service-state/natural-voice.json";
 /** The last refusal, for the owner's page. A reading that worked clears it. */
 export const voiceFault = (env: Bindings) => env.PRIVATE_BUCKET?.get(FAULT).then((file) => (file ? file.json<{ at?: string; reason?: string }>() : null)).then((saved) => (saved?.reason ? saved : null), () => null) ?? Promise.resolve(null);
 export const noteFault = (env: Bindings, reason: string | null) => env.PRIVATE_BUCKET?.put(FAULT, JSON.stringify(reason ? { at: new Date().toISOString(), reason } : {})).then(() => undefined, () => undefined) ?? Promise.resolve();
+/** Noah tells the owner once a week, because only he can pay Google or make a new key. */
+export const reportFault = (env: Bindings, reason: string) => database(env).execute(sql`insert into app_private.noah_alerts(kind,title,body,path,dedupe_key)
+  values('SYSTEM','Google refuses Kira’s natural voice',${reason.slice(0, 600) + "\nStudents hear the standard voice or the voice of their phone until this is fixed. What to do is on the Kira page, under Her voice."},'/admin/controls/kira',${"voice:" + Math.floor(Date.now() / 604_800_000)}) on conflict(dedupe_key) do nothing`).then(() => undefined, () => undefined);
 
 export async function expressiveVoice(env: Bindings, text: string, voice: VoiceName, timeoutMs = 45_000): Promise<Spoken> {
   if (!env.GEMINI_API_KEY) throw new Error("Expressive voice is not set up");

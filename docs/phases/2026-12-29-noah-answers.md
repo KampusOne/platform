@@ -52,3 +52,8 @@
 - **The browser reads aloud by itself** when no studio voice is free: `lib/browser-speech.ts` and `components/browser-voice.tsx`. It costs nothing and prefers a Nigerian English voice. Lessons and podcasts can use it too. Android keeps its own device voice.
 - **Looking for calls** on the web runs every 12 seconds instead of 6, only while the page is on screen and only while the live channel is not connected.
 - Inside a support thread Noah still answers questions about numbers when no model is free.
+- **Why Google refuses:** its free use is not available for the project behind the key, and billing is off there. So neither the natural voice nor Google's page reader works. Noah tells the owner once a week, and the Kira page says what to do.
+- **A spare pair of eyes.** Without Google and with Cloudflare's daily allowance gone, nothing could read a photo, a result or a timetable. `lookElsewhere` in `lib/ai-take-over.ts` now asks the picture model on Groq (`qwen/qwen3.8-27b`, one look a minute, 100 a day). A question with a picture in the chat goes there too.
+- The second model on Groq was asked without `reasoning_format`, which would have shown its thoughts to the student. It is hidden now.
+- Kira's panel no longer turns into "About Kira" while it closes, and dates read "29 Dec 2026" instead of the American form.
+- The browser check of buying something was red since the marketplace was redesigned. It opens the shop first now, as people do.
