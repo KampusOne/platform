@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import type { Bindings } from "../types";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
-import { saveChannel, type NoahSettings } from "./settings";
+import { noahSettings, saveChannel, type NoahSettings } from "./settings";
 import { postSlack, slack, slackProblem, type SlackReply } from "./slack";
 
 /** Slack's own names of what the app may do, and why Noah needs each one. */
@@ -99,3 +99,14 @@ export async function chooseChannel(env: Bindings, settings: NoahSettings, id: s
   return channel;
 }
 export const lastSlackEvent = (env: Bindings) => database(env).execute<{ at: string | null }>(sql`select max(received_at)::text at from app_private.noah_slack_events`).then((rows) => firstRow(rows)?.at ?? null);
+
+/** Looks at the connection once a day, and every hour while something is missing. The page then shows the answer at once. */
+export async function watchSlack(env: Bindings) {
+  const settings = await noahSettings(env);
+  if (!settings.enabled || !settings.token) return "not connected";
+  const state = settings.slackState, age = state.at ? Date.now() - Date.parse(state.at) : Infinity, healthy = state.at && !state.problem && !state.missing?.length && settings.channel;
+  if (age < (healthy ? 24 : 1) * 3_600_000) return "checked lately";
+  const check = await checkSlack(env, settings);
+  console.info(JSON.stringify({ level: "info", event: "noah.slack_checked", problem: check.problem?.code ?? null, missing: check.missing, channels: check.channels.length, member: check.channels.filter((channel) => channel.member).length, chosen: Boolean(settings.channel) }));
+  return check.problem?.code ?? "fine";
+}

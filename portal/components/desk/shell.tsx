@@ -7,6 +7,7 @@ import { usePortalAuth } from "@/components/auth-provider";
 import { ToolsContext, useDesk } from "./context";
 import { count } from "./format";
 import { Icon } from "./icons";
+import { LinkSheet, isAppLink } from "./link";
 import { NoahPanel, useNoah } from "./noah";
 import { query, useRead, useSettled } from "./read";
 import { hrefOf, pathOf, roomOf, rooms, type Room, type Section } from "./rooms";
@@ -65,24 +66,26 @@ function Drawer({ label, onClose, children }: { label: string; onClose(): void; 
 
 /** Every page of the dashboard in one place, with a search that also finds people and hands anything else to Noah. */
 function Tools({ rooms: list, path, waiting, slim, typing, field, onSlim, onClose }: { rooms: Allowed[]; path: string; waiting(section: Section): number; slim?: boolean; typing?: boolean; field?: RefObject<HTMLInputElement | null>; onSlim?(value: boolean): void; onClose?(): void }) {
-  const { can } = useDesk(), { mine, ask, open, setOpen } = useNoah(), router = useRouter(), [text, setText] = useState("");
+  const { can } = useDesk(), { mine, ask, open, setOpen } = useNoah(), router = useRouter(), [text, setText] = useState(""), [link, setLink] = useState<string | null>(null), linked = isAppLink(text) && can("content.view");
   const late = useSettled(text.trim(), 300), found = useRead<{ users: Person[] }>(late.length > 2 && can("users.view") ? query("/v1/admin/users", { q: late }) : null);
   const parts = text.toLowerCase().split(/\s+/).filter(Boolean), hit = (section: Section, room: Room) => parts.every((part) => `${section.label} ${section.title} ${section.also ?? ""} ${room.label}`.toLowerCase().includes(part));
   const shown = list.map((room) => ({ ...room, sections: room.sections.filter((section) => hit(section, room)) })).filter((room) => room.sections.length), people = late.length > 2 ? (found.data?.users ?? []).slice(0, 5) : [];
   const first = shown[0]?.sections[0], done = () => { setText(""); onClose?.(); }, hand = () => { ask(text.trim()); done(); };
-  const go = () => { if (first) { router.push(hrefOf(first.path)); done(); } else if (people[0]) { router.push(`/admin/people?person=${people[0].id}`); done(); } else if (mine && text.trim()) hand(); };
+  const go = () => { if (linked) { setLink(text.trim()); setText(""); } else if (first) { router.push(hrefOf(first.path)); done(); } else if (people[0]) { router.push(`/admin/people?person=${people[0].id}`); done(); } else if (mine && text.trim()) hand(); };
   return <>
     <div className="d-tools__head"><Link href="/admin" className="d-tools__name" prefetch={false} onClick={onClose}><Image src="/brand/kampusone-symbol-gradient.svg" width={28} height={28} alt="" unoptimized /><span>Campus One</span></Link>
       {onClose ? <button type="button" className="d-tools__x" aria-label="Close" onClick={onClose}><Icon name="close" /></button> : <button type="button" className="d-tools__x" aria-label={slim ? "Show the names of the tools" : "Show only the icons"} title={slim ? "Wider" : "Narrower"} onClick={() => onSlim?.(!slim)}><Icon name="panel" /></button>}</div>
-    {slim ? null : <form className="d-tools__find" role="search" onSubmit={(event) => { event.preventDefault(); go(); }}><Icon name="search" size={18} /><input ref={field} value={text} autoFocus={typing} placeholder="Find a tool or a person" aria-label="Find a tool or a person" onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape" && text) { event.stopPropagation(); setText(""); } }} />{text ? <button type="button" aria-label="Clear" onClick={() => setText("")}><Icon name="close" size={16} /></button> : null}</form>}
+    {slim ? null : <form className="d-tools__find" role="search" onSubmit={(event) => { event.preventDefault(); go(); }}><Icon name="search" size={18} /><input ref={field} value={text} autoFocus={typing} placeholder="Find a tool or person, or paste a link" aria-label="Find a tool or a person, or paste a link from the app" onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape" && text) { event.stopPropagation(); setText(""); } }} />{text ? <button type="button" aria-label="Clear" onClick={() => setText("")}><Icon name="close" size={16} /></button> : null}</form>}
     <div className="d-tools__list">
       {mine && !text ? (path === "noah" || onClose ? <Link href="/admin/noah" className="d-tools__noah" prefetch={false} title="Noah" aria-current={path === "noah" ? "page" : undefined} onClick={onClose}><Icon name="noah" size={21} /><span>Ask Noah</span></Link> : <button type="button" className="d-tools__noah" aria-expanded={open} title="Ask Noah" onClick={() => setOpen(!open)}><Icon name="noah" size={21} /><span>Ask Noah</span></button>) : null}
       {shown.map((room) => <section key={room.id} aria-label={room.label}><h2>{room.label}</h2><div className="d-tools__set">{room.sections.map((section) => { const n = waiting(section); return <Link key={section.path} href={hrefOf(section.path)} className="d-tool" prefetch={false} title={slim ? section.title : undefined} aria-current={section.path === path ? "page" : undefined} onClick={done}><Icon name={section.icon} size={20} /><span>{section.label}</span>{n ? <b aria-label={`${n} waiting`}>{n > 99 ? "99+" : n}</b> : null}</Link>; })}</div></section>)}
       {people.length ? <section aria-label="People"><h2>People</h2><div className="d-tools__people">{people.map((person) => <Link key={person.id} href={`/admin/people?person=${person.id}`} prefetch={false} onClick={done}><Face name={person.display_name || person.email} src={person.profile_image_url} /><span>{person.display_name || "No name yet"}<small>{person.email}</small></span></Link>)}</div></section> : null}
+      {linked ? <button type="button" className="d-tools__noah" onClick={() => { setLink(text.trim()); setText(""); }}><Icon name="link" size={21} /><span>Open this link</span></button> : null}
       {text && mine ? <button type="button" className="d-tools__noah" onClick={hand}><Icon name="noah" size={21} /><span>Ask Noah: {text}</span></button> : null}
       {text && !shown.length && !people.length && !mine ? <p className="d-hint">Nothing matches “{text}”.</p> : null}
     </div>
     <Me slim={slim ?? false} />
+    {link ? <LinkSheet key={link} link={link} onClose={() => { setLink(null); onClose?.(); }} /> : null}
   </>;
 }
 

@@ -11,6 +11,8 @@ export type Bindings = import("./lib/kira-inference").InferenceSettings & {
   KIRA_WORKERS_SPEECH?: string;
   KIRA_USAGE_METRICS?: string;
   FEED_DISCOVERY_V2?: string;
+  /** Every post competes on points, reach levels, boosts and trends. Off: the older order. */
+  FEED_REACH?: string;
   FEED_SPOTLIGHT_ENABLED?: string;
   FEED_REVIEW_ENABLED?: string;
   FEED_AI_REVIEW_ENABLED?: string;

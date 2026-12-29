@@ -6,15 +6,18 @@ import { resolveAdminScope } from '../lib/admin-access';
 import { currentUser, requireAuth } from '../middleware/auth';
 import { id, input } from '../lib/input';
 import { AppError } from '../lib/errors';
-import { deliverQueuedBroadcasts, audienceForCampaign, composeBroadcastPayload, emailProviderStatus, emailUniversityMembership, escapeEmailHtml, freezeEmailContent, reconcileEmailEvents, requireBroadcastProvider, verifyResendSignature, type Campaign, type EmailContent, type EmailBindings } from '../services/broadcast-delivery';
+import { deliverQueuedBroadcasts, audienceForCampaign, composeBroadcastPayload, emailProviderStatus, emailUniversityMembership, escapeEmailHtml, firstName, freezeEmailContent, nameMark, reconcileEmailEvents, requireBroadcastProvider, verifyResendSignature, type Campaign, type EmailContent, type EmailBindings } from '../services/broadcast-delivery';
+import { emailStyles, webAddress } from '../lib/email-styles';
 import type { Variables } from '../types';
 
 type EmailEnvironment={Bindings:EmailBindings;Variables:Variables};
 type Ctx=Context<EmailEnvironment>;
 export const broadcastRoutes=new Hono<EmailEnvironment>();
 export const emailPreferencesRoutes=new Hono<EmailEnvironment>();
-const segmentSchema=z.object({role:z.enum(['ALL','STUDENT','AGENT','VENDOR','TUTOR','RIDER','BUYER','STAFF']).default('ALL'),userIds:z.array(z.string().uuid()).max(500).default([]),facultyId:z.string().uuid().optional(),departmentId:z.string().uuid().optional(),agentStatus:z.enum(['ACTIVE','PAUSED','SUSPENDED']).optional()});
-const draftSchema=z.object({personaId:z.string().uuid(),kind:z.enum(['OPERATIONAL','MARKETING']),subject:z.string().trim().min(3).max(160).refine(s=>!/[\r\n]/.test(s)),body:z.string().trim().min(5).max(20000),segment:segmentSchema});
+const segmentSchema=z.object({role:z.enum(['ALL','STUDENT','AGENT','VENDOR','TUTOR','RIDER','BUYER','STAFF']).default('ALL'),userIds:z.array(z.string().uuid()).max(500).default([]),facultyId:z.string().uuid().optional(),departmentId:z.string().uuid().optional(),agentStatus:z.enum(['ACTIVE','PAUSED','SUSPENDED']).optional(),follows:z.string().uuid().optional(),thread:z.string().uuid().optional()});
+const address=z.string().trim().max(600).refine(value=>webAddress(value)!==null,'Use an address that starts with https.');
+const designSchema=z.object({style:z.enum(emailStyles),banner:address.optional(),bannerAlt:z.string().trim().max(200).optional(),heading:z.string().trim().max(160).optional(),button:z.object({label:z.string().trim().min(2).max(40),url:address}).strict().optional()}).strict();
+const draftSchema=z.object({personaId:z.string().uuid(),kind:z.enum(['OPERATIONAL','MARKETING']),subject:z.string().trim().min(3).max(160).refine(s=>!/[\r\n]/.test(s)),body:z.string().trim().min(5).max(20000),segment:segmentSchema,design:designSchema.optional()});
 async function scope(c:Ctx,permission:string){return resolveAdminScope(c.env,currentUser(c),c.req.query('universityId'),permission);}
 async function campaign(c:Ctx,permission:string):Promise<Campaign>{
  const selected=await scope(c,permission);const campaignId=id(c.req.param('id')!);
@@ -34,7 +37,7 @@ broadcastRoutes.get('/settings',async c=>{
  return c.json({settings,personas:personas.rows,provider:emailProviderStatus(c.env),disclosure:'Official KampusOne team sender identities; internal staff authors remain auditable.'});
 });
 broadcastRoutes.put('/settings',async c=>{
- await globalManager(c);const d=await input(c,z.object({enabled:z.boolean(),maxPerDay:z.number().int().min(1).max(10000),maxPerMinute:z.number().int().min(1).max(100),postalAddress:z.string().trim().max(500)}));const actor=currentUser(c);
+ await globalManager(c);const d=await input(c,z.object({enabled:z.boolean(),maxPerDay:z.number().int().min(1).max(100000),maxPerMinute:z.number().int().min(1).max(1000),postalAddress:z.string().trim().max(500)}));const actor=currentUser(c);
  await database(c.env).execute(sql`with changed as(update app_private.email_delivery_controls set enabled=${d.enabled},max_per_day=${d.maxPerDay},max_per_minute=${d.maxPerMinute},postal_address=${d.postalAddress||null},updated_by=${actor.id}::uuid,updated_at=now() where singleton returning singleton)
  insert into app_private.audit_events(actor_user_id,action,target_type,target_id,outcome,metadata) select ${actor.id}::uuid,'email.controls.updated','email_controls','global','succeeded',${JSON.stringify({enabled:d.enabled,maxPerDay:d.maxPerDay,maxPerMinute:d.maxPerMinute})}::jsonb from changed`);
  return c.json({saved:true});
@@ -45,10 +48,21 @@ broadcastRoutes.post('/personas',async c=>{
 });
 broadcastRoutes.get('/templates',async c=>{
  await scope(c,'broadcasts.view');return c.json({templates:[
- {id:'operational-update',kind:'OPERATIONAL',name:'Operational update',subject:'An update about your KampusOne account',body:'Describe the account or service change here.\n\nExplain who is affected, the action required, and where to get help.'},
- {id:'campus-announcement',kind:'OPERATIONAL',name:'Campus notice',subject:'Campus service update',body:'Write the verified update for the selected campus.\n\nInclude the effective date and the official source where relevant.'},
- {id:'campus-news',kind:'MARKETING',name:'Community news',subject:'The latest from KampusOne',body:'Share a useful update for KampusOne members.\n\nAdd the relevant details and a clear next step.'},
+ {id:'feature',kind:'MARKETING',style:'poster',banner:'phone',name:'New in the app',subject:'Something new in KampusOne',body:'Hi {name},\n\nSay in one sentence what people can do now that they could not do before.\n\n- The first thing it saves them\n- The second thing\n- The third thing\n\nIt is in the app now.',button:'Open KampusOne'},
+ {id:'campus-news',kind:'MARKETING',style:'news',banner:'news',name:'Campus news',subject:'The latest from your campus',body:'**Your city.** Start with the news itself: what happened, where and when.\n\n## What changes for you\n\nSay what students must do, and by which date.\n\n## Also this week\n\nA second short story, with a [link](https://kampusone.app/blog) to read more.',button:'Read more'},
+ {id:'event',kind:'MARKETING',style:'invite',banner:'party',name:'Event invitation',subject:'You are invited',body:'One sentence that makes people want to come.\n\nWhen: Friday 16 January, 6 pm\nWhere: The place on campus\nPrice: Free with your student ID\n\nOne last reason to come early.',button:'Save my place'},
+ {id:'offer',kind:'MARKETING',style:'offer',banner:'exams',name:'Offer or discount',subject:'Something off until Sunday',body:'Say who the offer is for and why now.\n\n- What they get\n- What else they get\n\nCode: CODE50\n\nThe code works once for each account.',button:'Use it now'},
+ {id:'letter',kind:'OPERATIONAL',style:'letter',banner:'',name:'Personal letter',subject:'A short word from me',body:'Hi {name},\n\nWrite the way you would speak to one person.\n\nEnd with one question they can answer.',button:''},
+ {id:'operational-update',kind:'OPERATIONAL',style:'notice',banner:'',name:'Service notice',subject:'A change to your KampusOne account',body:'Say what changes and that their money and data are safe.\n\nStarts: Saturday 3 January, 11 pm\nEnds: Sunday 4 January, 6 am\nAffects: Withdrawals only\n\nSay what they should do, or that they need to do nothing.',button:''},
+ {id:'campus-announcement',kind:'OPERATIONAL',style:'poster',banner:'calendar',name:'School date',subject:'An important date for your school',body:'Hi {name},\n\nWrite the checked date and where it comes from.\n\nDate: Monday 12 January\nSource: The office that announced it\n\nYour calendar in the app already has it.',button:'Open my calendar'},
  ]});
+});
+/** The email exactly as it will arrive, while it is still being written. */
+broadcastRoutes.post('/look',async c=>{
+ await scope(c,'broadcasts.manage');const d=await input(c,z.object({subject:z.string().max(160),body:z.string().max(20000),kind:z.enum(['OPERATIONAL','MARKETING']),senderName:z.string().max(80).optional(),design:designSchema.optional()}).strict());
+ const name=firstRow(await database(c.env).execute<{display_name:string|null}>(sql`select display_name from public.profiles where user_id=${currentUser(c).id}::uuid`))?.display_name,setting=await controls(c);
+ const payload=composeBroadcastPayload({from:'',subject:d.subject.trim()||'Your subject',body:d.body.trim()||'Your message shows here.',senderName:d.senderName?.trim()||'KampusOne',kind:d.kind,postalAddress:setting?.postal_address??'',apiOrigin:'https://kampusone.app',...(d.design&&d.design.style!=='night'?{design:d.design}:{})},'you@example.com',crypto.randomUUID(),false,firstName(name));
+ return c.json({html:payload.html,subject:payload.subject});
 });
 broadcastRoutes.get('/segments',async c=>{
  const selected=await scope(c,'broadcasts.view');if(!selected)return c.json({faculties:[],departments:[]});const db=database(c.env);
@@ -65,7 +79,7 @@ broadcastRoutes.get('/',async c=>{
 });
 broadcastRoutes.post('/',async c=>{
  const selected=await scope(c,'broadcasts.manage');const actor=currentUser(c);const d=await input(c,draftSchema);
- const result=firstRow(await database(c.env).execute<{id:string}>(sql`with created as(insert into app_private.email_campaigns(institution_id,created_by,updated_by,persona_id,kind,subject,body,segment) select ${selected}::uuid,${actor.id}::uuid,${actor.id}::uuid,p.id,${d.kind},${d.subject},${d.body},${JSON.stringify(d.segment)}::jsonb from app_private.email_personas p where p.id=${d.personaId}::uuid and p.active returning id),audit as(insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome)select ${actor.id}::uuid,${selected}::uuid,'email.campaign.created','email_campaign',id::text,'succeeded' from created) select * from created`));
+ const result=firstRow(await database(c.env).execute<{id:string}>(sql`with created as(insert into app_private.email_campaigns(institution_id,created_by,updated_by,persona_id,kind,subject,body,segment,design) select ${selected}::uuid,${actor.id}::uuid,${actor.id}::uuid,p.id,${d.kind},${d.subject},${d.body},${JSON.stringify(d.segment)}::jsonb,${JSON.stringify(d.design??{})}::jsonb from app_private.email_personas p where p.id=${d.personaId}::uuid and p.active returning id),audit as(insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome)select ${actor.id}::uuid,${selected}::uuid,'email.campaign.created','email_campaign',id::text,'succeeded' from created) select * from created`));
  if(!result)throw new AppError(400,'BAD_REQUEST','Choose an active KampusOne sender persona.');return c.json(result,201);
 });
 broadcastRoutes.get('/:id',async c=>{
@@ -77,9 +91,15 @@ broadcastRoutes.get('/:id',async c=>{
  const review=snapshot?{snapshotId:snapshot.id,revision:snapshot.revision,eligibleCount:snapshot.eligible_count,excludedCount:snapshot.excluded_count,expiresAt:snapshot.expires_at,scope:row.institution_id,subject:snapshot.content.subject,body:snapshot.content.body,sender:snapshot.content.from,sample:sample?.rows??[]}:null;
  return c.json({campaign:row,delivery:counts.rows,events:events.rows,review});
 });
+/** The saved email as it arrives, for the card on which Noah asks for a yes. */
+broadcastRoutes.get('/:id/look',async c=>{
+ const row=await campaign(c,'broadcasts.view'),name=firstRow(await database(c.env).execute<{display_name:string|null}>(sql`select display_name from public.profiles where user_id=${currentUser(c).id}::uuid`))?.display_name;
+ const payload=composeBroadcastPayload(freezeEmailContent(c.env,row,(await controls(c)).postal_address),'you@example.com',crypto.randomUUID(),false,firstName(name));
+ return c.json({html:payload.html,subject:payload.subject});
+});
 broadcastRoutes.put('/:id',async c=>{
  const row=await campaign(c,'broadcasts.manage');requireEditable(row);const d=await input(c,draftSchema.extend({revision:z.number().int().positive()}));const actor=currentUser(c);
- const saved=firstRow(await database(c.env).execute(sql`with changed as(update app_private.email_campaigns set persona_id=${d.personaId}::uuid,kind=${d.kind},subject=${d.subject},body=${d.body},segment=${JSON.stringify(d.segment)}::jsonb,revision=revision+1,status='DRAFT',reviewed_snapshot_id=null,updated_by=${actor.id}::uuid,updated_at=now() where id=${row.id}::uuid and revision=${d.revision} and status in('DRAFT','REVIEWED') and exists(select 1 from app_private.email_personas p where p.id=${d.personaId}::uuid and p.active) returning id,revision),audit as(insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome)select ${actor.id}::uuid,${row.institution_id}::uuid,'email.campaign.edited','email_campaign',id::text,'succeeded' from changed)select * from changed`));
+ const saved=firstRow(await database(c.env).execute(sql`with changed as(update app_private.email_campaigns set persona_id=${d.personaId}::uuid,kind=${d.kind},subject=${d.subject},body=${d.body},segment=${JSON.stringify(d.segment)}::jsonb,design=case when ${d.design===undefined}::boolean then design else ${JSON.stringify(d.design??{})}::jsonb end,revision=revision+1,status='DRAFT',reviewed_snapshot_id=null,updated_by=${actor.id}::uuid,updated_at=now() where id=${row.id}::uuid and revision=${d.revision} and status in('DRAFT','REVIEWED') and exists(select 1 from app_private.email_personas p where p.id=${d.personaId}::uuid and p.active) returning id,revision),audit as(insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome)select ${actor.id}::uuid,${row.institution_id}::uuid,'email.campaign.edited','email_campaign',id::text,'succeeded' from changed)select * from changed`));
  if(!saved)throw new AppError(409,'CONFLICT','This draft changed or its sender is inactive. Reload before editing.');return c.json(saved);
 });
 broadcastRoutes.post('/:id/preview',async c=>{
@@ -87,8 +107,8 @@ broadcastRoutes.post('/:id/preview',async c=>{
  const setting=await controls(c);const content=freezeEmailContent(c.env,row,setting.postal_address);const audience=await audienceForCampaign(c.env,row);const eligible=audience.filter(r=>r.eligible);const snapshotId=crypto.randomUUID();const actor=currentUser(c);
  // Transmit shared content once; PostgreSQL freezes each recipient payload in this same transaction.
  const templateToken=crypto.randomUUID(),payloadTemplate=JSON.stringify(composeBroadcastPayload(content,'recipient@example.invalid',templateToken));
- const recipients=eligible.map(r=>({user_id:r.user_id,email:r.email,id:crypto.randomUUID(),token:crypto.randomUUID()}));
- const saved=firstRow(await database(c.env).execute<{id:string;expires_at:string}>(sql`with locked as(select id from app_private.email_campaigns where id=${row.id}::uuid and revision=${d.revision} and status in('DRAFT','REVIEWED') for update),snapshot as(insert into app_private.email_audience_snapshots(id,campaign_id,revision,reviewed_by,content,eligible_count,excluded_count)select ${snapshotId}::uuid,id,${d.revision},${actor.id}::uuid,${JSON.stringify(content)}::jsonb,${eligible.length},${audience.length-eligible.length} from locked returning id,expires_at),recipients as(insert into app_private.email_recipients(id,campaign_id,campaign_revision,snapshot_id,requested_by,user_id,institution_id,email,kind,unsubscribe_token,payload)select r.id,${row.id}::uuid,${d.revision},s.id,${actor.id}::uuid,r.user_id,${row.institution_id}::uuid,r.email,${row.kind},r.token,jsonb_set(replace(${payloadTemplate},${templateToken},r.token::text)::jsonb,'{to}',jsonb_build_array(r.email)) from snapshot s cross join jsonb_to_recordset(${JSON.stringify(recipients)}::jsonb) as r(id uuid,user_id uuid,email text,token uuid)),updated as(update app_private.email_campaigns set status='REVIEWED',reviewed_snapshot_id=${snapshotId}::uuid where id in(select id from locked) and exists(select 1 from snapshot)) select * from snapshot`));
+ const recipients=eligible.map(r=>({user_id:r.user_id,email:r.email,name:firstName(r.display_name),id:crypto.randomUUID(),token:crypto.randomUUID()}));
+ const saved=firstRow(await database(c.env).execute<{id:string;expires_at:string}>(sql`with locked as(select id from app_private.email_campaigns where id=${row.id}::uuid and revision=${d.revision} and status in('DRAFT','REVIEWED') for update),snapshot as(insert into app_private.email_audience_snapshots(id,campaign_id,revision,reviewed_by,content,eligible_count,excluded_count)select ${snapshotId}::uuid,id,${d.revision},${actor.id}::uuid,${JSON.stringify(content)}::jsonb,${eligible.length},${audience.length-eligible.length} from locked returning id,expires_at),recipients as(insert into app_private.email_recipients(id,campaign_id,campaign_revision,snapshot_id,requested_by,user_id,institution_id,email,kind,unsubscribe_token,payload)select r.id,${row.id}::uuid,${d.revision},s.id,${actor.id}::uuid,r.user_id,${row.institution_id}::uuid,r.email,${row.kind},r.token,jsonb_set(replace(replace(${payloadTemplate},${templateToken},r.token::text),${nameMark},r.name)::jsonb,'{to}',jsonb_build_array(r.email)) from snapshot s cross join jsonb_to_recordset(${JSON.stringify(recipients)}::jsonb) as r(id uuid,user_id uuid,email text,name text,token uuid)),updated as(update app_private.email_campaigns set status='REVIEWED',reviewed_snapshot_id=${snapshotId}::uuid where id in(select id from locked) and exists(select 1 from snapshot)) select * from snapshot`));
  if(!saved)throw new AppError(409,'CONFLICT','The draft changed. Generate a new audience preview.');
  return c.json({snapshotId:saved.id,revision:d.revision,eligibleCount:eligible.length,excludedCount:audience.length-eligible.length,suppressedCount:audience.filter(r=>r.suppressed).length,notOptedInCount:row.kind==='MARKETING'?audience.filter(r=>!r.consented&&!r.suppressed).length:0,expiresAt:saved.expires_at,scope:row.institution_id,subject:content.subject,body:content.body,sender:content.from,sample:eligible.slice(0,20).map(r=>({userId:r.user_id,name:r.display_name,email:r.email})),message:'This review has not queued or sent any email.'});
 });
@@ -97,7 +117,7 @@ broadcastRoutes.post('/:id/test',async c=>{
  if(row.revision!==d.revision)throw new AppError(409,'CONFLICT','The draft changed. Reload before sending a test.');
  const content=freezeEmailContent(c.env,row,(await controls(c)).postal_address);const testCampaign={...row,segment:{role:'ALL' as const,userIds:[d.userId]}};
  const recipient=(await audienceForCampaign(c.env,testCampaign)).find(r=>r.user_id===d.userId&&r.eligible);if(!recipient)throw new AppError(400,'BAD_REQUEST','The selected account is unavailable, outside this scope, suppressed, or not subscribed to promotional email.');
- const token=crypto.randomUUID(),payload=composeBroadcastPayload(content,recipient.email,token,true),actor=currentUser(c);
+ const token=crypto.randomUUID(),payload=composeBroadcastPayload(content,recipient.email,token,true,firstName(recipient.display_name)),actor=currentUser(c);
  const result=firstRow(await database(c.env).execute<{id:string}>(sql`with created as(insert into app_private.email_recipients(campaign_id,campaign_revision,requested_by,user_id,institution_id,email,kind,is_test,request_id,unsubscribe_token,payload,status) select c.id,${d.revision},${actor.id}::uuid,${recipient.user_id}::uuid,${row.institution_id}::uuid,${recipient.email},${row.kind},true,${d.requestId}::uuid,${token}::uuid,${JSON.stringify(payload)}::jsonb,'PENDING' from app_private.email_campaigns c where c.id=${row.id}::uuid and c.revision=${d.revision} and c.status in('DRAFT','REVIEWED') on conflict(campaign_id,request_id) do nothing returning id),audit as(insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome,metadata)select ${actor.id}::uuid,${row.institution_id}::uuid,'email.test.queued','email_campaign',${row.id},'succeeded',${JSON.stringify({recipientId:recipient.user_id,requestId:d.requestId})}::jsonb from created)select id from created union all select id from app_private.email_recipients where campaign_id=${row.id}::uuid and request_id=${d.requestId}::uuid and user_id=${d.userId}::uuid and campaign_revision=${d.revision} limit 1`));
  if(!result)throw new AppError(409,'CONFLICT','The campaign changed before the test was queued.');
  startImmediateDelivery(c);
@@ -114,7 +134,7 @@ broadcastRoutes.post('/:id/send-now',async c=>{
  if(!eligible.length)throw new AppError(400,'BAD_REQUEST','No available accounts match this audience.');
  const actor=currentUser(c),snapshotId=crypto.randomUUID(),templateToken=crypto.randomUUID();
  const payloadTemplate=JSON.stringify(composeBroadcastPayload(content,'recipient@example.invalid',templateToken));
- const recipients=eligible.map(r=>({user_id:r.user_id,email:r.email,id:crypto.randomUUID(),token:crypto.randomUUID()}));
+ const recipients=eligible.map(r=>({user_id:r.user_id,email:r.email,name:firstName(r.display_name),id:crypto.randomUUID(),token:crypto.randomUUID()}));
  // Freeze this revision and queue each account in one transaction. Retries of a
  // queued revision return its existing campaign rather than inserting more mail.
  const saved=firstRow(await database(c.env).execute<{id:string}>(sql`with locked as(
@@ -125,8 +145,8 @@ broadcastRoutes.post('/:id/send-now',async c=>{
  ),recipients as(
   insert into app_private.email_recipients(id,campaign_id,campaign_revision,snapshot_id,requested_by,user_id,institution_id,email,kind,unsubscribe_token,payload,status)
   select r.id,${row.id}::uuid,${d.revision},s.id,${actor.id}::uuid,r.user_id,${row.institution_id}::uuid,r.email,${row.kind},r.token,
-   jsonb_set(replace(${payloadTemplate},${templateToken},r.token::text)::jsonb,'{to}',jsonb_build_array(r.email)),'PENDING'
-  from snapshot s cross join jsonb_to_recordset(${JSON.stringify(recipients)}::jsonb) as r(id uuid,user_id uuid,email text,token uuid)
+   jsonb_set(replace(replace(${payloadTemplate},${templateToken},r.token::text),${nameMark},r.name)::jsonb,'{to}',jsonb_build_array(r.email)),'PENDING'
+  from snapshot s cross join jsonb_to_recordset(${JSON.stringify(recipients)}::jsonb) as r(id uuid,user_id uuid,email text,name text,token uuid)
  ),queued as(
   update app_private.email_campaigns set status='QUEUED',scheduled_at=null,reviewed_snapshot_id=${snapshotId}::uuid,updated_by=${actor.id}::uuid,updated_at=now()
   where id in(select id from locked) and exists(select 1 from snapshot) returning id

@@ -85,14 +85,29 @@ export function inline(text: string, key = "i"): ReactNode[] {
 export function VideoFrame({ video, title }: { video: Video; title: string }) {
   return <div className="rt-video">{video.kind === "file" ? <video src={video.src} controls preload="metadata" playsInline aria-label={title} /> : <iframe src={video.src} title={title} loading="lazy" allow="accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen" referrerPolicy="strict-origin-when-cross-origin" />}</div>;
 }
+/** Pictures that follow each other with no text between them stand together as one gallery. */
+type Shown = Block | { kind: "gallery"; images: Extract<Block, { kind: "image" }>[] };
+function together(blocks: Block[]): Shown[] {
+  const out: Shown[] = [];
+  for (const block of blocks) {
+    const last = out.at(-1);
+    if (block.kind !== "image") out.push(block);
+    else if (last?.kind === "gallery") last.images.push(block);
+    else if (last?.kind === "image") out[out.length - 1] = { kind: "gallery", images: [last, block] };
+    else out.push(block);
+  }
+  return out;
+}
 export function RichText({ text }: { text: string }) {
-  return <>{blocksOf(text).map((block, index) => {
+  return <>{together(blocksOf(text)).map((block, index) => {
     switch (block.kind) {
       case "head": return block.level === 2 ? <h2 key={index} id={block.id}>{inline(block.text)}</h2> : <h3 key={index} id={block.id}>{inline(block.text)}</h3>;
       case "list": { const items = block.items.map((item, line) => <li key={line}>{inline(item)}</li>); return block.ordered ? <ol key={index}>{items}</ol> : <ul key={index}>{items}</ul>; }
       case "quote": return block.tone ? <aside key={index} className={`rt-callout rt-callout--${block.tone}`}>{inline(block.text)}</aside> : <blockquote key={index}>{inline(block.text)}</blockquote>;
       // eslint-disable-next-line @next/next/no-img-element -- pictures come from many addresses chosen by the writer
       case "image": return <figure key={index} className="rt-image"><img src={block.src} alt={block.alt} loading="lazy" decoding="async" />{block.caption ? <figcaption>{inline(block.caption)}</figcaption> : null}</figure>;
+      // eslint-disable-next-line @next/next/no-img-element -- pictures come from many addresses chosen by the writer
+      case "gallery": return <div key={index} className={`rt-gallery rt-gallery--${Math.min(block.images.length, 4)}`}>{block.images.map((image) => <figure key={image.src}><img src={image.src} alt={image.alt} loading="lazy" decoding="async" />{image.caption ? <figcaption>{inline(image.caption)}</figcaption> : null}</figure>)}</div>;
       case "video": return <figure key={index}><VideoFrame video={block.video} title={block.title} />{block.title === "Video" ? null : <figcaption>{block.title}</figcaption>}</figure>;
       case "button": return <p key={index}><a className="rt-button" href={block.href}>{block.label}</a></p>;
       case "table": return <div key={index} className="rt-table"><table><thead><tr>{block.head.map((cell, column) => <th key={column} scope="col">{inline(cell)}</th>)}</tr></thead><tbody>{block.rows.map((row, line) => <tr key={line}>{row.map((cell, column) => <td key={column}>{inline(cell)}</td>)}</tr>)}</tbody></table></div>;

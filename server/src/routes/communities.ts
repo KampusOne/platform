@@ -1,3 +1,4 @@
+import { openGroupsOnly, withoutClosed } from "../lib/closed-groups";
 import { inboxTag } from "../lib/group-mentions";
 import {studentGroupRoutes} from "./student-groups";
 import {deliverCommunityPush} from "../services/community-push";
@@ -15,6 +16,7 @@ export const communityRoutes = new Hono<{
   Variables: Variables;
 }>();
 communityRoutes.use("/*", requireAuth);
+communityRoutes.use("/:id/*", openGroupsOnly);
 communityRoutes.route("/groups",studentGroupRoutes);
 function explain(caught: unknown): never {
   const e =
@@ -49,7 +51,8 @@ communityRoutes.get("/", async (c) => {
    case when m.joined_at is null and exists(select 1 from app_private.community_join_requests req where req.group_id=g.id and req.user_id=${u.id}::uuid and req.status='PENDING') then 'pending' end state,
    null::text level_code,null::timestamptz archived_at,m.joined_at,(select count(*)::int from public.student_group_members where group_id=g.id) members from public.student_groups g left join public.student_group_members m on m.group_id=g.id and m.user_id=${u.id}::uuid ${inboxTag(true)} where g.institution_id=${u.universityId}::uuid and (${search}='' or g.name ilike ${"%"+search+"%"} or g.description ilike ${"%"+search+"%"} or array_to_string(g.keywords,' ') ilike ${"%"+search+"%"}) order by (m.user_id is not null) desc,(lower(g.name)=lower(${search})) desc,g.created_at desc limit 100`);
   const origin=(c.env?.PUBLIC_API_ORIGIN??new URL(c.req.url).origin).replace(/\/$/,"");
-  return c.json({ rows: [...groups.rows.map(row=>({...row,avatar_url:row.avatar_media_id?`${origin}/v1/media/${row.avatar_media_id}`:null})),...r.rows.map(row=>({...row,kind:"CLASS",avatar_url:null}))] });
+  const [open, classes] = await Promise.all([withoutClosed(c.env, groups.rows as { id: string; avatar_media_id?: string | null }[]), withoutClosed(c.env, r.rows as { id: string }[])]);
+  return c.json({ rows: [...open.map(row=>({...row,avatar_url:row.avatar_media_id?`${origin}/v1/media/${row.avatar_media_id}`:null})),...classes.map(row=>({...row,kind:"CLASS",avatar_url:null}))] });
 });
 communityRoutes.get("/:id", async (c) => {
   const u = currentUser(c),

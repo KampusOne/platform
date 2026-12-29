@@ -1,17 +1,34 @@
 "use client";
 import { useState } from "react";
 import { useDesk } from "../context";
-import { count, fromLocalInput, plural, when } from "../format";
-import { query, useRead } from "../read";
-import { Block, Button, Check, Decide, Empty, Facts, Field, Head, Name, Pick, Search, Sheet, Show, Status, Table, Tag, Text, useAct } from "../ui";
+import { ago, count, fromLocalInput, plural, when } from "../format";
+import { GroupSheet, GroupState, groupNames, type GroupRow } from "../group-sheet";
+import { query, useRead, useSettled } from "../read";
+import { Block, Button, Check, Decide, Empty, Face, Facts, Field, Figures, Head, Name, Pager, Pick, Search, Segments, Sheet, Show, Status, Table, Tag, Text, useAct } from "../ui";
 
 type Group = { id: string; name: string; institution_id: string; admission_year: number; current_level: string; rep_user_id: string | null; archived_at: string | null; members: number };
 type Detail = { community: Group & { level_code: string }; members: { user_id: string; verified_at: string | null; display_name: string | null; username: string | null; matriculation_number: string | null; current_level: string | null }[]; elections: { id: string; status: string; starts_at: string; ends_at: string; winner_name: string | null }[]; transfers: { id: string; status: string; username: string | null }[] };
 type Places = { faculties: { id: string; name: string }[]; departments: { id: string; name: string; faculty_id: string }[] };
+const tabs = [{ value: "", label: "All" }, { value: "GROUP_CHAT", label: "Group chats" }, { value: "STUDY", label: "Study groups" }, { value: "COMMUNITY", label: "Communities" }, { value: "CLASS", label: "Classes" }];
+type Listing = { groups: GroupRow[]; total: number; page: number; size: number; totals: { groups: number; members: number; week: number; closed: number } };
 export default function Groups() {
-  const { at, can, school, schoolName } = useDesk(), read = useRead<{ rows: Group[] }>(at("/v1/manage/communities")), [text, setText] = useState(""), [add, setAdd] = useState(false), [open, setOpen] = useState<string | null>(null), manage = can("academic.manage"), rows = (read.data?.rows ?? []).filter((row) => row.name.toLowerCase().includes(text.trim().toLowerCase()));
-  return <><Head title="Communities" lead="Class groups by department and year. Each one chooses its own class representative.">{manage ? <Button kind="main" icon="plus" disabled={!school} onClick={() => setAdd(true)}>Add a class</Button> : null}</Head><Block>{manage && !school ? <p className="d-hint" style={{ marginBottom: 10 }}>Choose one school at the top to add a class.</p> : null}<Search value={text} onChange={setText} placeholder="Name of the class" /><Show read={read} rows={6}>{() => <Table label="Communities" rows={rows} keyOf={(row) => row.id} onOpen={(row) => setOpen(row.id)} empty={<Empty title={text ? "Nothing matches" : "No classes yet"}>{text ? "Try another word." : "Add one for a department and a year, and its students join by themselves."}</Empty>} columns={[{ label: "Class", show: (row) => <>{row.name}<span className="d-sub">{schoolName(row.institution_id)}</span></>, phone: "full" }, { label: "Year", show: (row) => `${row.admission_year}, ${row.current_level} level` }, { label: "Members", show: (row) => count(row.members), end: true }, { label: "Representative", show: (row) => row.archived_at ? <Tag>Closed</Tag> : row.rep_user_id ? <Tag tone="good">Chosen</Tag> : <Tag tone="warn">None yet</Tag>, end: true, phone: "hide" }]} />}</Show></Block>
-    {add && school ? <Add school={school} onClose={() => setAdd(false)} onDone={() => { setAdd(false); read.reload(); }} /> : null}{open ? <Open key={open} id={open} canEdit={manage} onClose={() => setOpen(null)} onDone={read.reload} /> : null}</>;
+  const { at, can, school, schoolName } = useDesk(), [text, setText] = useState(""), [tab, setTab] = useState(""), [state, setState] = useState("ALL"), [page, setPage] = useState(1), [add, setAdd] = useState(false), [open, setOpen] = useState<GroupRow | null>(null), [rules, setRules] = useState<string | null>(null), manage = can("academic.manage"), q = useSettled(text.trim());
+  const read = useRead<Listing>(at("/v1/admin/desk/groups", { q, sort: tab, state, page: page > 1 ? page : "" })), first = <T,>(set: (value: T) => void) => (value: T) => { set(value); setPage(1); }, totals = read.data?.totals;
+  return <><Head title="Groups" lead="Every group chat, study group, community and class. Open one to see who is in it, or to take it down.">{manage && tab === "CLASS" ? <Button kind="main" icon="plus" disabled={!school} onClick={() => setAdd(true)}>Add a class</Button> : null}</Head>
+    {totals ? <Figures items={[{ label: "Groups", value: count(totals.groups) }, { label: "Memberships", value: count(totals.members) }, { label: "Messages this week", value: count(totals.week) }, { label: "Taken down", value: count(totals.closed) }]} /> : null}
+    <Block><div style={{ marginBottom: 12 }}><Segments label="Kind of group" value={tab} onChange={first(setTab)} options={tabs} /></div>
+      <div className="d-row" style={{ marginBottom: 14 }}><Search value={text} onChange={first(setText)} placeholder="Name, topic or who runs it" /><Pick small label="State" value={state} onChange={first(setState)} options={[{ value: "ALL", label: "Open and closed" }, { value: "OPEN", label: "Open" }, { value: "CLOSED", label: "Taken down" }]} /></div>
+      {manage && tab === "CLASS" && !school ? <p className="d-hint" style={{ marginBottom: 10 }}>Choose one school at the top to add a class.</p> : null}
+      <Show read={read} rows={8}>{(data) => <><Table label="Groups" rows={data.groups} keyOf={(row) => row.id} open={open?.id ?? null} onOpen={setOpen} empty={<Empty title={q || state !== "ALL" ? "Nothing matches" : "No groups yet"}>{q || state !== "ALL" ? "Try another word, or choose “Open and closed”." : "Groups that students start show here."}</Empty>} columns={[
+        { label: "Group", show: (row) => <span className="d-row" style={{ flexWrap: "nowrap" }}><Face name={row.name} /><span style={{ minWidth: 0 }}>{row.name}<span className="d-sub">{groupNames[row.sort]}{row.private ? ", private" : ""}{row.owner ? `, run by ${row.owner}` : ""}</span></span></span>, phone: "full" },
+        { label: "School", show: (row) => row.school ?? schoolName(row.school_id ?? ""), phone: "hide" },
+        { label: "Members", show: (row) => <>{count(row.members)}<span className="d-onphone"> members</span></> },
+        { label: "This week", show: (row) => <>{count(row.messages_week)}<span className="d-onphone"> this week</span></>, phone: "hide" },
+        { label: "State", show: (row) => <GroupState row={row} /> },
+        { label: "Last message", show: (row) => row.last_at ? ago(row.last_at) : "None", end: true, phone: "lead" }]} /><Pager page={data.page} size={data.size} total={data.total} onPage={setPage} /></>}</Show></Block>
+    {add && school ? <Add school={school} onClose={() => setAdd(false)} onDone={() => { setAdd(false); read.reload(); }} /> : null}
+    {open && rules !== open.id ? <GroupSheet key={open.id} row={open} onClose={() => setOpen(null)} onDone={read.reload} extra={open.kind === "CLASS" && can("academic.view") ? <Button onClick={() => setRules(open.id)}>Votes, level and checks</Button> : undefined} /> : null}
+    {open && rules === open.id ? <Open key={open.id} id={open.id} canEdit={manage} onClose={() => { setRules(null); setOpen(null); }} onDone={read.reload} /> : null}</>;
 }
 function Add({ school, onClose, onDone }: { school: string; onClose(): void; onDone(): void }) {
   const { schoolName } = useDesk(), places = useRead<Places>(query("/v1/admin/academic/catalogue", { universityId: school })), { act, busy } = useAct(), [department, setDepartment] = useState(""), [year, setYear] = useState(String(new Date().getFullYear())), [level, setLevel] = useState("100"), [name, setName] = useState(""), [error, setError] = useState(""), chosen = places.data?.departments.find((row) => row.id === department);

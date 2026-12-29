@@ -24,13 +24,16 @@ async function compatible(url: string, key: string | null, body: Record<string, 
   return readReply(await response.json());
 }
 
+/** How long he thinks before he speaks. Harder work gets more room. */
+export type Effort = "low" | "medium" | "high";
+const room: Record<Effort, number> = { low: 2200, medium: 3600, high: 6000 };
 /** A private server comes first when one is connected, then Cloudflare, then Groq with the same model. */
-export async function think(env: Bindings, settings: NoahSettings, messages: ChatMessage[], tools: ToolSpec[], timeout = 28_000): Promise<Reply> {
+export async function think(env: Bindings, settings: NoahSettings, messages: ChatMessage[], tools: ToolSpec[], timeout = 28_000, effort: Effort = "medium"): Promise<Reply> {
   const deadline = Date.now() + timeout, body = { messages, temperature: 0.2, ...(tools.length ? { tools } : {}) };
   const left = () => Math.max(1500, deadline - Date.now());
   const options: (() => Promise<Reply>)[] = [];
   if (settings.model) options.push(() => compatible(settings.model!.url.replace(/\/+$/, "").replace(/\/v1$/, "") + "/v1/chat/completions", settings.model!.key, { ...body, model: settings.model!.name, max_tokens: 1800 }, Math.min(left(), 20_000)));
-  if (env.AI) options.push(async () => readReply(await env.AI!.run(NOAH_MODEL, { ...body, max_tokens: 2200, reasoning_effort: "low" }, { signal: AbortSignal.timeout(left()) })));
+  if (env.AI) options.push(async () => readReply(await env.AI!.run(NOAH_MODEL, { ...body, max_tokens: room[effort], reasoning_effort: effort }, { signal: AbortSignal.timeout(left()) })));
   if (env.GROQ_API_KEY) options.push(() => compatible("https://api.groq.com/openai/v1/chat/completions", env.GROQ_API_KEY!, { ...body, model: "openai/gpt-oss-120b", max_completion_tokens: 2200, reasoning_effort: "low" }, left()));
   for (const option of options) {
     if (deadline - Date.now() < 1500) break;

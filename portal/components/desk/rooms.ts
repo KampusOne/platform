@@ -38,7 +38,7 @@ export const rooms: Room[] = [
     { path: "content/website", icon: "globe", label: "Website", title: "Website", need: "content.view", also: "waitlist download links app store" },
     { path: "content/songs", icon: "music", label: "Music", title: "Music", need: "content.view", also: "songs licensed stories audio" },
     { path: "content/materials", icon: "book", label: "Lessons", title: "Lessons and materials", need: "content.view", also: "tutorials resources past questions videos", badge: ["materials"] },
-    { path: "content/groups", icon: "groups", label: "Communities", title: "Communities", need: "academic.view", also: "groups departments associations elections" },
+    { path: "content/groups", icon: "groups", label: "Groups", title: "Groups", need: "content.view", also: "group chats study groups communities classes take down members elections representatives" },
   ] },
   { id: "campus", label: "Campus", icon: "campus", sections: [
     { path: "campus", icon: "campus", label: "Schools", title: "Schools", need: "universities.view", also: "universities rollout live institutions" },

@@ -7,7 +7,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
-import { FlatList, Keyboard, Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { FlatList, Image, Keyboard, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/auth-context";
 import { FeedPost } from "@/src/components/feed-post";
@@ -37,6 +37,10 @@ import {
 } from "@/src/lib/discovery";
 import { sharePostLink, type FeedPostData } from "@/src/lib/feed-posts";
 
+type TrendingPost = { id: string; title: string; author: string; image: string | null; video: boolean; likes: number; comments: number; views: number; news?: boolean | null };
+/** One dot in the search field lists what this person has seen. */
+const HISTORY = ".";
+
 export default function FeedSearch() {
   const { q } = useLocalSearchParams<{ q?: string }>();
   const { state, user } = useAuth(),
@@ -59,7 +63,8 @@ export default function FeedSearch() {
     [error, setError] = useState(""),
     [ready, setReady] = useState(true),
     [retry, setRetry] = useState(0),
-    [recents, setRecents] = useState<string[]>([]);
+    [recents, setRecents] = useState<string[]>([]),
+    [trending, setTrending] = useState<TrendingPost[]>([]);
   const generation = useRef(0),
     paging = useRef(false),
     bookmarkLocks = useRef(new Set<string>()),
@@ -111,9 +116,18 @@ export default function FeedSearch() {
       live = false;
     };
   }, [recentKey, user?.id]);
+  useEffect(() => {
+    if (!user?.id) return;
+    const controller = new AbortController();
+    // A quiet extra: without a connection the page simply starts with the search field.
+    api<{ posts: TrendingPost[] }>("/v1/discovery/trending", { signal: controller.signal, timeoutMs: 12000 })
+      .then((result) => { if (!controller.signal.aborted) setTrending(result.posts ?? []); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [user?.id, user?.universityId]);
   function remember() {
     const value = query.trim();
-    if (!user || !value) return;
+    if (!user || !value || value === HISTORY) return;
     const next = [value, ...recentRef.current.filter((r) => r !== value)].slice(0, 8);
     recentRef.current = next;
     setRecents(next);
@@ -381,7 +395,7 @@ export default function FeedSearch() {
             preparingSearch || loading ? (
               <SearchLoading
                 label={
-                  tab === "ALL"
+                  term === HISTORY ? "Opening what you viewed…" : tab === "ALL"
                     ? "Searching people and posts…"
                     : tab === "PEOPLE"
                       ? "Searching people…"
@@ -403,6 +417,11 @@ export default function FeedSearch() {
                   <Text style={styles.buttonText}>Retry search</Text>
                 </Pressable>
               </View>
+            ) : term === HISTORY && visible.length ? (
+              <View style={styles.history}>
+                <Text accessibilityRole="header" style={styles.heading}>Viewed by you</Text>
+                <Text style={styles.muted}>Newest first. Only you can see this list.</Text>
+              </View>
             ) : null
           }
           ListEmptyComponent={
@@ -422,15 +441,41 @@ export default function FeedSearch() {
                     ? "Find your campus conversation"
                     : !ready
                       ? "Search is being connected"
-                      : "No results yet"}
+                      : term === HISTORY
+                        ? "Nothing viewed yet"
+                        : "No results yet"}
                 </Text>
                 <Text style={styles.muted}>
                   {!term.replace(/^@+/, "").trim()
                     ? "Search a word, a name, or use @ for usernames."
                     : !ready
                       ? "Try again shortly."
-                      : "Try another word or adjust your filters."}
+                      : term === HISTORY
+                        ? "Posts you read and videos you watch are listed here."
+                        : "Try another word or adjust your filters."}
                 </Text>
+                {!term ? (
+                  <Pressable accessibilityRole="button" accessibilityHint="You can also type a full stop in the search field" onPress={() => changeQuery(HISTORY)} style={styles.historyLink}>
+                    <Ionicons name="eye-outline" size={20} color={theme.accentText} />
+                    <Text style={[styles.name, { flex: 1 }]}>What you viewed before</Text>
+                    <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />
+                  </Pressable>
+                ) : null}
+                {!term && trending.length ? (
+                  <View style={{ alignSelf: "stretch", marginTop: 26 }}>
+                    <Text accessibilityRole="header" style={styles.name}>Trending on your campus</Text>
+                    {trending.map((post, index) => (
+                      <Pressable key={post.id} accessibilityRole="button" accessibilityLabel={`Number ${index + 1}: ${post.title}, by ${post.author}`} onPress={() => router.push({ pathname: "/post", params: { id: post.id } })} style={styles.trend}>
+                        <Text style={styles.trendRank}>{index + 1}</Text>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text numberOfLines={2} style={styles.body}>{post.title}</Text>
+                          <Text numberOfLines={1} style={styles.muted}>{post.author}{post.comments ? `, ${post.comments} ${post.comments === 1 ? "person" : "people"} talking` : post.likes ? `, ${post.likes} ${post.likes === 1 ? "like" : "likes"}` : ""}</Text>
+                        </View>
+                        {post.image ? <Image source={{ uri: post.image }} resizeMode="cover" style={styles.trendPicture} /> : post.video ? <Ionicons name="play-circle-outline" size={26} color={theme.textMuted} /> : null}
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
                 {!term && recents.length ? (
                   <View style={{ alignSelf: "stretch", marginTop: 24 }}>
                     <View style={styles.nameRow}>
@@ -719,6 +764,11 @@ const createStyles = (theme: Theme) =>
       paddingHorizontal: 18,
       gap: 8,
     },
+    history: { gap: 3, paddingBottom: 14 },
+    historyLink: { alignSelf: "stretch", marginTop: 22, minHeight: 50, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.border },
+    trend: { minHeight: 60, flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 9 },
+    trendRank: { width: 24, textAlign: "center", color: theme.accentText, fontFamily: theme.font.bold, fontSize: 17 },
+    trendPicture: { width: 52, height: 52, borderRadius: 10, backgroundColor: theme.surfaceMuted },
     recent: {
       flexDirection: "row",
       alignItems: "center",

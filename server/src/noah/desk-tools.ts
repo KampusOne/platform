@@ -9,7 +9,7 @@ import { forgetLessonPause, listLessons, removeLesson, saveLesson } from "./less
 import { kitNames, kits, runKit } from "./repairs";
 import { staffCall } from "./staff-call";
 import { size, storageReport } from "./storage";
-import { answerSupport, findRequest, supportTalk, talkText } from "./support";
+import { answerSupport, decisionsAbout, findRequest, supportTalk, talkText } from "./support";
 import { areaNames, chosenSchools, findSchool, onePerson, opened, optional, permissionsFor, propose, roleSets, school, text, tool, type Tool, type Turn } from "./tools";
 
 const person = z.string().trim().min(2).max(120);
@@ -41,7 +41,7 @@ export const deskTools: Tool[] = [
       return { requests: rows.rows };
     }),
   tool("read_support", "Read one support conversation from the start.", { request: text("Request ID, if known"), person: text("Or the person's name") }, [],
-    z.object({ request: uuid, person: optional }), async (turn, value) => { const talk = await supportTalk(turn.env, await requestFor(turn, value)); return talk ? { person: talk.person, school: talk.school, subject: talk.subject, category: talk.category, status: talk.status, conversation: talkText(talk) } : { error: "That request is gone." }; }),
+    z.object({ request: uuid, person: optional }), async (turn, value) => { const talk = await supportTalk(turn.env, await requestFor(turn, value)); return talk ? { person: talk.person, school: talk.school, subject: talk.subject, category: talk.category, status: talk.status, conversation: talkText(talk), recentDecisionsAboutThem: await decisionsAbout(turn.env, talk.person_id) } : { error: "That request is gone." }; }),
   tool("reply_to_support", "Send the owner's answer to the person who asked for support. It goes out at once, so use it only when the owner told you to tell, answer or reply to them. Put what the owner said into clear, warm, correct words without adding a promise, price, date or fact they did not give.", { message: text("The finished message, 1 to 6 sentences, written to the person as Campus One Support. Address them by first name once."), request: text("Request ID. Leave out inside a support thread."), person: text("Or the person's name"), solved: { type: "boolean", description: "true only when the owner says the matter is settled" } }, ["message"],
     z.object({ message: z.string().trim().min(2).max(3000), request: uuid, person: optional, solved: z.boolean().nullish() }), async (turn, value) => {
       const id = await requestFor(turn, value), talk = await supportTalk(turn.env, id);

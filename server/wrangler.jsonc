@@ -69,7 +69,7 @@
     "AI_CHAT_WINDOW_LIMIT": "15",
     "AI_STUDY_TRIAL_LIMIT": "5",
     // One value for reviewed switches: the Worker is at its limit of 64 variables and secrets.
-    "KAMPUSONE_FEATURES": "{\"KIRA_WORKERS_SCAN\":\"true\",\"KIRA_WORKERS_TRANSCRIBE\":\"true\",\"KIRA_WORKERS_SPEECH\":\"true\",\"KIRA_LESSON_JOBS\":\"true\",\"KIRA_STUDY_V2_ENABLED\":\"true\",\"KIRA_USAGE_METRICS\":\"true\",\"FEED_DISCOVERY_V2\":\"true\",\"FEED_SPOTLIGHT_ENABLED\":\"true\",\"FEED_REVIEW_ENABLED\":\"true\",\"READ_CACHE_METRICS_ENABLED\":\"true\",\"KIRA_YOUTUBE_ENABLED\":\"true\",\"WRITING_REVIEW_ENABLED\":\"true\",\"REPORT_CHECKOUT_ENABLED\":\"true\",\"CONTRIBUTE_CHECKOUT_ENABLED\":\"true\",\"LIVE_UPDATES_ENABLED\":\"true\"}",
+    "KAMPUSONE_FEATURES": "{\"KIRA_WORKERS_SCAN\":\"true\",\"KIRA_WORKERS_TRANSCRIBE\":\"true\",\"KIRA_WORKERS_SPEECH\":\"true\",\"KIRA_LESSON_JOBS\":\"true\",\"KIRA_STUDY_V2_ENABLED\":\"true\",\"KIRA_USAGE_METRICS\":\"true\",\"FEED_DISCOVERY_V2\":\"true\",\"FEED_REACH\":\"true\",\"FEED_SPOTLIGHT_ENABLED\":\"true\",\"FEED_REVIEW_ENABLED\":\"true\",\"READ_CACHE_METRICS_ENABLED\":\"true\",\"KIRA_YOUTUBE_ENABLED\":\"true\",\"WRITING_REVIEW_ENABLED\":\"true\",\"REPORT_CHECKOUT_ENABLED\":\"true\",\"CONTRIBUTE_CHECKOUT_ENABLED\":\"true\",\"LIVE_UPDATES_ENABLED\":\"true\"}",
   },
   "env": {
     "staging": {

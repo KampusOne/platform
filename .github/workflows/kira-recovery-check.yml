@@ -1,8 +1,13 @@
 name: Verify Kira recovery and document reading
 on:
+  # These checks use the same free daily AI allowance as the students. They run just before it is renewed at midnight UTC,
+  # and by hand after a change to Kira, instead of on every release.
+  schedule:
+    - cron: '35 23 * * 3'
   push:
-    branches: [main, fix/ai-upload-completion-20261014, fix/ai-upload-capacity-20261014]
+    branches: [fix/ai-upload-completion-20261014, fix/ai-upload-capacity-20261014]
     paths: ['server/src/lib/ai*.ts', 'server/scripts/verify-kira-recovery.ts', 'scripts/kira-connection-check.mjs', '.github/workflows/kira-recovery-check.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

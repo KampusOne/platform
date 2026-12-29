@@ -6,6 +6,26 @@ import { problem } from "./read";
 import { Button, Trouble } from "./ui";
 
 export type Uploaded = { id: string; url?: string };
+/**
+ * Phone pictures are often 5 to 12 MB, and iPhones save them in a format that browsers cannot show.
+ * The longest side becomes 2,000 pixels, which is sharp on every screen and opens fast on a slow network.
+ */
+export async function shrink(file: File, longest = 2000, wanted: "image/webp" | "image/jpeg" = "image/webp"): Promise<File> {
+  if (!file.type.startsWith("image/") && !/\.(?:heic|heif|avif|jpe?g|png|webp|bmp)$/i.test(file.name) || /image\/(?:gif|svg)/.test(file.type)) return file;
+  try {
+    const picture = await createImageBitmap(file, { imageOrientation: "from-image" }), part = Math.min(1, longest / Math.max(picture.width, picture.height)), known = /image\/(?:jpeg|png|webp)/.test(file.type);
+    if (known && part === 1 && file.size < 600_000 && (wanted === "image/webp" || file.type === wanted)) { picture.close(); return file; }
+    const canvas = document.createElement("canvas"); canvas.width = Math.round(picture.width * part); canvas.height = Math.round(picture.height * part);
+    canvas.getContext("2d")!.drawImage(picture, 0, 0, canvas.width, canvas.height); picture.close();
+    // Safari answers with a PNG when it cannot write WebP, so the type is read back from the result.
+    const made = await new Promise<Blob | null>((done) => canvas.toBlob(done, wanted, 0.86)), small = made?.type === wanted ? made : await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.88));
+    if (!small || known && wanted === "image/webp" && small.size >= file.size) return file;
+    return new File([small], file.name.replace(/\.\w+$/, "") + (small.type === "image/webp" ? ".webp" : ".jpg"), { type: small.type });
+  } catch {
+    if (/heic|heif/i.test(file.type + file.name)) throw new Error("This browser cannot read iPhone HEIC pictures. Save it as a JPG first, or open the dashboard in Safari.");
+    return file;
+  }
+}
 /** Sends the original bytes. `kind` decides the size limit, the allowed types and who may open the file. */
 export function upload(file: File, kind: string, universityId?: string, use?: "song"): Promise<Uploaded> {
   const params = new URLSearchParams({ kind, name: file.name || "upload", ...(universityId ? { universityId } : {}), ...(use ? { use } : {}) });

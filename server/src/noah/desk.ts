@@ -7,8 +7,9 @@ import { advance, beginJob, staffMember, stopWorking, type Answer, type Job } fr
 import { noahSettings, type NoahSettings } from "./settings";
 import { postSlack, slack } from "./slack";
 import { answerBlocks } from "./slack-answer";
+import { ownerChannel } from "./support";
 
-type Order = { threadId: string; staffId: string; question: string; about: string | null; slack?: Job["slack"] };
+type Order = { threadId: string; staffId: string; question: string; about: string | null; slack?: Job["slack"]; /** Started by a reminder, so nobody is looking at the chat. */ reminder?: boolean };
 const sorry = (error: unknown) => (error instanceof AppError ? error.message : "Something went wrong and nothing was changed. Try again in a minute.");
 
 /** Sends a finished answer to the Slack chat it belongs to. The dashboard reads it from the thread instead. */
@@ -19,6 +20,13 @@ export async function deliver(env: Bindings, settings: NoahSettings, to: NonNull
   const posted = await postSlack(token, { channel: to.channel, thread: to.thread, text, ...(typeof answer === "string" ? {} : { blocks: answerBlocks(answer) }) });
   if (typeof answer !== "string" && posted.ok && answer.actions.length) await database(env).execute(sql`update app_private.noah_actions set slack_channel=${to.channel},slack_ts=${String(posted.ts)} where id=any(${sql.param(answer.actions.map((action) => action.id))}::uuid[])`);
   if (to.ts) await slack(token, "reactions.remove", { channel: to.channel, timestamp: to.ts, name: "eyes" }).catch(() => null);
+}
+
+/** The result of a reminder that was set on the dashboard: an alert there, and a direct message when Slack is linked. */
+async function tellOwner(env: Bindings, settings: NoahSettings, answer: Answer) {
+  await database(env).execute(sql`insert into app_private.noah_alerts(kind,title,body,path,dedupe_key,slack_state) values('DIGEST','Noah finished a reminder',${answer.text.slice(0, 600)},'/admin/noah',${"reminder:" + crypto.randomUUID()},'SKIPPED') on conflict(dedupe_key) do nothing`);
+  const home = await ownerChannel(env, settings);
+  if (home) await deliver(env, settings, { channel: home, thread: null }, answer);
 }
 
 /**
@@ -50,6 +58,7 @@ export class NoahDesk {
       const answer = await advance(this.env, settings, staff, job, { steps: 3, timeout: tired ? 8_000 : 90_000 });
       if (!answer) { await this.state.storage.put("job", job); await this.state.storage.setAlarm(Date.now() + 5); return; }
       if (order.slack) await deliver(this.env, settings, order.slack, answer);
+      else if (order.reminder) await tellOwner(this.env, settings, answer).catch(() => undefined);
     } catch (error) {
       console.error(JSON.stringify({ level: "error", event: "noah.job_failed", name: error instanceof Error ? error.name : "unknown", message: error instanceof Error ? error.message.slice(0, 160) : "" }));
       const words = sorry(error);

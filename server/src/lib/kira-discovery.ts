@@ -1,3 +1,4 @@
+import { withoutClosed } from "./closed-groups";
 import { sql, type SQL } from "drizzle-orm";
 import { database } from "./database";
 import { unblockedAuthor } from "./profile-safety";
@@ -116,7 +117,7 @@ export async function lookupCampusDiscovery(env: Bindings, user: AuthenticatedUs
         where g.institution_id=${user.universityId}::uuid and g.kind in ('info','study') and g.private is false
           and ${unblockedAuthor(user.id, sql`g.owner`)} and ${match}
         order by g.created_at desc,g.id limit 3`);
-      const cards = rows.rows.map(row => ({ id: row.id, kind: "community" as const, title: row.name,
+      const cards = (await withoutClosed(env, rows.rows)).map(row => ({ id: row.id, kind: "community" as const, title: row.name,
         subtitle: "Public campus community", path: "/circle?id=" + row.id }));
       return { state: cards.length ? "found" : "no_matches", cards, topic: intent.topic,
         note: "Only groups marked public are eligible. No group posts, members or messages were accessed." };

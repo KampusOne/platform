@@ -113,3 +113,10 @@ export async function solveSupport(env: Bindings, staff: AuthenticatedUser, requ
   if (result?.changed) await recordAudit(env, { actorUserId: staff.id, action: "support.status_changed", targetType: "support_request", targetId: requestId, metadata: { status: "RESOLVED", through: "noah" } });
   return result?.changed ?? false;
 }
+
+export type Decision = { what: string; kind: string; id: string; words: string; reason: string; at: string; state: string };
+/** What was decided about this person lately, so an appeal is answered with the facts in hand. */
+export const decisionsAbout = (env: Bindings, userId: string) => database(env).execute<Decision>(sql`select * from (
+    select lower(replace(r.kind,'_',' ')) what,r.kind,r.content_id::text id,left(r.excerpt,300) words,coalesce(r.note,r.reason) reason,r.decided_at::text at,case r.state when 'REMOVED' then 'taken down' else 'put back' end state from app_private.content_reviews r where r.author_id=${userId}::uuid and r.state in ('REMOVED','RESTORED') and r.decided_at>now()-interval '90 days'
+    union all select 'group','GROUP',t.group_id::text,t.name,t.reason,t.created_at::text,case when t.restored_at is null then 'taken down' else 'open again' end from app_private.group_takedowns t where t.owner_id=${userId}::uuid and t.created_at>now()-interval '90 days'
+    union all select 'account',x.kind,x.user_id::text,'',x.reason,x.starts_at::text,case when x.revoked_at is not null then 'lifted' when x.ends_at<now() then 'ended' else 'in force' end from public.account_restrictions x where x.user_id=${userId}::uuid and x.starts_at>now()-interval '180 days') d order by at desc limit 8`).then((rows) => rows.rows);

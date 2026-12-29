@@ -17,6 +17,8 @@ import { deliverQueuedNotifications } from "./notification-outbox";
 import { queueDuePurchaseReviews } from "./purchase-reviews";
 import { queueDigest, sendAlerts } from "../noah/alerts";
 import { sweepContent } from "../noah/moderation";
+import { reportFinished, startFollowUps } from "../noah/follow-ups";
+import { watchSlack } from "../noah/slack-check";
 import { clearVoiceSessions } from "./voice-provider";
 
 /** Delivery runs every minute. Upkeep has its own invocation, so it can never use up the delivery allowance. */
@@ -81,11 +83,13 @@ export const retentionStatement = sql`
 export function deliveryJobs(env: Bindings): Jobs {
   return {
     "mail.notifications": () => deliverQueuedNotifications(env),
-    "mail.broadcasts": () => deliverQueuedBroadcasts(env),
+    // A hundred people are one request. A big mailing sends several of them in a run, inside the limits set on the Email page.
+    "mail.broadcasts": async () => { for (let round = 0; round < (env.WORKERS_PAID === "true" ? 10 : 3); round++) { const sent = await deliverQueuedBroadcasts(env); if (sent.accepted + sent.skipped < 100) break; } },
     "mail.kira_receipts": () => flushKiraReceipts(env),
     "push.delivery": () => deliverCommunityPush(env),
     "commerce.expiry": () => expireCommerce(env),
     "noah.alerts": () => sendAlerts(env),
+    "noah.follow_ups": async () => { await startFollowUps(env); await reportFinished(env); },
     "lessons.prepare": () => prepareLessons(env),
   };
 }
@@ -105,8 +109,12 @@ export function upkeepJobs(env: Bindings, scheduledTime: number): Jobs {
         await database(env).execute(sql`select app_private.release_due_material_earnings(null::uuid)`);
     },
     "reports.daily": () => captureDailyAppReports(env, scheduledTime),
+    // Counts for the feed: the last day every five minutes, two weeks each hour. The levels of creators change once a night.
+    "feed.heat": () => database(env).execute(sql`select app_private.refresh_post_heat(${minute === 5 ? "14 days" : "1 day"}::interval)`),
+    ...(minute === 35 && new Date(scheduledTime).getUTCHours() === 2 ? { "feed.reach": async () => { await database(env).execute(sql`select app_private.refresh_post_heat(interval '90 days')`); await database(env).execute(sql`select app_private.refresh_creator_reach()`); } } : {}),
     "noah.content": () => sweepContent(env),
     "noah.digest": () => queueDigest(env, scheduledTime),
+    "noah.slack": () => watchSlack(env),
     ...(minute === 10 && env.UNIFIED_SCHEMA_READY === "true" ? { "kira.retention": () => database(env).execute(retentionStatement) } : {}),
     ...(minute === 15 && env.KIRA_LESSON_JOBS === "true" ? { "kira.lessons_expiry": () => expireLessons(env) } : {}),
   };

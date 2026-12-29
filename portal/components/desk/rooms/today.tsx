@@ -6,10 +6,11 @@ import { useDesk } from "../context";
 import { ago, count, money, plural } from "../format";
 import { Icon, type IconName } from "../icons";
 import { useNoah } from "../noah";
-import { fill, NoticeSheet } from "../parts";
+import { LinkBox } from "../link";
+import { BadgeSheet, fill, NoticeSheet } from "../parts";
 import { useRead } from "../read";
 import type { Alert, Insights } from "../types";
-import { Block, Bones, Empty, Figures, Go, Show } from "../ui";
+import { Block, Bones, Empty, Figures, Go, Sheet, Show } from "../ui";
 
 type Queue = keyof Insights["queues"];
 const jobs: { keys: Queue[]; one: string; many: string; href: string; need: string }[] = [
@@ -23,12 +24,14 @@ const jobs: { keys: Queue[]; one: string; many: string; href: string; need: stri
   { keys: ["jobs"], one: "background job failing", many: "background jobs failing", href: "/admin/controls/system", need: "overview.view" },
 ];
 
-const quick: { label: string; icon: IconName; href?: string; need: string; owner?: boolean }[] = [
-  { label: "Post news", icon: "news", href: "/admin/content/newsletter", need: "content.manage" }, { label: "Send email", icon: "mail", href: "/admin/content/email", need: "broadcasts.manage" }, { label: "Send notice", icon: "bell", need: "notifications.manage" }, { label: "Answer support", icon: "help", href: "/admin/support", need: "support.view" },
-  { label: "Check posts", icon: "shield", href: "/admin/moderation", need: "content.manage" }, { label: "Boost a post", icon: "boost", href: "/admin/content/feed", need: "content.manage" }, { label: "Write article", icon: "edit", href: "/admin/content/blog", need: "content.manage" }, { label: "Add staff", icon: "team", href: "/admin/people/staff", need: "staff.manage", owner: true },
+type Start = "notice" | "link" | "badge";
+const quick: { label: string; icon: IconName; href?: string; open?: Start; need: string; owner?: boolean }[] = [
+  { label: "Open a link", icon: "link", open: "link", need: "content.view" }, { label: "Post news", icon: "news", href: "/admin/content/newsletter", need: "content.manage" }, { label: "Send email", icon: "mail", href: "/admin/content/email", need: "broadcasts.manage" }, { label: "Send notice", icon: "bell", open: "notice", need: "notifications.manage" },
+  { label: "Answer support", icon: "help", href: "/admin/support", need: "support.view" }, { label: "Check posts", icon: "shield", href: "/admin/moderation", need: "content.manage" }, { label: "Groups", icon: "groups", href: "/admin/content/groups", need: "content.view" }, { label: "Give a badge", icon: "star", open: "badge", need: "users.verify" },
+  { label: "Boost a post", icon: "boost", href: "/admin/content/feed", need: "content.manage" }, { label: "Write article", icon: "edit", href: "/admin/content/blog", need: "content.manage" }, { label: "Add staff", icon: "team", href: "/admin/people/staff", need: "staff.manage", owner: true }, { label: "Storage", icon: "wrench", href: "/admin/controls/repairs", need: "overview.view", owner: true },
 ];
 export default function Today() {
-  const { at, can, owner, school, schoolName } = useDesk(), { mine, ask, busy } = useNoah(), [text, setText] = useState(""), [notice, setNotice] = useState(false);
+  const { at, can, owner, school, schoolName } = useDesk(), { mine, ask, busy } = useNoah(), [text, setText] = useState(""), [start, setStart] = useState<Start | null>(null);
   const now = useRead<Insights>(at("/v1/admin/insights", { period: "today" }), { every: 60_000 }), month = useRead<Insights>(at("/v1/admin/insights", { period: "30d" })), alerts = useRead<{ alerts: Alert[] }>(at("/v1/admin/noah/alerts"), { every: 60_000 });
   const waiting = jobs.filter((job) => can(job.need)).map((job) => ({ ...job, n: job.keys.reduce((sum, key) => sum + (now.data?.queues[key] ?? 0), 0) })).filter((job) => job.n);
   const total = waiting.reduce((sum, job) => sum + job.n, 0);
@@ -36,9 +39,9 @@ export default function Today() {
     <h1 className="sr">Today</h1>
     <section className="d-board" aria-label="Today in one line">
       {now.data ? <p className="d-board__say"><Sentence data={now.data} waiting={total} place={school ? schoolName(school) : ""} /></p> : now.error ? <p className="d-board__say">Today’s numbers did not load. <button type="button" onClick={now.reload}>Try again</button></p> : <p className="d-board__say" aria-busy="true">Reading today’s numbers…</p>}
-      {mine ? <form className="d-board__ask" onSubmit={(event) => { event.preventDefault(); if (text.trim() && !busy) { ask(text); setText(""); } }}><input value={text} onChange={(event) => setText(event.target.value)} placeholder="Ask Noah, or tell him what to do" aria-label="Ask Noah" maxLength={4000} /><button type="submit" aria-label="Ask" disabled={busy || !text.trim()}><Icon name="up" /></button></form> : null}
+      {mine ? <form className="d-board__ask" onSubmit={(event) => { event.preventDefault(); if (text.trim() && !busy) { ask(text); setText(""); } }}><input value={text} onChange={(event) => setText(event.target.value)} placeholder="Ask Noah, or paste a link and say what to do" aria-label="Ask Noah" maxLength={4000} /><button type="submit" aria-label="Ask" disabled={busy || !text.trim()}><Icon name="up" /></button></form> : null}
     </section>
-    <nav className="d-tiles" aria-label="Start something">{quick.filter((item) => can(item.need) && (!item.owner || owner)).map((item) => item.href ? <Link key={item.label} href={item.href} prefetch={false}><Icon name={item.icon} size={24} /><span>{item.label}</span></Link> : <button key={item.label} type="button" onClick={() => setNotice(true)}><Icon name={item.icon} size={24} /><span>{item.label}</span></button>)}</nav>
+    <nav className="d-tiles" aria-label="Start something">{quick.filter((item) => can(item.need) && (!item.owner || owner)).map((item) => item.href ? <Link key={item.label} href={item.href} prefetch={false}><Icon name={item.icon} size={24} /><span>{item.label}</span></Link> : <button key={item.label} type="button" onClick={() => setStart(item.open ?? null)}><Icon name={item.icon} size={24} /><span>{item.label}</span></button>)}</nav>
     <div className="d-stack">
       <div className="d-cols">
         <Block title="Waiting for you" className="w5" id="waiting">{now.data ? waiting.length ? <ul className="d-lines">{waiting.map((job) => <li key={job.href}><Link href={job.href} className="d-line" prefetch={false}><strong style={{ font: "900 22px/1.1 var(--head)", minWidth: 40 }}>{count(job.n)}</strong><span className="grow">{job.n === 1 ? job.one : job.many}</span><Icon name="right" size={18} /></Link></li>)}</ul> : <Empty title="Nothing is waiting">New reports, applications, payouts and messages will show here.</Empty> : <Bones rows={4} />}</Block>
@@ -46,7 +49,7 @@ export default function Today() {
       </div>
       <Block title="Last 30 days" side={<><Go href="/admin/growth" kind="plain" small>Marketing</Go><Go href="/admin/growth/product" kind="plain" small>Product</Go>{can("finance.view") ? <Go href="/admin/growth/sales" kind="plain" small>Sales</Go> : null}</>}><Show read={month} rows={8}>{(data) => <Month data={data} />}</Show></Block>
     </div>
-    {notice ? <NoticeSheet onClose={() => setNotice(false)} /> : null}
+    {start === "notice" ? <NoticeSheet onClose={() => setStart(null)} /> : start === "badge" ? <BadgeSheet onClose={() => setStart(null)} /> : start === "link" ? <Sheet title="Open a link" lead="A post, product, shop, lesson, event, group or profile." onClose={() => setStart(null)}><LinkBox /></Sheet> : null}
   </>;
 }
 function Sentence({ data, waiting, place }: { data: Insights; waiting: number; place: string }) {

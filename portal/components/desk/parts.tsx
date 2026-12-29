@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { Point } from "./charts";
 import { useDesk } from "./context";
 import { number, today } from "./format";
+import { useRead } from "./read";
 import type { Period, Slot } from "./types";
 import { Button, Field, People, Pick, Segments, Sheet, Text, Trouble, useAct, type Person } from "./ui";
 
@@ -59,4 +60,15 @@ export function NoticeSheet({ to = [], onClose }: { to?: Person[]; onClose(): vo
       {everyone ? <p className="d-hint">Goes to {target}. Change the school at the top of the page.</p> : <People label="People" value={people} onChange={setPeople} />}
       <Field label="Title" hint={`${title.length} of 100`}><Text value={title} onChange={setTitle} max={100} /></Field><Field label="Message" hint={`${body.length} of 600`}><Text rows={5} value={body} onChange={setBody} max={600} /></Field></>}
   </Sheet>;
+}
+
+type Badge = { badge: { display_name: string | null; verified: boolean; kind: "STANDARD" | "ALUMNI" } };
+/** Gives or takes a badge without opening the whole record first. */
+export function BadgeSheet({ onClose }: { onClose(): void }) {
+  const { act, busy } = useAct(), [who, setWho] = useState<Person[]>([]), [choice, setChoice] = useState("STANDARD"), [reason, setReason] = useState("Known campus figure"), [error, setError] = useState(""), path = who[0] ? `/v1/admin/public-badges/${who[0].id}` : null, read = useRead<Badge>(path), now = read.data?.badge, has = now?.verified ? now.kind : "NONE";
+  return <Sheet title="Give a badge" lead="It shows beside the name everywhere in the app. A verified account also reaches further in the feed." onClose={onClose} foot={<Button kind="main" busy={busy} disabled={!now || choice === has || reason.trim().length < 6} onClick={() => { if (!now || !path) return; setError(""); void act("PUT", path, { verified: choice !== "NONE", kind: choice === "ALUMNI" ? "ALUMNI" : "STANDARD", expected: now.verified, expectedKind: now.kind, reason: reason.trim() }, choice === "NONE" ? "Badge removed" : "Badge given", onClose).then((failed) => { if (failed) setError(failed); }); }}>{choice === "NONE" ? "Take the badge away" : "Give the badge"}</Button>}>
+    <Trouble text={error || read.error} /><People one label="Who" value={who} onChange={setWho} />
+    {now ? <p className="d-hint">{has === "NONE" ? "No badge now." : has === "ALUMNI" ? "Has the alumni badge now." : "Has the verified badge now."}</p> : null}
+    <div className="d-field"><span className="d-legend">Badge</span><Segments label="Badge" value={choice} onChange={setChoice} options={[{ value: "STANDARD", label: "Verified" }, { value: "ALUMNI", label: "Alumni" }, { value: "NONE", label: "None" }]} /></div>
+    <Field label="Reason" hint="Kept in the audit log."><Text value={reason} onChange={setReason} max={300} /></Field></Sheet>;
 }

@@ -1,3 +1,4 @@
+import { withoutClosed } from "../lib/closed-groups";
 import { sql } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
 import type { AITool } from "../lib/ai-provider";
@@ -115,7 +116,8 @@ export async function runKiraTool(env: Bindings, user: AuthenticatedUser, name: 
       join public.profiles p on p.user_id=g.owner and p.university_id=g.institution_id and p.deleted_at is null join public.users a on a.id=p.user_id and a.deleted_at is null and a.status::text='ACTIVE'
       where g.institution_id=${school}::uuid and g.kind in ('info','study') and g.private is false and ${unblockedAuthor(user.id, sql`g.owner`)} and (${topic}::text is null or concat_ws(' ',g.name,g.description) ilike ${like(topic ?? "")})
       order by g.created_at desc limit 5`);
-    return { data: { communities: rows.rows.map(({ name: title, about }) => ({ name: title, about })) }, cards: rows.rows.map((row) => ({ id: row.id, kind: "community" as const, title: row.name, subtitle: "Public campus community", path: "/circle?id=" + row.id })) };
+    const open = await withoutClosed(env, rows.rows);
+    return { data: { communities: open.map(({ name: title, about }) => ({ name: title, about })) }, cards: open.map((row) => ({ id: row.id, kind: "community" as const, title: row.name, subtitle: "Public campus community", path: "/circle?id=" + row.id })) };
   }
   if (name === "search_materials") {
     const query = short.min(2).safeParse((input as { query?: unknown }).query);

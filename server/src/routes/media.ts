@@ -439,7 +439,7 @@ mediaRoutes.post("/", requireAuth, async (c) => {
     throw new AppError(400, "BAD_REQUEST", "Choose a file from your device.");
 
   const recent = await database(c.env).execute<{ allowed: boolean }>(
-    sql`select app_private.consume_request_rate_limit('MEDIA_UPLOAD',${user.id},30,3600,3600) allowed`,
+    sql`select app_private.consume_request_rate_limit('MEDIA_UPLOAD',${user.id},${user.operatorRoles.length ? 300 : 30},3600,3600) allowed`,
   );
   if (!firstRow(recent)?.allowed)
     throw new AppError(
