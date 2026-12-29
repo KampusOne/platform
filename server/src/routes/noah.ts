@@ -21,6 +21,7 @@ import { storageReport } from "../noah/storage";
 import { contentKinds, decideContent, reviewQueue, scanContent } from "../noah/moderation";
 import { alertKinds, noahSettings, publicNoahSettings, removeSlack, saveChannel, saveModel, saveNoah, saveSlack } from "../noah/settings";
 import { slack, slackManifest, slackProblem } from "../noah/slack";
+import { channelId, checkSlack, chooseChannel, lastSlackEvent, postOrExplain, slackScopes } from "../noah/slack-check";
 import type { AuthenticatedUser, Bindings, Variables } from "../types";
 
 type AppContext = Context<{ Bindings: Bindings; Variables: Variables }>;
@@ -168,11 +169,18 @@ noahRoutes.get("/noah/settings", async (c) => {
   const settings = await noahSettings(c.env);
   const linked = await database(c.env).execute(sql`select s.user_id,s.linked_at,p.display_name name from app_private.noah_slack_people s left join public.profiles p on p.user_id=s.user_id order by s.linked_at`);
   const publishers = await database(c.env).execute(sql`select m.user_id id,coalesce(p.display_name,p.username) name,m.all_universities everywhere from app_private.managed_publishers m join public.profiles p on p.user_id=m.user_id where m.active order by 2 limit 50`);
-  const channels = settings.token ? await slack(settings.token, "conversations.list", { types: "public_channel", exclude_archived: true, limit: 200 }).catch(() => null) : null;
+  const { manifest, url } = slackManifest(apiOrigin(c));
   return c.json({
-    settings: publicNoahSettings(settings), people: linked.rows, me: linked.rows.some((row) => row.user_id === currentUser(c).id), install: slackManifest(apiOrigin(c)).url, publishers: publishers.rows,
-    channels: channels?.ok ? ((channels.channels ?? []) as { id: string; name: string }[]).map(({ id: channel, name }) => ({ id: channel, name })) : [],
+    settings: publicNoahSettings(settings), people: linked.rows, me: linked.rows.some((row) => row.user_id === currentUser(c).id), install: url, manifest: JSON.stringify(manifest, null, 2), publishers: publishers.rows,
+    lastEvent: settings.token ? await lastSlackEvent(c.env) : null, scopes: slackScopes,
   });
+});
+/** Asks Slack now. An error comes back as words the page shows, together with every channel that could still be read. */
+noahRoutes.get("/noah/slack/channels", async (c) => {
+  owner(currentUser(c));
+  c.header("Cache-Control", "private, no-store");
+  const check = await checkSlack(c.env, await noahSettings(c.env));
+  return c.json({ channels: check.channels, problem: check.problem, missing: check.missing, appId: check.appId, checkedAt: new Date().toISOString() });
 });
 noahRoutes.put("/noah/settings", async (c) => {
   const user = currentUser(c);
@@ -190,6 +198,7 @@ noahRoutes.post("/noah/slack", async (c) => {
   if (!check.ok) throw new AppError(400, "BAD_REQUEST", slackProblem(check.error));
   await saveSlack(c.env, user.id, { ...keys, team: { id: String(check.team_id), name: String(check.team ?? "Slack") }, botUser: String(check.user_id) });
   await recordAudit(c.env, { actorUserId: user.id, action: "noah.slack.connected", targetType: "noah", metadata: { team: String(check.team ?? "") } });
+  // A workspace that was connected before keeps its channel only when the new keys can still post there, which the next message shows.
   return c.json({ connected: true, team: check.team });
 });
 noahRoutes.delete("/noah/slack", async (c) => {
@@ -200,16 +209,24 @@ noahRoutes.delete("/noah/slack", async (c) => {
   return c.json({ connected: false });
 });
 noahRoutes.put("/noah/slack/channel", async (c) => {
-  owner(currentUser(c));
-  const channel = await input(c, z.object({ id: z.string().regex(/^[A-Z0-9]{6,20}$/), name: z.string().trim().min(1).max(80) }).strict().nullable()), settings = await noahSettings(c.env);
-  if (channel) {
-    if (!settings.token) throw new AppError(409, "CONFLICT", "Connect Slack first.");
-    await slack(settings.token, "conversations.join", { channel: channel.id }).catch(() => null);
-    const hello = await slack(settings.token, "chat.postMessage", { channel: channel.id, text: "Noah here. I will post KampusOne alerts in this channel. Mention me or send me a direct message when you need something." });
-    if (!hello.ok) throw new AppError(400, "BAD_REQUEST", slackProblem(hello.error));
-  }
-  await saveChannel(c.env, channel);
+  const user = currentUser(c);
+  owner(user);
+  const wanted = await input(c, z.object({ id: z.string().trim().min(6).max(300), name: z.string().trim().max(80).optional() }).strict().nullable());
+  if (!wanted) { await saveChannel(c.env, null); return c.json({ channel: null }); }
+  const target = channelId(wanted.id);
+  if (!target) throw new AppError(400, "BAD_REQUEST", "That is not a channel ID. It starts with C or G, like C0123ABCD. In Slack, open the channel name and copy the ID at the bottom, or copy the channel link.");
+  const channel = await chooseChannel(c.env, await noahSettings(c.env), target, wanted.name);
+  await recordAudit(c.env, { actorUserId: user.id, action: "noah.slack.channel", targetType: "noah", metadata: { channel: channel.id } });
   return c.json({ channel });
+});
+/** A real message to the chosen channel. The answer is what Slack said, never a guess. */
+noahRoutes.post("/noah/slack/test", async (c) => {
+  owner(currentUser(c));
+  const settings = await noahSettings(c.env);
+  if (!settings.token) throw new AppError(409, "CONFLICT", "Paste the Slack keys first.");
+  if (!settings.channel) throw new AppError(409, "CONFLICT", "Choose a channel first.");
+  const ts = await postOrExplain(c.env, settings.token, settings.channel.id, "Test from the Campus One dashboard. If you can read this, alerts will arrive here.");
+  return c.json({ sent: true, ts, channel: settings.channel, at: new Date().toISOString() });
 });
 /** The code is typed to Noah in Slack. It proves that this Slack account belongs to this staff member. */
 noahRoutes.post("/noah/slack/code", async (c) => {

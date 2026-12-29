@@ -4,7 +4,8 @@ import { database } from "../lib/database";
 import { insightPeriod, insights } from "../lib/insights";
 import { noahSettings } from "./settings";
 import { relaySupport } from "./support";
-import { postSlack, type Block } from "./slack";
+import { postSlack, type Block, type SlackReply } from "./slack";
+import { keepDelivery } from "./slack-check";
 import { adminOrigin, naira } from "./words";
 
 type Waiting = { id: string; kind: string; title: string; body: string; path: string | null; school: string | null };
@@ -29,9 +30,12 @@ export async function sendAlerts(env: Bindings) {
       type: "section", text: { type: "mrkdwn", text: (marks[alert.kind] ?? "") + " *" + escape(alert.title) + "*" + (alert.school ? "  _" + escape(alert.school) + "_" : "") + (alert.body ? "\n" + escape(alert.body).slice(0, 900) : "") },
       ...(alert.path ? { accessory: { type: "button", action_id: "noah_open", url: portal + alert.path, text: { type: "plain_text", text: "Open", emoji: false } } } : {}),
     }));
-    const posted = await postSlack(settings.token!, { channel: channel!, text: chosen.length === 1 ? chosen[0]!.title : chosen.length + " new updates from KampusOne", blocks }).catch(() => ({ ok: false, error: "unavailable" }));
+    const posted = await postSlack(settings.token!, { channel: channel!, text: chosen.length === 1 ? chosen[0]!.title : chosen.length + " new updates from KampusOne", blocks }).catch((): SlackReply => ({ ok: false, error: "unreachable" }));
+    // The page shows the last refusal, so a silent Slack is never a mystery.
+    if (!posted.ok || settings.slackState.delivery?.ok !== true) await keepDelivery(env, posted);
+    if (!posted.ok) console.warn(JSON.stringify({ level: "warn", event: "noah.slack_problem", method: "chat.postMessage", error: posted.error ?? "unknown_error" }));
     // Slack being briefly away keeps the alerts waiting. A real refusal is not repeated every minute.
-    if (!posted.ok) state = /ratelimited|unavailable|internal_error/.test(posted.error ?? "") ? "WAITING" : "FAILED";
+    if (!posted.ok) state = /ratelimited|unreachable|internal_error/.test(posted.error ?? "") ? "WAITING" : "FAILED";
   }
   await db.execute(sql`update app_private.noah_alerts set slack_state=case when id=any(${sql.param(skipped)}::bigint[]) then 'SKIPPED' else ${state} end where id=any(${sql.param(waiting.rows.map((alert) => alert.id))}::bigint[])`);
   return { sent: state === "SENT" ? chosen.length : 0 };

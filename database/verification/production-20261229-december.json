@@ -25,6 +25,10 @@
     {
       "version": "20261229121000_account_deletion",
       "sourceBlobSha": "8ca195603fd8793511403d1f28efe0cde166292a"
+    },
+    {
+      "version": "20261229125000_slack_state",
+      "sourceBlobSha": "a4fee72f98e848a756e7fb2a0b3d21b75d41f929"
     }
   ],
   "checks": {

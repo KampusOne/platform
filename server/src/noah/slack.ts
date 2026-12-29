@@ -15,12 +15,20 @@ export async function signedBySlack(secret: string, headers: Headers, body: stri
   return difference === 0;
 }
 
-export type SlackReply = Record<string, unknown> & { ok: boolean; error?: string };
+export type SlackReply = Record<string, unknown> & { ok: boolean; error?: string; needed?: string; provided?: string; /** What the token may do, as Slack reports it with each answer. */ scopes?: string[]; /** Seconds to wait after "ratelimited". */ wait?: number };
+/** Slack reads JSON only for methods that write. For these it ignores a JSON body, so they get form fields. */
+const FORM_METHODS = /^(?:conversations\.(?:list|info|members|history)|users\.(?:conversations|info|list)|bots\.info|auth\.test|team\.info)$/;
 export async function slack(token: string, method: string, body: Record<string, unknown> = {}): Promise<SlackReply> {
-  const response = await fetch(SLACK_API + method, { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
-  if (response.status === 429) return { ok: false, error: "ratelimited" };
+  const form = FORM_METHODS.test(method);
+  const response = await fetch(SLACK_API + method, {
+    method: "POST", signal: AbortSignal.timeout(8000),
+    headers: { Authorization: "Bearer " + token, "Content-Type": form ? "application/x-www-form-urlencoded; charset=utf-8" : "application/json; charset=utf-8" },
+    body: form ? new URLSearchParams(Object.entries(body).filter(([, value]) => value !== undefined && value !== null).map(([key, value]) => [key, String(value)])).toString() : JSON.stringify(body),
+  });
+  if (response.status === 429) return { ok: false, error: "ratelimited", wait: Number(response.headers.get("Retry-After")) || 30 };
   if (!response.ok) throw new AppError(503, "PROVIDER_UNAVAILABLE", "Slack did not answer. Try again shortly.");
-  return (await response.json()) as SlackReply;
+  const reply = (await response.json()) as SlackReply, granted = response.headers.get("X-OAuth-Scopes");
+  return granted ? { ...reply, scopes: granted.split(",").map((scope) => scope.trim()).filter(Boolean) } : reply;
 }
 
 export type Chart = { title: string; type: "bar" | "line" | "pie"; unit?: "naira" | "count"; points: { label: string; value: number }[]; compare?: { name: string; values: number[] } };
@@ -73,10 +81,11 @@ export async function postSlack(token: string, message: Outgoing) {
 }
 
 export const slackProblem = (error: string | undefined) => ({
-  invalid_auth: "Slack did not accept that bot token.", not_authed: "Slack did not accept that bot token.", account_inactive: "That Slack app was removed from the workspace.",
-  token_revoked: "That Slack token was revoked. Reinstall the app and copy the new one.", missing_scope: "The Slack app is missing a permission. Create it again from the button on this page.",
-  not_in_channel: "Invite Noah to that channel first.", channel_not_found: "Noah cannot see that channel. Invite him to it first.", ratelimited: "Slack is limiting messages. Try again in a minute.",
-}[error ?? ""] ?? "Slack refused the request (" + (error ?? "unknown") + ").");
+  invalid_auth: "Slack did not accept the saved bot token. Paste the keys again.", not_authed: "Slack did not accept the saved bot token. Paste the keys again.", account_inactive: "That Slack app was removed from the workspace. Install it again and paste the new keys.",
+  token_revoked: "That Slack token was revoked. Reinstall the app and paste the new one.", token_expired: "That Slack token has expired. Reinstall the app and paste the new one.", missing_scope: "The Slack app is missing a permission.", no_permission: "The Slack app is missing a permission.",
+  not_in_channel: "Noah is not in that channel. In Slack, open the channel and send: /invite @Noah", channel_not_found: "Noah cannot see that channel. If it is private, open it in Slack and send: /invite @Noah", is_archived: "That channel is archived. Choose another one.",
+  restricted_action: "Your workspace does not let apps post in that channel.", ekm_access_denied: "Your workspace blocks apps from reading channels.", ratelimited: "Slack is limiting requests. Try again in a minute.", unreachable: "Slack did not answer. Try again in a minute.",
+}[error ?? ""] ?? "Slack refused the request and said “" + (error ?? "unknown error") + "”.");
 
 /** One link creates the whole app in the owner's workspace with the right addresses and permissions. */
 export function slackManifest(api: string) {
@@ -88,9 +97,9 @@ export function slackManifest(api: string) {
       bot_user: { display_name: "Noah", always_online: true },
       slash_commands: [{ command: "/noah", url: api + "/v1/slack/commands", description: "Ask Noah about KampusOne", usage_hint: "how are sales this week?", should_escape: false }],
     },
-    oauth_config: { scopes: { bot: ["app_mentions:read", "chat:write", "chat:write.public", "channels:read", "channels:history", "groups:history", "im:history", "im:read", "im:write", "commands", "reactions:write", "users:read"] } },
+    oauth_config: { scopes: { bot: ["app_mentions:read", "chat:write", "chat:write.public", "channels:read", "channels:join", "channels:history", "groups:read", "groups:history", "im:history", "im:read", "im:write", "commands", "reactions:write", "users:read"] } },
     settings: {
-      event_subscriptions: { request_url: api + "/v1/slack/events", bot_events: ["app_mention", "message.im"] },
+      event_subscriptions: { request_url: api + "/v1/slack/events", bot_events: ["app_mention", "member_joined_channel", "message.im"] },
       interactivity: { is_enabled: true, request_url: api + "/v1/slack/interactivity" },
       org_deploy_enabled: false, socket_mode_enabled: false, token_rotation_enabled: false,
     },
