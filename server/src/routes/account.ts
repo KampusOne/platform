@@ -11,6 +11,7 @@ import { AppError } from "../lib/errors";
 import { recordAudit } from "../lib/audit";
 import { forgetAccountFiles } from "../lib/content-files";
 import { requireProfileSafety } from "../lib/profile-safety";
+import { chooseYear, openedYear, titleOfYear, yearCard, yearNow, yearOf } from "../lib/year";
 import { currentUser, requireAuth } from "../middleware/auth";
 import type { Bindings, Variables } from "../types";
 
@@ -27,6 +28,25 @@ accountRoutes.get("/my-analytics", async (c) => {
   const result = await database(c.env).execute(personalAnalyticsQuery(user.id, user.universityId, Number(days.data)));
   c.header("Cache-Control", "private, no-store");
   return c.json({ days: result.rows, timeZone: "Africa/Lagos" });
+});
+/** The summary of the year. Nobody but its owner can ask for it, and it can be switched off. */
+accountRoutes.get("/year", async (c) => {
+  const user = currentUser(c), now = yearNow(), wanted = Number(c.req.query("year")) || now.year, year = Math.min(now.year, Math.max(2026, Math.trunc(wanted)));
+  c.header("Cache-Control", "private, no-store");
+  // Settings only needs to know whether it is on.
+  if (c.req.query("only") === "choice") return c.json({ year, open: now.open, off: Boolean(firstRow(await database(c.env).execute(sql`select 1 from app_private.year_choices where user_id=${user.id}::uuid and off`))) });
+  const { off, opened, summary } = await yearOf(c.env, user.id, year);
+  return c.json({ year, open: now.open, off, opened, summary, ...(summary ? titleOfYear(summary) : {}) });
+});
+accountRoutes.put("/year", async (c) => { const { off } = await input(c, z.object({ off: z.boolean() }).strict()); await chooseYear(c.env, currentUser(c).id, off); return c.json({ off }); });
+accountRoutes.post("/year/opened", async (c) => { await openedYear(c.env, currentUser(c).id); return c.json({ saved: true }); });
+accountRoutes.post("/year/card", async (c) => {
+  const user = currentUser(c), allowed = firstRow(await database(c.env).execute<{ ok: boolean }>(sql`select app_private.consume_request_rate_limit('YEAR_CARD',${user.id},12,3600,3600) as ok`));
+  if (!allowed?.ok) throw new AppError(429, "RATE_LIMITED", "Please wait before you make another picture.");
+  const [{ off, summary }, person] = await Promise.all([yearOf(c.env, user.id, yearNow().year), database(c.env).execute<{ name: string | null }>(sql`select coalesce(nullif(first_name,''),split_part(display_name,' ',1)) name from public.profiles where user_id=${user.id}::uuid`)]);
+  if (off || !summary) throw new AppError(409, "CONFLICT", "Your yearly summary is switched off.");
+  try { return c.json({ mediaId: await yearCard(c.env, user, firstRow(person)?.name ?? "", summary) }); }
+  catch (error) { console.warn(JSON.stringify({ level: "warn", event: "year.card_failed", reason: error instanceof Error ? error.message.slice(0, 60) : "unknown" })); throw new AppError(503, "PROVIDER_UNAVAILABLE", "The picture could not be made. Try again in a minute."); }
 });
 accountRoutes.get("/capabilities", async (c) => {
   const u = currentUser(c);

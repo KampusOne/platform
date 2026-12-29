@@ -1,6 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { KiraMark } from "@/src/components/kira-mark";
 import { DayCards } from "@/src/components/day-cards";
+import { YearEntry } from "@/src/components/year-entry";
 import { HomeTimetable } from "@/src/components/home-timetable";
 import { useReducedMotionPreference } from "@/src/components/visual-system";
 import { router, useFocusEffect } from "expo-router";
@@ -191,6 +192,7 @@ export default function TodayScreen() {
               </Pressable>
             </>
           ))}
+        <YearEntry />
         <DayCards
           key={key}
           active={active}

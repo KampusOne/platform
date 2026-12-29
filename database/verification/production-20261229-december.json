@@ -49,6 +49,10 @@
     {
       "version": "20261229170000_newsroom",
       "sourceBlobSha": "1d743e63f5a70cc1d8a13627cf494adc803ea94e"
+    },
+    {
+      "version": "20261229180000_year_summary",
+      "sourceBlobSha": "8daafb9500010af34415b6eba3d5ec499779a210"
     }
   ],
   "checks": {

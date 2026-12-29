@@ -60,3 +60,34 @@ export async function privateNewsCard(request: Request, getKey: JWTVerifyGetKey 
 }
 /** One fixed card with no words from outside, so anybody can see that the drawing works. */
 export const sampleCard = async () => sent(await newsCard({ headline: "This is how campus news looks in the app", school: "All universities", topic: "news", seed: 1 }), "public, max-age=3600, s-maxage=86400");
+
+/* The picture of somebody's year, in the shape of a story. */
+export type YearCard = { kind: "year"; year: number; name: string; title: string; facts: [string, number][]; topic: string | null };
+const grouped = (value: number) => value.toLocaleString("en-NG");
+export async function yearCard(card: YearCard) {
+  const [bold, plain, mark] = await Promise.all([font("lato-900.ttf"), font("inter-500.ttf"), readFile(path.join(process.cwd(), "public/brand/kampusone-symbol-gradient.svg"))]), clay = moods.clay!;
+  const scene = await sharp(Buffer.from(picture("graduation", String(card.year), "clay"))).resize(size, 566, { fit: "cover" }).jpeg({ quality: 90 }).toBuffer();
+  const image = new ImageResponse(<div style={{ display: "flex", flexDirection: "column", width: size, height: 1920, background: "#143a2f", color: "#f8fbf5", fontFamily: "Inter" }}>
+    <img src={dataUri(scene, "image/jpeg")} width={size} height={566} alt="" />
+    <div style={{ display: "flex", width: size, height: 12, background: clay.mid }} />
+    <div style={{ display: "flex", flexDirection: "column", flexGrow: 1, justifyContent: "space-between", padding: "64px 72px 72px" }}>
+      <div style={{ display: "flex", flexDirection: "column" }}><div style={{ display: "flex", fontSize: 38, color: "#b7cbbf" }}>{(card.name ? card.name + "’s " : "My ") + card.year + " on Campus One"}</div><div style={{ display: "flex", marginTop: 14, fontFamily: "Lato", fontWeight: 900, fontSize: card.title.length > 18 ? 92 : 112, lineHeight: 1.02, letterSpacing: "-0.025em" }}>{card.title}</div></div>
+      <div style={{ display: "flex", flexDirection: "column" }}>{card.facts.map(([label, value]) => <div key={label} style={{ display: "flex", alignItems: "baseline", padding: "26px 0", borderTop: "2px solid #2b6252" }}><div style={{ display: "flex", width: 330, fontFamily: "Lato", fontWeight: 900, fontSize: 88, letterSpacing: "-0.02em", color: clay.sun }}>{grouped(value)}</div><div style={{ display: "flex", fontSize: 38 }}>{label}</div></div>)}
+        {card.topic ? <div style={{ display: "flex", padding: "26px 0", borderTop: "2px solid #2b6252", fontSize: 38 }}><span style={{ color: "#b7cbbf", marginRight: 12 }}>Studied most:</span>{card.topic}</div> : null}</div>
+      <div style={{ display: "flex", alignItems: "center", fontSize: 36 }}><div style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 74, height: 74, marginRight: 20, borderRadius: 18, background: "#f8fbf5" }}><img src={dataUri(mark, "image/svg+xml")} width={48} height={48} alt="" /></div>kampusone.app</div>
+    </div>
+  </div>, { width: size, height: 1920, fonts: [{ name: "Lato", data: bold, weight: 900, style: "normal" }, { name: "Inter", data: plain, weight: 500, style: "normal" }] });
+  return sharp(Buffer.from(await image.arrayBuffer())).jpeg({ quality: 86, mozjpeg: true }).toBuffer();
+}
+export async function privateYearCard(request: Request, getKey: JWTVerifyGetKey = workerSigningKey) {
+  const body = await privateWorkerBody(request, "kampusone:private:year-card", 3000, getKey);
+  if (body instanceof Response) return body;
+  let card: YearCard;
+  try {
+    card = JSON.parse(body) as YearCard;
+    if (card.kind !== "year" || !Number.isInteger(card.year) || typeof card.name !== "string" || typeof card.title !== "string" || !Array.isArray(card.facts) || card.facts.length > 4 || card.facts.some((fact) => typeof fact[0] !== "string" || !Number.isFinite(fact[1])) || card.topic !== null && typeof card.topic !== "string") throw new Error();
+  } catch { return new Response(null, { status: 400, headers }); }
+  try { return sent(await yearCard(card)); }
+  catch (error) { console.error(JSON.stringify({ event: "year.card_failed", reason: error instanceof Error ? error.message.slice(0, 80) : "unknown" })); return new Response(null, { status: 502, headers }); }
+}
+export const sampleYear = async () => sent(await yearCard({ kind: "year", year: 2026, name: "Ada", title: "Night reader", facts: [["days on Campus One", 143], ["days in a row", 21], ["questions to Kira", 212], ["people saw your posts", 1804]], topic: "Chemistry" }), "public, max-age=3600, s-maxage=86400");

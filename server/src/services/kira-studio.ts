@@ -1,3 +1,4 @@
+import { paced } from "./voice-direction";
 import { z } from "@kampusone/contracts";
 import { sql } from "drizzle-orm";
 import type { AuthenticatedUser, Bindings } from "../types";
@@ -59,7 +60,7 @@ export async function cloudSpeech(env: Bindings, text: string, alternate: boolea
     joined.set(right.bytes, left.bytes.length);
     return parseFrames(joined);
   }
-  const result = await env.AI!.run("@cf/deepgram/aura-2-en", { text, speaker: alternate ? "apollo" : "thalia", encoding: "mp3" }, { signal: AbortSignal.timeout(28000) });
+  const result = await env.AI!.run("@cf/deepgram/aura-2-en", { text: paced(text) || text, speaker: alternate ? "apollo" : "thalia", encoding: "mp3" }, { signal: AbortSignal.timeout(28000) });
   if (!(result instanceof ReadableStream || result instanceof ArrayBuffer || result instanceof Uint8Array)) throw Error("Voice unavailable");
   const bytes = new Uint8Array(await new Response(result instanceof Uint8Array ? new Uint8Array(result).buffer : result).arrayBuffer());
   if (bytes.length > 1_400_000) throw Error("Audio is too large");
