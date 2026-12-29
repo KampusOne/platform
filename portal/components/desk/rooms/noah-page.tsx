@@ -5,7 +5,7 @@ import { when } from "../format";
 import { Icon } from "../icons";
 import { NoahPanel, useNoah, type Action } from "../noah";
 import { useRead } from "../read";
-import { Block, Button, Empty, Go, Sheet, Show, Status, Table, useAct } from "../ui";
+import { Block, Button, Empty, Field, Go, Sheet, Show, Status, Table, Text, Trouble, useAct } from "../ui";
 
 type Past = { id: string; title: string | null; updated_at: string };
 const lagosDay = (value: string | Date) => new Date(new Date(value).getTime() + 36e5).toISOString().slice(0, 10);
@@ -19,15 +19,16 @@ function groups(threads: Past[]) {
   return found;
 }
 export default function NoahPage() {
-  const { thread, start, busy, messages } = useNoah(), openTools = useContext(ToolsContext), [side, setSide] = useState(false), [log, setLog] = useState(false), [later, setLater] = useState(false);
+  const { thread, start, busy, messages } = useNoah(), openTools = useContext(ToolsContext), [side, setSide] = useState(false), [log, setLog] = useState(false), [later, setLater] = useState(false), [mine, setMine] = useState(false);
   const read = useRead<{ threads: Past[]; name: string | null }>(`/v1/admin/noah/threads?n=${thread ?? ""}${messages.length > 1 && !busy ? "&d=1" : ""}`), data = read.data;
   const list = <PastChats threads={data?.threads ?? []} loading={!data} reload={read.reload} onDone={() => setSide(false)} />;
   return <div className="d-chat">
-    <aside className="d-chat__past" aria-label="Your chats"><button type="button" className="d-chat__new" disabled={busy} onClick={start}><Icon name="edit" size={18} />New chat</button>{list}<div className="d-chat__more"><button type="button" onClick={() => setLater(true)}><Icon name="clock" size={18} />Reminders</button><button type="button" onClick={() => setLog(true)}><Icon name="history" size={18} />What Noah did</button><Go href="/admin/controls/noah" kind="plain" icon="plug">Slack and alerts</Go></div></aside>
+    <aside className="d-chat__past" aria-label="Your chats"><button type="button" className="d-chat__new" disabled={busy} onClick={start}><Icon name="edit" size={18} />New chat</button>{list}<div className="d-chat__more"><button type="button" onClick={() => setMine(true)}><Icon name="list" size={18} />My list</button><button type="button" onClick={() => setLater(true)}><Icon name="clock" size={18} />Reminders</button><button type="button" onClick={() => setLog(true)}><Icon name="history" size={18} />What Noah did</button><Go href="/admin/controls/noah" kind="plain" icon="plug">Slack and alerts</Go></div></aside>
     <NoahPanel page name={data?.name} before={<span className="d-chat__phone"><button type="button" aria-label="Your chats" onClick={() => setSide(true)}><Icon name="history" size={22} /></button></span>} />
     <span className="d-chat__phone d-chat__right"><button type="button" aria-label="New chat" disabled={busy || !messages.length} onClick={start}><Icon name="edit" size={21} /></button><button type="button" aria-label="All tools" onClick={openTools}><Icon name="menu" size={22} /></button></span>
-    {side ? <Side onClose={() => setSide(false)}><button type="button" className="d-chat__new" disabled={busy} onClick={() => { start(); setSide(false); }}><Icon name="edit" size={18} />New chat</button>{list}<div className="d-chat__more"><button type="button" onClick={() => { setSide(false); setLater(true); }}><Icon name="clock" size={18} />Reminders</button><button type="button" onClick={() => { setSide(false); setLog(true); }}><Icon name="history" size={18} />What Noah did</button><Go href="/admin/controls/noah" kind="plain" icon="plug">Slack and alerts</Go></div></Side> : null}
+    {side ? <Side onClose={() => setSide(false)}><button type="button" className="d-chat__new" disabled={busy} onClick={() => { start(); setSide(false); }}><Icon name="edit" size={18} />New chat</button>{list}<div className="d-chat__more"><button type="button" onClick={() => { setSide(false); setMine(true); }}><Icon name="list" size={18} />My list</button><button type="button" onClick={() => { setSide(false); setLater(true); }}><Icon name="clock" size={18} />Reminders</button><button type="button" onClick={() => { setSide(false); setLog(true); }}><Icon name="history" size={18} />What Noah did</button><Go href="/admin/controls/noah" kind="plain" icon="plug">Slack and alerts</Go></div></Side> : null}
     {log ? <Sheet wide title="What Noah did" lead="Everything he prepared, and who approved it." onClose={() => setLog(false)}><Actions /></Sheet> : null}
+    {mine ? <Sheet title="My list" lead="Noah keeps it for you, here and in Slack. Tell him: put “call the print shop” on my list." onClose={() => setMine(false)}><MyList /></Sheet> : null}
     {later ? <Sheet title="Reminders" lead="What Noah will do later. Tell him in the chat, for example: every Monday at 8, send me the week in numbers." onClose={() => setLater(false)}><Reminders /></Sheet> : null}
   </div>;
 }
@@ -49,6 +50,13 @@ function Actions() {
   const read = useRead<{ actions: Action[] }>("/v1/admin/noah/actions");
   return <Block><Show read={read} rows={6}>{(data) => <Table label="Noah's actions" rows={data.actions} keyOf={(action) => action.id} empty={<Empty title="Nothing yet">Ask Noah to send a notice, an email or a news post and it will be listed here.</Empty>} columns={[
     { label: "Action", show: (action) => <>{action.title}{action.result ? <span className="d-sub">{action.result}</span> : null}</>, phone: "full" }, { label: "State", show: (action) => <Status value={action.status} /> }, { label: "Asked by", show: (action) => action.person ?? "Noah", phone: "hide" }, { label: "Approved by", show: (action) => action.decidedBy ?? "", phone: "hide" }, { label: "When", show: (action) => when(action.createdAt), end: true, phone: "lead" }]} />}</Show></Block>;
+}
+type Item = { id: string; words: string; created_at: string };
+function MyList() {
+  const read = useRead<{ items: Item[] }>("/v1/admin/noah/list"), { act, run, busy } = useAct(), [text, setText] = useState(""), [error, setError] = useState("");
+  const add = async () => { const words = text.trim(); if (words.length < 2) return; const failed = await act("POST", "/v1/admin/noah/list", { words }, null, () => { setText(""); read.reload(); }); setError(failed ?? ""); };
+  return <div className="d-stack d-stack--tight"><form className="d-row d-row--fill" onSubmit={(event) => { event.preventDefault(); void add(); }}><Field label="Something to do"><Text value={text} onChange={setText} max={500} placeholder="Call the print shop" /></Field><Button kind="main" busy={busy} disabled={text.trim().length < 2} onClick={() => void add()}>Add</Button></form><Trouble text={error} />
+    <Show read={read} rows={3}>{(data) => data.items.length ? <ul className="d-lines">{data.items.map((item) => <li key={item.id} className="d-line"><span className="grow">{item.words}<span className="d-sub">{when(item.created_at)}</span></span><Button small icon="check" disabled={busy} onClick={() => void run("POST", `/v1/admin/noah/list/${item.id}`, { state: "DONE" }, "Done", read.reload)}>Done</Button><Button small kind="plain" disabled={busy} label={`Remove ${item.words}`} onClick={() => void run("POST", `/v1/admin/noah/list/${item.id}`, { state: "DROPPED" }, "Removed", read.reload)}>Remove</Button></li>)}</ul> : <Empty title="Nothing on your list">Add something here, or tell Noah in the chat.</Empty>}</Show></div>;
 }
 type Reminder = { id: string; task: string; due_at: string; repeats: string | null; runs: number };
 const everyWords: Record<string, string> = { DAILY: "every day", WEEKDAYS: "every weekday", WEEKLY: "every week", MONTHLY: "every month" };

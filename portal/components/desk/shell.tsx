@@ -42,7 +42,7 @@ export function Shell({ children }: { children: ReactNode }) {
   return <ToolsContext.Provider value={openTools}><div className={`d-frame${slim ? " is-slim" : ""}${path === "noah" ? " is-chat" : ""}`}>
     <a className="d-skip" href="#d-main">Skip to the page</a>
     <div className="d-body">
-      <div className="d-top"><div className="d-top__in"><Link href="/admin" className="d-logo" aria-label="Campus One dashboard" prefetch={false}><Image src="/brand/kampusone-symbol-gradient.svg" width={30} height={30} alt="" priority unoptimized /></Link>
+      <div className="d-top"><div className="d-top__in"><Link href="/admin" className="d-logo" aria-label="KampusOne dashboard" prefetch={false}><Image src="/brand/kampusone-symbol-gradient.svg" width={30} height={30} alt="" priority unoptimized /></Link>
         <span className="d-roomname">{room?.label ?? "Noah"}</span>{tabs}
         <div className="d-top__right"><SchoolPick /><button type="button" className="d-top__menu" aria-label={total ? `All tools, ${total} waiting` : "All tools"} onClick={() => setMenu("tools")}><Icon name="menu" size={22} />{total ? <i /> : null}</button></div></div>
         <div className="d-phonetabs">{tabs}</div></div>
@@ -74,7 +74,7 @@ function Tools({ rooms: list, path, waiting, slim, typing, field, onSlim, onClos
   const first = shown[0]?.sections[0], done = () => { setText(""); onClose?.(); }, hand = () => { ask(text.trim()); done(); };
   const go = () => { if (linked) { setLink(text.trim()); setText(""); } else if (first) { router.push(hrefOf(first.path)); done(); } else if (people[0]) { router.push(`/admin/people?person=${people[0].id}`); done(); } else if (mine && text.trim()) hand(); };
   return <>
-    <div className="d-tools__head"><Link href="/admin" className="d-tools__name" prefetch={false} onClick={onClose}><Image src="/brand/kampusone-symbol-gradient.svg" width={28} height={28} alt="" unoptimized /><span>Campus One</span></Link>
+    <div className="d-tools__head"><Link href="/admin" className="d-tools__name" prefetch={false} onClick={onClose}><Image src="/brand/kampusone-symbol-gradient.svg" width={28} height={28} alt="" unoptimized /><span>KampusOne</span></Link>
       {onClose ? <button type="button" className="d-tools__x" aria-label="Close" onClick={onClose}><Icon name="close" /></button> : <button type="button" className="d-tools__x" aria-label={slim ? "Show the names of the tools" : "Show only the icons"} title={slim ? "Wider" : "Narrower"} onClick={() => onSlim?.(!slim)}><Icon name="panel" /></button>}</div>
     {slim ? null : <form className="d-tools__find" role="search" onSubmit={(event) => { event.preventDefault(); go(); }}><Icon name="search" size={18} /><input ref={field} value={text} autoFocus={typing} placeholder="Find a tool, person or link" aria-label="Find a tool or a person, or paste a link from the app" onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape" && text) { event.stopPropagation(); setText(""); } }} />{text ? <button type="button" aria-label="Clear" onClick={() => setText("")}><Icon name="close" size={16} /></button> : null}</form>}
     <div className="d-tools__list">

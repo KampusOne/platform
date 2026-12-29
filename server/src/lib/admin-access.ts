@@ -74,7 +74,7 @@ export function permissionForAdminRoute(path:string,method:string):string|null{
  if(path==='/access')return 'access';
  if(path==='/newsletter'||path.startsWith('/newsletter/')||path==='/feed-control'||path.startsWith('/feed-control/'))return 'content.manage';
  if(path==='/attention'||path==='/insights'||path==='/queues')return 'overview.view';
- if(path.startsWith('/desk/people'))return read?'users.view':'users.manage';
+ if(path.startsWith('/desk/people')||path==='/desk/tags')return read?'users.view':'users.manage';
  if(path==='/desk/posted')return 'content.view';
  if(path==='/desk/groups'||path.startsWith('/desk/groups/')||path==='/desk/open'||path==='/desk/open/decide')return read?'content.view':'content.manage';
  if(/^\/desk\/(products|stores|categories)$/.test(path))return 'marketplace.view';

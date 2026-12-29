@@ -31,7 +31,7 @@ function SignIn() {
       else { await webAuth.resetPassword(address, code, password); setMode("sign-in"); setPassword(""); setCode(""); setNotice("Password changed. Sign in with the new one."); }
     } catch (caught) { setError(problem(caught)); } finally { setBusy(false); }
   }
-  return <main className="d-door"><section className="d-door__in" aria-labelledby="door-title"><Image src="/kampusone-horizontal-ink.png" alt="Campus One" width={176} height={43} priority /><h1 id="door-title">{heads[mode]}</h1>
+  return <main className="d-door"><section className="d-door__in" aria-labelledby="door-title"><Image src="/kampusone-horizontal-ink.png" alt="KampusOne" width={176} height={43} priority /><h1 id="door-title">{heads[mode]}</h1>
     {notice ? <Note tone="good">{notice}</Note> : null}<Trouble text={error} />
     <form onSubmit={(event) => void submit(event)}><Field label="Email"><Text type="email" mode="email" complete="email" value={email} onChange={setEmail} required disabled={busy} /></Field>
       {mode === "reset" ? <Field label="Six-digit code"><Text mode="numeric" complete="one-time-code" value={code} onChange={(value) => setCode(value.replace(/\D/g, "").slice(0, 6))} required disabled={busy} /></Field> : null}

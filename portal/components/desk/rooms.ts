@@ -33,7 +33,7 @@ export const rooms: Room[] = [
     { path: "moderation", icon: "shield", label: "Moderation", title: "Moderation", need: "content.manage", also: "reports flagged insults threats take down remove", badge: ["reviews", "reports"] },
     { path: "content/feed", icon: "feed", label: "Feed", title: "Campus feed", need: "content.view", also: "posts pin spotlight highlight" },
     { path: "content/news", icon: "news", label: "Newsroom", title: "Newsroom", need: "content.manage", also: "campus news stories headlines noah punch vanguard asuu picture trending post" },
-    { path: "content/newsletter", icon: "content", label: "Newsletter", title: "Newsletter", need: "content.manage", also: "campus one news publish schools" },
+    { path: "content/newsletter", icon: "content", label: "Newsletter", title: "Newsletter", need: "content.manage", also: "kampusone campus one news publish schools" },
     { path: "content/email", icon: "mail", label: "Email", title: "Email", need: "broadcasts.view", also: "campaigns broadcast send mail audience" },
     { path: "content/blog", icon: "edit", label: "Blog", title: "Blog", need: "content.view", also: "articles seo website journal video" },
     { path: "content/website", icon: "globe", label: "Website", title: "Website", need: "content.view", also: "waitlist download links app store" },

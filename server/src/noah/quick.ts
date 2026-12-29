@@ -1,0 +1,416 @@
+import { sql } from "drizzle-orm";
+import { database, firstRow } from "../lib/database";
+import { AppError } from "../lib/errors";
+import { arrivalsState } from "../services/mail-arrivals";
+import { listStories, postStories, readersOf, skipStories } from "./newsroom";
+import { noahSettings } from "./settings";
+import { ownerInSlack } from "./support";
+import { readLater } from "./when";
+import type { Bindings } from "../types";
+import type { PeriodKey } from "../lib/insights";
+import { linksIn, type LinkTarget } from "../lib/open-link";
+import { cancelAction, confirmAction } from "./actions";
+import type { Act } from "./acts";
+import { thinkingState } from "./model";
+import { addToList, allTags, finishOnList, openList, tagPeople, withTag } from "./notes";
+import { activeSellers, countThings, countableWords, crowd, newestPosts, schoolsInUse, takings, waiting } from "./numbers";
+import { shortNames } from "./places";
+import { waitingFollowUps } from "./reminders";
+import { clockOf, quoted, sayResult, whenWas } from "./say";
+import { size, storageReport } from "./storage";
+import { findSchool, onePerson, type Turn } from "./tools";
+import { count, naira } from "./words";
+
+/** A page of the dashboard that belongs to an answer. */
+export type Link = { title: string; path: string };
+/** Who an answer was about, so that "this user" means something in the next message. */
+export type About = { person?: { id: string; name: string } };
+export type Past = { role: "user" | "assistant"; content: string; at: string; data: { actions?: { id: string; title: string }[]; about?: About; failed?: boolean; code?: boolean } };
+export type Memory = { history: Past[]; acts: Act[]; name: string };
+export type Quick = { text: string; links?: Link[]; about?: About; /** Prepared changes that were just confirmed or cancelled in words. */ settled?: string[] };
+type Run = (name: string, input: Record<string, unknown>) => Promise<unknown>;
+type Q = {
+  turn: Turn; memory: Memory; run: Run; /** True before the model is asked: then only what is beyond doubt is answered here. */ sure: boolean;
+  /** The message in small letters, without links and without words like "please". */ flat: string; asks: boolean; links: LinkTarget[]; seed: number;
+};
+
+const flatten = (text: string) => text.normalize("NFKC").toLowerCase().replace(/<?(?:https?|kampusone):\/\/[^\s<>]+>?/g, " ").replace(/[’‘`´]/g, "'").replace(/[^\p{L}\p{N}'@?%:_. -]+/gu, " ").replace(/[.:-](?=\s|$)/g, " ").replace(/\s+/g, " ").trim();
+const before = /^(?:(?:hey|hi|hello|yo|oh|ohh|ah|ahh|eh|ehn|um|uh|like|okay|ok|okk|oya|so|and|but|please|pls|plz|abeg|noah|bro|boss|guy|sharp|well|then|just|kindly|also|quickly|hmm|abi|btw|by the way)\b[ ,]*)+(?=[\p{L}\p{N}@])/u;
+const after = /(?:[ ,]*\b(?:please|pls|plz|abeg|noah|bro|boss|sir|okay|ok|o|na|jare|for me|asap|thanks|thank you)\b)+(?=\s*\?*$)/;
+const pick = (q: Pick<Q, "seed">, options: string[]) => options[q.seed % options.length]!;
+/** Words that change nothing about what is asked. What is left after them decides whether a question is really the simple one. */
+const common = new Set("a an the our my we us i you do does did have has had got get is are was were be been there in on at to of for with it its that this now right currently at moment so far please pls kindly tell me give show see what what's whats how much many number total count altogether overall all any and or not yet up total. today yesterday this week month year last past days day hours morning so currently active registered existing app platform kampusone campus one users user people students student accounts account members member persons using use joined join signed sign registered open opened online since launch started ever time go going doing look looking like can could want wanna know check just new fresh really actually exactly status update used uses how's hows who's whos where's when's when here there".split(" "));
+const leftover = (text: string, extra?: RegExp) => text.replace(/\?/g, " ").split(" ").filter((word) => word && !common.has(word) && !/^\d+$/.test(word) && !(extra && extra.test(word))).join(" ");
+
+const spans: [RegExp, PeriodKey, string][] = [
+  [/\byesterday\b/, "yesterday", "yesterday"], [/\btoday\b|\bsince (?:this )?morning\b|\bthis morning\b/, "today", "today"], [/\blast month\b/, "last_month", "last month"], [/\bthis month\b/, "month", "this month"],
+  [/\b(?:this|last|past) week\b|\b(?:7|seven) days\b|\bweekly\b/, "7d", "in the last 7 days"], [/\b(?:30|thirty) days\b|\bpast month\b/, "30d", "in the last 30 days"], [/\b(?:90|ninety) days\b|\b(?:three|3) months\b/, "90d", "in the last 90 days"], [/\bthis year\b/, "year", "this year"],
+  [/\ball time\b|\bever\b|\boverall\b|\bso far\b|\baltogether\b|\bsince (?:we )?(?:launch(?:ed)?|started)\b|\bin total\b/, "all", "so far"],
+];
+/** What the same length of time before is called, so that a comparison says with what. */
+const earlier: Partial<Record<PeriodKey, string>> = { yesterday: "the day before", "7d": "in the 7 days before", "30d": "in the 30 days before", "90d": "in the 90 days before", month: "in the whole of last month", last_month: "the month before", year: "the year before" };
+const spanOf = (text: string) => { const found = spans.find(([words]) => words.test(text)); return found ? { key: found[1], words: found[2] } : null; };
+/** The school that the rest of a question names. Null means every school, undefined means the words are something else. */
+async function schoolIn(q: Q, words: string) {
+  const name = words.trim();
+  if (!name) return null;
+  if (name.split(" ").length > 6 || !new RegExp("\\b(?:in|at|from|for|of)\\s+(?:the )?" + name.split(" ")[0]!.replace(/[^\p{L}\p{N}]/gu, ".")).test(q.flat)) return undefined;
+  return findSchool(q.turn, name).catch(() => undefined);
+}
+const short = (name: string | null | undefined) => (name ? shortNames({ id: "", name })[0] ?? name : null);
+const names = (people: { name: string; school: string | null }[]) => people.slice(0, 5).map((person) => person.name + (person.school ? " (" + short(person.school) + ")" : "")).join(", ") + (people.length > 5 ? " and more" : "");
+const recent = (past: Past, minutes: number) => Date.now() - Date.parse(past.at) < minutes * 60_000;
+const lately = (q: Q, minutes = 45, most = 6) => q.memory.history.filter((past) => past.role === "user" && recent(past, minutes)).slice(-most);
+
+/* What Noah prepared or did. */
+const mailWord = /\b(?:e ?-?mails?|mails?|campaigns?|broadcasts?)\b/, order = /^(?:send|write|prepare|compose|draft|resend|forward|reply|create|make)\b|^(?:e-?mail|mail) (?:to|them|everyone|everybody|all|him|her|the|my|our|every)\b|\b(?:can|could|will|should|want|need) (?:you |to |u )*(?:send|write|prepare|compose|draft|email|mail)\b|\bsend (?:an?|another|them|everyone|everybody|all|him|her) /;
+const movement = /\b(?:going|gone|go|deliver(?:ed|y|ing|s)?|receiv(?:e|ed|ing)|recieved?|reach(?:ed)?|got|get|gotten|sent|sending|finish(?:ed)?|done|complete(?:d)?|status|update|far|progress|open(?:ed)?|read|land(?:ed)?|enter(?:ed)?|bounc(?:e|ed)|fail(?:ed)?|perform(?:ing)?|doing|out)\b/;
+export async function mailState(env: Bindings, act: Act, seed = 0): Promise<string> {
+  const title = quoted(act.subject ?? act.title, 90), all = act.people ?? 0, went = act.accepted ?? 0, there = act.delivered ?? 0, lost = act.failed ?? 0;
+  if (act.status === "PENDING") return act.expired ? `${title} never went out. It expired before you confirmed it. Say the word and I will prepare it again.` : `${title} has not gone out yet. It is ready for ${count(all, "person", "people")} and waits for you: write “send it” or press Confirm.`;
+  if (act.status === "CANCELLED" || act.campaign === "CANCELLED") return went ? `${title} was stopped after ${went} of ${all} had already gone out.` : `${title} was cancelled, so nobody got it.`;
+  if (act.status === "FAILED") return `${title} did not go out: ${act.error ?? "the mail service gave no reason"}`;
+  if (act.campaign !== "COMPLETED") return `${title} is on its way: ${went} of ${all} so far. I will tell you when the last one is out.`;
+  const failed = lost ? (await database(env).execute<{ name: string }>(sql`select coalesce(p.display_name,'someone') name from app_private.email_recipients r left join public.profiles p on p.user_id=r.user_id where r.campaign_id=${act.campaign_id}::uuid and not r.is_test and r.status in ('BOUNCED','COMPLAINED','FAILED') order by 1 limit 6`)).rows.map((row) => row.name) : [];
+  const out = pick({ seed }, [`${title} is out: all ${all} went, ${whenWas(act.decided_at)}.`, `Done. ${title} went to all ${count(all, "person", "people")}, ${whenWas(act.decided_at)}.`, `It is finished. ${count(went, "person", "people")} of ${all} were sent ${title}, ${whenWas(act.decided_at)}.`]);
+  return (went < all && lost ? `${title} went to ${went} of ${all}, ${whenWas(act.decided_at)}.` : out)
+    + (there ? there >= went ? lost ? ` ${there} have it in their inbox.` : " Everybody has it in their inbox." : ` ${there} have it in their inbox so far, and I am waiting to hear about the rest.` : (await arrivalsState(env)).blocked ? " Whether each one landed I cannot see: our Resend key may only send. With a full access key under Controls, Noah and Slack, Answers by email, I can." : " The mail service took them and has not said yet which ones landed. I ask it every minute.")
+    + (lost ? ` It could not reach ${failed.length ? failed.join(", ") : count(lost, "address", "addresses")}.` : "");
+}
+const actWords = (act: Act) => (act.kind === "email" ? "the email " + quoted(act.subject ?? act.title, 70) : act.title.charAt(0).toLowerCase() + act.title.slice(1));
+
+const agree = /^(?:(?:yes|yeah|yep|yea|yh|sure|correct|perfect|good|great|nice|fine|cool|looks good|e good|okay|ok|alright|oya)[ ,]*)*(?:yes|yeah|yep|yea|yh|confirm(?:ed)?|approved?|proceed|go ahead|carry on|do it|make it happen|send|post|publish|release|oya)(?: (?:it|them|am|all|both|out|now|then|to them|to everyone|to everybody|the email|the mail|the post|the notice|sharp sharp|\d{1,2}))*$/;
+const refuse = /^(?:no|nope|nah|cancel|stop|don't|dont|do not|leave it|forget it|drop it|never ?mind|abort|scrap)\b/;
+async function decide(q: Q): Promise<Quick | null> {
+  const said = q.flat.replace(/\?+$/, "").trim();
+  if (q.asks || !(agree.test(said) || refuse.test(said)) || said.split(" ").length > 9) return null;
+  const open = q.memory.acts.filter((act) => act.here && act.status === "PENDING" && !act.expired);
+  if (!open.length) return q.sure ? null : { text: "Nothing is waiting for your yes at the moment." };
+  // A bare "yes", "do it" or "no" answers the last thing Noah said. It never sends something older that still waits.
+  const last = [...q.memory.history].reverse().find((past) => past.role === "assistant"), asked = open.some((act) => last?.data.actions?.some((action) => action.id === act.id)) || open.length === 1 && /“send it”/.test(last?.content ?? "");
+  if (!asked && !/\b(?:send|sending|confirm(?:ed)?|approved?|post|posting|publish|release|cancel|scrap|abort|drop)\b/.test(said)) return null;
+  // The card he is looking at comes first. An older one only counts when it is the only one.
+  const shown = new Set([...q.memory.history].reverse().find((past) => past.role === "assistant" && past.data.actions?.length)?.data.actions?.map((action) => action.id) ?? []), near = open.filter((act) => shown.has(act.id));
+  const wanted = near.length ? near : open, place = /\b(\d{1,2})$/.exec(said)?.[1], every = /\b(?:all|both|them)\b/.test(said);
+  const chosen = place ? [wanted[Number(place) - 1]].filter((act): act is Act => Boolean(act)) : wanted.length === 1 || every ? wanted : [];
+  if (refuse.test(said)) {
+    if (/\b(?:yet|wait|first|hold)\b/.test(said)) return { text: "Okay, it stays where it is. Write “send it” when you are ready." };
+    if (leftover(said, /^(?:no|nope|nah|cancel|stop|don't|dont|not|leave|forget|drop|nevermind|never|mind|abort|scrap|send|sending|post|posting|them|am|email|mail|notice|again|anymore|abeg)$/)) return null;
+    if (!chosen.length) return { text: "Which one should I drop?\n" + wanted.map((act, index) => `${index + 1}. ${actWords(act)}`).join("\n") };
+    for (const act of chosen) await cancelAction(q.turn.env, q.turn.staff, act.id);
+    return { text: pick(q, ["Cancelled. ", "Dropped. ", "Okay, I threw it away. "]) + "Nothing went out: " + chosen.map(actWords).join("; ") + ".", settled: chosen.map((act) => act.id) };
+  }
+  if (!chosen.length) return { text: `${count(wanted.length, "thing")} are waiting for you:\n${wanted.map((act, index) => `${index + 1}. ${actWords(act)}`).join("\n")}\nWrite “send 1”, or “send all”.` };
+  const results: string[] = [];
+  for (const act of chosen) {
+    const card = await confirmAction(q.turn.env, q.turn.staff, act.id);
+    results.push(card.status === "DONE" ? (card.result ?? "Done.").replace(/ ?Delivery shows in Email\.?/, "") + (act.kind === "email" ? " I will tell you when the last one is out." : "") : card.status === "FAILED" ? "That did not work: " + card.result : card.result ?? "It is being carried out now.");
+  }
+  return { text: results.join("\n"), settled: chosen.map((act) => act.id) };
+}
+async function aboutMail(q: Q): Promise<Quick | null> {
+  if (!mailWord.test(q.flat) || !movement.test(q.flat) || order.test(q.flat) || !(q.asks || /^(?:how|status|update|e don|the|any|did|has|have|is|are|was|tell)\b|^(?:e-?mail|mail)s? (?:status|update|progress)$/.test(q.flat))) return null;
+  // Questions about one named person, the wording or the numbers of opens need more than this.
+  if (q.sure && leftover(q.flat, /^(?:e|email|emails|mail|mails|campaign|campaigns|broadcast|broadcasts|gone|deliver|delivered|delivery|delivering|receive|received|recieve|recieved|receiving|reach|reached|gotten|sent|send|sending|finish|finished|done|complete|completed|progress|far|land|landed|enter|entered|bounce|bounced|fail|failed|perform|performing|out|everyone|everybody|they|them|he|she|don|response|last|latest|successfully|properly|well|when|did|if|read)$/)) return null;
+  const mails = q.memory.acts.filter((act) => act.kind === "email"), here = mails.find((act) => act.here && act.status !== "CANCELLED") ?? mails.find((act) => act.status !== "CANCELLED") ?? mails[0];
+  if (!here) return q.sure && q.memory.history.length > 2 ? null : { text: "I have not sent an email in the last days. Tell me who it is for and what it should say, and I will prepare it." };
+  const fresh = q.memory.acts.filter((act) => act.kind === "email" && act.id !== here.id && act.status === "DONE" && Date.now() - Date.parse(act.created_at) < 86_400_000).length;
+  return { text: await mailState(q.turn.env, here, q.seed) + (fresh ? ` I sent ${count(fresh, "other email")} in the last day.` : ""), links: [{ title: "Open Email", path: "/admin/content/email" }] };
+}
+async function isItDone(q: Q): Promise<Quick | null> {
+  if (!/^(?:are you|is it|is that|have you|did you|has it|did it|e don|you don|how far with)\b.{0,40}\b(?:done|finish(?:ed)?|ready|complete(?:d)?|sent|send it|gone|do it|did it|go|work(?:ed)?|that|it)$|^(?:done|finished|e don do|you don finish|don finish)$/.test(q.flat.replace(/\?+$/, "").trim())) return null;
+  const last = q.memory.acts.find((act) => act.here) ?? q.memory.acts[0];
+  if (!last) return q.sure ? null : { text: "Yes. Nothing is running at the moment." };
+  if (last.kind === "email") return { text: await mailState(q.turn.env, last, q.seed) };
+  const state = last.status === "PENDING" ? last.expired ? "It expired before you confirmed it, so nothing happened." : "Not yet. It waits for you: write “send it” or press Confirm." : last.status === "DONE" ? "Yes. " + (last.message ?? "It is done.") : last.status === "CANCELLED" ? "No, it was cancelled." : last.status === "FAILED" ? "No, it failed: " + (last.error ?? "no reason was given") : "It is being carried out right now.";
+  return { text: `${last.title}: ${state}` };
+}
+
+/* Links, taking things down and putting them back. */
+const down = /\b(?:take|pull|bring|taking)\b[^?]{0,40}\bdown\b|\b(?:remove|delete|unpublish|hide|comot|commot)\b[^?]{0,24}\b(?:posts?|it|am|this|that|videos?|comments?|products?|story|event|materials?|tutorials?|groups?|page|content|picture|photo|link)\b/;
+const back = /\b(?:put|bring|take)\b[^?]{0,24}\bback\b|\brestore\b|\bundo\b|\breinstate\b/;
+const thing = /^(?:take|taking|pull|bring|put|back|down|remove|delete|unpublish|hide|comot|commot|restore|undo|reinstate|post|posts|am|it|them|video|videos|comment|comments|product|products|story|event|material|materials|tutorial|tutorials|group|chat|community|page|content|picture|photo|link|immediately|here|asap|again|too|as|well|from|feed|one|then|quick|quickly|fast|let|let's|lets|should|must|need|here's|na|sef)$/;
+const pointing = /^(?:this|that|it|here|see|na)?\s*(?:is|it is|the|na|one|am)?\s*(?:the|this)?\s*(?:post|link|one|video|it|group|product|thing)?$/;
+const why = /\b(?:because|bcos|cos|cuz|since|reason|as|for|it's|its|he's|she's|they|he|she|e)\b\s+(.{4,})$/;
+/** Words that talk about a change instead of ordering it now. "Can you" and "will you" are polite orders. */
+const talksAbout = /^(?:how|why|who|whom|when|where|what|which|if|whether|did|do i|do we|does|was|were|is|are|am|has|have|had|should|shall|must|may|might|(?:would|could|can|will) (?!you\b|u\b)|(?:we|they|he|she) (?:should|may|might|could|can|would))\b|\b(?:don't|dont|do not|never|not|no need|instead of|without|before|after|until|unless|if|tomorrow|tonight|later|maybe|perhaps)\b/;
+async function links(q: Q): Promise<Quick | null> {
+  const order = !talksAbout.test(q.flat), wantsDown = order && down.test(q.flat), wantsBack = order && back.test(q.flat) && !/\btake\b.{0,20}\bdown\b/.test(q.flat);
+  // A link from half an hour ago may be a different post than the one he is looking at now.
+  const inWords = linksIn(lately(q, wantsBack ? 4320 : 30, 8).map((past) => past.content).join("\n")).at(-1), target = q.links.at(-1) ?? inWords;
+  // The link came alone. If he ordered a takedown just before without a link, this is the missing half of it.
+  if (!wantsDown && !wantsBack) {
+    // "This is the post", after the link already did it.
+    const before = q.memory.history.at(-1);
+    if (!q.links.length && /^(?:yes )?(?:this|that|na this|na that) (?:is|be|one)\b.{0,24}$/.test(q.flat) && before?.role === "assistant" && recent(before, 10) && /^It is (?:already )?down/.test(before.content)) return { text: "Yes, that one. It is down." };
+    if (!q.links.length || !pointing.test(q.flat) && leftover(q.flat, /^(?:here|see|look|at|check|open|link|post|one|out|na|video)$/)) return null;
+    const asked = [...lately(q, 20, 3)].reverse().find((past) => down.test(flatten(past.content)) && !linksIn(past.content).length), dealt = asked ? q.memory.history.slice(q.memory.history.indexOf(asked) + 1).some((past) => past.role === "assistant" && /^It is (?:already )?down/.test(past.content)) : false;
+    if (asked && !dealt && q.links.at(-1)!.type !== "person") return takeDown(q, flatten(asked.content));
+    const opened = await q.run("open_link", {}) as Record<string, unknown>, words = sayResult("open_link", opened);
+    if (!words) return null;
+    const live = /^live/.test(String(opened.state ?? "")), person = q.links.at(-1)!.type === "person" ? q.links.at(-1)! : null;
+    if (person) return record(q, person.id);
+    return { text: words + (opened.error ? "" : live || (opened.group as { state?: string } | undefined)?.state === "open" ? pick(q, ["\nWhat should I do with it? “Take it down” is enough.", "\nTell me what you want: take it down, boost it, or look into the person."]) : "\nWrite “put it back” if it should return.") };
+  }
+  if (target?.type === "message") return { text: "That link is a private message, and I never open those. The person who got it can report it in the app." };
+  if (!target) return q.sure && q.memory.history.length ? null : { text: wantsBack ? "Which one? Paste its link and I will put it back." : "Which one? Press Share on it in the app and paste the link here. The order alone does not tell me which post you mean." };
+  if (wantsBack) {
+    if (q.sure && leftover(q.flat, thing)) return null;
+    return { text: sayResult("put_back", await q.run("put_back", {})) ?? "It is back." };
+  }
+  if (target.type === "person") return q.sure ? null : { text: "That link is a person, not a post. Do you want me to suspend the account? Tell me for how long and why." };
+  const reason = why.exec(q.flat.replace(down, " "))?.[1];
+  // His reason deserves good wording, so the model does it. Without the model the person reads the reason as he wrote it.
+  if (q.sure && (reason || leftover(q.flat, thing))) return null;
+  return takeDown(q, q.flat, reason);
+}
+async function takeDown(q: Q, asked: string, reason = why.exec(asked.replace(down, " "))?.[1]): Promise<Quick | null> {
+  const result = await q.run("take_down", reason ? { reason: "This was removed by the KampusOne team. The reason: " + reason.replace(/\?+$/, "").trim() + "." } : {});
+  return { text: (sayResult("take_down", result) ?? "It is down.") + (!reason && (result as { takenDown?: boolean }).takenDown ? " Give me a reason and I will tell them more." : "") };
+}
+
+/* People. */
+const him = /^(?:this|that|the|same)? ?(?:user|person|student|guy|girl|account|one|him|her|them|he|she|his|hers)$/;
+async function record(q: Q, query: string): Promise<Quick | null> {
+  const found = await onePerson(q.turn, query, null).catch((error: unknown) => (error instanceof AppError ? error.message : null));
+  if (!found || typeof found === "string") return found && (!q.sure || query.startsWith("@")) ? { text: found } : null;
+  const result = await q.run("customer_record", { person: found.id });
+  return { text: sayResult("customer_record", result) ?? found.name, about: { person: { id: found.id, name: found.name } }, links: [{ title: "Open the full record", path: "/admin/people?person=" + found.id }] };
+}
+async function person(q: Q): Promise<Quick | null> {
+  const strong = /^(?:give me|show me|show|get|get me|send me|open|see|check|pull(?: up)?|find|i want|i need|what(?:'s| is| are)|tell me)?\s*(?:me )?(?:all |the |full |complete |every |everything |entire )*(?:records?|details?|info(?:rmation)?|profile|data|history|file|everything|activity)\b(?: (?:for|of|about|on|from|we have on|you have on|that you have on))*\s+(.{2,60})$/.exec(q.flat)
+    ?? /^(?:the )?(?:user|person|student|account)(?: that is| who is| that's)?(?: named| called| with the username| with username| name)\s+(.{2,60})$/.exec(q.flat);
+  const weak = /^(?:who is|who's|whos|do we have|find|look up|search(?: for)?|do you know|tell me about|look for)\s+(?:the user |user |a user (?:named|called) |someone (?:named|called) )?(.{2,60})$/.exec(q.flat);
+  const wanted = (strong ?? weak)?.[1]?.replace(/\?+$/, "").replace(/^(?:the )?(?:user|person|student|account)\s+(?=@|\S{3,})/, (words) => (him.test((strong ?? weak)![1]!.replace(/\?+$/, "").trim()) ? words : "")).trim();
+  if (!wanted) return null;
+  if (him.test(wanted)) {
+    const last = [...q.memory.history].reverse().find((past) => past.data.about?.person)?.data.about?.person;
+    return last ? record(q, last.id) : q.sure ? null : { text: "Who do you mean? Give me the name, the @username, or the link of the profile." };
+  }
+  if (/^(?:kira|you|noah|your boss|the owner)\b/.test(wanted) || !strong && (wanted.split(" ").length > 3 || /\b(?:the|a|an|our|best|top|most|highest|new|online|active|seller|sellers|users|students|people|joined)\b/.test(wanted))) return null;
+  return record(q, wanted);
+}
+
+/* Numbers. */
+const crowdWord = /\b(?:users?|people|students?|accounts?|members?|persons?|customers?|sign ?ups?|registrations?|downloads?)\b/, howMany = /\bhow many\b|\bnumber of\b|\btotal (?:number|users?|people|students?|accounts?|members?)\b|\buser count\b|\bcount of\b|\bhw many\b/;
+async function crowds(q: Q): Promise<Quick | null> {
+  const online = /\b(?:online|on the app now|using the app (?:right )?now|active (?:right )?now)\b/.test(q.flat), joined = /\b(?:who|which)\b.*\b(?:joined|signed up|registered)\b|^(?:any |the |show me |list |see |our )*(?:new|newest|latest|recent) (?:users?|people|students?|accounts?|members?|sign ?ups?)\b|\b(?:joined|signed up|registered|new users?|new students?|new people|new accounts?|new members?)\b/.test(q.flat);
+  if (!(howMany.test(q.flat) && crowdWord.test(q.flat) || online || joined && (q.asks || /^(?:any|the|show|list|see|new|newest|latest|recent|who)/.test(q.flat)))) return null;
+  const span = spanOf(q.flat), rest = leftover(q.flat.replace(howMany, " ").replace(crowdWord, " "), /^(?:who|which|list|newest|latest|recent|names?|customers?|persons?|downloads?|registrations?|signups?|ups|our|they|now)$/), school = await schoolIn(q, rest);
+  if (school === undefined) return null;
+  const where = school ? " at " + (short(school.name) ?? school.name) : "";
+  if (online && !joined) { const seen = await crowd(q.turn.env, "today", school?.id ?? null); return { text: `${seen.now ? count(seen.now, "person is", "people are") + " in the app right now" : "Nobody is in the app this minute"}${where}. ${count(seen.opened, "person has", "people have")} opened it today.` }; }
+  if (joined || span && /\bjoin|\bsign|\bregister|\bnew\b/.test(q.flat)) {
+    const key = span ?? { key: "7d" as const, words: "in the last 7 days" }, seen = await crowd(q.turn.env, key.key, school?.id ?? null);
+    return { text: `${seen.joined ? count(seen.joined, "person", "people") : "Nobody"} joined${where} ${key.words}${seen.joined ? ": " + names(seen.newest) : ""}.${seen.before && earlier[key.key] ? ` It was ${seen.before} ${earlier[key.key]}.` : ""} That makes ${count(seen.active, "active account")}.`, links: [{ title: "Open People", path: "/admin/people" }] };
+  }
+  const [today, week] = await Promise.all([crowd(q.turn.env, "today", school?.id ?? null), crowd(q.turn.env, "7d", school?.id ?? null)]), all = count(today.active, "active user");
+  if (span && span.key !== "all") { const seen = span.key === "today" ? today : span.key === "7d" ? week : await crowd(q.turn.env, span.key, school?.id ?? null); return { text: `${count(seen.opened, "person", "people")} used the app${where} ${span.words}, and ${seen.joined ? count(seen.joined, "new person", "new people") : "nobody new"} joined. In all there are ${all}.` }; }
+  return { text: pick(q, [`We have ${all}${where}.`, `${all}${where}, as of ${clockOf(Date.now())}.`, `Right now there are ${all}${where}.`]) + ` ${today.joined ? count(today.joined, "person", "people") + " joined today" : "Nobody joined today yet"}, ${week.joined} in the last 7 days. ${count(today.opened, "person", "people")} opened the app today${today.now ? ", " + today.now + " of them right now" : ""}.` };
+}
+const moneyWord = /\b(?:revenue|sales?|income|earnings?|turnover|profits?|sold|gross|payments?|money|cash|commission|service charges?|made|make|earned|generated)\b/;
+async function money(q: Q): Promise<Quick | null> {
+  if (!moneyWord.test(q.flat) || !(q.asks || /^(?:how|what|show|any|our|total|today|todays|today's|sales?|revenue|income|give|tell)\b/.test(q.flat))) return null;
+  const rest = leftover(q.flat, /^(?:revenue|sales?|income|earnings?|turnover|profits?|sold|gross|payments?|money|cash|commission|service|charges?|made|make|earned|generated|today's|todays|come|came|into|business|naira|well|amount|enter|entered)$/), school = await schoolIn(q, rest);
+  if (school === undefined) return null;
+  const span = spanOf(q.flat), id = school?.id ?? null, where = school ? " at " + (short(school.name) ?? school.name) : "", types: Record<string, string> = { STORE: "the marketplace", COLLECTION: "collections", KIRA: "Kira plans", MATERIAL: "study materials", TUTORIAL: "tutorials", WRITING_REPORT: "writing reports" };
+  const link = [{ title: "Open Money", path: "/admin/finance" }];
+  if (span && span.key !== "all") {
+    const [sold, last] = await Promise.all([takings(q.turn.env, span.key, id), span.key === "today" ? takings(q.turn.env, "yesterday", id) : null]), best = sold.kinds[0];
+    const compare = last ? (last.gross ? ` Yesterday it was ${naira(last.gross)} in the whole day.` : "") : sold.before && earlier[span.key] ? ` It was ${naira(sold.before)} ${earlier[span.key]}.` : "";
+    return { text: sold.payments ? `${naira(sold.gross)} came in${where} ${span.words}, from ${count(sold.payments, "payment")}. You keep ${naira(sold.keeps)}.${sold.kinds.length > 1 && best ? " Most of it from " + (types[best.kind] ?? best.kind.toLowerCase()) + "." : ""}${compare}` : `No payment${where} ${span.words}.${compare}`, links: link };
+  }
+  const [all, month, today] = await Promise.all([takings(q.turn.env, "all", id), takings(q.turn.env, "month", id), takings(q.turn.env, "today", id)]);
+  if (!all.payments) return { text: `No payment has come in${where} yet. The first one shows here the minute it is paid.`, links: link };
+  return { text: pick(q, [`${naira(all.gross)} has come in${where} so far, from ${count(all.payments, "payment")}. You keep ${naira(all.keeps)} of it.`, `So far${where}: ${naira(all.gross)} from ${count(all.payments, "payment")}, and ${naira(all.keeps)} of that is yours.`]) + `\n- This month: ${month.payments ? naira(month.gross) + " from " + count(month.payments, "payment") + (month.before ? ", last month it was " + naira(month.before) : "") : "nothing yet" + (month.before ? ", last month it was " + naira(month.before) : "")}.\n- Today: ${today.payments ? naira(today.gross) + " from " + count(today.payments, "payment") : "nothing yet"}.${all.last ? `\n- The last one: ${naira(all.last.gross)} for ${all.last.item}${all.last.buyer ? " from " + all.last.buyer : ""}, ${whenWas(all.last.at)}.` : ""}`, links: link };
+}
+async function things(q: Q): Promise<Quick | null> {
+  if (!howMany.test(q.flat)) return null;
+  const words = q.flat.replace(/\?/g, " ").split(" "), what = words.flatMap((word) => countableWords.find(([pattern]) => pattern.test(word)) ?? []) as unknown as [RegExp, Parameters<typeof countThings>[1]], span = spanOf(q.flat);
+  if (/\bsellers?\b|\bvendors?\b|\btutors?\b|\briders?\b/.test(q.flat)) {
+    const school = await schoolIn(q, leftover(q.flat.replace(howMany, " "), /^(?:sellers?|vendors?|tutors?|riders?|selling)$/));
+    if (school === undefined || span) return null;
+    const found = await activeSellers(q.turn.env, school?.id ?? null);
+    return { text: `${count(found.people, "person sells", "people sell")} on KampusOne${school ? " at " + short(school.name) : ""}: ${count(found.shops, "shop")}, ${count(found.tutors, "tutor")} and ${count(found.riders, "rider")}.`, links: [{ title: "Open Sellers", path: "/admin/sellers/active" }] };
+  }
+  if (/\bschools?\b|\buniversit(?:y|ies)\b|\bcampuses\b/.test(q.flat)) {
+    if (leftover(q.flat.replace(howMany, " "), /^(?:schools?|university|universities|campuses|listed|covered)$/)) return null;
+    const found = await schoolsInUse(q.turn.env);
+    return { text: `${found.listed} schools are listed, and students from ${found.used} of them have joined. The biggest: ${found.top.map((school) => (short(school.name) ?? school.name) + " with " + school.people).join(", ")}.` };
+  }
+  if (!what.length) return null;
+  const school = await schoolIn(q, leftover(q.flat.replace(howMany, " "), new RegExp(what[0].source + "|^(?:kira|answer|answered|asked|placed|published|uploaded|made|marketplace|market|store|feed)$")));
+  if (school === undefined) return null;
+  const found = await countThings(q.turn.env, what[1], span?.key ?? "7d", school?.name ?? null);
+  return { text: span && span.key !== "all" ? `${count(found.span, found.one, found.many)} ${span.words}, ${found.total.toLocaleString("en-NG")} in all.` : `${count(found.total, found.one, found.many)} in all${school ? " at " + short(school.name) : ""}, ${found.span} of them in the last 7 days.` };
+}
+
+/* The state of things. */
+async function storage(q: Q): Promise<Quick | null> {
+  if (!/\b(?:storage|disk|space)\b/.test(q.flat) || leftover(q.flat, /^(?:storage|disk|space|left|remain|remaining|remains|used|free|full|gb|bucket|r2|database|we've|still)$/)) return null;
+  const report = await storageReport(q.turn.env), database = report.places.find((place) => place.place === "neon");
+  return { text: `${report.files ? `${size(report.files.left)} of ${size(report.files.limit)} is still free for files, ${size(report.files.used)} is used.` : "No file storage is connected."}${database ? ` The database holds ${size(database.bytes)}.` : ""}${report.files && report.files.left / report.files.limit < 0.15 ? " That is getting tight." : " Nothing to worry about."}`, links: [{ title: "Open Storage", path: "/admin/controls/repairs" }] };
+}
+const queueWords = (queue: Awaited<ReturnType<typeof waiting>>) => [
+  queue.support ? count(queue.support, "support message") : "", queue.reports ? count(queue.reports, "reported post") : "", queue.reviews ? count(queue.reviews, "content check") : "", queue.applications ? count(queue.applications, "seller application") : "", queue.products ? count(queue.products, "product") + " to approve" : "", queue.materials ? count(queue.materials, "study material") + " to approve" : "", queue.payouts ? count(queue.payouts, "payout request") : "", queue.disputes ? count(queue.disputes, "dispute") : "", queue.jobs ? count(queue.jobs, "background job") + " failing" : "",
+].filter(Boolean);
+const inbox = /^(?:who(?:'s| is|s)? (?:still )?(?:waiting(?: for)?(?: (?:me|us|support|help|(?:an |my |our )?(?:answers?|repl(?:y|ies))(?: from (?:support|us|me))?))?|(?:wrote|writing) to (?:support|us)|needs? help)|(?:show(?: me)? |open |check |any |the |my |new |list )*(?:open )?support(?: (?:messages?|requests?|inbox|tickets?|cases?|chats?))?|(?:any|new|show me the|show the) (?:complaints?|tickets?|requests?))$/;
+async function whatWaits(q: Q): Promise<Quick | null> {
+  if (inbox.test(q.flat.replace(/\?+$/, "").trim())) return { text: sayResult("support_inbox", await q.run("support_inbox", { state: "WAITING" })) ?? "Nobody is waiting for an answer.", links: [{ title: "Open Support", path: "/admin/support" }] };
+  if (!/^(?:what(?:'s| is| are|s)?|which|anything|any|something|show(?: me)?|the)?\s*(?:the |my |other )?(?:things?|stuff|works?|items?|tasks?|requests?|approvals?)?\s*(?:is |are |that are |that is |still )*(?:waiting|pending|left to do|needs? (?:me|my attention)|on my (?:desk|plate))\b/.test(q.flat) || leftover(q.flat, /^(?:which|anything|something|things?|stuff|works?|items?|tasks?|requests?|approvals?|waiting|pending|left|needs?|attention|desk|plate|still|other)$/)) return null;
+  const [queue, list] = await Promise.all([waiting(q.turn.env), openList(q.turn.env, q.turn.staff.id)]), parts = queueWords(queue), mine = q.memory.acts.filter((act) => act.status === "PENDING" && !act.expired);
+  const support = queue.support ? (await database(q.turn.env).execute<{ person: string; subject: string; since: string }>(sql`select coalesce(p.display_name,'A student') person,r.subject,r.last_message_at::text since from public.support_requests r left join public.profiles p on p.user_id=r.user_id where r.status<>'RESOLVED' and r.awaiting='STAFF' order by r.last_message_at limit 3`)).rows : [];
+  if (!parts.length && !mine.length && !list.length) return { text: pick(q, ["Nothing. Everything is answered and approved.", "Your desk is clear. Nothing waits for you.", "All clear, nobody is waiting for you."]) };
+  return { text: many([parts.length ? "Waiting for you: " + parts.join(", ") + "." : "Nobody is waiting for you.", ...support.map((item) => `- ${item.person} wrote about ${quoted(item.subject, 70)}, ${whenWas(item.since)}`), mine.length ? "- Ready for your “send it”: " + mine.slice(0, 3).map(actWords).join("; ") : "", list.length ? `- On your list: ${list.slice(0, 3).map((item) => item.words).join("; ")}${list.length > 3 ? " and " + (list.length - 3) + " more" : ""}` : ""]), links: queue.support ? [{ title: "Open Support", path: "/admin/support" }] : [{ title: "Open the dashboard", path: "/admin" }] };
+}
+const many = (parts: string[]) => parts.filter(Boolean).join("\n");
+async function lines(q: Q) {
+  const { env, staff } = q.turn, [today, sold, month, queue, list] = await Promise.all([crowd(env, "today", null), takings(env, "today", null), takings(env, "month", null), waiting(env), openList(env, staff.id)]), parts = queueWords(queue);
+  const moving = q.memory.acts.find((act) => act.kind === "email" && act.status === "DONE" && Date.now() - Date.parse(act.decided_at ?? act.created_at) < 86_400_000), ready = q.memory.acts.filter((act) => act.status === "PENDING" && !act.expired);
+  return { today, sold, parts, all: [
+    `- ${today.joined ? count(today.joined, "person", "people") + " joined today: " + names(today.newest) : "Nobody new today"}. ${count(today.opened, "person", "people")} opened the app${today.now ? ", " + today.now + " right now" : ""}. ${count(today.active, "account")} in all.`,
+    `- ${sold.payments ? naira(sold.gross) + " today from " + count(sold.payments, "payment") : "No payment today"}${month.payments ? `. This month ${naira(month.gross)}, you keep ${naira(month.keeps)}` : ""}.`,
+    parts.length ? "- Waiting for you: " + parts.join(", ") + "." : "- Nobody is waiting for you.",
+    moving ? `- Your email ${quoted(moving.subject ?? moving.title, 60)} ${moving.campaign === "COMPLETED" ? "reached " + (moving.accepted ?? 0) + " of " + (moving.people ?? 0) : "is still going out, " + (moving.accepted ?? 0) + " of " + (moving.people ?? 0)}.` : "",
+    ready.length ? "- Ready for your “send it”: " + ready.slice(0, 2).map(actWords).join("; ") + "." : "", list.length ? "- On your list: " + count(list.length, "thing") + "." : "",
+  ].filter(Boolean) };
+}
+const partOfDay = () => { const hour = (new Date().getUTCHours() + 1) % 24; return hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"; };
+const hello = /^(?:hey|hi|hello|yo|good (?:morning|afternoon|evening|day|night)|morning|evening|sup|what'?s up|whats up|wassup|how far|howfar|hafa|how are you|how you dey|how body|how are you doing|how's it going|you there|are you there|u dey)(?:[ ,]+(?:there|noah|today|now|doing|na|dey|man|my guy|my man|how far|how are you|how you dey|what's up|good (?:morning|afternoon|evening)))*$/;
+async function talk(q: Q, first: string): Promise<Quick | null> {
+  const clean = q.flat.replace(/\?+$/, "").trim(), greeting = hello.test(first.replace(/\?+$/, "").trim());
+  if (/^(?:what(?:'s| is|s)? (?:happening|going on|new|the (?:update|latest|gist|news))|any (?:updates?|gist|new thing)|updates?|update me|brief me|(?:give me |send me )?(?:an? |the |my )?(?:quick |daily |today's )?(?:update|brief|briefing|summary|report|gist)(?: (?:for|of) today)?|status(?: report)?|how (?:are we|is kampusone|is the app|are things|is everything|is business|was today|is today|is today going|is it going|is the day going)(?: doing| going)?(?: today)?|wetin (?:dey )?(?:happen|sup)(?:ing)?|how market)$/.test(clean)) {
+    const now = await lines(q);
+    return { text: pick(q, ["Here is today so far.", "This is where we are.", `${new Date().toLocaleDateString("en-GB", { weekday: "long", timeZone: "Africa/Lagos" })} so far:`]) + "\n" + now.all.join("\n"), links: [{ title: "Open the dashboard", path: "/admin" }] };
+  }
+  if (greeting) {
+    const now = await lines(q), useful = now.parts.length ? "Waiting for you: " + now.parts.slice(0, 2).join(" and ") + "." : now.sold.payments ? `${naira(now.sold.gross)} came in today.` : now.today.joined ? `${count(now.today.joined, "person", "people")} joined today.` : `${count(now.today.opened, "person", "people")} opened the app today, and nobody is waiting for you.`;
+    return { text: /how (?:are|you|far|body)|howfar|hafa|going|u dey/.test(first) ? pick(q, [`I dey. ${useful}`, `All good here, ${q.memory.name}. ${useful}`, `Running well. ${useful}`]) : pick(q, [`${partOfDay()}, ${q.memory.name}. ${useful}`, `Hey ${q.memory.name}. ${useful}`, `${partOfDay()}. ${useful}`]) };
+  }
+  if (/^(?:thanks?|thank you|thank u|tnx|thx|nice|nice one|good job|well done|great|great job|perfect|awesome|wow|cool|love it|i love it|sharp|correct|e good|good|good work|you try|you too much|e se|imela|nagode)(?: (?:noah|man|bro|so much|very much|a lot|work|job|my guy|one|boy))*$/.test(clean)) return { text: pick(q, ["Anytime.", "That is what I am here for.", "My pleasure.", "Glad it worked."]) };
+  if (/^(?:ok|okay|okk|alright|k|noted|got it|i see|understood|no wahala|no problem|fine|later|hmm+|lol|haha+)$/.test(first.replace(/\?+$/, "").trim())) { const ready = q.memory.acts.find((act) => act.here && act.status === "PENDING" && !act.expired && Date.now() - Date.parse(act.created_at) < 3_600_000); return { text: ready ? `One thing: ${actWords(ready)} still waits. Write “send it” when you want it out.` : pick(q, ["Good.", "Alright.", "I am here."]) }; }
+  if (/^(?:what can you do|what do you do|help|help me|how can you help(?: me)?|what are you able to do|who are you|what are you|introduce yourself)$/.test(clean)) return { text: "I run the day-to-day of KampusOne with you. Ask me the way you would ask a person:\n- “How are sales this week?”, “who joined today?”\n- Paste a post link and write “take it down”, or “put it back”\n- “Everything about @username”\n- “Send everyone an email about …”, then “how is it going?”\n- “Tag @username as ambassador”, “add call the printer to my list”\n- “Remind me tomorrow at 9 to …”\nIn a support thread, tell me what to say and I send it." };
+  if (!q.sure && /^(?:who(?:'s| is)?|what(?:'s| is)?|tell me about) kira$/.test(clean)) return { text: "Kira is the assistant inside KampusOne. Students ask her about courses, timetables, results and campus life, and I direct her: what you teach me for her, she uses from then on." };
+  return null;
+}
+async function health(q: Q): Promise<Quick | null> {
+  if (/^(?:(?:is|are|how(?:'s| is)|why(?:'s| is)?|check|what(?:'s| is) (?:wrong|up) with) )?(?:my |the |our )?slack(?: (?:alerts?|notifications?|bot))?(?: (?:is |are |still |not |now )*(?:okay|ok|working|connected|fine|down|on|active|coming|status))?$/.test(q.flat.replace(/\?+$/, "").trim())) return slackNow(q);
+  if (!/^(?:is|are|any|what(?:'s| is))?\s*(?:there )?(?:any )?(?:everything|all systems?|kira|slack|the (?:app|server|system|website|database)|system|server|app|issues?|problems?|errors?|bugs?|kampusone)\b.{0,30}\b(?:okay|ok|working|fine|good|down|up|slow|healthy|health|status|issues?|problems?|errors?|bugs?|today|now|running)$|^(?:system health|health check|any (?:issues?|problems?|errors?|bugs?))$/.test(q.flat.replace(/\?+$/, "").trim())) return null;
+  const db = database(q.turn.env), [jobs, asked, stuck] = await Promise.all([
+    db.execute<{ job: string; failures: number }>(sql`select job,failures from app_private.job_health where failures>=3 order by failures desc limit 5`), db.execute<{ total: number; bad: number }>(sql`select count(*)::int total,(count(*) filter (where status='FAILED'))::int bad from app_private.ai_requests where created_at>now()-interval '1 day'`),
+    db.execute<{ total: number }>(sql`select count(*)::int total from app_private.notification_outbox where state in ('PENDING','PROCESSING') and created_at<now()-interval '15 minutes' and created_at>now()-interval '2 days'`),
+  ]), kira = asked.rows[0]!, wait = stuck.rows[0]!.total, thinking = thinkingState();
+  const wrong = [...jobs.rows.map((job) => `the job ${job.job} failed ${job.failures} times in a row`), ...(kira.total && kira.bad / kira.total > 0.2 ? [`${kira.bad} of ${kira.total} questions to Kira failed in the last day`] : []), ...(wait > 5 ? [`${wait} notifications are stuck`] : [])];
+  return { text: (wrong.length ? "Not everything. " + wrong.map((item) => item.charAt(0).toUpperCase() + item.slice(1)).join(". ") + ". Say “run the repair” and I will start on it." : `Everything is running. Kira answered ${kira.total - kira.bad} of ${count(kira.total, "question")} in the last day, no job is failing and no message is stuck.`) + (thinking.allowanceGone ? " Today's free AI allowance is used up, so Kira and I think through our backup until 1 AM." : ""), links: [{ title: "Open System", path: "/admin/controls/system" }] };
+}
+/** Where alerts go, and when the last one arrived. */
+async function slackNow(q: Q): Promise<Quick> {
+  const { env } = q.turn, settings = await noahSettings(env), links = [{ title: "Open Noah and Slack", path: "/admin/controls/noah" }];
+  if (!settings.token) return { text: "Slack is not connected. The page shows the four steps.", links };
+  const mine = settings.channel ? null : await ownerInSlack(env, settings).catch(() => null), { problem, delivery } = settings.slackState, waits = firstRow(await database(env).execute<{ total: number }>(sql`select count(*)::int total from app_private.noah_alerts where slack_state='WAITING' and created_at<now()-interval '5 minutes'`))?.total ?? 0;
+  const place = settings.channel ? `Alerts go to #${settings.channel.name}` : mine ? "Alerts come to our direct message" : "Alerts have nowhere to go yet: link your Slack account or choose a channel";
+  return { text: `Slack is connected to ${settings.team?.name ?? "your workspace"}. ${place}.${delivery ? delivery.ok ? ` The last message arrived ${whenWas(delivery.at)}.` : ` The last message was refused ${whenWas(delivery.at)}: ${delivery.message ?? delivery.code ?? "no reason was given"}` : ""}${waits ? ` ${count(waits, "alert")} still waiting.` : ""}${problem ? " One problem: " + problem.message : ""}`, links };
+}
+
+/** "The week in numbers", "daily report": the whole business in one period. */
+async function report(q: Q): Promise<Quick | null> {
+  const said = /^(?:(?:send|give|show|tell|get|bring) (?:me |us )?)?(?:the |a |an |my |our |this |last )*(?:(week|month|day|today|yesterday|year)(?:'s)? (?:in numbers|report|numbers|summary|figures)|(weekly|monthly|daily|yearly) (?:report|numbers|summary|figures)|(?:report|numbers|figures|summary) (?:of|for) (?:the |this |last )?(week|month|day|today|yesterday|year))$/.exec(q.flat.replace(/\?+$/, "").trim());
+  if (!said) return null;
+  const word = (said[1] ?? said[2] ?? said[3])!, last = /\blast month\b/.test(q.flat), period = /^month/.test(word) ? last ? "last_month" : "month" : word === "yesterday" ? "yesterday" : /^(?:day|daily|today)/.test(word) ? "today" : /^year/.test(word) ? "year" : "7d";
+  const words = sayResult("business_report", await q.run("business_report", { period }));
+  return words ? { text: words, links: [{ title: "Open the dashboard", path: "/admin" }] } : null;
+}
+
+/* Campus stories and what rises in the feed. */
+async function stories(q: Q): Promise<Quick | null> {
+  const said = q.flat.replace(/\?+$/, "").trim(), link = [{ title: "Open Campus news", path: "/admin/content/news" }];
+  const pickOf = (words: string) => (/\b(?:all|everything|both|them)\b/.test(words) ? "all" as const : [...new Set((words.match(/\d{1,2}/g) ?? []).map(Number))]);
+  const many = "((?:(?:numbers?|no|stor(?:y|ies)|news)? ?\\d{1,2}(?:,|&| and| )*)+|all(?: of them)?|everything|both|them all)", tail = "(?: (?:the )?(?:news|stor(?:y|ies)|now|please))*";
+  const both = new RegExp(`^(?:yes )?(?:post|publish) (?:the )?${many}${tail}(?:,? (?:and )?(?:then )?(?:skip|drop|remove|leave) ${many}${tail})?$`).exec(said), skip = new RegExp(`^(?:skip|drop) (?:the )?${many}${tail}$`).exec(said);
+  if (both || skip) {
+    const ready = await listStories(q.turn.env), every = ready.map((_, index) => index + 1), chosen = (words: string | undefined) => { const found = words ? pickOf(words) : []; return found === "all" ? every : found; };
+    if (!ready.length) return q.sure && !/news|stor/.test(said) ? null : { text: "No campus story is waiting now.", links: link };
+    // The numbers move when a story leaves the list, so the ones to drop are dropped by what they are.
+    const out = chosen(skip ? skip[1] : both?.[2]), dropped = out.length ? await skipStories(q.turn.env, q.turn.staff.id, out.flatMap((number) => ready[number - 1]?.id ?? [])) : [], keep = both ? chosen(both[1]).flatMap((number) => ready[number - 1]?.id ?? []) : [];
+    if (both && !keep.length) return { text: `There ${ready.length === 1 ? "is only one story" : `are only ${ready.length} stories`} in the list. Which one do you mean?\n` + ready.map((story, index) => `${index + 1}. ${story.headline}`).join("\n"), links: link };
+    const names = new Map((await database(q.turn.env).execute<{ id: string; name: string }>(sql`select id,name from public.universities where deleted_at is null`)).rows.map((school) => [school.id, school])), result = keep.length ? await postStories(q.turn.env, q.turn.staff.id, keep) : null, rest = await listStories(q.turn.env);
+    return { text: [result ? sayResult("post_news", { posted: result.done.map((item) => ({ headline: item.headline, for: readersOf(ready.find((story) => story.id === item.id)!, names) })), notPosted: result.left }) : "", dropped.length ? "Dropped: " + dropped.map((headline) => quoted(headline, 80)).join(", ") + "." : "",
+      // The numbers have moved, so he sees the new ones before he uses one again.
+      rest.length ? "Still waiting:\n" + rest.slice(0, 10).map((story, index) => `${index + 1}. ${story.headline}`).join("\n") : ""].filter(Boolean).join("\n") || "Those stories were dealt with already.", links: link };
+  }
+  if (/^(?:(?:show(?: me)?|what(?:'s| is| are)?|any|open|list|see|read(?: me)?|give me) )*(?:the |my |new |latest |today's |ready )*(?:campus |school )?(?:news|stories|newsroom)(?: (?:ready|waiting|today|now|is there|do you have|have you found|in the newsroom))*$/.test(said) && !/^what(?:'s| is)? (?:the )?(?:latest )?news$/.test(said)) return { text: sayResult("newsroom", await q.run("newsroom", {})) ?? "No campus story is waiting now.", links: link };
+  if (/^(?:(?:show(?: me)?|what(?:'s| is| are)?|which posts? (?:is|are)|see|list) )?(?:the |currently |now )*(?:trending|hot|popular)(?: (?:posts?|topics?|now|today|currently|on campus|in the app|in the feed|on the feed|this week|here))*$/.test(said)) return { text: sayResult("trending_now", await q.run("trending_now", {})) ?? "Nothing rises at the moment.", links: [{ title: "Open the feed", path: "/admin/content/feed" }] };
+  return null;
+}
+/** A reminder whose time is beyond doubt. */
+async function remind(q: Q): Promise<Quick | null> {
+  const found = readLater(q.turn.question);
+  if (!found) return null;
+  const lagos = new Date(found.due.getTime() + 3_600_000).toISOString().slice(0, 16), result = await q.run("remind_me", { task: found.task, when: lagos, ...(found.repeats ? { repeats: found.repeats } : {}) }) as { set?: boolean; when?: string; error?: string };
+  if (!result.set) return result.error ? { text: result.error } : null;
+  const every = { DAILY: "every day", WEEKDAYS: "every weekday", WEEKLY: "every week", MONTHLY: "every month" };
+  return { text: `${pick(q, ["Noted.", "Will do.", "It is set."])} ${result.when}${found.repeats ? ", then " + every[found.repeats] : ""}: ${found.task}.` };
+}
+async function latestPosts(q: Q): Promise<Quick | null> {
+  if (!/^(?:what are (?:people|students|they) (?:posting|saying)|(?:show me |see |the |any |list )*(?:latest|newest|recent|new) posts?|what(?:'s| is) (?:on|in) the feed)(?: today| now)?$/.test(q.flat.replace(/\?+$/, "").trim())) return null;
+  const posts = await newestPosts(q.turn.env);
+  return { text: posts.length ? "The newest posts:\n" + posts.map((post) => `- ${quoted(post.title, 90)} by ${post.author ?? "someone"}${post.school ? " (" + short(post.school) + ")" : ""}, ${whenWas(post.at)}, ${count(post.views, "view")}`).join("\n") : "Nobody has posted yet.", links: [{ title: "Open the feed", path: "/admin/content/feed" }] };
+}
+
+/* His list, tags and reminders. */
+async function notes(q: Q): Promise<Quick | null> {
+  const { env, staff } = q.turn, said = q.flat.replace(/\?+$/, "").trim(), original = q.turn.question.replace(/\s+/g, " ").trim();
+  const add = /^(?:hey |hi |ok(?:ay)? |please |pls |abeg |noah |,)*(?:(?:add|put|note|write)(?: down)? (.{2,400}?) (?:to|on|in|onto) (?:my|the) (?:to-?do(?: list)?|task list|tasks?|list)|(?:new |add (?:a |an )?(?:new )?)?(?:task|to-?do)s?\s*[:-]\s*(.{2,400})|add (?:a |an )?(?:new )?(?:task|to-?do)(?: to)? (.{2,400}))[.!]?$/i.exec(original);
+  if (add) { const words = (add[1] ?? add[2] ?? add[3])!.trim(), saved = await addToList(env, staff.id, words); return { text: saved.added ? `On your list: ${words}. ${count(saved.open, "thing")} on it now.` : `That is on your list already. ${count(saved.open, "thing")} on it.` }; }
+  if (/^(?:what(?:'s| is) on |show(?: me)? |open |see |read )?(?:my|the) (?:to-?do(?: list)?|task list|tasks?|list)$|^(?:to-?do list|what do i have to do(?: today)?)$/.test(said)) { const list = await openList(env, staff.id); return { text: list.length ? "Your list:\n" + list.slice(0, 20).map((item, index) => `${index + 1}. ${item.words}`).join("\n") + "\nWrite “done with 1” when something is finished." : "Your list is empty. Write “add … to my list” and I keep it." }; }
+  const done = /^(?:i am |i'm |i have |i've )?(?:done with|finished with|finished|tick(?: off)?|cross off|mark)\s+(.{1,80}?)(?: as done| done| off my list| from my list)?$/.exec(said), drop = /^(?:remove|drop|delete|take) (.{1,80}?) (?:off|from) (?:my|the) (?:to-?do(?: list)?|task list|list)$/.exec(said);
+  if (done && (/^\d+$/.test(done[1]!) || / as done$| done$| off my list$| from my list$/.test(said)) || drop) { const which = (drop ?? done)![1]!, result = await finishOnList(env, staff.id, which, drop ? "DROPPED" : "DONE"); return { text: `${drop ? "Off the list" : pick(q, ["Ticked off", "Done and off the list", "Nice, one less"])}: ${result.words}. ${result.open ? count(result.open, "thing") + " left." : "The list is empty now."}` }; }
+  if (/^(?:show(?: me)? |what(?: are|'s)? |list |which |any )?(?:my |the |all )*reminders?(?: (?:do i have|are (?:there|set)|did i set|set))?$/.test(said)) { const list = await waitingFollowUps(env, staff.id); return { text: list.length ? "I will do these:\n" + list.slice(0, 12).map((item) => `- ${item.task}, ${new Date(item.due_at).toLocaleString("en-GB", { timeZone: "Africa/Lagos", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true })}${item.repeats ? ", " + item.repeats.toLowerCase() : ""}`).join("\n") : "No reminder is set. Tell me what and when, for example: remind me tomorrow at 9 to call the printer." }; }
+  if (/^(?:show(?: me)? |what |list |which )?(?:my |the |all )*tags(?: do we have| are there)?$/.test(said)) { const tags = await allTags(env); return { text: tags.length ? "Tags:\n" + tags.map((tag) => `- ${tag.tag}: ${count(tag.people, "person", "people")}`).join("\n") : "There are no tags yet. Write “tag @username as ambassador” and I make the first one." }; }
+  const listed = /^(?:who (?:is|are) tagged(?: as| with)?|who has the tag|everyone tagged(?: as| with)?|(?:show(?: me)? |list )?(?:the )?people (?:tagged|with the tag)(?: as| with)?)\s+(.{2,40})$/.exec(said);
+  if (listed) { const people = await withTag(env, listed[1]!); return { text: people.length ? `${count(people.length, "person", "people")} tagged ${listed[1]}: ${people.slice(0, 20).map((entry) => entry.name + (entry.username ? " (@" + entry.username + ")" : "")).join(", ")}${people.length > 20 ? " and more" : ""}.` : `Nobody has the tag ${listed[1]}.` }; }
+  const tag = /^(?:please |pls |abeg |noah |,| )*tag (.{2,60}?) (?:as|with|:) (?:an? |the )?(.{2,40}?)[.!]?$/i.exec(original), off = /^(?:please |pls |abeg |noah |,| )*(?:un-?tag (.{2,60}?) (?:as|from) (.{2,40})|remove (?:the )?tag (.{2,40}?) from (.{2,60}))[.!]?$/i.exec(original);
+  if (tag || off) {
+    const who = (tag?.[1] ?? off?.[1] ?? off?.[4])!.trim(), name = (tag?.[2] ?? off?.[2] ?? off?.[3])!.trim(), last = him.test(who.toLowerCase()) ? [...q.memory.history].reverse().find((past) => past.data.about?.person)?.data.about?.person : null;
+    const found = await onePerson(q.turn, last?.id ?? who, null).catch((error: unknown) => (error instanceof AppError ? error.message : "I could not find that person."));
+    if (typeof found === "string") return q.sure && !who.startsWith("@") ? null : { text: found };
+    const changed = await tagPeople(env, staff.id, [found.id], name, Boolean(off));
+    return { text: off ? (changed ? `${found.name} no longer has the tag ${name}.` : `${found.name} did not have the tag ${name}.`) : changed ? `${found.name} is tagged ${name}. Ask me “who is tagged ${name}”, or to email them all.` : `${found.name} has the tag ${name} already.`, about: { person: { id: found.id, name: found.name } } };
+  }
+  return null;
+}
+
+/** Without the model: his own words go to the person who asked for help, as he said them. */
+async function reply(q: Q): Promise<Quick | null> {
+  if (q.sure || !q.turn.about) return null;
+  const said = /^(?:please |pls |abeg |noah |,| |okay |ok )*(?:reply|answer|respond|tell|text|write|message|inform)\b.{0,40}?\b(?:say(?:ing)?|that|like this)\b[:, ]+(.{2,1500})$/i.exec(q.turn.question.replace(/\s+/g, " ").trim())?.[1];
+  if (!said) return { text: "I cannot word it for you right now. Write “tell them: …” with the exact words, and I send them as they are." };
+  const words = said.replace(/[ ,]*\b(?:okay|ok|please|pls|abeg)\s*[.!]?$/i, "").trim(), message = words.charAt(0).toUpperCase() + words.slice(1) + (/[.!?…]$/.test(words) ? "" : ".");
+  return { text: (sayResult("reply_to_support", await q.run("reply_to_support", { message })) ?? "Sent.") + "\nI sent it in your own words." };
+}
+
+/** Without the model: an email or a notice to everyone in his own words. It is only prepared, so he sees it before it goes out. */
+async function toEveryone(q: Q): Promise<Quick | null> {
+  if (q.sure || !/\b(?:everyone|everybody|all|every (?:user|student|one))\b/.test(q.flat)) return null;
+  const said = /\b(?:saying|that says|to say|telling them(?: that)?|tell them(?: that)?|that|say)\b[:, ]+(.{4,1500})$/i.exec(q.turn.question.replace(/\s+/g, " ").trim())?.[1]?.replace(/[ ,]*\b(?:okay|ok|please|pls|abeg)\s*[.!]?$/i, "").trim();
+  if (!said) return null;
+  const words = said.charAt(0).toUpperCase() + said.slice(1) + (/[.!?…]$/.test(said) ? "" : "."), title = words.length > 60 ? words.slice(0, 57).replace(/\s+\S*$/, "") + "…" : words.replace(/\.$/, "");
+  const result = mailWord.test(q.flat) ? await q.run("prepare_email", { subject: title, body: "Hi {name},\n\n" + words, kind: "NEWS", school: "ALL", look: "letter" }) : /\b(?:notif|notice|push|inform|tell|announce)/.test(q.flat) ? await q.run("prepare_notice", { title: title.slice(0, 100), message: words.slice(0, 600), school: "ALL" }) : null;
+  return result ? { text: (sayResult("prepare_email", result) ?? "It is ready.") + " These are your own words. I can write it better once I can think freely again." } : null;
+}
+
+/** Answers what needs no thinking, or null. The order matters: an order comes before a question about the same words. */
+export async function quickAnswer(turn: Turn, memory: Memory, run: Run, sure: boolean): Promise<Quick | null> {
+  const text = turn.question, first = flatten(text);
+  if (sure && (text.length > 420 || turn.about || turn.code || first.split(" ").length > 26)) return null;
+  // "Thanks" alone is the whole message, not a polite word around one.
+  const flat = first.replace(before, "").replace(after, "").trim() || first;
+  const seed = [...first].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) >>> 0, memory.history.length + Math.floor(Date.now() / 60_000));
+  const q: Q = { turn, memory, run, sure, flat, asks: /\?/.test(text) || /^(?:how|what|who|when|where|which|why|is|are|was|were|did|do|does|has|have|any|can|could|will|should)\b/.test(flat), links: linksIn(text), seed };
+  for (const intent of [reply, toEveryone, links, remind, report, stories, decide, notes, aboutMail, isItDone, crowds, money, things, storage, whatWaits, health, latestPosts, person, (entry: Q) => talk(entry, first)]) {
+    // Inside a support thread the words are usually meant for the student, so only what he asks for there is answered.
+    const answer = await intent(q);
+    if (answer) return answer;
+  }
+  return null;
+}

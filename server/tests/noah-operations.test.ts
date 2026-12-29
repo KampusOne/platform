@@ -72,6 +72,49 @@ describe("staff work through the dashboard, Noah and Slack", () => {
     }
   });
 
+  it("keeps tags on people and the owner's own list", async () => {
+    const tag = (person: string, value: object, who = owner) => call("PUT", `/v1/admin/desk/people/${person}/tags`, value, who);
+    expect((await tag(author, { tag: "Ambassador", on: true }, reader)).status).toBe(403);
+    // This staff member may look after content, not after people.
+    expect((await tag(author, { tag: "Ambassador", on: true }, editor)).status).toBe(403);
+    expect((await tag(author, { tag: "#Ambassador", on: true })).json).toEqual({ tags: ["Ambassador"] });
+    expect((await tag(reader, { tag: "ambassador", on: true })).json).toEqual({ tags: ["Ambassador"] });
+    expect((await call("GET", "/v1/admin/desk/tags")).json).toEqual({ tags: [{ tag: "Ambassador", people: 2 }] });
+    const listed = (await call("GET", "/v1/admin/desk/people?tag=AMBASSADOR&sort=name")).json as { total: number; rows: { id: string }[] };
+    expect(listed.total).toBe(2); expect(listed.rows.map((row) => row.id)).toEqual([author, reader]);
+    expect((await call("GET", "/v1/admin/desk/people/" + author)).json.tags).toEqual(["Ambassador"]);
+    expect((await tag(author, { tag: "ambassador", on: false })).json).toEqual({ tags: [] });
+    expect(await rows("select action from app_private.audit_events where target_id=$1 and action like 'user.tag.%' order by action", [author])).toEqual([{ action: "user.tag.added" }, { action: "user.tag.removed" }]);
+    expect((await call("GET", "/v1/admin/noah/list", undefined, editor)).status).toBe(403);
+    expect((await call("POST", "/v1/admin/noah/list", { words: "Call the print shop" })).status).toBe(201);
+    const list = (await call("GET", "/v1/admin/noah/list")).json.items as { id: string; words: string }[];
+    expect(list.map((item) => item.words)).toEqual(["Call the print shop"]);
+    expect((await call("POST", "/v1/admin/noah/list/" + list[0]!.id, { state: "DONE" })).json).toEqual({ items: [] });
+  });
+
+  it("opens an old chat with everything that was prepared in it", async () => {
+    const thread = (await rows<{ id: string }>("insert into app_private.noah_threads(owner,channel) values($1,'ADMIN') returning id", [owner]))[0]!.id;
+    const old = (await rows<{ id: string }>("insert into app_private.noah_actions(thread_id,requested_by,kind,title,preview,payload,status,created_at,expires_at) values($1,$2,'notice','Old notice','{\"lines\":[]}','{}','CANCELLED',now()-interval '60 days',now()-interval '59 days') returning id", [thread, owner]))[0]!.id;
+    await db.query("insert into app_private.noah_messages(thread_id,role,content,data) values($1,'assistant','Ready.',$2)", [thread, JSON.stringify({ actions: [{ id: old, title: "Old notice" }] })]);
+    await db.query("insert into app_private.noah_actions(requested_by,kind,title,preview,payload,status,expires_at) select $1,'notice','Newer','{\"lines\":[]}','{}','CANCELLED',now() from generate_series(1,105)", [owner]);
+    const opened = (await call("GET", "/v1/admin/noah/threads/" + thread)).json as { actions: { id: string; preview: object }[] };
+    expect(opened.actions).toHaveLength(1); expect(opened.actions[0]).toMatchObject({ id: old, preview: { lines: [] } });
+    await db.query("delete from app_private.noah_actions where title in ('Newer','Old notice')");
+  });
+
+  it("takes a song by what is inside, and names what is wrong with the others", async () => {
+    const kept: { key: string; type: string }[] = [], store = { ...env, PRIVATE_BUCKET: { put: async (key: string, _body: unknown, options: { httpMetadata: { contentType: string } }) => { kept.push({ key, type: options.httpMetadata.contentType }); }, delete: async () => undefined } } as unknown as Bindings;
+    const send = (bytes: Uint8Array, name: string, who = owner) => app.request(`https://api.example.invalid/v1/media?kind=resource&use=song&name=${encodeURIComponent(name)}`, { method: "POST", headers: { Authorization: "Bearer " + tokens.get(who), "Content-Type": "audio/mpeg" }, body: bytes as BodyInit }, store, context);
+    const letters = (value: string) => [...value].map((letter) => letter.charCodeAt(0)), box = (name: string, ...inner: number[][]) => { const body = inner.flat(); return [0, 0, (body.length + 8) >> 8, (body.length + 8) & 255, ...letters(name), ...body]; };
+    const song = new Uint8Array([...box("ftyp", letters("isom"), [0, 0, 0, 0]), ...box("moov", box("trak", box("mdia", box("hdlr", [0, 0, 0, 0, 0, 0, 0, 0], letters("soun")))))]);
+    // A sound file from a converter: called MP3, an MP4 inside.
+    const taken = await send(song, "Spirit.mp3");
+    expect(taken.status, await taken.clone().text()).toBe(201); expect(await taken.json()).toMatchObject({ kind: "resource", content_type: "audio/mp4" }); expect(kept[0]!.type).toBe("audio/mp4");
+    const refused = await send(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, ...letters("\u0001webm        ")]), "Spirit.mp3");
+    expect(refused.status).toBe(400); expect((await refused.json() as { error: { message: string } }).error.message).toMatch(/really a WebM file, although its name ends in \.mp3/);
+    expect((await send(song, "Spirit.mp3", reader)).status).toBe(403); expect(kept).toHaveLength(1);
+  });
+
   it("tells threats and insults from ordinary campus words", async () => {
     expect(wordFinding("I will kill you if you come to my hostel")).toMatchObject({ label: "THREAT", severity: 3 });
     expect(wordFinding("Useless girl, everybody should avoid her")).toMatchObject({ label: "HARASSMENT" });
@@ -108,7 +151,7 @@ describe("staff work through the dashboard, Noah and Slack", () => {
   it("prepares what Noah was asked to do, and does it once after a person confirms", async () => {
     const target = await post(104, "Bad post", "Something rude");
     replies.push([["prepare_takedown", { items: [{ kind: "POST", id: target }], reason: "This is rude to other students." }]], "Ready. Confirm when you are.");
-    const asked = await call("POST", "/v1/admin/noah/chat", { message: "Take that post down" }), action = asked.json.answer.actions[0].id as string;
+    const asked = await call("POST", "/v1/admin/noah/chat", { message: "Find the rude post from today and get it ready for removal" }), action = asked.json.answer.actions[0].id as string;
     expect((await rows("select status from public.feed_posts where id=$1", [target]))[0]!.status).toBe("PUBLISHED");
     expect((await call("POST", "/v1/admin/noah/actions/" + action + "/confirm", undefined, reader)).status).toBe(403);
     const [one, two] = await Promise.all([call("POST", "/v1/admin/noah/actions/" + action + "/confirm"), call("POST", "/v1/admin/noah/actions/" + action + "/confirm")]);
@@ -137,8 +180,10 @@ describe("staff work through the dashboard, Noah and Slack", () => {
     expect((await send(event("How are sales?", "E2"))).status).toBe(200); expect(replies).toHaveLength(0); expect(said().join(" ")).toMatch(/link/i);
     const code = (await call("POST", "/v1/admin/noah/slack/code")).json.code as string; outside.length = 0;
     await send(event("link " + code, "E3")); replies.push("Sales are steady."); outside.length = 0;
-    await send(event("How are sales?", "E4")); expect(said().at(-1)).toContain("Sales are steady."); outside.length = 0;
-    await send(event("How are sales?", "E4")); expect(said()).toEqual([]);
+    // A plain number needs no model. A question that needs thinking goes to it.
+    await send(event("How are sales?", "E4")); expect(said().at(-1)).toMatch(/No payment has come in yet/); expect(replies).toHaveLength(1); outside.length = 0;
+    await send(event("Explain why sales are what they are", "E5")); expect(said().at(-1)).toContain("Sales are steady."); outside.length = 0;
+    await send(event("Explain why sales are what they are", "E5")); expect(said()).toEqual([]);
   });
 
   it("counts website visits without an address and leaves robots out", async () => {

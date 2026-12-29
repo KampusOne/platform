@@ -5,6 +5,7 @@ import { portalApi } from "@/lib/api";
 import { downloadCsv } from "@/lib/csv";
 import { useDesk } from "../context";
 import { count, day, fromLocalInput, minutes, money, number, plural, when, words } from "../format";
+import { Icon } from "../icons";
 import { NoticeSheet } from "../parts";
 import { PostedList } from "../posted";
 import { problem, useRead, useSettled, type Read } from "../read";
@@ -19,19 +20,19 @@ const sorts = [{ value: "new", label: "Newest first" }, { value: "seen", label: 
 export default function People() { return <Suspense fallback={<Bones rows={8} />}><PeopleList /></Suspense>; }
 function PeopleList() {
   const { at, owner } = useDesk(), router = useRouter(), pathname = usePathname(), person = useSearchParams().get("person");
-  const [text, setText] = useState(""), [kind, setKind] = useState("all"), [sort, setSort] = useState("new"), [page, setPage] = useState(1), [save, setSave] = useState(false), q = useSettled(text.trim());
-  const read = useRead<Listing<Row>>(at("/v1/admin/desk/people", { q, kind, sort, page: page > 1 ? page : "" }));
+  const tags = useRead<{ tags: { tag: string; people: number }[] }>("/v1/admin/desk/tags"), [text, setText] = useState(""), [tag, setTag] = useState(""), [kind, setKind] = useState("all"), [sort, setSort] = useState("new"), [page, setPage] = useState(1), [save, setSave] = useState(false), q = useSettled(text.trim());
+  const read = useRead<Listing<Row>>(at("/v1/admin/desk/people", { q, kind, sort, tag, page: page > 1 ? page : "" }));
   const open = (id: string | null) => router.replace(id ? `${pathname}?person=${id}` : pathname);
   return <><Head title="People" lead="Everyone with an account. Open a person to see their record, help them or restrict them."><Button icon="down" onClick={() => setSave(true)}>Download the list</Button></Head>{save ? <SaveList onClose={() => setSave(false)} /> : null}
     <Block side={<><Pick small label="Order" value={sort} onChange={(value) => { setSort(value); setPage(1); }} options={sorts} /></>} title={read.data ? plural(read.data.total, "person", "people") : "People"}>
-      <div className="d-row" style={{ marginBottom: 14 }}><Search value={text} onChange={(value) => { setText(value); setPage(1); }} placeholder="Name, email or matric number" /><Pick small label="Who" value={kind} onChange={(value) => { setKind(value); setPage(1); }} options={owner ? [...kinds, deletedKind] : kinds} /></div>
+      <div className="d-row" style={{ marginBottom: 14 }}><Search value={text} onChange={(value) => { setText(value); setPage(1); }} placeholder="Name, email or matric number" /><Pick small label="Who" value={kind} onChange={(value) => { setKind(value); setPage(1); }} options={owner ? [...kinds, deletedKind] : kinds} />{tags.data?.tags.length ? <Pick small label="Tag" value={tag} onChange={(value) => { setTag(value); setPage(1); }} options={[{ value: "", label: "Any tag" }, ...tags.data.tags.map((item) => ({ value: item.tag, label: `${item.tag} (${count(item.people)})` }))]} /> : null}</div>
       <Show read={read} rows={10}>{(data) => <><Table label="People" rows={data.rows} keyOf={(row) => row.id} onOpen={(row) => open(row.id)} open={person} empty={<Empty title="Nobody matches">Try a shorter name, or choose “Everyone”.</Empty>} columns={[
         { label: "Name", show: (row) => <span className="d-row" style={{ flexWrap: "nowrap" }}><Face name={row.name || row.email} src={row.photo} /><span style={{ minWidth: 0 }}>{row.name || "No name yet"}<span className="d-sub">{row.username ? `@${row.username}` : row.email}</span></span></span>, phone: "full" },
         { label: "School", show: (row) => <>{row.school ?? "Not chosen"}{row.level ? <span className="d-sub">{/^\d+$/.test(row.level) ? `${row.level} level` : row.level}</span> : null}</>, phone: "hide" },
         { label: "Standing", show: (row) => <Standing row={row} /> },
         { label: "Plan", show: (row) => row.plan ? words(row.plan) : "Free" },
         { label: "Joined", show: (row) => day(row.joined), end: true, phone: "lead" }]} /><Pager page={data.page} size={data.size} total={data.total} onPage={setPage} /></>}</Show></Block>
-    {person ? <PersonSheet key={person} id={person} onClose={() => open(null)} onChanged={read.reload} /> : null}</>;
+    {person ? <PersonSheet key={person} id={person} onClose={() => open(null)} onChanged={() => { read.reload(); tags.reload(); }} /> : null}</>;
 }
 function Standing({ row }: { row: Pick<Row, "restriction" | "status" | "confirmed" | "sells"> }) {
   if (row.status === "DELETED") return <Tag tone="bad">Account deleted</Tag>;
@@ -45,7 +46,7 @@ type Record_ = {
   restrictions: { id: string; kind: string; reason: string; from: string; until: string | null; ended: string | null }[] | null; sells: { id: string; type: string; name: string; status: string }[] | null; applications: { id: string; type: string; status: string; at: string }[] | null;
   totals: { posts: number; comments: number; followers: number; following: number; stories: number; events: number } | null; strikes: { at: string; kind: string; text: string; cleared: boolean }[] | null; wallets: { wallet: string; kobo: number }[] | null;
   plan: { tier: string; until: string } | null; gift: { id: string; tier: string; until: string; reason: string } | null; kira: { requests: number; likes: number; dislikes: number; last: string | null } | null; time: { minutes: number; last: string | null } | null; capabilities: string[] | null; streak: { current: number; longest: number } | null; reports: number;
-  support: { id: string; subject: string; status: string; at: string }[] | null; money: { spent: number; purchases: number; sold: number; sales: number } | null; payments: { kind: string; item: string; gross: number; at: string; bought: boolean }[] | null; owner: boolean; staff: boolean; deleted?: undefined;
+  support: { id: string; subject: string; status: string; at: string }[] | null; money: { spent: number; purchases: number; sold: number; sales: number } | null; payments: { kind: string; item: string; gross: number; at: string; bought: boolean }[] | null; tags: string[] | null; owner: boolean; staff: boolean; deleted?: undefined;
 };
 type Gone = { deleted: { id: string; email: string; name: string | null; username: string | null; school: string | null; joined: string | null; deletedAt: string; by: "SELF" | "STAFF"; reason: string; keepUntil: string; record: Record<string, unknown> } };
 type Part = "record" | "posted" | "activity";
@@ -66,6 +67,7 @@ export function PersonSheet({ id, onClose, onChanged }: { id: string; onClose():
         {live ? <p style={{ marginTop: 6 }}>{live.reason}{live.until ? ` Ends ${when(live.until)}.` : " No end date."}</p> : null}</div></div>
       <div className="d-row">{can("notifications.manage") ? <Button small icon="bolt" onClick={() => setTask("notice")}>Send a notice</Button> : null}{manage && !all.owner ? live ? <Button small onClick={() => void run("DELETE", `/v1/manage/users/${id}/restrictions/${live.id}`, undefined, "Restriction lifted", done)}>Lift restriction</Button> : <Button small kind="danger" onClick={() => setTask("restrict")}>Restrict</Button> : null}
         {can("users.verify") ? <Button small icon="shield" onClick={() => setTask("badge")}>{person.badge ? "Change the badge" : "Give a badge"}</Button> : null}{manage ? <Button small icon="edit" onClick={() => setTask("edit")}>Edit profile</Button> : null}{owner ? <Button small onClick={() => setTask("plan")}>{all.gift ? "Change free plan" : "Give a free plan"}</Button> : null}</div>
+      <Tags id={id} tags={all.tags ?? []} can={manage} onDone={done} />
       <Segments label="Part of the record" value={part} onChange={(value) => setPart(value as Part)} options={[{ value: "record", label: "Record" }, ...(can("content.view") ? [{ value: "posted", label: "Posts" }] : []), { value: "activity", label: "Activity" }]} />
       {part === "posted" ? <PostedList person={id} title="Everything they posted" /> : part === "activity" ? <Activity id={id} name={person.username || person.name || "account"} /> : <>
       <Figures items={[{ label: "Time in 30 days", value: minutes(all.time?.minutes ?? 0) }, { label: "Kira in 30 days", value: count(all.kira?.requests), note: all.kira?.likes || all.kira?.dislikes ? `${count(all.kira.likes)} liked, ${count(all.kira.dislikes)} disliked` : undefined }, ...(all.money ? [{ label: "Spent", value: money(all.money.spent), note: plural(number(all.money.purchases), "purchase") }, ...(number(all.money.sales) ? [{ label: "Sold", value: money(all.money.sold), note: plural(number(all.money.sales), "sale") }] : [])] : []), ...(all.totals ? [{ label: "Posts", value: count(all.totals.posts), note: `${plural(all.totals.comments, "comment")}, ${all.totals.stories === 1 ? "1 story" : `${count(all.totals.stories)} stories`}, ${plural(all.totals.events, "event")}` }, { label: "Followers", value: count(all.totals.followers), note: `Follows ${count(all.totals.following)}` }] : [])]} />
@@ -92,6 +94,15 @@ export function PersonSheet({ id, onClose, onChanged }: { id: string; onClose():
   </Sheet>;
 }
 
+/** Short labels such as "ambassador". Noah knows them too, and an email can go to everyone who has one. */
+function Tags({ id, tags, can, onDone }: { id: string; tags: string[]; can: boolean; onDone(): void }) {
+  const { act, busy } = useAct(), [text, setText] = useState(""), [open, setOpen] = useState(false), [error, setError] = useState("");
+  const change = async (tag: string, on: boolean) => { setError(""); const failed = await act("PUT", `/v1/admin/desk/people/${id}/tags`, { tag, on }, null, () => { setText(""); setOpen(false); onDone(); }); if (failed) setError(failed); };
+  if (!can && !tags.length) return null;
+  return <div className="d-stack d-stack--tight" style={{ gap: 8 }}><div className="d-chips" aria-label="Tags">{tags.map((tag) => can ? <button key={tag} type="button" className="d-chip" disabled={busy} aria-label={`Take off the tag ${tag}`} title="Take this tag off" onClick={() => void change(tag, false)}>{tag}<Icon name="close" size={15} /></button> : <Tag key={tag} tone="note">{tag}</Tag>)}
+      {can && !open ? <button type="button" className="d-chip" onClick={() => setOpen(true)}><Icon name="plus" size={15} />Add a tag</button> : null}</div>
+    {open ? <form className="d-row d-row--fill" onSubmit={(event) => { event.preventDefault(); if (text.trim()) void change(text.trim(), true); }}><Field label="Tag"><Text value={text} onChange={setText} max={40} placeholder="Ambassador" /></Field><Button kind="main" busy={busy} disabled={!text.trim()} onClick={() => void change(text.trim(), true)}>Add it</Button><Button kind="plain" onClick={() => setOpen(false)}>Cancel</Button></form> : null}<Trouble text={error} /></div>;
+}
 type Happened = { at: string; kind: string; detail: string; number: number | null };
 const lagos = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Lagos", dateStyle: "short", timeStyle: "medium" });
 /** What the number beside an action means. */
@@ -100,7 +111,7 @@ function Activity({ id, name }: { id: string; name: string }) {
   const [days, setDays] = useState("90"), [kind, setKind] = useState(""), [older, setOlder] = useState<Happened[]>([]), [ended, setEnded] = useState(false), [busy, setBusy] = useState(false), toast = useToast(), path = `/v1/admin/desk/people/${id}/activity`;
   const read = useRead<{ rows: Happened[]; kinds: Record<string, string> }>(`${path}?days=${days}&kind=${kind}`), rows = [...(read.data?.rows ?? []), ...older], names = read.data?.kinds ?? {}, start = <T,>(set: (value: T) => void) => (value: T) => { set(value); setOlder([]); setEnded(false); };
   const work = async (job: () => Promise<void>, done?: string) => { setBusy(true); try { await job(); if (done) toast(done); } catch (error) { toast(problem(error), true); } finally { setBusy(false); } };
-  const file = () => work(async () => { const all = await portalApi<{ rows: Happened[]; kinds: Record<string, string> }>(`${path}?days=${days}&kind=${kind}&file=1`, { cache: "no-store", timeoutMs: 60_000 }); downloadCsv(`campus-one-activity-${name.replace(/[^a-z0-9_-]+/gi, "-").toLowerCase()}.csv`, ["When (Lagos)", "What", "Detail", "Number"], all.rows.map((item) => ({ "When (Lagos)": lagos.format(new Date(item.at)), What: all.kinds[item.kind] ?? item.kind, Detail: item.detail, Number: item.number ?? "" }))); }, "Activity downloaded");
+  const file = () => work(async () => { const all = await portalApi<{ rows: Happened[]; kinds: Record<string, string> }>(`${path}?days=${days}&kind=${kind}&file=1`, { cache: "no-store", timeoutMs: 60_000 }); downloadCsv(`kampusone-activity-${name.replace(/[^a-z0-9_-]+/gi, "-").toLowerCase()}.csv`, ["When (Lagos)", "What", "Detail", "Number"], all.rows.map((item) => ({ "When (Lagos)": lagos.format(new Date(item.at)), What: all.kinds[item.kind] ?? item.kind, Detail: item.detail, Number: item.number ?? "" }))); }, "Activity downloaded");
   const more = () => work(async () => { const next = await portalApi<{ rows: Happened[] }>(`${path}?days=${days}&kind=${kind}&before=${encodeURIComponent(new Date(rows.at(-1)!.at).toISOString())}`, { cache: "no-store" }); setOlder([...older, ...next.rows]); setEnded(next.rows.length < 80); });
   return <Block title="Activity" note="Private messages and questions to Kira are never shown here." side={<Button small icon="down" busy={busy} onClick={() => void file()}>Download as CSV</Button>}>
     <div className="d-row" style={{ marginBottom: 12 }}><Pick small label="Period" value={days} onChange={start(setDays)} options={[{ value: "7", label: "Last 7 days" }, { value: "30", label: "Last 30 days" }, { value: "90", label: "Last 90 days" }, { value: "365", label: "Last year" }, { value: "730", label: "Last 2 years" }]} /><Pick small label="What" value={kind} onChange={start(setKind)} options={[{ value: "", label: "Everything" }, ...Object.entries(names).map(([value, label]) => ({ value, label }))]} /></div>
@@ -113,7 +124,7 @@ const keptTitle = (item: Kept) => String(item.title ?? item.item ?? item.subject
 function DeletedSheet({ gone, onClose }: { gone: Gone["deleted"]; onClose(): void }) {
   const profile = (gone.record.profile ?? {}) as Record<string, string | null>, lists = sectionNames.map(([key, label]) => ({ key, label, rows: (Array.isArray(gone.record[key]) ? gone.record[key] : []) as Kept[] })).filter((part) => part.rows.length), [open, setOpen] = useState<string | null>(null);
   const flat = (value: unknown): string => value === null || value === undefined ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
-  const download = () => downloadCsv(`campus-one-deleted-${(gone.username ?? gone.id).toLowerCase()}.csv`, ["Section", "Date (Lagos)", "Title", "Text", "Status", "Amount (naira)", "More"], [
+  const download = () => downloadCsv(`kampusone-deleted-${(gone.username ?? gone.id).toLowerCase()}.csv`, ["Section", "Date (Lagos)", "Title", "Text", "Status", "Amount (naira)", "More"], [
     ...Object.entries({ email: gone.email, ...profile, joined: gone.joined, deleted: gone.deletedAt, "deleted by": gone.by === "SELF" ? "The person" : "Staff", reason: gone.reason, "kept until": gone.keepUntil }).map(([key, value]) => ({ Section: "Account", Title: key, Text: flat(value) })),
     ...lists.flatMap((part) => part.rows.map((item) => { const { at, title, text, status, kobo, ...rest } = item; return { Section: part.label, "Date (Lagos)": at ? lagos.format(new Date(String(at))) : "", Title: flat(title ?? item.item ?? item.subject ?? item.name ?? ""), Text: flat(text ?? item.reason ?? ""), Status: flat(status), "Amount (naira)": kobo === undefined || kobo === null ? "" : Number(kobo) / 100, More: flat(rest) }; }))]);
   return <Sheet wide title={gone.name || "Deleted account"} lead={[gone.email, gone.school].filter(Boolean).join(", ")} onClose={onClose}><div className="d-stack d-stack--tight">
@@ -160,5 +171,5 @@ function Streak({ now, onClose, onSend }: { now: number; onClose(): void; onSend
 /** Personal data leaves the dashboard here, so the reason goes to the audit log first. */
 function SaveList({ onClose }: { onClose(): void }) {
   const { at, school, schoolName } = useDesk(), { act } = useAct();
-  return <Decide title="Download the list of people" lead={`${school ? schoolName(school) : "Every school"}. Names, emails, school and state, as a file for Excel or Sheets.`} verb="Download" reasons={["Preparing a report", "A school asked for its numbers"]} hint="Kept in the audit log. The file holds personal data: keep it private and delete it when you are done." onClose={onClose} onSend={(reason) => act("POST", at("/v1/admin/workspaces/users/export"), { reason }, "List downloaded", (result) => { const file = result as unknown as { filename: string; columns: string[]; rows: Record<string, unknown>[] }; downloadCsv(file.filename.replace("kampusone", "campus-one"), file.columns, file.rows); onClose(); }, 60_000)} />;
+  return <Decide title="Download the list of people" lead={`${school ? schoolName(school) : "Every school"}. Names, emails, school and state, as a file for Excel or Sheets.`} verb="Download" reasons={["Preparing a report", "A school asked for its numbers"]} hint="Kept in the audit log. The file holds personal data: keep it private and delete it when you are done." onClose={onClose} onSend={(reason) => act("POST", at("/v1/admin/workspaces/users/export"), { reason }, "List downloaded", (result) => { const file = result as unknown as { filename: string; columns: string[]; rows: Record<string, unknown>[] }; downloadCsv(file.filename.replace("kampusone", "kampusone"), file.columns, file.rows); onClose(); }, 60_000)} />;
 }

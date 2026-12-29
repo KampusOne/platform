@@ -71,7 +71,7 @@ export function titleOfYear(year: Year): { title: string; why: string } {
 /** Draws the picture for a story on WhatsApp or Instagram. It is a private file of its owner, drawn again only when the numbers changed. */
 export async function yearCard(env: Bindings, user: { id: string; universityId?: string | null }, name: string, year: Year): Promise<string> {
   if (!env.JWT_SECRET || !env.PRIVATE_BUCKET) throw new Error("CARD_NOT_CONFIGURED");
-  const facts = ([["days on Campus One", year.activeDays], ["days in a row", (year.longestRun?.days ?? 0) > 1 ? year.longestRun!.days : 0], ["questions to Kira", year.questions], ["people saw your posts", year.viewers], ["likes on your posts", year.likesReceived], ["posts you read", year.postsSeen]] as [string, number][]).filter(([, value]) => value > 0).slice(0, 4);
+  const facts = ([["days on KampusOne", year.activeDays], ["days in a row", (year.longestRun?.days ?? 0) > 1 ? year.longestRun!.days : 0], ["questions to Kira", year.questions], ["people saw your posts", year.viewers], ["likes on your posts", year.likesReceived], ["posts you read", year.postsSeen]] as [string, number][]).filter(([, value]) => value > 0).slice(0, 4);
   const body = JSON.stringify({ kind: "year", year: year.year, name: name.slice(0, 40), title: titleOfYear(year).title, facts, topic: year.topics[0]?.name.slice(0, 40) ?? null }), hash = await sha256(body), db = database(env);
   const had = firstRow(await db.execute<{ card_media: string | null; card_hash: string | null }>(sql`select c.card_media,c.card_hash from app_private.year_choices c join public.media_objects m on m.id=c.card_media and m.deleted_at is null where c.user_id=${user.id}::uuid`));
   if (had?.card_media && had.card_hash === hash) return had.card_media;
@@ -81,7 +81,7 @@ export async function yearCard(env: Bindings, user: { id: string; universityId?:
   if (bytes.byteLength < 5_000 || bytes.byteLength > 3_000_000) throw new Error("CARD_SIZE");
   await env.PRIVATE_BUCKET.put(key, bytes, { httpMetadata: { contentType: "image/jpeg" } });
   try {
-    await db.execute(sql`with made as (insert into public.media_objects(id,owner_user_id,institution_id,kind,object_key,content_type,size_bytes,original_name) values(${id}::uuid,${user.id}::uuid,${user.universityId ?? null}::uuid,'message',${key},'image/jpeg',${bytes.byteLength},${"My " + year.year + " on Campus One.jpg"}) returning id),
+    await db.execute(sql`with made as (insert into public.media_objects(id,owner_user_id,institution_id,kind,object_key,content_type,size_bytes,original_name) values(${id}::uuid,${user.id}::uuid,${user.universityId ?? null}::uuid,'message',${key},'image/jpeg',${bytes.byteLength},${"My " + year.year + " on KampusOne.jpg"}) returning id),
       old as (update public.media_objects set deleted_at=now() where id=${had?.card_media ?? null}::uuid returning id)
       insert into app_private.year_choices(user_id,card_media,card_hash) select ${user.id}::uuid,made.id,${hash} from made on conflict(user_id) do update set card_media=excluded.card_media,card_hash=excluded.card_hash,updated_at=now()`);
   } catch (error) { await env.PRIVATE_BUCKET.delete(key); throw error; }

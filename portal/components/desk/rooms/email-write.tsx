@@ -19,7 +19,7 @@ export const looks: { id: string; name: string; use: string; page: string; card:
   { id: "poster", name: "Poster", use: "A new feature or an announcement", page: "#F4F0EB", card: "#fff", ink: "#29231F", mark: "#C35D38" }, { id: "news", name: "Newspaper", use: "Campus news with several stories", page: "#fff", card: "#fff", ink: "#29231F", mark: "#29231F" },
   { id: "invite", name: "Invitation", use: "Events, with a table for time and place", page: "#143A2F", card: "#143A2F", ink: "#F3F6EE", mark: "#F3F6EE" }, { id: "offer", name: "Offer", use: "Discounts, with a code box", page: "#F7E9DF", card: "#fff", ink: "#29231F", mark: "#C35D38" },
   { id: "letter", name: "Letter", use: "A personal word from one person", page: "#fff", card: "#fff", ink: "#29231F", mark: "#29231F" }, { id: "notice", name: "Notice", use: "Payments, accounts and service changes", page: "#EEF1F0", card: "#fff", ink: "#29231F", mark: "#143A2F" },
-  { id: "night", name: "Night", use: "The first Campus One look", page: "#221D1A", card: "#29231F", ink: "#FBF7F2", mark: "#C35D38" },
+  { id: "night", name: "Night", use: "The first KampusOne look", page: "#221D1A", card: "#29231F", ink: "#FBF7F2", mark: "#C35D38" },
 ];
 function LookDrawing({ look, banner }: { look: (typeof looks)[number]; banner?: string }) {
   const bar = (width: number, height = 4, color = look.ink, more?: React.CSSProperties) => <i style={{ display: "block", width: `${width}%`, height, borderRadius: 2, background: color, ...more }} />, centre = look.id === "invite", soft = `${look.ink}55`;

@@ -93,7 +93,7 @@ export async function chooseChannel(env: Bindings, settings: NoahSettings, id: s
   if (info?.is_archived) throw new AppError(400, "BAD_REQUEST", slackProblem("is_archived"));
   // A public channel can be joined without an invitation. For a private one Slack says no, and the message below explains it.
   if (about.ok && info && !info.is_member && !info.is_private) await answer(settings.token, "conversations.join", { channel: id });
-  await postOrExplain(env, settings.token, id, "Noah here. I will post Campus One alerts in this channel. Mention me or send me a direct message when you need something.");
+  await postOrExplain(env, settings.token, id, "Noah here. I will post KampusOne alerts in this channel. Mention me or send me a direct message when you need something.");
   const channel = { id, name: (info?.name ?? known ?? "").trim().replace(/^#/, "") || id };
   await saveChannel(env, channel);
   return channel;
@@ -104,7 +104,7 @@ export const lastSlackEvent = (env: Bindings) => database(env).execute<{ at: str
 export async function watchSlack(env: Bindings) {
   const settings = await noahSettings(env);
   if (!settings.enabled || !settings.token) return "not connected";
-  const state = settings.slackState, age = state.at ? Date.now() - Date.parse(state.at) : Infinity, healthy = state.at && !state.problem && !state.missing?.length && settings.channel;
+  const state = settings.slackState, age = state.at ? Date.now() - Date.parse(state.at) : Infinity, healthy = state.at && !state.problem && !state.missing?.length;
   if (age < (healthy ? 24 : 1) * 3_600_000) return "checked lately";
   const check = await checkSlack(env, settings);
   console.info(JSON.stringify({ level: "info", event: "noah.slack_checked", problem: check.problem?.code ?? null, missing: check.missing, channels: check.channels.length, member: check.channels.filter((channel) => channel.member).length, chosen: Boolean(settings.channel) }));

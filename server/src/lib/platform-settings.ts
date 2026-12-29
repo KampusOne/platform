@@ -63,8 +63,11 @@ export const settingSchemas = {
     answers: z.enum(["best", "faster"]).default("best"),
     /** Expressive tries the most natural voice first and falls back to the standard one. */
     voice: z.enum(["standard", "expressive"]).default("expressive"),
-    /** Characters the standard voice may read in one day, for everyone together. 0 means no limit. Raise it on a paid Cloudflare plan. */
-    voiceCharacters: z.number().int().min(0).max(5_000_000).default(2_500),
+    /**
+     * Characters the standard voice may read in one day, for everyone together. 0 means no limit. Raise it on a paid Cloudflare plan.
+     * A thousand characters cost more than a quarter of the free daily allowance, which Kira's and Noah's answers share.
+     */
+    voiceCharacters: z.number().int().min(0).max(5_000_000).default(1_000),
     studyNotice: z.string().trim().min(10).max(200).default("Study answers can take 1 to 5 minutes while Kira reads and checks your material."),
     assistantName: z.string().trim().min(2).max(30).default("Kira"),
     extraGuidance: z.string().trim().max(1500).default(""),

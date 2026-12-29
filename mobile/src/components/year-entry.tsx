@@ -16,8 +16,8 @@ export function YearEntry() {
   const { user } = useAuth(), year = yearSeason(), key = year && user ? "year-entry." + year + "." + user.id : "", [hidden, setHidden] = useState(true);
   useEffect(() => { let live = true; if (key) void readCache<boolean>(key).then((closed) => { if (live) setHidden(closed === true); }, () => { if (live) setHidden(false); }); return () => { live = false; }; }, [key]);
   if (!key || hidden) return null;
-  return <View style={styles.card}><Pressable accessibilityRole="button" accessibilityLabel={`Open your ${year} on Campus One`} onPress={() => router.push("/your-year")} style={({ pressed }) => [styles.open, pressed && { opacity: .8 }]}>
-      <Text style={styles.figure}>{year}</Text><View style={{ flex: 1, minWidth: 0 }}><Text style={styles.title}>Your year on Campus One</Text><Text style={styles.words}>See what you did, and share it.</Text></View></Pressable>
+  return <View style={styles.card}><Pressable accessibilityRole="button" accessibilityLabel={`Open your ${year} on KampusOne`} onPress={() => router.push("/your-year")} style={({ pressed }) => [styles.open, pressed && { opacity: .8 }]}>
+      <Text style={styles.figure}>{year}</Text><View style={{ flex: 1, minWidth: 0 }}><Text style={styles.title}>Your year on KampusOne</Text><Text style={styles.words}>See what you did, and share it.</Text></View></Pressable>
     <Pressable accessibilityRole="button" accessibilityLabel="Hide this" hitSlop={8} onPress={() => { setHidden(true); void writeCache(key, true).catch(() => undefined); }} style={styles.close}><Ionicons name="close" size={19} color="#B7CBBF" /></Pressable></View>;
 }
 /** Off means that nothing is counted, and what was counted is deleted at once. */

@@ -97,7 +97,7 @@ export function slackManifest(api: string) {
       bot_user: { display_name: "Noah", always_online: true },
       slash_commands: [{ command: "/noah", url: api + "/v1/slack/commands", description: "Ask Noah about KampusOne", usage_hint: "how are sales this week?", should_escape: false }],
     },
-    oauth_config: { scopes: { bot: ["app_mentions:read", "chat:write", "chat:write.public", "channels:read", "channels:join", "channels:history", "groups:read", "groups:history", "im:history", "im:read", "im:write", "commands", "reactions:write", "users:read"] } },
+    oauth_config: { scopes: { bot: ["app_mentions:read", "chat:write", "chat:write.public", "channels:read", "channels:join", "channels:history", "groups:read", "groups:history", "im:history", "im:read", "im:write", "commands", "reactions:write", "users:read", "files:read"] } },
     settings: {
       event_subscriptions: { request_url: api + "/v1/slack/events", bot_events: ["app_mention", "member_joined_channel", "message.im"] },
       interactivity: { is_enabled: true, request_url: api + "/v1/slack/interactivity" },
@@ -106,3 +106,7 @@ export function slackManifest(api: string) {
   };
   return { manifest, url: "https://api.slack.com/apps?new_app=1&manifest_json=" + encodeURIComponent(JSON.stringify(manifest)) };
 }
+
+/** Slack sends links, addresses and channels in its own marks and hides three letters. This gives back what the person typed. */
+export const slackWords = (text: string) => text.replace(/<((?:https?|kampusone):[^|>\s]+)(?:\|[^>]*)?>/g, "$1").replace(/<(?:mailto|tel):([^|>\s]+)(?:\|[^>]*)?>/g, "$1").replace(/<#[A-Z0-9]+\|([^>]*)>/g, "#$1").replace(/<!(here|channel|everyone)(?:\|[^>]*)?>/g, "@$1")
+  .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");

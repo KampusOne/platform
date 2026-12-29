@@ -27,7 +27,7 @@ test('a quiet year has no page with a zero on it', () => {
 test('a busy year tells its numbers in plain words', () => {
   const pages = yearPages({ year: 2026, open: true, off: false, title: 'Iron streak', why: 'x', summary: { ...empty, activeDays: 82, longestRun: { days: 44, from: '2026-11-16', to: '2026-12-29' }, minutes: 687, busiestHour: 21, busiestMonth: 12, posts: 1, viewers: 1, campusViewers: 229, likesReceived: 1, bestPost: { id: 'x', title: 'Lost ID card', likes: 1, views: 1 }, questions: 1, quizzes: 1, topics: [{ name: 'Chemistry', questions: 41 }], postsSeen: 88, favourite: { id: 'y', name: 'Ifeanyi', username: null, photo: null, times: 6 }, foundPadi: true, newFollowers: 2 } }, '');
   const say = key => { const page = pages.find(item => item.key === key); return [page.before, page.figure, page.after, page.quote, page.note].filter(Boolean).join(' '); };
-  assert.equal(say('start'), 'This was 2026 on Campus One');
+  assert.equal(say('start'), 'This was 2026 on KampusOne');
   assert.equal(say('days'), 'You were here on 82 days Your longest run was 44 days, from 16 November to 29 December.');
   assert.equal(say('time'), 'You spent 11 hours in the app Mostly around 9 PM. December was your busiest month.');
   assert.equal(say('kira'), 'You asked Kira 1 question 1 quiz');

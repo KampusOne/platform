@@ -47,7 +47,7 @@ deskGroupRoutes.post("/desk/groups/:kind/:id/restore", async (c) => {
 /** What is behind a link from the app: a post, a product, a group or a person. */
 deskGroupRoutes.get("/desk/open", async (c) => {
   const scope = await scopeOf(c, "content.view"), target = readLink((c.req.query("link") ?? "").slice(0, 400));
-  if (!target) throw new AppError(400, "BAD_REQUEST", "That is not a Campus One link. In the app, press Share and copy the link.");
+  if (!target) throw new AppError(400, "BAD_REQUEST", "That is not a KampusOne link. In the app, press Share and copy the link.");
   if (target.type === "message") throw new AppError(403, "FORBIDDEN", "Private messages are not opened here. Ask the person to report the message.");
   if (target.type === "content") {
     const content = await openContent(c.env, scope, target.kind, target.id);

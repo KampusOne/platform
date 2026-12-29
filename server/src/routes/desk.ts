@@ -11,6 +11,7 @@ import { id, input } from "../lib/input";
 import { insightPeriod } from "../lib/insights";
 import { setting } from "../lib/platform-settings";
 import { currentUser } from "../middleware/auth";
+import { allTags, tagName, tagPeople, tagsOf } from "../noah/notes";
 import { cloudSpeech, encoded, voiceService } from "../services/kira-studio";
 import { expressivePaused, expressiveVoice, reserveVoice } from "../services/kira-voice";
 import type { Bindings, Variables } from "../types";
@@ -39,11 +40,11 @@ const kinds = ["all", "students", "sellers", "staff", "paying", "badge", "restri
 /** The owner alone sees money totals and the records of deleted accounts. */
 const ownerOnly = (c: AppContext) => isOwner(currentUser(c));
 deskRoutes.get("/desk/people", async (c) => {
-  const scope = await scopeOf(c, "users.view"), kind = z.enum(kinds).catch("all").parse(c.req.query("kind")), sort = z.enum(["new", "seen", "name"]).catch("new").parse(c.req.query("sort"));
+  const scope = await scopeOf(c, "users.view"), kind = z.enum(kinds).catch("all").parse(c.req.query("kind")), sort = z.enum(["new", "seen", "name"]).catch("new").parse(c.req.query("sort")), tag = tagName(c.req.query("tag") ?? "");
   const deleted = sql`select d.user_id id,d.email,d.name,d.username,null::text photo,d.school_id "schoolId",s.name school,d.record->'profile'->>'level' level,'DELETED' status,null::text restriction,'UNVERIFIED' verification,false badge,null::text plan,true confirmed,d.joined_at joined,d.deleted_at seen,null::text[] sells
       from app_private.deleted_accounts d left join public.universities s on s.id=d.school_id where (${scope}::uuid is null or d.school_id=${scope}::uuid) and ${matches(sql`concat_ws(' ',d.email,d.name,d.username,d.record->'profile'->>'matric')`, c.req.query("q"))}`;
   if (kind === "deleted") { if (!ownerOnly(c)) throw new AppError(403, "FORBIDDEN", "Only the owner can open deleted accounts."); return c.json(await list(c, deleted, sql`seen desc,id`)); }
-  const withDeleted = ownerOnly(c) && kind === "all" && words(c.req.query("q")).length > 0;
+  const withDeleted = ownerOnly(c) && kind === "all" && !tag && words(c.req.query("q")).length > 0;
   const only = { all: sql`true`, deleted: sql`false`, students: sql`not exists(select 1 from public.agent_profiles a where a.user_id=u.id) and not exists(select 1 from app_private.staff_access s where s.user_id=u.id)`, sellers: sql`exists(select 1 from public.agent_profiles a where a.user_id=u.id)`,
     staff: sql`(exists(select 1 from app_private.staff_access s where s.user_id=u.id and s.status='ACTIVE') or exists(select 1 from public.operator_roles r where r.user_id=u.id))`, paying: sql`plan.tier is not null`, badge: sql`coalesce(p.public_badge_verified,false)`,
     restricted: sql`(u.status<>'ACTIVE' or ban.kind is not null)`, unverified: sql`u.email_verified_at is null` }[kind];
@@ -54,7 +55,7 @@ deskRoutes.get("/desk/people", async (c) => {
     from public.users u left join public.profiles p on p.user_id=u.id and p.deleted_at is null left join public.universities s on s.id=p.university_id
       left join lateral (select kind from public.account_restrictions r where r.user_id=u.id and r.revoked_at is null and r.starts_at<=now() and (r.ends_at is null or r.ends_at>now()) order by r.starts_at desc limit 1) ban on true
       left join lateral (select tier from (select a.tier from app_private.ai_subscriptions a where a.user_id=u.id and a.status='ACTIVE' and a.current_period_end>now() union all select g.tier from app_private.plan_gifts g where g.user_id=u.id and g.ended_at is null and g.ends_at>now()) t order by tier='pro' desc limit 1) plan on true
-    where u.deleted_at is null and (${scope}::uuid is null or p.university_id=${scope}::uuid) and ${only} and ${matches(sql`concat_ws(' ',u.email,p.display_name,p.username,p.matriculation_number)`, c.req.query("q"))}${withDeleted ? sql` union all ${deleted}` : sql``}`, order));
+    where u.deleted_at is null and (${scope}::uuid is null or p.university_id=${scope}::uuid) and ${only}${tag ? sql` and exists(select 1 from app_private.person_tags t where t.user_id=u.id and lower(t.tag)=lower(${tag}))` : sql``} and ${matches(sql`concat_ws(' ',u.email,p.display_name,p.username,p.matriculation_number)`, c.req.query("q"))}${withDeleted ? sql` union all ${deleted}` : sql``}`, order));
 });
 
 /** Everything about one person that is not on their public profile. The view itself is recorded. */
@@ -84,6 +85,7 @@ deskRoutes.get("/desk/people/:id", async (c) => {
       (select jsonb_agg(capability) from app_private.publishing_capabilities where user_id=u.id and revoked_at is null) capabilities,
       (select jsonb_build_object('current',current_days,'longest',longest_days) from public.user_streaks where user_id=u.id) streak,
       (select count(*)::int from public.feed_reports r join public.feed_posts o on o.id=r.post_id where o.author_user_id=u.id) reports,
+      (select jsonb_agg(t.tag order by t.added_at) from app_private.person_tags t where t.user_id=u.id) tags,
       (select jsonb_agg(jsonb_build_object('id',t.id,'subject',t.subject,'status',t.status,'at',t.created_at) order by t.created_at desc) from (select * from public.support_requests where user_id=u.id order by created_at desc limit 6) t) support,
       case when ${money} then (select jsonb_build_object('spent',coalesce(sum(gross_kobo) filter(where buyer_id=u.id),0),'purchases',count(*) filter(where buyer_id=u.id),'sold',coalesce(sum(gross_kobo) filter(where seller_id=u.id),0),'sales',count(*) filter(where seller_id=u.id)) from app_private.paid_sales where buyer_id=u.id or seller_id=u.id) end money,
       case when ${money} then (select jsonb_agg(to_jsonb(x)) from (select kind,item,gross_kobo gross,paid_at at,buyer_id=u.id bought from app_private.paid_sales where buyer_id=u.id or seller_id=u.id order by paid_at desc limit 12) x) end payments,
@@ -106,6 +108,18 @@ deskRoutes.get("/desk/posted", async (c) => {
     where v.kind<>'PROFILE' and (${kind}::text is null or v.kind=${kind}) and (${scope}::uuid is null or v.institution_id=${scope}::uuid) and (${person}::uuid is null or v.author_id=${person}::uuid) and (${shown}::text is null or v.visible=(${shown}='live')) and ${matches(sql`concat_ws(' ',v.title,v.content,p.display_name,p.username)`, c.req.query("q"))}`, sql`at desc,id`);
   const rows = found.rows as { kind: string; id: string }[], files = await reviewFiles(c.env, apiOrigin(c), rows.map(({ kind: name, id: item }) => ({ kind: name, id: item }))).catch(() => new Map<string, never>());
   return c.json({ ...found, rows: rows.map((row) => ({ ...row, files: files.get(row.id) ?? [] })) });
+});
+/** Tags that staff put on people. Noah uses the same ones, so an email can go to everyone with a tag. */
+deskRoutes.get("/desk/tags", async (c) => { await scopeOf(c, "users.view"); return c.json({ tags: await allTags(c.env) }); });
+deskRoutes.put("/desk/people/:id/tags", async (c) => {
+  const target = id(c.req.param("id")), user = currentUser(c), change = await input(c, z.object({ tag: z.string().trim().min(1).max(60), on: z.boolean() }).strict());
+  const person = firstRow(await database(c.env).execute<{ school: string | null }>(sql`select p.university_id school from public.users u left join public.profiles p on p.user_id=u.id where u.id=${target}::uuid and u.deleted_at is null`));
+  if (!person) throw new AppError(404, "NOT_FOUND", "This account does not exist any more.");
+  await resolveAdminScope(c.env, user, person.school ?? undefined, "users.manage");
+  if (change.on && (await tagsOf(c.env, target)).length >= 20) throw new AppError(409, "CONFLICT", "A person can have up to 20 tags. Take one off first.");
+  const changed = await tagPeople(c.env, user.id, [target], change.tag, !change.on);
+  if (changed) await recordAudit(c.env, { actorUserId: user.id, universityId: person.school, action: change.on ? "user.tag.added" : "user.tag.removed", targetType: "user", targetId: target, requestId: c.get("requestId"), metadata: { tag: tagName(change.tag) } });
+  return c.json({ tags: await tagsOf(c.env, target) });
 });
 /** A warning that was wrong, or a person who has done better since. */
 deskRoutes.post("/desk/people/:id/warnings/clear", async (c) => {
@@ -167,7 +181,7 @@ deskRoutes.post("/desk/people/:id/plan", async (c) => {
   const gift = await input(c, z.object({ tier: z.enum(["standard", "pro"]).nullable(), days: z.number().int().min(1).max(366).default(30), reason: z.string().trim().min(5).max(600) }).strict() as z.ZodType<{ tier: "standard" | "pro" | null; days: number; reason: string }>);
   const saved = firstRow(await database(c.env).execute<{ until: string | null }>(sql`with ended as (update app_private.plan_gifts set ended_at=now() where user_id=${target}::uuid and ended_at is null and ends_at>now() returning id),
       given as (insert into app_private.plan_gifts(user_id,tier,ends_at,reason,given_by) select u.id,${gift.tier},now()+make_interval(days=>${gift.days}),${gift.reason},${user.id}::uuid from public.users u where u.id=${target}::uuid and u.deleted_at is null and ${gift.tier}::text is not null returning user_id,ends_at),
-      told as (insert into public.in_app_notifications(user_id,title,body,path,dedupe_key) select user_id,${`You have Kira ${gift.tier === "pro" ? "Pro" : "Standard"} for ${gift.days} days`},'Campus One added it to your account at no cost.','/ai','plan-gift:'||gen_random_uuid() from given returning id)
+      told as (insert into public.in_app_notifications(user_id,title,body,path,dedupe_key) select user_id,${`You have Kira ${gift.tier === "pro" ? "Pro" : "Standard"} for ${gift.days} days`},'KampusOne added it to your account at no cost.','/ai','plan-gift:'||gen_random_uuid() from given returning id)
     select (select ends_at from given) until,(select count(*) from ended) ended,(select count(*) from told) told`));
   if (gift.tier && !saved?.until) throw new AppError(404, "NOT_FOUND", "This account does not exist any more.");
   await recordAudit(c.env, { actorUserId: user.id, action: gift.tier ? "plan.given" : "plan.gift.ended", targetType: "user", targetId: target, requestId: c.get("requestId"), metadata: gift });

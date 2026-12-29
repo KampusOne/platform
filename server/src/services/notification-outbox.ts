@@ -37,7 +37,7 @@ export async function deliverQueuedNotifications(env: Bindings) {
       signal: AbortSignal.timeout(8000),
       body: JSON.stringify({
         from: env.RESEND_FROM_EMAIL, to: [row.email], subject: row.subject, ...(thread ? { headers: thread, ...(answersTo ? { reply_to: answersTo } : {}) } : {}),
-        ...renderTransactionalEmail({ subject: row.subject, label: support ? "Campus One Support" : "Account update", heading: support ? row.subject.replace(/^Re: /, "") : row.subject, intro: row.body, note: !thread ? "For help with your account, open Support in KampusOne settings." : inbox ? "Reply to this email to answer us." : "To answer us, open Help & support in the app." }),
+        ...renderTransactionalEmail({ subject: row.subject, label: support ? "KampusOne Support" : "Account update", heading: support ? row.subject.replace(/^Re: /, "") : row.subject, intro: row.body, note: !thread ? "For help with your account, open Support in KampusOne settings." : inbox ? "Reply to this email to answer us." : "To answer us, open Help & support in the app." }),
       }),
     }).catch(() => null);
     await response?.body?.cancel().catch(() => undefined);

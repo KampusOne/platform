@@ -17,7 +17,7 @@ export default function Teach() {
   async function download() {
     try {
       const link = document.createElement("a");
-      link.href = URL.createObjectURL(await portalBlob("/v1/admin/noah/lessons-file")); link.download = "campus-one-training.jsonl"; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+      link.href = URL.createObjectURL(await portalBlob("/v1/admin/noah/lessons-file")); link.download = "kampusone-training.jsonl"; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 4000);
     } catch (caught) { toast(problem(caught), true); }
   }
   return <><Head title="Teach Kira and Noah" lead="What you write here is used from the next question on. They trust it over their own guess."><Button kind="main" icon="plus" onClick={() => setOpen("new")}>Teach something</Button><Button icon="upload" onClick={() => setMany(true)}>Add many at once</Button></Head>

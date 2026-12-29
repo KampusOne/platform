@@ -3,15 +3,17 @@ import { tool, type Tool } from "./tools";
 
 /**
  * Noah has more than fifty tools. A few are always on his desk. The others lie in drawers that open when the
- * talk is about them, so he reads less, chooses better and costs less.
+ * talk is about them, so he reads less, chooses better and the free allowance lasts longer.
  */
-const always = new Set(["business_report", "look_up_data", "work_waiting", "find_people", "customer_record", "open_link", "take_down", "put_back", "check_action", "remind_me", "teach", "open_tools"]);
+const always = new Set(["business_report", "work_waiting", "customer_record", "open_link", "take_down", "put_back", "check_action", "my_list", "remind_me", "open_tools"]);
 export const drawers = {
+  numbers: { holds: "counting, ranking and comparing anything with your own query, and finding people", words: /how many|how much|number of|\bcount|\bmost|\btop\b|\bbest|\bleast|average|\brank|\blist\b|\bwhich|\bwho\b|compare|between|\bsince|percent|trend|chart|graph|\bdata|level|depart|facult|\bsell|\bbuy|\bbought|\border|wallet|payout|refund|joined|sign.?up|active|online|streak|kira|\buser|student|person|people|name|@/i, tools: ["look_up_data", "find_people"] },
   messages: { holds: "emails, notices to people, support requests and appeals", words: /e-?mail|\bmail|notice|notif|messag|\btell\b|inform|announce|support|appeal|complain|repl(?:y|ied)|follow.?up|remind|newsletter|subject line|resend|cancel/i, tools: ["prepare_email", "prepare_notice", "cancel_prepared", "my_reminders", "support_inbox", "read_support", "reply_to_support", "reply_to_email"] },
   news: { holds: "campus news and the newsletter account", words: /\bnews|newsletter|headline|\bstory|\bstories|trend|asuu|strike|publish|post (?:about|on|this)|article|blog/i, tools: ["newsroom", "post_news", "skip_news", "edit_news", "look_for_news", "campus_news", "read_story", "prepare_news_post", "trending_now"] },
-  content: { holds: "finding, checking and removing posts and other content, groups, badges, reach and Trending, suspending people", words: /\bpost|content|take.{0,12}down|remov|delet|put.{0,12}back|restore|report|flag|review|inappropriate|insult|nud|group|\bchat|communit|study|badge|verif|boost|reach|trend|algorithm|\bban|suspend|restrict|views|likes|video|product|tutorial|material/i, tools: ["find_content", "content_to_review", "scan_content", "prepare_takedown", "prepare_restore", "find_groups", "group_members", "trending_now", "change_reach", "set_badge", "prepare_restriction"] },
-  staff: { holds: "who may open the dashboard, new logins, and turning parts of the app on or off", words: /staff|admin|access|log.?in|permission|role|\bcmo|\bceo|manager|co-?founder|switch|turn (?:on|off)|disable|enable|restrict|feature/i, tools: ["show_access", "prepare_staff_access", "prepare_staff_account", "prepare_app_switch", "prepare_restriction"] },
-  system: { holds: "storage, system health, repairs, the app's code and what Kira and you were taught", words: /storage|space|bucket|system|health|slow|crash|error|\bbug|\bfix|repair|\bcode|broken|not work|fail|job|server|database|taught|remember|from now on|kira/i, tools: ["storage_report", "system_health", "run_repair", "work_on_code", "what_we_taught"] },
+  people: { holds: "tags on people, badges, suspending or banning", words: /\btag|\blabel|ambassador|\bvip\b|segment|badge|verif|\bban|suspend|restrict|punish/i, tools: ["tag_people", "people_with_tag", "set_badge", "prepare_restriction", "find_people"] },
+  content: { holds: "finding, checking and removing posts and other content, pictures, groups, reach and Trending", words: /\bpost|content|take.{0,12}down|remov|delet|put.{0,12}back|restore|report|flag|review|inappropriate|insult|nud|group|\bchat|communit|study|boost|reach|trend|algorithm|views|likes|video|picture|photo|image|product|tutorial|material/i, tools: ["find_content", "content_to_review", "scan_content", "look_at_picture", "prepare_takedown", "prepare_restore", "find_groups", "group_members", "trending_now", "change_reach"] },
+  staff: { holds: "who may open the dashboard, new logins, and turning parts of the app on or off", words: /staff|admin|access|log.?in|permission|role|\bcmo|\bceo|manager|co-?founder|switch|turn (?:on|off)|disable|enable|restrict|feature/i, tools: ["show_access", "prepare_staff_access", "prepare_staff_account", "prepare_app_switch"] },
+  system: { holds: "storage, system health, repairs, the app's code and what Kira and you were taught", words: /storage|space|bucket|system|health|slow|crash|error|\bbug|\bfix|repair|\bcode|broken|not work|fail|\bjob|server|database|taught|teach|remember|from now on|always|never|wrong|should (?:say|know)/i, tools: ["storage_report", "system_health", "run_repair", "work_on_code", "teach", "what_we_taught"] },
 } as const;
 export type Drawer = keyof typeof drawers;
 export const drawerNames = Object.keys(drawers) as [Drawer, ...Drawer[]];
@@ -25,7 +27,7 @@ export function menu(all: Tool[], open: Set<string>) {
   const wanted = new Set<string>([...always, ...drawerNames.filter((name) => open.has(name)).flatMap((name) => [...drawers[name].tools])]);
   return all.filter((entry) => wanted.has(entry.spec.function.name));
 }
-export const openTools = tool("open_tools", "Open more tools when the one you need is not here. " + drawerNames.map((name) => name + ": " + drawers[name].holds + ".").join(" "), { drawers: { type: "array", items: { type: "string", enum: drawerNames }, minItems: 1 } }, ["drawers"], z.object({ drawers: z.array(z.enum(drawerNames)).min(1).max(5) }), async (turn, value) => {
+export const openTools = tool("open_tools", "Open more tools when the one you need is not here. " + drawerNames.map((name) => name + ": " + drawers[name].holds + ".").join(" "), { drawers: { type: "array", items: { type: "string", enum: drawerNames }, minItems: 1 } }, ["drawers"], z.object({ drawers: z.array(z.enum(drawerNames)).min(1).max(7) }), async (turn, value) => {
   value.drawers.forEach((name) => turn.sets?.add(name));
   return { open: value.drawers.map((name) => name + ": " + drawers[name].tools.join(", ")), next: "Use them now." };
 });
