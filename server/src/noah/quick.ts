@@ -118,6 +118,14 @@ async function aboutMail(q: Q): Promise<Quick | null> {
   return { text: await mailState(q.turn.env, here, q.seed) + (fresh ? ` I sent ${count(fresh, "other email")} in the last day.` : ""), links: [{ title: "Open Email", path: "/admin/content/email" }] };
 }
 async function isItDone(q: Q): Promise<Quick | null> {
+  // "Lemme know when you're done": the message at the end comes by itself, so this only says what is still moving.
+  if (/^(?:let me know|lemme know|tell me|inform me|notify me|update me|ping me|call me|text me)(?: (?:when|once|if|as soon as)) (?:you(?:'re| are| don)?|it(?:'s| is)?|they(?:'re| are)?|that(?:'s| is)?|everything(?:'s| is)?|all)? ?(?:all )?(?:done|finish(?:ed)?|through|ready|complete(?:d)?|sent|out|gone|over)(?: (?:sending|with it|it|the (?:email|mail)))?$/.test(q.flat.replace(/\?+$/, "").trim())) {
+    const act = q.memory.acts.find((entry) => entry.here && entry.kind === "email") ?? q.memory.acts.find((entry) => entry.kind === "email");
+    if (act?.status === "PENDING" && !act.expired) return { text: await mailState(q.turn.env, act, q.seed) };
+    if (act?.status === "DONE" && act.campaign !== "COMPLETED") return { text: await mailState(q.turn.env, act, q.seed) };
+    if (act?.status === "DONE" && Date.now() - Date.parse(act.decided_at ?? act.created_at) < 6 * 3_600_000) return { text: "It is done already. " + await mailState(q.turn.env, act, q.seed) };
+    return { text: pick(q, ["I will. You get a message here as soon as it is done.", "Sure, I write here the moment it is finished."]) };
+  }
   if (!/^(?:are you|is it|is that|have you|did you|has it|did it|e don|you don|how far with)\b.{0,40}\b(?:done|finish(?:ed)?|ready|complete(?:d)?|sent|send it|gone|do it|did it|go|work(?:ed)?|that|it)$|^(?:done|finished|e don do|you don finish|don finish)$/.test(q.flat.replace(/\?+$/, "").trim())) return null;
   const last = q.memory.acts.find((act) => act.here) ?? q.memory.acts[0];
   if (!last) return q.sure ? null : { text: "Yes. Nothing is running at the moment." };
@@ -288,6 +296,7 @@ async function talk(q: Q, first: string): Promise<Quick | null> {
     return { text: /how (?:are|you|far|body)|howfar|hafa|going|u dey/.test(first) ? pick(q, [`I dey. ${useful}`, `All good here, ${q.memory.name}. ${useful}`, `Running well. ${useful}`]) : pick(q, [`${partOfDay()}, ${q.memory.name}. ${useful}`, `Hey ${q.memory.name}. ${useful}`, `${partOfDay()}. ${useful}`]) };
   }
   if (/^(?:thanks?|thank you|thank u|tnx|thx|nice|nice one|good job|well done|great|great job|perfect|awesome|wow|cool|love it|i love it|sharp|correct|e good|good|good work|you try|you too much|e se|imela|nagode)(?: (?:noah|man|bro|so much|very much|a lot|work|job|my guy|one|boy))*$/.test(clean)) return { text: pick(q, ["Anytime.", "That is what I am here for.", "My pleasure.", "Glad it worked."]) };
+  if (/\bkampus ?one\b.{0,30}\bnot\b.{0,14}\bcampus[ -]?one\b/.test(first)) return { text: pick(q, ["Right: KampusOne, one word with a K. That is how I write it everywhere.", "Understood. It is KampusOne, and I will not write it any other way."]) };
   if (/^(?:ok|okay|okk|alright|k|noted|got it|i see|understood|no wahala|no problem|fine|later|hmm+|lol|haha+)$/.test(first.replace(/\?+$/, "").trim())) { const ready = q.memory.acts.find((act) => act.here && act.status === "PENDING" && !act.expired && Date.now() - Date.parse(act.created_at) < 3_600_000); return { text: ready ? `One thing: ${actWords(ready)} still waits. Write “send it” when you want it out.` : pick(q, ["Good.", "Alright.", "I am here."]) }; }
   if (/^(?:what can you do|what do you do|help|help me|how can you help(?: me)?|what are you able to do|who are you|what are you|introduce yourself)$/.test(clean)) return { text: "I run the day-to-day of KampusOne with you. Ask me the way you would ask a person:\n- “How are sales this week?”, “who joined today?”\n- Paste a post link and write “take it down”, or “put it back”\n- “Everything about @username”\n- “Send everyone an email about …”, then “how is it going?”\n- “Tag @username as ambassador”, “add call the printer to my list”\n- “Remind me tomorrow at 9 to …”\nIn a support thread, tell me what to say and I send it." };
   if (!q.sure && /^(?:who(?:'s| is)?|what(?:'s| is)?|tell me about) kira$/.test(clean)) return { text: "Kira is the assistant inside KampusOne. Students ask her about courses, timetables, results and campus life, and I direct her: what you teach me for her, she uses from then on." };

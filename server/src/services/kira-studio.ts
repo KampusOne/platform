@@ -8,6 +8,7 @@ import { workersAIConfiguration } from "../lib/ai-workers";
 import { database, firstRow } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { inferenceEndpoint, inferenceRequest } from "../lib/kira-inference";
+import { setting } from "../lib/platform-settings";
 import { sha256 } from "../lib/security";
 import { reserveVoice } from "./kira-voice";
 
@@ -216,25 +217,28 @@ export async function expireLessons(env: Bindings) {
   if (expired.length) await env.PRIVATE_BUCKET.delete(expired);
 }
 
-/** A cached, shared probe. Students see the narration control only after a real voice reply. */
-export async function voiceReady(env: Bindings, context: Pick<ExecutionContext, "waitUntil">) {
-  const bucket = env.PRIVATE_BUCKET;
-  if (!bucket || !voiceService(env)) return false;
-  const key = "service-state/studio-aura-v2.json";
-  try {
-    const saved = await bucket.get(key), state = saved ? await saved.json<{ ok?: boolean; until: number }>() : null, now = Date.now();
-    if (state && state.until > now) return state.ok === true;
-    const check = async () => {
-      const claimed = await bucket.put(key, JSON.stringify({ ok: false, until: now + 1_800_000 }), { onlyIf: saved ? { etagMatches: saved.etag } : { etagDoesNotMatch: "*" } });
-      if (!claimed) return;
-      if ((await cloudSpeech(env, "Study with Kira.", false)).seconds > 0)
-        await bucket.put(key, JSON.stringify({ ok: true, until: now + 1_800_000 }), { onlyIf: { etagMatches: claimed.etag } });
-    };
-    context.waitUntil(check().catch(() => console.warn("studio.speech.health.unavailable")));
-  } catch {
-    /* The written lesson stays available. */
+const VOICE_STATE = "service-state/voice-v3.json", QUIET = 20 * 60_000;
+let voiceKnown: { ok: boolean; until: number } | undefined;
+/** What a new copy of the server knows: nothing. */
+export const forgetVoice = () => { voiceKnown = undefined; };
+/**
+ * Whether a passage can be read aloud now. Real use tells: after a failure of every voice the button hides for
+ * twenty minutes. Nothing is ever spoken just to look, because speech is the most expensive thing there is.
+ */
+export async function voiceReady(env: Bindings) {
+  const natural = Boolean(env.GEMINI_API_KEY) && (await setting(env, "kira")).voice === "expressive";
+  if (env.AI_ASSISTANT_ENABLED !== "true" || !env.PRIVATE_BUCKET || !natural && !voiceService(env)) return false;
+  if (!voiceKnown || voiceKnown.until < Date.now()) {
+    const saved = await env.PRIVATE_BUCKET.get(VOICE_STATE).then((file) => (file ? file.json<{ failedAt?: number }>() : null)).catch(() => null), failed = saved?.failedAt ?? 0;
+    voiceKnown = failed + QUIET > Date.now() ? { ok: false, until: failed + QUIET } : { ok: true, until: Date.now() + 60_000 };
   }
-  return false;
+  return voiceKnown.ok;
+}
+/** Called after a real attempt with every voice. */
+export async function noteVoice(env: Bindings, ok: boolean) {
+  const before = voiceKnown;
+  voiceKnown = ok ? { ok, until: Date.now() + 60_000 } : { ok, until: Date.now() + QUIET };
+  if (ok ? before?.ok === false : true) await env.PRIVATE_BUCKET?.put(VOICE_STATE, JSON.stringify(ok ? {} : { failedAt: Date.now() })).catch(() => undefined);
 }
 
 export const lessonInput = z
