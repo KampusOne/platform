@@ -264,12 +264,13 @@ export function AudiobookPlayer({
       <PlaybackSlider
         value={position}
         duration={duration}
-        disabled={disabled || duration <= 0}
+        // It stays usable while a jump is on its way: a control that goes dead under the thumb or the arrow keys loses them.
+        disabled={!ready || duration <= 0}
         color={theme.deepBrand}
         trackColor={theme.border}
         valueText={`${time(position)} of ${time(duration)}`}
         onPreview={setPreview}
-        onSeek={seek}
+        onSeek={gestureSeek}
       />
       <View style={{ flexDirection: "row", justifyContent: "space-between", marginTop: -6, marginBottom: 10 }}>
         <Text
