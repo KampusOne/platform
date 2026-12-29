@@ -18,6 +18,7 @@ import { queueDuePurchaseReviews } from "./purchase-reviews";
 import { queueDigest, sendAlerts } from "../noah/alerts";
 import { sweepContent } from "../noah/moderation";
 import { reportFinished, startFollowUps } from "../noah/follow-ups";
+import { countTopics } from "../lib/year";
 import { newsHour } from "../noah/newsroom";
 import { watchSlack } from "../noah/slack-check";
 import { clearVoiceSessions } from "./voice-provider";
@@ -108,6 +109,7 @@ export function upkeepJobs(env: Bindings, scheduledTime: number): Jobs {
     "reviews.queue": () => queueDuePurchaseReviews(env),
     "voice.cleanup": () => clearVoiceSessions(env, true),
     ...(minute === 20 ? { "files.purge": () => purgeFiles(env) } : {}),
+    ...(minute === 25 ? { "year.topics": () => countTopics(env) } : {}),
     "materials.release": async () => {
       if (await materialCommerceReady(env))
         await database(env).execute(sql`select app_private.release_due_material_earnings(null::uuid)`);

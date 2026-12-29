@@ -11,6 +11,7 @@ import {
 } from "@/src/lib/push-registration";
 import { BrandSwitch } from "@/src/components/brand-switch";
 import { SettingsPage, SettingRow, SettingDivider, SettingNote } from "@/src/components/settings-layout";
+import { YearSetting } from "@/src/components/year-entry";
 import { useToast } from "@/src/components/toast";
 import { api } from "@/src/lib/api";
 import { approvedSharedUrl, sharedDestination } from "@/src/lib/shared-links";
@@ -275,6 +276,8 @@ export default function SettingsScreen() {
             onPress={() => router.push("/profile-settings")}
           />
           <SettingRow title="Data and privacy requests" icon="download-outline" onPress={contact} />
+          <SettingDivider />
+          <YearSetting />
           <SettingDivider />
           <SettingRow title="Privacy policy" onPress={policy} />
           <SettingRow

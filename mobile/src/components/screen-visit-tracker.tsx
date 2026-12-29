@@ -84,6 +84,7 @@ const knownRoutes = new Set([
   "order-detail",
   "ai-subscription",
   "intro",
+  "your-year",
 ]);
 
 export function ScreenVisitTracker() {

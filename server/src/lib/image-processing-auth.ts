@@ -3,6 +3,7 @@ import { SignJWT } from 'jose';
 export const imageProcessingAudience='kampusone:private:timetable-image';
 export const academicInferenceAudience='kampusone:private:academic-inference';
 export const newsCardAudience='kampusone:private:news-card';
+export const yearCardAudience='kampusone:private:year-card';
 const encoder=new TextEncoder();
 let signingKey:Promise<CryptoKey>|undefined;
 let keySource:string|undefined;
@@ -26,7 +27,7 @@ export async function imageProcessingPublicKey(secret:string) {
   const jwk=await crypto.subtle.exportKey('jwk',await imageKey(secret));
   return {kty:'OKP',crv:'Ed25519',x:jwk.x!,alg:'EdDSA',use:'sig',kid:'image:'+jwk.x!.slice(0,16)};
 }
-export async function imageProcessingToken(secret:string,body:string,audience:typeof imageProcessingAudience|typeof academicInferenceAudience|typeof newsCardAudience=imageProcessingAudience) {
+export async function imageProcessingToken(secret:string,body:string,audience:typeof imageProcessingAudience|typeof academicInferenceAudience|typeof newsCardAudience|typeof yearCardAudience=imageProcessingAudience) {
   const key=await imageKey(secret),jwk=await imageProcessingPublicKey(secret);
   const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(body)));
   const bodyHash=Array.from(digest,byte=>byte.toString(16).padStart(2,'0')).join('');

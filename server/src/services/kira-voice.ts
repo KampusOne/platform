@@ -3,6 +3,7 @@ import type { Bindings } from "../types";
 import { database, firstRow } from "../lib/database";
 import { setting } from "../lib/platform-settings";
 import { sha256 } from "../lib/security";
+import { direct } from "./voice-direction";
 
 /**
  * The expressive voice. It speaks clear English with a natural Nigerian accent,
@@ -30,10 +31,10 @@ export function wavHeader(bytes: number, rate = RATE) {
 
 export async function expressiveVoice(env: Bindings, text: string, voice: VoiceName, timeoutMs = 45_000): Promise<Spoken> {
   if (!env.GEMINI_API_KEY) throw new Error("Expressive voice is not set up");
-  const { voice: voiceName, style } = speakers[voice];
+  const { voice: voiceName, style: person } = speakers[voice], { text: words, style: feeling } = direct(text, voice), style = person + " " + feeling;
   const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent", {
     method: "POST", redirect: "manual", signal: AbortSignal.timeout(timeoutMs), headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
-    body: JSON.stringify({ contents: [{ role: "user", parts: [{ text, speech_metadata: { style } }] }], generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } }, responseFormat: { audio: { mimeType: "AUDIO_MULAW", sampleRate: RATE } } } }),
+    body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: words, speech_metadata: { style } }] }], generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } }, responseFormat: { audio: { mimeType: "AUDIO_MULAW", sampleRate: RATE } } } }),
   });
   if (!response.ok) { await response.body?.cancel().catch(() => undefined); throw new Error("Expressive voice answered " + response.status); }
   const part = (await response.json<{ candidates?: { content?: { parts?: { inlineData?: { mimeType?: string; data?: string } }[] } }[] }>()).candidates?.[0]?.content?.parts?.find((entry) => entry.inlineData?.data)?.inlineData;
@@ -52,7 +53,7 @@ export function pauseExpressive() { pausedUntil = Date.now() + 600_000; }
 
 /** The same words in the same voice are only ever made once. */
 export async function savedVoice(env: Bindings, text: string, voice: VoiceName) {
-  const key = "voice/v3/" + await sha256(voice + "\n" + text.replace(/\s+/g, " ").trim());
+  const key = "voice/v4/" + await sha256(voice + "\n" + text.replace(/\s+/g, " ").trim());
   return {
     async read(): Promise<Spoken | undefined> {
       const found = await env.PRIVATE_BUCKET?.get(key).catch(() => null);
