@@ -12,6 +12,7 @@ import { actState, oneAct, repeats, similar, wantsAnother } from "./acts";
 import type { ToolSpec } from "./model";
 import { contentKinds, reviewQueue, scanContent, type ContentKind } from "./moderation";
 import { campusNews, readStory, type School } from "./news";
+import { shortNames } from "./places";
 import type { ActionCard, Chart } from "./slack";
 import { staffCall } from "./staff-call";
 import { count, naira, percent } from "./words";
@@ -41,11 +42,10 @@ export const optional = z.string().trim().max(160).nullish().transform((value) =
 const plain = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\d]+/gu, " ").trim();
 
 const allSchools = (turn: Turn) => (turn.schools ??= database(turn.env).execute<School>(sql`select id,name,slug from public.universities where deleted_at is null order by name`).then((result) => result.rows));
-const nicknames: Record<string, RegExp> = { uniben: /^university of benin\b/i, unilag: /^university of lagos\b/i, ui: /^university of ibadan\b/i, oau: /obafemi awolowo/i, unn: /^university of nigeria\b/i, abu: /ahmadu bello university\b/i, unilorin: /^university of ilorin\b/i, uniport: /^university of port harcourt\b/i, lasu: /^lagos state university\b(?!.*science)/i, futa: /technology.*akure/i, futo: /technology.*owerri/i, uniabuja: /^university of abuja\b/i, unical: /^university of calabar\b/i, uniuyo: /^university of uyo\b/i, unijos: /^university of jos\b/i, buk: /^bayero/i, unizik: /nnamdi azikiwe/i, delsu: /^delta state university\b/i, aau: /ambrose alli/i };
 export async function findSchool(turn: Turn, name: string | undefined): Promise<School | null> {
   if (!name || /^(all|every|everyone|all schools)$/i.test(name)) return null;
-  const schools = await allSchools(turn), wanted = plain(name), nickname = nicknames[wanted.replace(/ /g, "")];
-  const matches = nickname ? schools.filter((entry) => nickname.test(entry.name)) : [
+  const schools = await allSchools(turn), wanted = plain(name), code = wanted.replace(/ /g, ""), known = schools.filter((entry) => shortNames(entry).some((short) => plain(short).replace(/ /g, "") === code));
+  const matches = known.length ? known : [
     schools.filter((entry) => plain(entry.name) === wanted || entry.slug === wanted.replace(/ /g, "-")),
     schools.filter((entry) => plain(entry.name).startsWith(wanted)),
     schools.filter((entry) => wanted.split(" ").every((word) => plain(entry.name).includes(word))),

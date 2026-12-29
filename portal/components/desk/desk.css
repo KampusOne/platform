@@ -535,3 +535,12 @@ button.d-line { width: 100%; }
 .d-numbers--two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (max-width: 720px) { .d-ladder { gap: 2px; } .d-ladder__bar { height: 56px; } .d-rank > li { padding-left: 38px; } .d-rank > li::before { width: 26px; font-size: 20px; } }
 @media (prefers-reduced-motion: reduce) { .d-meter i, .d-ladder__bar i { transition: none; } }
+
+/* The newsroom: one story after the other, with the picture that students will see. */
+.d-news { display: grid; gap: 34px; } .d-news > li { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 24px; align-items: start; padding-top: 20px; border-top: 1px solid var(--rule); } .d-news > li.is-chosen { border-top-color: var(--clay); }
+.d-news__pic { aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: var(--wall-2); display: grid; place-items: center; } .d-news__pic img { width: 100%; height: 100%; object-fit: cover; } .d-news__pic span { padding: 20px; text-align: center; font-size: 13.5px; color: var(--ink-3); }
+.d-news__in { display: grid; gap: 10px; min-width: 0; } .d-news__in h3 { font-size: 21px; line-height: 1.22; text-wrap: pretty; } .d-news__for { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13.5px; color: var(--ink-2); } .d-news__top { min-height: 24px; }
+.d-news__n { display: inline-grid; place-items: center; min-width: 27px; height: 27px; margin-right: 10px; padding: 0 7px; border-radius: 7px; background: var(--wall-2); font: 700 14px/1 var(--font-inter), sans-serif; letter-spacing: 0; vertical-align: 2px; }
+.d-news__body { max-width: 66ch; color: var(--ink-2); font-size: 15px; line-height: 1.55; white-space: pre-line; } .d-news__in .d-row { margin-top: 4px; }
+.d-news__edit { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 26px; align-items: start; }
+@media (max-width: 860px) { .d-news > li { grid-template-columns: 1fr; gap: 14px; } .d-news__pic { max-width: 420px; width: 100%; } .d-news__edit { grid-template-columns: 1fr; } .d-news__edit .d-news__pic { max-width: 320px; } }

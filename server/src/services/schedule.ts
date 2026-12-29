@@ -18,6 +18,7 @@ import { queueDuePurchaseReviews } from "./purchase-reviews";
 import { queueDigest, sendAlerts } from "../noah/alerts";
 import { sweepContent } from "../noah/moderation";
 import { reportFinished, startFollowUps } from "../noah/follow-ups";
+import { newsHour } from "../noah/newsroom";
 import { watchSlack } from "../noah/slack-check";
 import { clearVoiceSessions } from "./voice-provider";
 
@@ -46,6 +47,7 @@ async function tidy(env: Bindings) {
     sql`delete from app_private.noah_slack_events where received_at < now() - interval '2 days'`,
     sql`delete from app_private.noah_link_codes where expires_at < now()`,
     sql`delete from app_private.website_visits where created_at < now() - interval '400 days'`,
+    sql`delete from app_private.news_stories where state<>'POSTED' and found_at < now() - interval '60 days'`,
     // The words of an email live on in the support request it joined. The mail itself is kept for a year, or until the account goes.
     sql`delete from app_private.support_emails e where e.received_at < now() - interval '365 days' or (e.state='IGNORED' and e.received_at < now() - interval '30 days') or exists(select 1 from public.users u where u.id=e.user_id and u.deleted_at is not null)`,
     // The locked record of a deleted account ends on the day the person was told it would.
@@ -117,6 +119,7 @@ export function upkeepJobs(env: Bindings, scheduledTime: number): Jobs {
     "noah.content": () => sweepContent(env),
     "noah.digest": () => queueDigest(env, scheduledTime),
     "noah.slack": () => watchSlack(env),
+    ...(minute < 5 ? { "noah.news": () => newsHour(env, scheduledTime) } : {}),
     ...(minute === 10 && env.UNIFIED_SCHEMA_READY === "true" ? { "kira.retention": () => database(env).execute(retentionStatement) } : {}),
     ...(minute === 15 && env.KIRA_LESSON_JOBS === "true" ? { "kira.lessons_expiry": () => expireLessons(env) } : {}),
   };

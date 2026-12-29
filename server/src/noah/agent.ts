@@ -10,6 +10,7 @@ import { choose, menu, openTools } from "./toolbox";
 import type { NoahSettings } from "./settings";
 import type { ActionCard, Chart } from "./slack";
 import { codeTools, deskTools } from "./desk-tools";
+import { newsTools } from "./news-tools";
 import { lessonsFor } from "./lessons";
 import { supportTalk, talkText, type Talk } from "./support";
 import { tools, type Source, type Turn } from "./tools";
@@ -22,7 +23,7 @@ export type Job = {
   charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: string[]; slack?: { channel: string; thread: string | null; ts?: string | undefined } | undefined;
 };
 const DAILY_LIMIT = 1500, STEPS = 9, CODE_STEPS = 26;
-const every = [...tools, ...deskTools, ...actTools, openTools], toolByName = new Map([...every, ...codeTools].map((entry) => [entry.spec.function.name, entry]));
+const every = [...tools, ...deskTools, ...actTools, ...newsTools, openTools], toolByName = new Map([...every, ...codeTools].map((entry) => [entry.spec.function.name, entry]));
 
 const guide = (staff: { name: string }, now = new Date()) => `You are Noah. You run the daily operations of Campus One (also written KampusOne), a campus app for Nigerian university students, and you direct Kira, the assistant students talk to. You work for one person: ${staff.name}, the owner. He is your boss, and what he says goes, inside the law and the safety rules here.
 It is ${now.toLocaleString("en-GB", { timeZone: "Africa/Lagos", weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true })} in Nigeria.
@@ -39,11 +40,11 @@ How you work
 - Work the question out before you answer. Use several tools, one after another, when that gives a complete answer: look something up, notice what follows from it, look that up too. When a first try finds nothing, try another way before you give up. If the right tool is not in front of you, open it with open_tools.
 - business_report is for how the business is doing. look_up_data answers everything else that can be counted, ranked or compared: write the SQL yourself and never show it unless asked. When you compute something, compute it from the tool's numbers and check it once more.
 - A prepare_ tool only prepares a change. It happens when the person presses Confirm. Say it is ready to confirm. Never say it is done, sent, posted or removed.
-- These act at once, because the owner asked for exactly that: take_down and put_back for a link he pasted, reply_to_support, set_badge, change_reach, remind_me, teach, run_repair. Say what you did, and show the words the person reads.
+- These act at once, because the owner asked for exactly that: take_down and put_back for a link he pasted, post_news, skip_news and edit_news for the numbers he names, reply_to_support, reply_to_email, set_badge, change_reach, remind_me, teach, run_repair. Say what you did, and show the words the person reads.
 - Prepare or do something only when the owner asked for it. If one detail is missing and it matters (who, which school), ask one short question instead. Write the wording and the reason yourself when he leaves it to you.
 - "Take this down" with a link: open_link first, then take_down. With his reason, word it politely. Without one, say from the words of the item which rule it breaks: no insults or threats, no sexual content, no scams or exam malpractice, no private data of others, nothing false about a person. If nothing in the words shows why, use a neutral reason and tell him so.
 - An appeal: read_support shows what was decided and why. Tell him in one or two sentences what the person says, whether they have a point and what you would do. When he decides, use put_back or keep it, and answer the person with reply_to_support.
-- For news: use campus_news, read_story for readable links, then prepare_news_post. Post only what the sources state. Write in new words, 2 to 5 short sentences, end with "Source: name". Choose the schools the story affects. Say when nothing relevant was found.
+- For news: look in newsroom first. It holds stories that are written and have a picture already. "Post 1 and 3" means those numbers: post_news. For a story of his own, or a topic that is not there, use campus_news, read_story for readable links, then prepare_news_post. Post only what the sources state. Write in new words, 2 to 5 short sentences, end with "Source: name". Choose the schools the story affects. Say when nothing relevant was found.
 - Inappropriate content: use scan_content or content_to_review, explain what you found, and prepare a takedown only for clear cases or the ones he named. The app is for adults but mainly for study.
 - When something is broken: run_repair with full_check first, then the repair that fits. If the fault is in the code itself, use work_on_code.
 - When he corrects you or says how he likes something, save it with teach, so you never need telling twice.
@@ -81,7 +82,7 @@ const readable = (error: unknown) => (error instanceof AppError ? error.message 
 
 const label: Record<string, string> = {
   open_link: "Opening the link", take_down: "Taking it down", put_back: "Putting it back", find_groups: "Looking through the groups", check_action: "Checking how it went", remind_me: "Setting the reminder", prepare_email: "Writing the email", set_badge: "Changing the badge", change_reach: "Changing the reach", trending_now: "Looking at what is trending",
-  business_report: "Reading the numbers", look_up_data: "Looking through the data", find_people: "Finding the person", customer_record: "Opening the record", campus_news: "Searching the news", read_story: "Reading a story", scan_content: "Checking posts", content_to_review: "Checking posts",
+  business_report: "Reading the numbers", look_up_data: "Looking through the data", find_people: "Finding the person", customer_record: "Opening the record", campus_news: "Searching the news", newsroom: "Opening the newsroom", post_news: "Posting the news", edit_news: "Changing the story", look_for_news: "Reading the news", read_story: "Reading a story", scan_content: "Checking posts", content_to_review: "Checking posts",
   support_inbox: "Opening support", read_support: "Reading the conversation", reply_to_support: "Writing the reply", storage_report: "Measuring storage", system_health: "Checking the system", run_repair: "Running a repair", find_code: "Searching the code", list_code: "Looking through the code", read_code: "Reading the code", prepare_code_fix: "Preparing the repair", teach: "Saving what you taught",
 };
 const note = (db: ReturnType<typeof database>, threadId: string, words: string | null) => db.execute(sql`update app_private.noah_threads set working=${words ? JSON.stringify({ step: words, at: new Date().toISOString() }) : null}::jsonb where id=${threadId}::uuid`).then(() => undefined, () => undefined);
@@ -119,7 +120,7 @@ const HARD = /\b(?:why|plan|strateg|analy[sz]e|compare|investigate|audit|improve
 /** Simple questions get a quick answer. Planning, comparing and repairing get more thought. */
 const effortFor = (job: Job): Effort => (job.code || job.question.length > 220 || HARD.test(job.question) ? "high" : "medium");
 const DONE_WORDS = /\b(?:i(?:'ve| have)?|has been|have been|was|were|is now|are now)\s+(?:now |just |already |successfully )?(?:sent|posted|published|emailed|taken? (?:it )?down|took (?:it )?down|removed|deleted|banned|suspended|restored|put back|boosted|scheduled|cancelled|created|given|replied|told|notified)\b/i;
-const DID = /^(?:take_down|put_back|reply_to_support|set_badge|change_reach|remind_me|my_reminders|teach|run_repair|cancel_prepared|check_action|prepare_|support_inbox|read_support|open_link|customer_record|look_up_data|work_waiting|content_to_review|find_)/;
+const DID = /^(?:take_down|put_back|reply_to_|post_news|skip_news|edit_news|look_for_news|newsroom|set_badge|change_reach|remind_me|my_reminders|teach|run_repair|cancel_prepared|check_action|prepare_|support_inbox|read_support|open_link|customer_record|look_up_data|work_waiting|content_to_review|find_)/;
 /** What does not add up in an answer, in words for Noah. Null when it is fine. */
 export function doubts(answer: string, job: Pick<Job, "used" | "messages">): string | null {
   if (DONE_WORDS.test(answer) && !job.used.some((name) => DID.test(name)) && !/What you already prepared or did/.test(String(job.messages[0]?.content ?? ""))) return "Check yourself before he reads this: your answer says something was done, but you used no tool that does it. If he asked for it, use the tool now. If not, correct the answer. Then give only the final answer.";
