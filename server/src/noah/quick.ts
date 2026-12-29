@@ -393,7 +393,7 @@ async function notes(q: Q): Promise<Quick | null> {
 async function reply(q: Q): Promise<Quick | null> {
   if (q.sure || !q.turn.about) return null;
   const said = /^(?:please |pls |abeg |noah |,| |okay |ok )*(?:reply|answer|respond|tell|text|write|message|inform)\b.{0,40}?\b(?:say(?:ing)?|that|like this)\b[:, ]+(.{2,1500})$/i.exec(q.turn.question.replace(/\s+/g, " ").trim())?.[1];
-  if (!said) return { text: "I cannot word it for you right now. Write “tell them: …” with the exact words, and I send them as they are." };
+  if (!said) return null;
   const words = said.replace(/[ ,]*\b(?:okay|ok|please|pls|abeg)\s*[.!]?$/i, "").trim(), message = words.charAt(0).toUpperCase() + words.slice(1) + (/[.!?…]$/.test(words) ? "" : ".");
   return { text: (sayResult("reply_to_support", await q.run("reply_to_support", { message })) ?? "Sent.") + "\nI sent it in your own words." };
 }
@@ -418,8 +418,8 @@ export async function quickAnswer(turn: Turn, memory: Memory, run: Run, sure: bo
   const q: Q = { turn, memory, run, sure, flat, asks: /\?/.test(text) || /^(?:how|what|who|when|where|which|why|is|are|was|were|did|do|does|has|have|any|can|could|will|should)\b/.test(flat), links: linksIn(text), seed };
   for (const intent of [reply, toEveryone, links, remind, report, stories, decide, notes, aboutMail, isItDone, crowds, money, things, storage, whatWaits, health, latestPosts, person, (entry: Q) => talk(entry, first)]) {
     // Inside a support thread the words are usually meant for the student, so only what he asks for there is answered.
-    const answer = await intent(q);
+    const answer = await intent(turn.about && !sure && intent !== reply ? { ...q, sure: true } : q);
     if (answer) return answer;
   }
-  return null;
+  return turn.about && !sure ? { text: "I cannot word an answer for you right now. Write “tell them: …” with the exact words, and I send them as they are." } : null;
 }
