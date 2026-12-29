@@ -77,7 +77,8 @@ export async function workersAICompletion(env: WorkersAIEnvironment, input: AIIn
   const live = openAIFormat && !input.media && input.mode !== 'timetable' ? input.onText : undefined;
   if (!config.configured) throw new AIProviderError(503, 'AI_NOT_CONFIGURED', 'This AI option is temporarily unavailable. Your draft is kept.');
   // The native API accepts traditional function results as role=tool messages.
-  let nativeMessages = openAIFormat ? messages : messages.map(message => message.tool_calls?.length ? {
+  // A message with a tool call often has no words. Cloudflare refuses the request when they are null and accepts empty ones.
+  let nativeMessages = openAIFormat ? messages.map(message => message.content == null ? { ...message, content: '' } : message) : messages.map(message => message.tool_calls?.length ? {
     role: message.role, content: JSON.stringify(message.tool_calls.map(call => ({ name: call.function.name, arguments: JSON.parse(call.function.arguments) }))),
   } : { role: message.role, content: Array.isArray(message.content) ? message.content.filter(part => part?.type === 'text').map(part => part.text).join('\n') : message.content });
   // Flattened OCR can move courses across levels/blank columns and loses merged

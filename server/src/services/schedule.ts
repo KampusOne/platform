@@ -18,7 +18,7 @@ import { queueDuePurchaseReviews } from "./purchase-reviews";
 import { queueDigest, sendAlerts } from "../noah/alerts";
 import { sweepContent } from "../noah/moderation";
 import { reportFinished, startFollowUps } from "../noah/follow-ups";
-import { countTopics } from "../lib/year";
+import { countReaders, countTopics } from "../lib/year";
 import { newsHour } from "../noah/newsroom";
 import { watchSlack } from "../noah/slack-check";
 import { clearVoiceSessions } from "./voice-provider";
@@ -49,6 +49,10 @@ async function tidy(env: Bindings) {
     sql`delete from app_private.noah_link_codes where expires_at < now()`,
     sql`delete from app_private.website_visits where created_at < now() - interval '400 days'`,
     sql`delete from app_private.news_stories where state<>'POSTED' and found_at < now() - interval '60 days'`,
+    // One counter for each minute of sending. Only the current minute and day are ever read again.
+    sql`delete from app_private.email_rate_windows where ctid in (select ctid from app_private.email_rate_windows where (kind='minute' and window_start < now() - interval '2 days') or window_start < now() - interval '60 days' limit 20000)`,
+    // Every renewal of a sign-in leaves a row. A month after the end only the first one stays: when, where and on which device.
+    sql`delete from public.refresh_tokens where id in (select t.id from public.refresh_tokens t where t.expires_at < now() - interval '30 days' and exists(select 1 from public.refresh_tokens first where first.family_id=t.family_id and first.created_at<t.created_at) limit 5000)`,
     // The words of an email live on in the support request it joined. The mail itself is kept for a year, or until the account goes.
     sql`delete from app_private.support_emails e where e.received_at < now() - interval '365 days' or (e.state='IGNORED' and e.received_at < now() - interval '30 days') or exists(select 1 from public.users u where u.id=e.user_id and u.deleted_at is not null)`,
     // The locked record of a deleted account ends on the day the person was told it would.
@@ -109,7 +113,7 @@ export function upkeepJobs(env: Bindings, scheduledTime: number): Jobs {
     "reviews.queue": () => queueDuePurchaseReviews(env),
     "voice.cleanup": () => clearVoiceSessions(env, true),
     ...(minute === 20 ? { "files.purge": () => purgeFiles(env) } : {}),
-    ...(minute === 25 ? { "year.topics": () => countTopics(env) } : {}),
+    ...(minute === 25 ? { "year.topics": async () => { await countReaders(env); return countTopics(env); } } : {}),
     "materials.release": async () => {
       if (await materialCommerceReady(env))
         await database(env).execute(sql`select app_private.release_due_material_earnings(null::uuid)`);

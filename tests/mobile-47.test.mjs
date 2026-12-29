@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {classPhase,occursOn,shiftDate,weekOf} from "../mobile/src/lib/timetable-dates.ts";
 import {campusNow} from "../mobile/src/lib/home-day.ts";
 import {initialSearch,searchAcross,discoveryPath,searchTerm,emptySearchFilters} from "../mobile/src/lib/discovery.ts";
-import {followingPage,followedAccounts} from "../mobile/src/lib/following-feed.ts";
+import {followingPage,followedAccounts,followedPosts} from "../mobile/src/lib/following-feed.ts";
 
 test("only the current class is live, with an exclusive end at the exact WAT minute",()=>{
   const now=campusNow(new Date("2026-12-16T14:00:00Z"));
@@ -56,4 +56,13 @@ test("Following checks later pages, matches both authors and reposts and preserv
   });
   assert.deepEqual(page.posts.map(post=>post.id),["2","3"]);
   assert.equal(page.nextCursor,"3");
+});
+
+test("Following takes one request where the server filters, and says when it does not",async()=>{
+  const asked=[];
+  const page=await followedPosts("/feed?limit=40",null,async path=>{asked.push(path);return {posts:[{id:"1"}],nextCursor:"a|b",following:true};});
+  assert.deepEqual(page.posts.map(post=>post.id),["1"]);
+  await followedPosts("/feed?limit=40",page.nextCursor,async path=>{asked.push(path);return {posts:[],nextCursor:null,following:true};});
+  assert.deepEqual(asked,["/feed?limit=40&following=1","/feed?limit=40&following=1&cursor=a%7Cb"]);
+  assert.equal(await followedPosts("/feed?limit=40",null,async()=>({posts:[{id:"everybody"}],nextCursor:null})),null);
 });

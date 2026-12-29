@@ -47,6 +47,9 @@ describe('Workers AI recovery', () => {
     run.mockResolvedValueOnce({response:'Your next class is at 10:00.'});
     await completeAI(env(run),input,answered,tools);
     expect(run.mock.calls[2][1].messages.at(-2).tool_calls).toEqual(first.calls);
+    // Cloudflare answers 5006 for the whole request when the words of one message are null.
+    expect(run.mock.calls[2][1].messages.map((message:{content:unknown})=>message.content)).not.toContain(null);
+    expect(run.mock.calls[2][1].messages.at(-2).content).toBe('');
     expect(run.mock.calls[2][1].tools).toEqual(tools);
   });
   it('passes an answer on while it is written and still returns the whole of it', async () => {

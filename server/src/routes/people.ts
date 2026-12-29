@@ -56,7 +56,7 @@ peopleRoutes.get("/:id",async c=>{
     : sql`false`;
   const visibleFollower=unblockedAuthor(u.id,sql`f.follower_id`);
   const visibleFollowing=unblockedAuthor(u.id,sql`f.followed_id`);
-  const profile=firstRow(await db.execute(sql`select p.user_id,p.display_name,p.username,p.biography,p.profile_image_url,p.cover_image_url,p.current_level,
+  const [found,roles]=await Promise.all([db.execute(sql`select p.user_id,p.display_name,p.username,p.biography,p.profile_image_url,p.cover_image_url,p.current_level,
       uni.name as university_name,d.name as department_name,
       case when p.settings->>'hideCgpa' = 'false' then
         (select round(sum(g.quality_points)/nullif(sum(g.earned_units),0), 2) from public.gpa_terms g where g.user_id=p.user_id)
@@ -71,12 +71,13 @@ peopleRoutes.get("/:id",async c=>{
       exists(select 1 from public.feed_posts posts where posts.author_user_id=p.user_id and posts.category='EVENT' and ${visiblePost(u.universityId ?? '00000000-0000-0000-0000-000000000000')}) as has_events
     from public.profiles p join public.users account on account.id=p.user_id and account.status::text='ACTIVE'
     left join public.universities uni on uni.id=p.university_id left join public.departments d on d.id=p.department_id
-    where p.user_id=${target}::uuid and p.deleted_at is null`));
-  if(!profile) throw new AppError(404,"NOT_FOUND","This student profile is not available.");
-  const roles=await db.execute(sql`select a.id,a.agent_type from public.agent_profiles a join public.profiles p on p.user_id=a.user_id
+    where p.user_id=${target}::uuid and p.deleted_at is null`),
+  db.execute(sql`select a.id,a.agent_type from public.agent_profiles a join public.profiles p on p.user_id=a.user_id
     where a.user_id=${target}::uuid and a.university_id=${u.universityId}::uuid and a.status='ACTIVE'
       and coalesce(p.settings->'publicRoles'->>lower(a.agent_type),'true')='true'
-    order by a.agent_type`);
+    order by a.agent_type`)]);
+  const profile=firstRow(found);
+  if(!profile) throw new AppError(404,"NOT_FOUND","This student profile is not available.");
   return c.json({profile,roles:roles.rows,isOwner:target===u.id});
 });
 const connectionPageSize=40;

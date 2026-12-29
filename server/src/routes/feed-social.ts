@@ -1,3 +1,4 @@
+import { afterAnswer } from "../lib/after-answer";
 import { rankFeedPage } from "../lib/feed-rank";
 import { reachCursor, reachPage, reachSQL } from "../lib/feed-reach";
 import { discoveryCursor, discoveryPage, discoverySQL } from "../lib/feed-discovery";
@@ -89,9 +90,10 @@ feedSocialRoutes.get("/hashtags", requireAuth, async c => {
   const rows=await database(c.env).execute(sql`
     select tag,count(distinct post_id)::int as count from (
       select posts.id as post_id,lower((match.parts)[2]) as tag
-      from public.feed_posts posts
-      cross join lateral regexp_matches(concat_ws(' ',posts.title,posts.summary,posts.body),'(^|[^[:alnum:]_/#])#([[:alnum:]_]+)','g') as match(parts)
-      where ${visiblePost(university)} and ${unblockedAuthor(user.id,sql`posts.author_user_id`)}
+      from (select posts.id,concat_ws(' ',posts.title,posts.summary,posts.body) words from public.feed_posts posts
+        where ${visiblePost(university)} and ${unblockedAuthor(user.id,sql`posts.author_user_id`)} order by posts.published_at desc limit 3000) posts
+      cross join lateral regexp_matches(posts.words,'(^|[^[:alnum:]_/#])#([[:alnum:]_]+)','g') as match(parts)
+      where posts.words like '%#%'
     ) tags where tag ilike ${prefix}
     group by tag order by case when tag=${query} then 0 else 1 end,count(distinct post_id) desc,tag limit 8
   `);
@@ -216,11 +218,14 @@ feedSocialRoutes.get("/", requireAuth, async (c, next) => {
   if (author && repostedBy) throw new AppError(400, "BAD_REQUEST", "Choose either posts or reposts for a profile.");
   const category = c.req.query("category")?.toUpperCase() || null;
   const opportunityType = c.req.query("opportunityType")?.toUpperCase() || null;
+  // Only people this reader follows: what they wrote and what they passed on.
+  const following = c.req.query("following") === "1" && !author && !repostedBy;
   const search = c.req.query("q")?.trim().slice(0, 200) || null;
   const tag = search && /^#[\p{L}\p{M}\p{N}_]+$/u.test(search) ? search.slice(1).toLowerCase() : null;
   const searchFilter = tag
     ? sql`concat_ws(' ',posts.title,posts.summary,posts.body) ~* ${'(^|[^[:alnum:]_/#])#'+tag+'($|[^[:alnum:]_])'}`
-    : sql`(${search}::text is null or concat_ws(' ',posts.title,posts.summary,posts.body,author.display_name,sources.name) ilike ${search ? '%'+search.replace(/[\\%_]/g,'\\$&')+'%' : null})`;
+    : search ? sql`concat_ws(' ',posts.title,posts.summary,posts.body,author.display_name,sources.name) ilike ${'%'+search.replace(/[\\%_]/g,'\\$&')+'%'}`
+    : sql`true`;
 
   const requestedLimit = Number(c.req.query("limit") ?? pageSize);
   const pageLimit = Number.isInteger(requestedLimit) && requestedLimit > 0
@@ -273,7 +278,7 @@ feedSocialRoutes.get("/", requireAuth, async (c, next) => {
     });
   }
 
-  const ranked = c.req.query("order") === "ranked" && !author && !category && !search && !opportunityType;
+  const ranked = c.req.query("order") === "ranked" && !author && !category && !search && !opportunityType && !following;
   // Everything competes. A page that began with the older order also ends with it.
   if (ranked && withViews && c.env.FEED_REACH === "true" && (reached || !c.req.query("cursor"))) {
     const at = reached?.at ?? new Date().toISOString();
@@ -293,19 +298,7 @@ feedSocialRoutes.get("/", requireAuth, async (c, next) => {
     exists(select 1 from public.profile_follows f where f.follower_id=${user.id}::uuid and f.followed_id=posts.author_user_id) as rank_followed,
     ${withViews ? sql`exists(select 1 from public.feed_post_views v where v.post_id=posts.id and v.user_id=${user.id}::uuid)` : sql`false`} as rank_seen,
   ` : sql``;
-  const result = await database(c.env).execute(sql`
-    ${discovery?.cte ?? sql``}
-    select ${c.env.FEED_REVIEW_ENABLED === "true"}::boolean as review_enabled, ${discovery?.signals ?? sql``} ${signals} ${projection(user, withViews, withPublishing)}, posts.published_at as activity_at,
-      to_char(posts.published_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at,
-      case when latest.user_id is null then null else jsonb_build_object('user_id', latest.user_id, 'name', latest.display_name) end as repost_by
-    from public.feed_posts posts ${discovery?.from ?? sql``} ${joins(user, quotedAuthorVisible)}
-    left join lateral (
-      select r.created_at, r.user_id, p.display_name from public.feed_reposts r
-      join public.profiles p on p.user_id = r.user_id and p.deleted_at is null
-      where r.post_id = posts.id and ${repostActorVisible}
-      order by r.created_at desc, r.user_id desc limit 1
-    ) latest on ${author}::uuid is null
-    where ${visiblePost(university)}
+  const fits = sql`${visiblePost(university)}
       and ${postAuthorVisible}
       and (${author}::uuid is null or posts.author_user_id=${author}::uuid)
       and (${category}::text is null or posts.category = ${category})
@@ -313,13 +306,38 @@ feedSocialRoutes.get("/", requireAuth, async (c, next) => {
       and ${searchFilter}
       and (${cursor?.at ?? null}::timestamptz is null or
         (posts.published_at, posts.id) < (${cursor?.at ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
-    ${!discovery && skip.length ? sql`and posts.id not in (${sql.join(skip.map((postId) => sql`${postId}::uuid`), sql`,`)})` : sql``}
+    ${!discovery && skip.length ? sql`and posts.id not in (${sql.join(skip.map((postId) => sql`${postId}::uuid`), sql`,`)})` : sql``}`;
+  // First the ids of one page, each from a list that is already in order: this campus, what is public, or the people
+  // somebody follows. Names, counts and pictures are read for these few posts only.
+  const names = search ? sql`join public.content_sources sources on sources.id=posts.source_id left join public.profiles author on author.user_id=posts.author_user_id and author.deleted_at is null` : sql``;
+  const first = sql`order by posts.published_at desc,posts.id desc limit ${pageLimit + 1}`;
+  const lists = following ? [
+    sql`select near.* from public.profile_follows f join lateral (select posts.id,posts.published_at from public.feed_posts posts ${names} where posts.author_user_id=f.followed_id and ${fits} ${first}) near on true where f.follower_id=${user.id}::uuid order by near.published_at desc,near.id desc limit ${pageLimit + 1}`,
+    sql`select posts.id,posts.published_at from public.profile_follows f join public.feed_reposts passed on passed.user_id=f.followed_id join public.feed_posts posts on posts.id=passed.post_id ${names} where f.follower_id=${user.id}::uuid and ${unblockedAuthor(user.id, sql`passed.user_id`)} and ${fits} group by posts.id,posts.published_at ${first}`,
+  ] : [
+    sql`select posts.id,posts.published_at from public.feed_posts posts ${names} where posts.university_id=${university}::uuid and ${fits} ${first}`,
+    sql`select posts.id,posts.published_at from public.feed_posts posts ${names} where posts.audience->>'visibility'='PUBLIC' and ${fits} ${first}`,
+  ];
+  const page = discovery ? sql`${discovery.cte}` : sql`with page as materialized(select * from((${lists[0]})union(${lists[1]}))found order by published_at desc,id desc limit ${pageLimit + 1})`;
+  const result = await database(c.env).execute(sql`
+    ${page}
+    select ${c.env.FEED_REVIEW_ENABLED === "true"}::boolean as review_enabled, ${discovery?.signals ?? sql``} ${signals} ${projection(user, withViews, withPublishing)}, posts.published_at as activity_at,
+      to_char(posts.published_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at,
+      case when latest.user_id is null then null else jsonb_build_object('user_id', latest.user_id, 'name', latest.display_name) end as repost_by
+    from ${discovery ? sql`public.feed_posts posts ${discovery.from}` : sql`page join public.feed_posts posts on posts.id=page.id`} ${joins(user, quotedAuthorVisible)}
+    left join lateral (
+      select r.created_at, r.user_id, p.display_name from public.feed_reposts r
+      join public.profiles p on p.user_id = r.user_id and p.deleted_at is null
+      where r.post_id = posts.id and ${repostActorVisible}
+      order by ${following ? sql`exists(select 1 from public.profile_follows f where f.follower_id=${user.id}::uuid and f.followed_id=r.user_id) desc,` : sql``} r.created_at desc, r.user_id desc limit 1
+    ) latest on ${author}::uuid is null
+    ${discovery ? sql`where ${fits}` : sql``}
     order by ${discovery?.order ?? sql``} activity_at desc, posts.id desc limit ${pageLimit + 1}
   `);
   if (discovery) return c.json(discoveryPage(result.rows, pageLimit, skip, Date.now()));
   const posts = result.rows.slice(0, pageLimit);
   const nextCursor = result.rows.length > pageLimit ? [nextFeedCursor(posts[posts.length - 1]!, "activity_at"), ...skip].join("~") : null;
-  if (!ranked) return c.json({ posts, nextCursor });
+  if (!ranked) return c.json({ posts, nextCursor, ...(following ? { following: true } : {}) });
   const ordered = rankFeedPage(posts, Date.now()).map(({ rank_followed, rank_seen, ...post }) => post);
   return c.json({ posts: ordered, nextCursor });
 });
@@ -428,8 +446,7 @@ async function publishStudentPost(c:Context<Env>,campusOnly:boolean) {
       (hasMediaArray && !retry.media_matches)
     )
       throw new AppError(409, "CONFLICT", "This draft changed. Submit it as a new post.");
-    await notifyProfilePostPublished(c.env,retry.id);
-    await notifyPostMentions(c.env,retry.id,user.id);
+    afterAnswer(c, notifyProfilePostPublished(c.env,retry.id).then(() => notifyPostMentions(c.env,retry.id,user.id)));
     return c.json({ id: retry.id }, 200);
   }
 
@@ -493,8 +510,7 @@ async function publishStudentPost(c:Context<Env>,campusOnly:boolean) {
   if (!post)
     throw new AppError(409, "CONFLICT", "The original post is unavailable or this request belongs to a different draft.");
   queueFeedReview(c, post.id, university, data.body);
-  await notifyProfilePostPublished(c.env, post.id);
-  await notifyPostMentions(c.env,post.id,user.id);
+  afterAnswer(c, notifyProfilePostPublished(c.env, post.id).then(() => notifyPostMentions(c.env,post.id,user.id)));
   return c.json(post, 201);
 }
 
@@ -523,22 +539,33 @@ feedSocialRoutes.get("/:id/comments", requireAuth, async (c) => {
   await requireReplies(c);
   const user = currentUser(c);
   const postId = id(c.req.param("id"));
-  await readPost(c, postId);
   const parentParam = c.req.query("parentCommentId");
   const parentId = parentParam === undefined ? null : id(parentParam);
   const parentAuthorVisible = unblockedAuthor(user.id, sql`parent_comment.author_user_id`);
   const commentAuthorVisible = unblockedAuthor(user.id, sql`comments.author_user_id`);
-  const parent = parentId ? firstRow(await database(c.env).execute(sql`
+  // Whether the post and the comment above may be read, and the page itself, are asked together.
+  const above = parentId ? database(c.env).execute(sql`
     select parent_comment.deleted_at is not null as is_deleted
     from public.feed_comments parent_comment
     where parent_comment.id = ${parentId}::uuid
       and parent_comment.post_id = ${postId}::uuid
       and ${parentAuthorVisible}
     limit 1
-  `)) : null;
-  if (parentId && !parent) throw new AppError(404, "NOT_FOUND", "This comment is unavailable.");
-  const cursor = parseFeedCursor(c.req.query("cursor"));
-  const result = await database(c.env).execute(sql`
+  `) : Promise.resolve(null);
+  const cursor = parseFeedCursor(c.req.query("cursor")), withPictures = await feedExperienceReady(c.env);
+  // The page is chosen from the index first, so a post with thousands of comments opens as fast as any other.
+  const [, parents, result] = await Promise.all([readPost(c, postId), above, database(c.env).execute(sql`
+    with page as materialized (
+      select comments.id from public.feed_comments comments
+      join public.feed_posts posts on posts.id = comments.post_id
+      where comments.post_id = ${postId}::uuid and ${parentId ? sql`comments.parent_comment_id = ${parentId}::uuid` : sql`comments.parent_comment_id is null`}
+        and (comments.deleted_at is null or exists(select 1 from public.feed_comments child where child.post_id = comments.post_id and child.parent_comment_id = comments.id
+          and ${unblockedAuthor(user.id, sql`child.author_user_id`)}))
+        and ${visiblePost(campus(user))}
+        and ${commentAuthorVisible}
+        and (${cursor?.at ?? null}::timestamptz is null or (comments.created_at, comments.id) > (${cursor?.at ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
+      order by comments.created_at, comments.id limit ${pageSize + 1}
+    )
     select comments.id,
       (select count(*)::int from public.feed_comment_likes l where l.comment_id=comments.id
         and ${unblockedAuthor(user.id, sql`l.user_id`)}) as like_count,
@@ -553,19 +580,16 @@ feedSocialRoutes.get("/:id/comments", requireAuth, async (c) => {
       (select count(*)::int from public.feed_comments replies where replies.post_id = comments.post_id and replies.parent_comment_id = comments.id
         and ${unblockedAuthor(user.id, sql`replies.author_user_id`)}
         and (replies.deleted_at is null or exists(select 1 from public.feed_comments child where child.post_id = replies.post_id and child.parent_comment_id = replies.id
-          and ${unblockedAuthor(user.id, sql`child.author_user_id`)}))) as reply_count
-    from public.feed_comments comments
-    join public.feed_posts posts on posts.id = comments.post_id
+          and ${unblockedAuthor(user.id, sql`child.author_user_id`)}))) as reply_count${withPictures ? sql`,
+      (select media.id from public.media_objects media where comments.deleted_at is null and media.id = comments.media_object_id and media.owner_user_id = comments.author_user_id and media.deleted_at is null and media.kind = 'post') as picture_id` : sql``}
+    from page join public.feed_comments comments on comments.id = page.id
     left join public.profiles author on author.user_id = comments.author_user_id and author.deleted_at is null and comments.deleted_at is null
-    where comments.post_id = ${postId}::uuid and comments.parent_comment_id is not distinct from ${parentId}::uuid
-      and (comments.deleted_at is null or exists(select 1 from public.feed_comments child where child.post_id = comments.post_id and child.parent_comment_id = comments.id
-        and ${unblockedAuthor(user.id, sql`child.author_user_id`)}))
-      and ${visiblePost(campus(user))}
-      and ${commentAuthorVisible}
-      and (${cursor?.at ?? null}::timestamptz is null or (comments.created_at, comments.id) > (${cursor?.at ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
-    order by comments.created_at, comments.id limit ${pageSize + 1}
-  `);
-  const comments = result.rows.slice(0, pageSize);
+    order by comments.created_at, comments.id
+  `)]);
+  const parent = parents ? firstRow(parents) : null;
+  if (parentId && !parent) throw new AppError(404, "NOT_FOUND", "This comment is unavailable.");
+  const home = (c.env.PUBLIC_API_ORIGIN ?? new URL(c.req.url).origin).replace(/\/$/, "");
+  const comments = result.rows.slice(0, pageSize).map(({ picture_id, ...comment }) => withPictures ? { ...comment, image_url: picture_id ? `${home}/v1/media/${String(picture_id)}` : null } : comment);
   return c.json({ comments, parentDeleted: parent?.is_deleted === true, nextCursor: result.rows.length > pageSize ? nextFeedCursor(comments[comments.length - 1]!, "created_at") : null });
 });
 
@@ -621,7 +645,7 @@ feedSocialRoutes.post("/:id/comments", requireAuth, async (c) => {
   `);
   const comment = firstRow(result);
   if (!comment) throw new AppError(409, "CONFLICT", "The post or comment is unavailable, or this message request has already changed. Your draft has not been cleared.");
-  if (!retry) await notifyFeedInteraction(c.env, postId, user.id, "comment");
+  if (!retry) afterAnswer(c, notifyFeedInteraction(c.env, postId, user.id, "comment"));
   return c.json({ comment }, retry ? 200 : 201);
 });
 
@@ -674,7 +698,7 @@ feedSocialRoutes.put("/:id/repost", requireAuth, async (c) => {
   `);
   const repost = firstRow(result) as { id: string; created?: boolean } | undefined;
   if (!repost) throw new AppError(404, "NOT_FOUND", "This post is no longer available to repost.");
-  if (repost.created) await notifyFeedInteraction(c.env, postId, user.id, "repost");
+  if (repost.created) afterAnswer(c, notifyFeedInteraction(c.env, postId, user.id, "repost"));
   return c.json({ reposted: true, post: await readPost(c, postId) });
 });
 
@@ -698,6 +722,6 @@ feedSocialRoutes.put("/:id/bookmark", requireAuth, async (c, next) => {
     select id,exists(select 1 from saved) as created from target
   `);
   if (!firstRow(result)) throw new AppError(404, "NOT_FOUND", "This post is unavailable.");
-  if (firstRow(result)?.created) await notifyFeedInteraction(c.env, postId, user.id, "favourite");
+  if (firstRow(result)?.created) afterAnswer(c, notifyFeedInteraction(c.env, postId, user.id, "favourite"));
   return c.json({ bookmarked: true });
 });

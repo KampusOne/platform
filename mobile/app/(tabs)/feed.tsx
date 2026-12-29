@@ -11,7 +11,7 @@ import { useAuth } from "@/src/auth/auth-context";
 import { FeedTabs, type FeedTopic } from "@/src/components/feed-tabs";
 import { FeedOutbox } from "@/src/components/feed-outbox";
 import { FeedMotion, FeedCell } from "@/src/components/feed-motion";
-import { followedAccounts, followingPage } from "@/src/lib/following-feed";
+import { followedAccounts, followedPosts, followingPage } from "@/src/lib/following-feed";
 import { useReducedMotionPreference } from "@/src/components/visual-system";
 import { SlideIn } from "@/src/components/slide-in";
 import { FeedPost } from "@/src/components/feed-post";
@@ -137,6 +137,7 @@ export default function FeedScreen() {
   useEffect(() => { const timer = setTimeout(() => setSearch(query.trim()), 300); return () => clearTimeout(timer); }, [query]);
   const following = selected === "Following";
   const accounts = useRef(new Set<string>());
+  const filteredByServer = useRef(false);
   const requests = useRef<AbortController | null>(null);
   const path = useMemo(() => `/v1/student/feed?limit=${selected==="Following"?40:20}&q=${encodeURIComponent(search)}${selected === "All" && !search ? "&order=ranked" : ""}${selected === "All" || selected==="Following" ? "" : `&category=${selected.toUpperCase()}`}${selected === "Opportunity" && opportunityType ? `&opportunityType=${opportunityType}` : ""}`, [search, selected, opportunityType]);
   const scope = JSON.stringify([user?.id,user?.universityId,selected,path]);
@@ -159,10 +160,16 @@ export default function FeedScreen() {
     try {
       let response:FeedPage;
       if (following && user) {
-        const ids=await followedAccounts(user.id,read);
+        const page=await followedPosts(path,null,read);
         if (version!==loadVersion.current) return;
-        accounts.current=ids;
-        response=await followingPage(path,ids,null,read);
+        filteredByServer.current=!!page;
+        if (page) response=page;
+        else {
+          const ids=await followedAccounts(user.id,read);
+          if (version!==loadVersion.current) return;
+          accounts.current=ids;
+          response=await followingPage(path,ids,null,read);
+        }
       } else response=following?{posts:[]}:await read<FeedPage>(path);
       if (version === loadVersion.current) {
         const incoming = safePosts(response).filter((post) => !wasPostDeleted(post.id));
@@ -193,7 +200,7 @@ export default function FeedScreen() {
     try {
       const signal=requests.current?.signal;
       const read=<T,>(url:string)=>api<T>(url,{ timeoutMs: 15_000, ...(signal ? {signal} : {}) });
-      const response = following ? await followingPage(path,accounts.current,cursor,read)
+      const response = following ? (filteredByServer.current ? await followedPosts(path,cursor,read) : null) ?? await followingPage(path,accounts.current,cursor,read)
         : await read<FeedPage>(path+"&cursor="+encodeURIComponent(cursor));
       if (version === loadVersion.current) { setPosts((items) => mergeById(items, safePosts(response)).filter((post) => !wasPostDeleted(post.id))); setCursor(response.nextCursor ?? null); setError(""); }
     } catch (caught) { if (version === loadVersion.current) setFeedback(caught instanceof ApiError ? caught.message : "Older posts could not load. Tap Load more to retry."); }

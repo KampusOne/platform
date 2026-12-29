@@ -3,8 +3,17 @@ import type { FeedPage, SocialFeedPost } from "./feed-social";
 type Connections = { people: { user_id: string }[]; nextCursor?: string | null };
 type Read = <T>(path: string) => Promise<T>;
 
-// The current feed API has no following filter. Read the viewer's own
-// connections only when they choose Following, then reuse them for paging.
+/**
+ * One page of what the people somebody follows wrote or passed on. The server filters it in one request.
+ * A server without that filter says so by leaving out its mark, and then the app does it as below.
+ */
+export async function followedPosts(base: string, cursor: string | null, read: Read): Promise<FeedPage | null> {
+  const page = await read<FeedPage & { following?: boolean }>(base + "&following=1" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+  return page.following === true ? page : null;
+}
+
+// Without the filter: read the viewer's own connections only when they
+// choose Following, then reuse them for paging.
 export async function followedAccounts(viewer: string, read: Read) {
   const ids = new Set<string>();
   let cursor: string | null = null;

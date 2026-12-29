@@ -43,6 +43,7 @@ export type Bindings = import("./lib/kira-inference").InferenceSettings & {
   NOAH_DESK?: DurableObjectNamespace;
   /** Remains disabled until the scoped hub passes staging and deployment verification. */
   LIVE_UPDATES_ENABLED?: string;
+  SCHEMA_SETTLED?: string;
   AI?: import('./lib/ai-workers').WorkersAIBinding;
   AI_TEXT_PROVIDER?: string;
   /** Set to false to bypass the non-personal Worker read cache immediately. */

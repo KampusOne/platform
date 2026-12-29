@@ -1666,8 +1666,10 @@ studentRoutes.get("/store", async (context) => {
     });
   }
   const [products, zones, summary, included] = await Promise.all([
-    database(context.env).execute(sql`${productDetail} and (${vendor ?? null}::uuid is null or products.vendor_profile_id = ${vendor ?? null}::uuid) and ${productFilters}
-      order by products.updated_at desc, products.id desc limit ${paging.enabled ? 24 : 200} offset ${paging.enabled ? paging.offset : 0}`),
+    // The page is chosen first. Ratings and shop details are read for these products only.
+    database(context.env).execute(sql`with page as materialized(select products.id ${productJoins} where ${shopScope} and ${productFilters}
+        order by products.updated_at desc, products.id desc limit ${paging.enabled ? 24 : 200} offset ${paging.enabled ? paging.offset : 0})
+      ${productDetail} and products.id in (select page.id from page) order by products.updated_at desc, products.id desc`),
     database(context.env).execute(sql`select id, name, base_fee_kobo, operating_hours, max_package_weight_grams,
         max_package_dimension_cm, earning_formula_version
       from public.delivery_zones

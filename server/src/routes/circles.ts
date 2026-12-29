@@ -1,5 +1,5 @@
 import { inboxTag, mentionedMember } from "../lib/group-mentions";
-import { openGroupsOnly, withoutClosed } from "../lib/closed-groups";
+import { closedGroupsSoon, openGroupsOnly, withoutClosed } from "../lib/closed-groups";
 import { groupEngagementRoutes, engagementFields,validQuote } from "./group-engagement";
 import { groupStudyRoutes } from "./group-study";
 import { groupQuiz, recordQuiz, sameQuiz } from "../lib/group-quizzes";
@@ -14,6 +14,7 @@ import type { Bindings, Variables } from "../types";
 import { deliverCommunityPush } from "../services/community-push";
 
 export const circleRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+circleRoutes.get("/", closedGroupsSoon);
 circleRoutes.use("/:id/*", openGroupsOnly);
 const missing = () => new AppError(404, "NOT_FOUND", "This group or invite is unavailable.");
 const fields = sql`g.id,g.name,g.owner,g.description,g.guidelines,g.kind,g.private,g.manual,m.state,m.notifications_enabled,m.is_admin admin,

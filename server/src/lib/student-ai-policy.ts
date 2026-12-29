@@ -24,16 +24,16 @@ export async function studentAIPolicy(env: Bindings, user: AuthenticatedUser) {
 }
 export async function studentAIUsage(env: Bindings, userId: string) {
   const row = firstRow(await database(env).execute<{ chat_used: number; study_used: number; day_used: number; total: number; chat_resets_at: string | null; burst_resets_at:string|null; month_used:number; timetable_used:number }>(sql`
-    select count(*) filter(where user_id=${userId}::uuid and mode='study' and created_at>now()-interval '15 minutes')::int as chat_used,
-      count(*) filter(where user_id=${userId}::uuid and mode in ('summary','explanation','notes','quiz') and status in ('COMPLETED','PROCESSING'))::int as study_used,
-      count(*) filter(where user_id=${userId}::uuid and created_at>=(date_trunc('day',now() at time zone 'Africa/Lagos') at time zone 'Africa/Lagos'))::int as day_used,
-      count(*) filter(where created_at>=(date_trunc('day',now() at time zone 'Africa/Lagos') at time zone 'Africa/Lagos'))::int as total,
-      count(*) filter(where user_id=${userId}::uuid and mode in ('summary','explanation','notes','quiz') and status in ('COMPLETED','PROCESSING') and created_at>=date_trunc('month',now()))::int as month_used,
-      count(*) filter(where user_id=${userId}::uuid and mode='timetable' and created_at>=(date_trunc('day',now() at time zone 'Africa/Lagos') at time zone 'Africa/Lagos'))::int as timetable_used,
-      min(created_at+interval '15 minutes') filter(where user_id=${userId}::uuid and created_at>now()-interval '15 minutes') as burst_resets_at,
-      min(created_at+interval '15 minutes') filter(where user_id=${userId}::uuid and mode='study' and created_at>now()-interval '15 minutes') as chat_resets_at
-    from app_private.ai_requests
-    where user_id=${userId}::uuid or created_at>=(date_trunc('day',now() at time zone 'Africa/Lagos') at time zone 'Africa/Lagos')
+    with today as (select date_trunc('day',now() at time zone 'Africa/Lagos') at time zone 'Africa/Lagos' as start)
+    select count(*) filter(where mode='study' and created_at>now()-interval '15 minutes')::int as chat_used,
+      count(*) filter(where mode in ('summary','explanation','notes','quiz') and status in ('COMPLETED','PROCESSING'))::int as study_used,
+      count(*) filter(where created_at>=today.start)::int as day_used,
+      (select count(*)::int from app_private.ai_requests everyone where everyone.created_at>=(select start from today)) as total,
+      count(*) filter(where mode in ('summary','explanation','notes','quiz') and status in ('COMPLETED','PROCESSING') and created_at>=date_trunc('month',now()))::int as month_used,
+      count(*) filter(where mode='timetable' and created_at>=today.start)::int as timetable_used,
+      min(created_at+interval '15 minutes') filter(where created_at>now()-interval '15 minutes') as burst_resets_at,
+      min(created_at+interval '15 minutes') filter(where mode='study' and created_at>now()-interval '15 minutes') as chat_resets_at
+    from today left join app_private.ai_requests on user_id=${userId}::uuid
   `));
   return row ?? { chat_used: 0, study_used: 0, day_used: 0, total: 0, chat_resets_at: null,burst_resets_at:null,month_used:0,timetable_used:0 };
 }

@@ -1,3 +1,4 @@
+import { afterAnswer } from "../lib/after-answer";
 import { sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { z } from "@kampusone/contracts";
@@ -63,7 +64,7 @@ async function setLike(context: Context<Environment>, liked: boolean) {
   `);
   const row = firstRow(result);
   if (!row) throw new AppError(404, "NOT_FOUND", "This post is unavailable. It may have been deleted or may belong to another campus.");
-  if (liked && row.liked) await notifyFeedInteraction(context.env, parsed.data, user.id, "like");
+  if (liked && row.liked) afterAnswer(context, notifyFeedInteraction(context.env, parsed.data, user.id, "like"));
   return context.json(row);
 }
 

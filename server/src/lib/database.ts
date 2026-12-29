@@ -4,6 +4,7 @@ import { drizzle, type NeonHttpDatabase } from "drizzle-orm/neon-http";
 import type { Bindings } from "../types";
 import { AppError } from "./errors";
 import { measureDatabase, readMetrics } from "./read-cache-metrics";
+import { settledQuestions } from "./settled-schema";
 
 type DatabaseClient = NeonHttpDatabase<Record<string, never>> & {
   $client: NeonQueryFunction<false, false>;
@@ -62,10 +63,30 @@ export function sqlClient(env: Bindings): NeonQueryFunction<false, false> {
   return measured;
 }
 
+/** The names in the answer when a statement only asks whether tables exist and production has already said yes. */
+export function settledNames(query: unknown): string[] | undefined {
+  const chunks = (query as { queryChunks?: { value?: unknown }[] } | null)?.queryChunks, words = chunks?.length === 1 ? chunks[0]?.value : undefined;
+  if (!Array.isArray(words) || !words.every((word) => typeof word === "string")) return undefined;
+  const text = words.join("").replace(/\s+/g, " ").trim();
+  return Object.hasOwn(settledQuestions, text) ? settledQuestions[text] : undefined;
+}
+/**
+ * "Is this table here?" was asked again on every request, because each request has bindings of its own and the answers
+ * were remembered for the bindings. Every such question is a trip across the Atlantic, so production does not ask.
+ */
+function answerSettled(db: DatabaseClient) {
+  const ask = db.execute.bind(db);
+  db.execute = ((query: Parameters<typeof ask>[0]) => {
+    const names = settledNames(query);
+    return names ? Promise.resolve({ rows: [Object.fromEntries(names.map((name) => [name, true]))], rowCount: 1, fields: [], command: "SELECT", rowAsArray: false }) : ask(query);
+  }) as typeof db.execute;
+}
+
 export function database(env: Bindings): DatabaseClient {
   const existing = databases.get(env);
   if (existing) return existing;
   const db = drizzle(sqlClient(env)) as DatabaseClient;
+  if (env.SCHEMA_SETTLED === "true") answerSettled(db);
   if (readMetrics(env)) databases.set(env, db);
   return db;
 }
