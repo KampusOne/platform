@@ -1,6 +1,8 @@
 import type { Bindings } from "../types";
 import { AppError } from "../lib/errors";
+import { fit, shape, tokensOf } from "../lib/small-room";
 import type { NoahSettings } from "./settings";
+export { fit, shape };
 
 export type ToolCall = { id: string; name: string; arguments: string };
 export type ChatMessage = { role: "system" | "user" | "assistant" | "tool"; content: string; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[]; tool_call_id?: string; name?: string };
@@ -44,47 +46,13 @@ function readReply(value: unknown, place: string, price?: (typeof NOAH_MODELS)[n
 }
 async function compatible(place: string, url: string, key: string | null, body: Record<string, unknown>, timeout: number) {
   const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...(key ? { Authorization: "Bearer " + key } : {}) }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
-  if (!response.ok) { await response.body?.cancel().catch(() => undefined); throw Object.assign(new Error("HTTP_" + response.status), { status: response.status, after: Number(response.headers.get("Retry-After")) || 0 }); }
-  return readReply(await response.json(), place);
-}
-
-/** Characters for one token, on the careful side: tool descriptions are JSON, which is dense. */
-const tokens = (messages: ChatMessage[], tools: ToolSpec[]) => Math.ceil((JSON.stringify(messages).length + (tools.length ? JSON.stringify(tools).length : 0)) / 3.6);
-/**
- * Makes a conversation fit into a small place: first the oldest talk goes, then long results are cut.
- * The instructions, the question and what was looked up for it always stay. Null when it cannot fit.
- */
-export function fit(messages: ChatMessage[], tools: ToolSpec[], budget: number): ChatMessage[] | null {
-  if (tokens(messages, tools) <= budget) return messages;
-  const list = messages.map((message) => ({ ...message })), over = () => tokens(list, tools) > budget;
-  const question = () => list.reduce((last, message, index) => (message.role === "user" && !message.name ? index : last), 0);
-  while (over() && question() > 1) list.splice(1, 1);
-  for (const most of [6000, 3000, 1500, 700]) {
-    if (!over()) break;
-    for (const message of list) if (message.role === "tool" && message.content.length > most) message.content = message.content.slice(0, most - 16) + "… (shortened)";
+  if (!response.ok) {
+    // "Bad request" is our own fault, so the reason goes into the log. It speaks about the form of the request, not about its words.
+    const why = [400, 413, 422].includes(response.status) ? (await response.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 130) : "";
+    if (!why) await response.body?.cancel().catch(() => undefined);
+    throw Object.assign(new Error("HTTP_" + response.status + (why ? " " + why : "")), { status: response.status, after: Number(response.headers.get("Retry-After")) || 0 });
   }
-  return over() ? null : list;
-}
-
-/** A tool in few words: what it does in one sentence, and its fields without their explanations. */
-function brief(tool: ToolSpec): ToolSpec {
-  const plainer = (value: unknown, depth = 0): unknown => (Array.isArray(value) ? value : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).filter(([key, entry]) => !(key === "description" && typeof entry === "string" && depth > 1 && entry.length > 60)).map(([key, entry]) => [key, plainer(entry, depth + 1)])) : value);
-  const said = tool.function.description, end = said.search(/[.:] [A-Z]/);
-  return { type: "function", function: { name: tool.function.name, description: end > 20 ? said.slice(0, end + 1) : said.slice(0, 200), parameters: plainer(tool.function.parameters) as Record<string, unknown> } };
-}
-/**
- * Makes a request fit into a small place. The last exchange stays, because "it" and "this" mean something in it. The tools come
- * sorted by how near they are to the question, so the far ones go first: open_tools brings them back when they are needed.
- */
-export function shape(messages: ChatMessage[], tools: ToolSpec[], budget: number): { messages: ChatMessage[]; tools: ToolSpec[] } | null {
-  if (tokens(messages, tools) <= budget) return { messages, tools };
-  let list = messages, set = tools;
-  const question = () => list.reduce((last, message, index) => (message.role === "user" && !message.name ? index : last), 0);
-  while (tokens(list, set) > budget && question() > 5) list = [list[0]!, ...list.slice(2)];
-  if (tokens(list, set) > budget) set = set.map(brief);
-  while (tokens(list, set) > budget && set.length > 8) set = set.slice(0, -1);
-  const rest = fit(list, set, budget);
-  return rest && { messages: rest, tools: set };
+  return readReply(await response.json(), place);
 }
 
 const sizes: Record<Effort, number> = { low: 1100, medium: 2600, high: 5200 };
@@ -128,22 +96,25 @@ export async function think(env: Bindings, settings: NoahSettings, messages: Cha
     if (until(place) > Date.now()) continue;
     // A small place needs room for the thinking and the answer too.
     const fitted = shape(messages, tools, place.room - (place.room < 20_000 ? 1_900 : 700)) ?? shape(messages, tools, place.room - 700);
-    if (!fitted) { console.warn(JSON.stringify({ level: "warn", event: "noah.too_long", place: place.id, tokens: tokens(messages, tools), tools: tools.length })); continue; }
+    if (!fitted) { console.warn(JSON.stringify({ level: "warn", event: "noah.too_long", place: place.id, tokens: tokensOf(messages, tools), tools: tools.length })); continue; }
     const { messages: list, tools: hand } = fitted;
-    // Thinking that used up all its room is tried once more without it.
-    for (const depth of effort === "low" ? (["low"] as const) : ([effort, "low"] as const)) {
+    // Thinking that used up all its room is tried once more without it. A place that cannot take the tools still can talk.
+    const tries: { depth: Effort; list: ChatMessage[]; hand: ToolSpec[] }[] = [{ depth: effort, list, hand }];
+    for (const { depth, list: words, hand: tooled } of tries) {
       const left = deadline - Date.now();
       if (left < 1500) break;
-      const from = Date.now(), most = Math.min(sizes[depth], place.room - tokens(list, hand));
+      const from = Date.now(), most = Math.min(sizes[depth], place.room - tokensOf(words, tooled));
       try {
-        const reply = await place.ask({ messages: list, tools: hand, most, effort: depth, timeout: Math.max(1500, Math.min(left, 45_000)), session });
-        console.info(JSON.stringify({ level: "info", event: "noah.thought", place: place.id, effort: depth, ms: Date.now() - from, neurons: Math.round(reply.neurons), calls: reply.calls.length, shortened: list !== messages, tools: hand.length }));
+        const reply = await place.ask({ messages: words, tools: tooled, most, effort: depth, timeout: Math.max(1500, Math.min(left, 45_000)), session });
+        console.info(JSON.stringify({ level: "info", event: "noah.thought", place: place.id, effort: depth, ms: Date.now() - from, neurons: Math.round(reply.neurons), calls: reply.calls.length, shortened: words !== messages, tools: tooled.length }));
         return reply;
       } catch (error) {
         const reason = error instanceof Error ? error.message : "unknown";
         console.warn(JSON.stringify({ level: "warn", event: "noah.model_unavailable", place: place.id, reason: reason.slice(0, 160) }));
         rest(place, error);
-        if (reason !== "EMPTY_LENGTH") break;
+        if (tries.length > 2) break;
+        if (reason === "EMPTY_LENGTH" && depth !== "low") tries.push({ depth: "low", list: words, hand: tooled });
+        else if (/^HTTP_4(?:00|22)\b/.test(reason) && tooled.length) tries.push({ depth: "low", list: [{ ...words[0]!, content: words[0]!.content + "\n\nAt this moment you have no tools. Answer from the talk and from the list of what you did. Give no number, name or status that is not written there: say that you look it up as soon as you can." }, ...words.slice(1)], hand: [] });
       }
     }
   }

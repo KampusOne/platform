@@ -1,4 +1,5 @@
 import type { AIMessage, AIProvider, AITool } from "./ai-provider";
+import { shape } from "./small-room.ts";
 
 /**
  * Kira's own model has a daily allowance and can be busy or down. Noah then answers
@@ -68,11 +69,15 @@ export async function takeOver(env: ReliefEnvironment, messages: AIMessage[], to
   const need = size(words, asked) + PICTURE * pictures;
   for (const place of reliefPlaces(env, personal)) {
     if (pictures && !place.sees) continue;
-    const left = deadline - Date.now(), most = Math.min(maxTokens, place.room - need), key = place.name + place.model;
+    const left = deadline - Date.now(), key = place.name + place.model;
     if (left < 2500) return null;
-    if (most < 700 || (resting.get(key) ?? 0) > Date.now()) continue;
+    if ((resting.get(key) ?? 0) > Date.now()) continue;
+    // A long chat leaves no room for an answer, so the oldest talk stays behind and her tools are described in short words.
+    const enough = Math.min(maxTokens, 1800), small = !pictures && place.room - need < enough ? shape(words, asked ?? [], place.room - enough, 99) ?? shape(words, [], place.room - enough) : null;
+    const list = small ? small.messages : shown, hand = small ? (small.tools.length ? small.tools : undefined) : asked, most = Math.min(maxTokens, place.room - (small ? size(list, hand) : need));
+    if (most < 700) { console.warn(JSON.stringify({ event: "kira.relief_too_long", place: place.name, tokens: need })); continue; }
     try {
-      const payload = await askPlace(place, shown, asked, most, Math.min(left - 500, 45_000), fetcher);
+      const payload = await askPlace(place, list, hand, most, Math.min(left - 500, 45_000), fetcher);
       return { payload, provider: place.provider, model: place.model };
     } catch (error) {
       const status = (error as { status?: number }).status ?? 0;
