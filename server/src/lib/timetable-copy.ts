@@ -260,5 +260,5 @@ export function withMeasuredHours(copied: TimetableCopy, measured: TimetableCopy
   }
   return { classes, warnings, sure };
 }
-export const crowdedProblem = (level: string) => `This page holds several levels, and the rows of ${level} level could not be read with certainty. Take the photo straight from above in good light, or cut it to the rows of ${level} level, and try again.`;
+export const crowdedProblem = (level?: string) => level ? `This page holds several levels, and the rows of ${level} level could not be read with certainty. Take the photo straight from above in good light, or cut it to the rows of ${level} level, and try again.` : "This page holds the classes of several levels or groups, and they could not be told apart. Cut the photo to your own rows and try again.";
 export const levelProblem = (levels: string[], wanted?: string) => `This timetable shows ${levels.length > 1 ? levels.slice(0, -1).join(", ") + " and " + levels.at(-1) : levels[0]} level${wanted ? `, not ${wanted}` : ""}. Choose the level and read it again.`;
