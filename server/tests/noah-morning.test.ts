@@ -67,6 +67,7 @@ beforeAll(async () => {
   for (const [person, minutes, ago, platform] of [[student, 4, 0, "android"], [other, 3, 30 * 60, "web"], [owner, 1, 0, "android"]] as const) await db.query("insert into app_private.foreground_usage_samples(id,user_id,institution_id,platform,screen,started_at,ended_at,seconds) select gen_random_uuid(),$1,$2,$3,'feed',now()-make_interval(mins=>$4+n),now()-make_interval(mins=>$4+n-1),60 from generate_series(1,$5::int) n", [person, school, platform, ago, minutes]);
   Object.assign(env, { NEWSLETTER_AUTHOR_ID: paper, RESEND_FROM_EMAIL: "KampusOne <hello@example.invalid>" });
   await db.query("insert into app_private.managed_publishers(user_id,institution_id,active,all_universities,reviewed_by,reason) values($1,$2,true,true,$3,$4) on conflict do nothing", [paper, school, owner, "The official newsletter account of the app"]);
+  await db.query("insert into app_private.email_delivery_controls(singleton) values(true) on conflict do nothing");
   await db.query("insert into app_private.email_personas(id,display_name) values($1,'KampusOne')", [persona]).catch(async () => { await db.query("insert into app_private.email_personas(id,display_name,description,created_by,updated_by) values($1,'KampusOne','Test',$2,$2)", [persona, owner]); });
   token = (await createSession(env, { id: owner, email: "gideon@example.invalid", roles: ["STUDENT"], operatorRoles: ["PLATFORM_ADMIN"], universityId: school })).accessToken;
   vi.stubGlobal("fetch", async () => Response.json({ ok: true }));
