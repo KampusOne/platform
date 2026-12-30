@@ -73,11 +73,12 @@ describe("staff work through the dashboard, Noah and Slack", () => {
     }
   });
 
-  it("separates recent website traffic, successful sign ins and school scoped metrics", async () => {
+  it("separates recent website traffic, successful sign ins and school scoped metrics", async ({ onTestFinished }) => {
+    onTestFinished(async () => {
+      await db.query("delete from app_private.website_visits where visitor in (repeat('a',24), repeat('b',24))");
+    });
     await db.query(`insert into app_private.website_visits(visitor,path,created_at) values
       (repeat('a',24), '/', now()),(repeat('a',24), '/team', now()),(repeat('b',24), '/', now()-interval '8 minutes')`);
-    await db.query(`insert into app_private.audit_events(actor_user_id, university_id, action, target_type, target_id, outcome)
-      values ($1,$2,'auth.signin','session','second','succeeded')`, [reader,south]);
     const path = "/v1/admin/insights?period=today";
     const all = await call("GET", path);
     expect(all.status, JSON.stringify(all.json)).toBe(200);
