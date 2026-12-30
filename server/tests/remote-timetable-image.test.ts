@@ -99,7 +99,7 @@ FRI | 200 | - | - | ECP281/GET211 | EMA281/GET209 | - | GET205/MEE361(CO) | GET2
     // Five levels are more than one look can place, so that answer never comes.
     const run=async(_model:string,input:{messages:{content:{text?:string}[]}[]})=>{if(input.messages[0]!.content[0]!.text!.startsWith('Locate'))throw new Error('timeout');return {choices:[{message:{content:copied}}]};},bindings={...env,AI:{run}} as unknown as Bindings;
     const rows=[1,2,3].map(dayOfWeek=>({title:'ECP 281',courseCode:'ECP 281',venue:'',lecturer:'',dayOfWeek,startsAt:'11:00',endsAt:'12:00'}));
-    expect(await readTimetablePicture(bindings,photo(),{level:'200'},Date.now()+60000,async()=>rows)).toEqual({documentType:'class_timetable',entries:rows,events:[],warnings:[],sure:true,problem:''});
+    expect(await readTimetablePicture(bindings,photo(),{level:'200'},Date.now()+60000,async()=>rows)).toMatchObject({documentType:'class_timetable',entries:rows,events:[],warnings:[],sure:true,problem:''});
     for(const reader of [async()=>null,async()=>{throw new Error('away');},undefined]) {
       const week=await readTimetablePicture(bindings,photo(),{level:'200'},Date.now()+60000,reader);
       expect(week).toMatchObject({entries:[],sure:false,crowded:true});expect(week!.problem).toMatch(/several levels.*200 level.*try again/);

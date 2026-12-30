@@ -67,9 +67,10 @@ function headingCells(spans: Span[], lines: number[], anywhere: boolean): Cell[]
 }
 /** A page that leans away from the camera is a little narrower at one end. The other lines of the same row show how much. */
 function settleRow(lines: number[], cells: Span[], step: number): (value: number) => number {
-  const edges = cells.flatMap((cell) => [cell.lo, cell.hi]); let scale = 1, shift = 0;
-  for (const room of [0.2, 0.3]) {
-    const pairs = lines.flatMap((line): [number, number][] => { const at = line * scale + shift, near = edges.reduce((best, edge) => Math.abs(edge - at) < Math.abs(best - at) ? edge : best, edges[0]!); return Math.abs(near - at) < step * room ? [[line, near]] : []; });
+  const edges = [...new Set(cells.flatMap((cell) => [cell.lo, cell.hi]))]; let scale = 1, shift = 0;
+  for (const room of [0.2, 0.3, 0.12]) {
+    // One line for each column end, the nearest. A letter that happens to stand there is dropped in the last round, when the rest agree.
+    const pairs = edges.flatMap((edge): [number, number][] => { const near = lines.reduce((best, line) => Math.abs(line * scale + shift - edge) < Math.abs(best * scale + shift - edge) ? line : best, lines[0] ?? Infinity); return Math.abs(near * scale + shift - edge) < step * room ? [[near, edge]] : []; });
     if (pairs.length < 3 || spread(pairs.map(([line]) => line)) < step * 2) break;
     const { steep: next, at } = straight(pairs);
     if (next < 0.85 || next > 1.18) break;
