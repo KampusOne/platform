@@ -16,6 +16,8 @@ vi.mock("../src/lib/database", () => ({ database: () => testDatabaseAdapter(db),
 
 const id = (n: number) => "93000000-0000-4000-8000-" + String(n).padStart(12, "0"), owner = id(11);
 const sent: { method: string; body: Record<string, unknown> }[] = [], questions: string[] = [], fetched: { url: string; key: string }[] = [];
+/** What the backup was asked. */
+const asked: { model: string; messages: ChatMessage[]; tools?: { function: { name: string } }[]; max_completion_tokens: number }[] = [];
 let heardWords = "", seenWords = "";
 let answer: (messages: ChatMessage[]) => string = () => "Fine.", groq: () => Response = () => new Response("{}", { status: 429, headers: { "Retry-After": "7" } }), slackDown = false;
 const env = {
@@ -47,7 +49,7 @@ beforeAll(async () => {
   vi.stubGlobal("fetch", async (input: unknown, init?: { body?: string; headers?: Record<string, string> }) => {
     const url = String((input as { url?: string })?.url ?? input);
     if (url.startsWith("https://files.slack.com/")) { fetched.push({ url, key: init?.headers?.Authorization ?? "" }); return new Response(new Uint8Array(1200).fill(7), { headers: { "Content-Type": url.endsWith("png") ? "image/png" : "audio/mp4" } }); }
-    if (url.includes("groq.com")) return groq();
+    if (url.includes("groq.com")) { asked.push(JSON.parse(init!.body!) as (typeof asked)[number]); return groq(); }
     const method = url.split("/").at(-1)!, body = init?.body?.startsWith("{") ? JSON.parse(init.body) as Record<string, unknown> : {};
     sent.push({ method, body });
     if (method === "auth.test") return Response.json({ ok: true, team_id: "T1", team: "Test team", user_id: "UNOAH" });
@@ -59,7 +61,7 @@ beforeAll(async () => {
   expect(response.status).toBe(200);
   await db.query("insert into app_private.noah_slack_people(team_id,slack_user_id,user_id) values('T1','U1',$1)", [owner]);
 }, 120_000);
-beforeEach(() => { sent.length = 0; questions.length = 0; restingPlaces().clear(); slackDown = false; answer = () => "Fine."; groq = () => new Response("{}", { status: 429, headers: { "Retry-After": "7" } }); });
+beforeEach(() => { sent.length = 0; asked.length = 0; questions.length = 0; restingPlaces().clear(); slackDown = false; answer = () => "Fine."; groq = () => new Response("{}", { status: 429, headers: { "Retry-After": "7" } }); });
 afterAll(async () => { vi.unstubAllGlobals(); await db?.close(); });
 
 describe("the desk of Noah", () => {
@@ -99,6 +101,23 @@ describe("the desk of Noah", () => {
     await work.start({ threadId, staffId: owner, question: "Explain what we should do first this year", about: null, slack: { channel: "D1", thread: null, ts: "1" } });
     await work.finish();
     expect(posts()).toHaveLength(1); expect(String(posts()[0]!.text)).toMatch(/allowance is used up.*I kept your message/s);
+  });
+
+  it("asks the backup in the talk that got a stock reply on 29 December, and it answers", async () => {
+    const work = desk(), threadId = await newThread(), stock = "Today's free AI allowance is used up, and our backup is at its limit too, so I cannot work this one out right now. I can think freely again after 1 AM.\nNumbers, a post link to take down, a person's record, how an email is going and your list still work at once.";
+    const talk: [string, string][] = [["user", "How many email templates do we have"], ["assistant", "I can prepare new ones for you anytime. " + "Each has a look, a banner and a button. ".repeat(40)], ["user", "Explain KampusOne and pitch it to me"], ["assistant", "KampusOne is one app for campus life: news, stories, groups, tutorials, products, support and Kira. " + "Students buy, sell, study and talk there. ".repeat(50)], ["user", "Tag Ada as ambassador and check the storage"], ["assistant", "Done."], ["user", "OMG :cold_sweat:"], ["assistant", stock]];
+    for (const [role, content] of talk) await db.query("insert into app_private.noah_messages(thread_id,role,content,data) values($1,$2,$3,'{}')", [threadId, role, content]);
+    answer = () => { throw new Error("4006: you have used up your daily free allocation of 10,000 neurons"); };
+    groq = () => Response.json({ choices: [{ message: { content: "Three things hold us back. The first is the price of data." } }] });
+    await work.start({ threadId, staffId: owner, question: "Explain what holds back the posts, the news, the staff, the emails and the tags on people this month", about: null, slack: { channel: "D1", thread: null, ts: "1" } });
+    await work.finish();
+    expect(posts().map((post) => post.text)).toEqual(["Three things hold us back. The first is the price of data."]);
+    expect(asked).toHaveLength(1);
+    const body = asked[0]!, size = JSON.stringify(body.messages).length / 3.6 + JSON.stringify(body.tools).length / 3.6;
+    expect(size).toBeLessThan(6_000); expect(body.max_completion_tokens).toBeGreaterThan(1_500);
+    // The question, the last exchange and the way back to every other tool are there. The stock reply is not.
+    expect(body.messages.at(-1)!.content).toMatch(/^Explain what holds back/); expect(JSON.stringify(body.messages)).toMatch(/Tag Ada as ambassador/); expect(JSON.stringify(body.messages)).not.toMatch(/allowance is used up/);
+    expect(body.tools!.map((tool) => tool.function.name)).toContain("open_tools"); expect(body.tools!.length).toBeGreaterThanOrEqual(8);
   });
 
   it("keeps his promise quietly: he tries again until he can think, and only then writes", async () => {

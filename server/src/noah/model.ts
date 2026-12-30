@@ -66,6 +66,27 @@ export function fit(messages: ChatMessage[], tools: ToolSpec[], budget: number):
   return over() ? null : list;
 }
 
+/** A tool in few words: what it does in one sentence, and its fields without their explanations. */
+function brief(tool: ToolSpec): ToolSpec {
+  const plainer = (value: unknown, depth = 0): unknown => (Array.isArray(value) ? value : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).filter(([key, entry]) => !(key === "description" && typeof entry === "string" && depth > 1 && entry.length > 60)).map(([key, entry]) => [key, plainer(entry, depth + 1)])) : value);
+  const said = tool.function.description, end = said.search(/[.:] [A-Z]/);
+  return { type: "function", function: { name: tool.function.name, description: end > 20 ? said.slice(0, end + 1) : said.slice(0, 200), parameters: plainer(tool.function.parameters) as Record<string, unknown> } };
+}
+/**
+ * Makes a request fit into a small place. The last exchange stays, because "it" and "this" mean something in it. The tools come
+ * sorted by how near they are to the question, so the far ones go first: open_tools brings them back when they are needed.
+ */
+export function shape(messages: ChatMessage[], tools: ToolSpec[], budget: number): { messages: ChatMessage[]; tools: ToolSpec[] } | null {
+  if (tokens(messages, tools) <= budget) return { messages, tools };
+  let list = messages, set = tools;
+  const question = () => list.reduce((last, message, index) => (message.role === "user" && !message.name ? index : last), 0);
+  while (tokens(list, set) > budget && question() > 5) list = [list[0]!, ...list.slice(2)];
+  if (tokens(list, set) > budget) set = set.map(brief);
+  while (tokens(list, set) > budget && set.length > 8) set = set.slice(0, -1);
+  const rest = fit(list, set, budget);
+  return rest && { messages: rest, tools: set };
+}
+
 const sizes: Record<Effort, number> = { low: 1100, medium: 2600, high: 5200 };
 /** Cloudflare refuses a whole request when one message has no words (null). A tool's name helps models that ask for it. */
 const plain = (messages: ChatMessage[], names: boolean) => messages.map(({ name, ...message }) => ({ ...message, content: message.content ?? "", ...(names && message.role === "tool" && name ? { name } : {}) }));
@@ -105,16 +126,18 @@ export async function think(env: Bindings, settings: NoahSettings, messages: Cha
   const deadline = Date.now() + timeout, all = places(env, settings);
   for (const place of all) {
     if (until(place) > Date.now()) continue;
-    const list = fit(messages, tools, place.room - 700);
-    if (!list) continue;
+    // A small place needs room for the thinking and the answer too.
+    const fitted = shape(messages, tools, place.room - (place.room < 20_000 ? 1_900 : 700)) ?? shape(messages, tools, place.room - 700);
+    if (!fitted) { console.warn(JSON.stringify({ level: "warn", event: "noah.too_long", place: place.id, tokens: tokens(messages, tools), tools: tools.length })); continue; }
+    const { messages: list, tools: hand } = fitted;
     // Thinking that used up all its room is tried once more without it.
     for (const depth of effort === "low" ? (["low"] as const) : ([effort, "low"] as const)) {
       const left = deadline - Date.now();
       if (left < 1500) break;
-      const from = Date.now(), most = Math.min(sizes[depth], place.room - tokens(list, tools));
+      const from = Date.now(), most = Math.min(sizes[depth], place.room - tokens(list, hand));
       try {
-        const reply = await place.ask({ messages: list, tools, most, effort: depth, timeout: Math.max(1500, Math.min(left, 45_000)), session });
-        console.info(JSON.stringify({ level: "info", event: "noah.thought", place: place.id, effort: depth, ms: Date.now() - from, neurons: Math.round(reply.neurons), calls: reply.calls.length, shortened: list !== messages }));
+        const reply = await place.ask({ messages: list, tools: hand, most, effort: depth, timeout: Math.max(1500, Math.min(left, 45_000)), session });
+        console.info(JSON.stringify({ level: "info", event: "noah.thought", place: place.id, effort: depth, ms: Date.now() - from, neurons: Math.round(reply.neurons), calls: reply.calls.length, shortened: list !== messages, tools: hand.length }));
         return reply;
       } catch (error) {
         const reason = error instanceof Error ? error.message : "unknown";

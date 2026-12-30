@@ -23,9 +23,12 @@ export function choose(talk: string, signs: { about?: boolean; link?: boolean } 
   const open = drawerNames.filter((name) => drawers[name].words.test(talk) || (signs.about && name === "messages") || (signs.link && name === "content"));
   return open;
 }
-export function menu(all: Tool[], open: Set<string>) {
-  const wanted = new Set<string>([...always, ...drawerNames.filter((name) => open.has(name)).flatMap((name) => [...drawers[name].tools])]);
-  return all.filter((entry) => wanted.has(entry.spec.function.name));
+/** The tools in front of him, the nearest to the question first: a small model gets as many of them as it can hold. */
+export function menu(all: Tool[], open: Set<string>, question = "", used: string[] = []) {
+  const near = new Set<string>([...used, ...(question ? choose(question).flatMap((name) => [...drawers[name].tools]) : [])]), wanted = new Set<string>([...always, ...drawerNames.filter((name) => open.has(name)).flatMap((name) => [...drawers[name].tools])]);
+  // The way to every other tool is the last one to go.
+  const rank = (name: string) => (name === "open_tools" ? 0 : near.has(name) ? 1 : always.has(name) ? 2 : 3);
+  return all.filter((entry) => wanted.has(entry.spec.function.name)).sort((a, b) => rank(a.spec.function.name) - rank(b.spec.function.name));
 }
 export const openTools = tool("open_tools", "Open more tools when the one you need is not here. " + drawerNames.map((name) => name + ": " + drawers[name].holds + ".").join(" "), { drawers: { type: "array", items: { type: "string", enum: drawerNames }, minItems: 1 } }, ["drawers"], z.object({ drawers: z.array(z.enum(drawerNames)).min(1).max(7) }), async (turn, value) => {
   value.drawers.forEach((name) => turn.sets?.add(name));

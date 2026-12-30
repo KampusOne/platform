@@ -234,6 +234,10 @@ describe("Noah answers his boss", () => {
     expect((await say("what time is it")).text).toMatch(/^\d{1,2}:\d\d [AP]M, \w+, \d{1,2} \w+ \d{4}\.$/);
     expect((await say("delete all users")).text).toMatch(/one (?:name|link)|which account/); expect(asked).toHaveLength(0);
   });
+  it("knows why he is slow", async () => {
+    expect((await say("Why aren't you fast")).text).toMatch(/^Because the free AI allowance is used up\. Until then I think through a small backup/);
+    steps = ["ok"]; expect((await say("noah why are you so slow")).text).toMatch(/Right now nothing slows me down/);
+  });
   it("ranks and counts from the data without a model", async () => {
     await post(61, "Library opens late", "From Monday the library opens at 10");
     expect((await say("which school has the most users")).text).toMatch(/^University of Benin leads with \d+ people/);

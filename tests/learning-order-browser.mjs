@@ -58,7 +58,8 @@ try {
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH });
   async function scenario({ width = 390, dark = false, resource = {}, order = {}, timeline = defaultTimeline, pickupReady = true, catalogueSize = 1, tutorialCount = 0, density = 1, brandName = brand.display_name } = {}) {
     const context = await browser.newContext({ viewport: { width, height: 844 }, locale: 'en-NG', timezoneId: 'Africa/Lagos', reducedMotion: 'reduce', deviceScaleFactor: density, hasTouch: true });
-    await context.addInitScript(mode => { localStorage.setItem('k1.appearance', mode); localStorage.setItem('k1.install-intro.v2', 'done'); Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true }); }, dark ? 'dark' : 'light');
+    // The note page is a sandboxed frame without storage, so only the app itself is prepared.
+    await context.addInitScript(mode => { if (window !== window.top) return; localStorage.setItem('k1.appearance', mode); localStorage.setItem('k1.install-intro.v2', 'done'); Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true }); }, dark ? 'dark' : 'light');
     await context.addInitScript(() => {
       window.__fixtureAudio = [];
       window.Audio = new Proxy(window.Audio, { construct(target, args) { const audio = Reflect.construct(target, args); window.__fixtureAudio.push(audio); return audio; } });

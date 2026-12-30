@@ -74,14 +74,16 @@ export async function readMemory(env: Bindings, staff: AuthenticatedUser, thread
   if (start.requests > DAILY_LIMIT) throw new AppError(429, "RATE_LIMITED", "I have reached today's limit of " + DAILY_LIMIT + " messages. I am back after midnight.");
   return { acts, name: start.name || "boss", history: (start.history ?? []).map((past) => ({ ...past, data: past.data ?? {} })) };
 }
+/** The words he uses when no model is free. They are no part of the talk and say nothing about its subject. */
+const STUCK = /AI allowance is used up, and our backup|think with are not answering|That one needs thinking too|^I need to think for that one|^Not yet\. I can think|^I answer this one |^Kept\. (?:You get|\d)/;
 /** Puts the question together with the chat, what was taught and the support request it belongs to. */
 export async function beginJob(env: Bindings, settings: NoahSettings, staff: AuthenticatedUser, threadId: string, question: string, memory: Memory, options: { about?: string | null; slack?: Job["slack"] } = {}): Promise<Job> {
   if (!settings.enabled) throw new AppError(503, "PROVIDER_UNAVAILABLE", "Noah is switched off in Settings.");
   const [taught, talk] = await Promise.all([lessonsFor(env, "NOAH", question, null), options.about ? supportTalk(env, options.about) : null]);
   // An answer that failed is not part of the talk. What he asked then still is.
-  const history = memory.history.filter((past) => !past.data.failed), did = actsText(memory.acts), said = [...history.filter((past) => past.role === "user").slice(-8).map((past) => past.content), question].join("\n");
+  const history = memory.history.filter((past) => !past.data.failed && !(past.role === "assistant" && STUCK.test(past.content))), did = actsText(memory.acts), said = [...history.filter((past) => past.role === "user").slice(-8).map((past) => past.content), question].join("\n");
   return {
-    said, sets: choose([...history.slice(-4).map((past) => past.content), question].join("\n"), { about: Boolean(options.about), link: linksIn(question).length > 0 }), used: [], checked: false,
+    said, sets: choose([...history.filter((past) => !STUCK.test(past.content)).slice(-3).map((past) => past.content), question].join("\n"), { about: Boolean(options.about), link: linksIn(question).length > 0 }), used: [], checked: false,
     threadId, staffId: staff.id, question, about: options.about ?? null, code: history.slice(-6).some((past) => past.data.code), step: 0, neurons: 0, startedAt: Date.now(), waited: 0, charts: [], actions: [], sources: [], links: [], ...(options.slack ? { slack: options.slack } : {}),
     messages: [
       { role: "system", content: guide(memory.name) + (did ? "\n\n" + did : "") + (taught ? "\n\n" + taught : "") + (talk ? "\n\n" + supportGuide(talk) : "") },
@@ -152,7 +154,7 @@ export async function rescue(env: Bindings, staff: AuthenticatedUser, job: Job, 
   const waiting = reminder ? [] : (await waitingFollowUps(env, staff.id)).filter((item) => item.task.startsWith(LATER)), worth = !reminder && job.question.trim().split(/\s+/).length >= 3 && waiting.length < 5;
   const kept = worth && !waiting.some((item) => item.task === LATER + job.question.slice(0, 1400)) ? await planFollowUp(env, staff.id, job.threadId, LATER + job.question.slice(0, 1400), due, null).then(() => true, () => false) : false;
   // He says why once. After that one line is enough, because the same paragraph again and again helps nobody.
-  const told = memory.history.some((past) => past.role === "assistant" && /AI allowance is used up|think with are not answering/.test(past.content) && Date.now() - Date.parse(past.at) < 3 * 3_600_000), number = waiting.length + (kept ? 1 : 0), turn = job.question.length + new Date().getMinutes();
+  const told = memory.history.some((past) => past.role === "assistant" && STUCK.test(past.content) && Date.now() - Date.parse(past.at) < 3 * 3_600_000), number = waiting.length + (kept ? 1 : 0), turn = job.question.length + new Date().getMinutes();
   const text = told
     ? kept ? [`That one needs thinking too. I kept it and answer ${when}.`, `Kept. ${number > 1 ? `${number} of your messages wait for me now, and you get the answers here` : "You get the answer here"} ${when}.`, `I answer this one ${when}. It is on my list.`][turn % 3]!
       : [`I need to think for that one, and I can do that again ${when}.`, `Not yet. I can think again ${when}.`][turn % 2]!
@@ -184,7 +186,7 @@ export async function advance(env: Bindings, settings: NoahSettings, staff: Auth
   for (let step = 0; step < options.steps && !finished; step++) {
     const most = turn.code ? CODE_STEPS : STEPS, last = job.step >= most - 1 || deadline - Date.now() < 9_000;
     trim(job.messages);
-    const reply = await think(env, settings, job.messages, last ? [] : [...menu(every, turn.sets!), ...(turn.code ? codeTools : [])].map((entry) => entry.spec), Math.max(4_000, deadline - Date.now()), effortFor(job), job.threadId).catch((error) => { keep(); throw error; });
+    const reply = await think(env, settings, job.messages, last ? [] : [...(turn.code ? codeTools : []), ...menu(every, turn.sets!, job.question, job.used)].map((entry) => entry.spec), Math.max(4_000, deadline - Date.now()), effortFor(job), job.threadId).catch((error) => { keep(); throw error; });
     job.neurons += reply.neurons; job.step++;
     if (!reply.calls.length || last) {
       // One look at his own answer: a deed no tool did, or a number no tool gave, goes back to him once.

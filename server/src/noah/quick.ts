@@ -19,7 +19,7 @@ import { activeSellers, countThings, countableWords, crowd, newestPosts, schools
 import { shortNames } from "./places";
 import { LATER, waitingFollowUps } from "./reminders";
 import { clockOf, quoted, sayResult, whenWas } from "./say";
-import { picturesNow, voiceNow } from "./senses";
+import { askEyes, picturesNow, voiceNow } from "./senses";
 import { pageFor } from "./pages";
 import { rankFor, rankWords } from "./ranks";
 import { buckets, size, storageReport } from "./storage";
@@ -368,6 +368,13 @@ async function senses(q: Q): Promise<Quick | null> {
   // "Yes" answers "is it working", not "how is it" or "why is it down".
   return { text: /^(?:how|what|why|when|check)\b|\bstatus$/.test(said) ? words.replace(/^(?:Yes|No)\. (?=\p{L})/u, "") : words, links };
 }
+/** "Why are you slow": he knows the reason, and it is not a question for a model. */
+async function slow(q: Q): Promise<Quick | null> {
+  const said = q.flat.replace(/\?+$/, "").trim();
+  if (!/^(?:why|how come|what makes?|is it because)\b.*\b(?:you|u|noah|your)\b.*\b(?:slow(?:er|ly)?|fast(?:er)?|quick(?:er|ly)?|late|delay(?:ed|ing|s)?|taking (?:so |too )?long|take (?:so |too )?long|not (?:answering|replying|responding))\b|^(?:you|u)(?:'re| are| dey)? (?:too |so |very |really )*(?:slow|late|taking (?:too |so )?long)\b|^(?:be |can you be |please be )?(?:fast|faster|quick|quicker)(?: (?:small|now|abeg))?$/.test(said) || said.split(" ").length > 14) return null;
+  const eyes = await askEyes(q.turn.env), room = eyes === "empty" ? (await roomAgain(q.turn.env)).words : null, links = [{ title: "Open Kira", path: "/admin/controls/kira" }];
+  return { text: eyes === "empty" ? `Because the free AI allowance is used up${room ? " until about " + room : ""}. Until then I think through a small backup that takes only a few questions a minute, so a hard one can wait for its turn. Numbers, links, records, emails and your list need no thinking and come at once. The $5 Cloudflare plan ends this.` : eyes === "works" ? "Numbers, links and records come at once. A question I have to think about takes 5 to 30 seconds, and longer when I look up several things for it. Right now nothing slows me down." : "The model I think with is busy this minute, so I wait for my turn. It is usually back within a minute.", links };
+}
 /** The starting points for an email, by name. */
 async function templates(q: Q): Promise<Quick | null> {
   const said = q.flat.replace(/\?+$/, "").trim();
@@ -491,7 +498,7 @@ export async function quickAnswer(turn: Turn, memory: Memory, run: Run, sure: bo
   const flat = first.replace(before, "").replace(after, "").trim() || first;
   const seed = [...first].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) >>> 0, memory.history.length + Math.floor(Date.now() / 60_000));
   const q: Q = { turn, memory, run, sure, flat, asks: /\?/.test(text) || /^(?:how|what|who|when|where|which|why|is|are|was|were|did|do|does|has|have|any|can|could|will|should)\b/.test(flat), links: linksIn(text), seed };
-  for (const intent of [reply, toEveryone, links, remind, report, stories, decide, notes, templates, aboutMail, isItDone, crowds, money, where, ranks, things, storage, whatWaits, senses, health, latestPosts, guard, person, (entry: Q) => talk(entry, first)]) {
+  for (const intent of [reply, toEveryone, links, remind, report, stories, decide, notes, templates, aboutMail, isItDone, crowds, money, where, ranks, things, storage, whatWaits, senses, slow, health, latestPosts, guard, person, (entry: Q) => talk(entry, first)]) {
     // Inside a support thread the words are usually meant for the student, so only what he asks for there is answered.
     const answer = await intent(turn.about && !sure && intent !== reply ? { ...q, sure: true } : q);
     if (answer) return answer;
