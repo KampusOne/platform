@@ -21,6 +21,8 @@ export function neuronsOf(model: string, input: unknown, result: unknown): numbe
   if (/aura-\d/.test(model)) return String(asked.text ?? "").length * (/aura-1/.test(model) ? 1.364 : 2.727);
   // Whisper costs 47 for a minute of speech, which is about 330 KB of base64 in the quality phones send.
   if (/whisper/.test(model)) return typeof asked.audio === "string" ? (asked.audio.length / 330_000) * 47 : 5;
+  // A picture of 1024 by 1024 points in four steps.
+  if (/flux-1-schnell/.test(model)) return 58;
   const used = result && typeof result === "object" && !(result instanceof ReadableStream) ? (result as { usage?: Used }).usage : undefined;
   if (typeof used?.neurons === "number" && Number.isFinite(used.neurons)) return used.neurons;
   const price = prices.find(([name]) => name.test(model));

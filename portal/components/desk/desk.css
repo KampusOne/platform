@@ -456,6 +456,7 @@ button.d-line { width: 100%; }
 .d-chat__it pre { padding: 14px 16px; border-radius: 11px; background: var(--wall); font-size: 13px; line-height: 1.55; overflow-x: auto; }
 .d-paper { padding: 16px 18px; border: 1px solid var(--rule-2); border-radius: 14px; background: var(--paper); font-size: 14.5px; line-height: 1.5; } .d-paper .d-facts { margin-top: 10px; }
 .d-chat__it a.d-btn { text-decoration: none; }
+.d-chat__pic { display: block; width: min(100%, 420px); border-radius: 14px; overflow: hidden; background: var(--wall); } .d-chat__pic img { display: block; width: 100%; height: auto; }
 .d-chat__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; color: var(--ink-3); font-size: 13.5px; } .d-chat__copy { display: flex; align-items: center; gap: 7px; min-height: 30px; font-weight: 500; } .d-chat__copy:hover { color: var(--ink); }
 .d-chat__wait { display: flex; align-items: center; gap: 6px; color: var(--ink-2); } .d-chat__wait span { margin-left: 7px; } .d-chat__wait i { width: 8px; height: 8px; border-radius: 50%; background: var(--board-3); animation: d-breathe .6s ease-in-out infinite alternate; } .d-chat__wait i:nth-child(2) { animation-delay: .2s; } .d-chat__wait i:nth-child(3) { animation-delay: .4s; }
 .d-chat__foot-in { width: min(788px, 100%); margin: 0 auto; padding: 0 24px calc(20px + env(safe-area-inset-bottom)); }
