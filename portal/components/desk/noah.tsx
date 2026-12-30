@@ -161,7 +161,9 @@ export function NoahPanel({ onClose, page, name, before }: { onClose?(): void; p
       {empty ? <div className="d-chat__hello"><h1>{hello()}{name ? `, ${name}` : ""}</h1><p>Paste a link and say “take this down”, ask for a number, or give me a job for later. Nothing goes out to people until you say yes.</p></div> : null}
       {messages.map((message) => message.role === "user" ? <p key={message.id} className="d-chat__me">{message.text}</p> : <div key={message.id} className="d-chat__it">
         <RichText text={message.text} />{message.data.charts?.map((chart) => <div key={chart.title} className="d-paper"><NoahDrawing chart={chart} /></div>)}
-        {message.data.pictures?.map((picture) => <a key={picture.url} className="d-chat__pic" href={picture.url} target="_blank" rel="noreferrer" title="Open the picture"><img src={picture.url} alt={picture.words} width={1024} height={1024} loading="lazy" decoding="async" /></a>)}
+        {message.data.pictures?.map((picture) => <a key={picture.url} className="d-chat__pic" href={picture.url} target="_blank" rel="noreferrer" title="Open the picture">
+          {/* eslint-disable-next-line @next/next/no-img-element -- a drawing that comes from the API */}
+          <img src={picture.url} alt={picture.words} width={1024} height={1024} loading="lazy" decoding="async" /></a>)}
         {message.data.actions?.map((action) => <ActionPaper key={action.id} action={action} onDone={(next) => { settle(next); router.refresh(); }} />)}
         {message.data.links?.length ? <div className="d-row">{message.data.links.map((link) => <Go key={link.path} href={link.path} small>{link.title}</Go>)}</div> : null}
         <div className="d-chat__foot"><Copy text={message.text} />{message.data.sources?.length ? <span>From {message.data.sources.map((source, index) => <span key={source.url}>{index ? ", " : ""}<a href={source.url} target="_blank" rel="noreferrer">{source.title}</a></span>)}</span> : null}</div></div>)}
