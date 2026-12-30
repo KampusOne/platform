@@ -487,7 +487,8 @@ async function toEveryone(q: Q): Promise<Quick | null> {
   if (!said) return null;
   const words = said.charAt(0).toUpperCase() + said.slice(1) + (/[.!?…]$/.test(said) ? "" : "."), title = words.length > 60 ? words.slice(0, 57).replace(/\s+\S*$/, "") + "…" : words.replace(/\.$/, "");
   const result = mailWord.test(q.flat) ? await q.run("prepare_email", { subject: title, body: "Hi {name},\n\n" + words, kind: "NEWS", school: "ALL", look: "letter" }) : /\b(?:notif|notice|push|inform|tell|announce)/.test(q.flat) ? await q.run("prepare_notice", { title: title.slice(0, 100), message: words.slice(0, 600), school: "ALL" }) : null;
-  return result ? { text: (sayResult("prepare_email", result) ?? "It is ready.") + " These are your own words. I can write it better once I can think freely again." } : null;
+  const told = result ? sayResult("prepare_email", result) ?? "It is ready." : "";
+  return result ? { text: told + ((result as { prepared?: unknown }).prepared === true ? " These are your own words. I can write it better once I can think freely again." : "") } : null;
 }
 
 /** Answers what needs no thinking, or null. The order matters: an order comes before a question about the same words. */
