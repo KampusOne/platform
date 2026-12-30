@@ -1,4 +1,4 @@
-import type { Context, Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { decode } from "jpeg-js";
 import { z } from "@kampusone/contracts";
 import { recordAudit } from "../lib/audit";
@@ -106,7 +106,8 @@ async function change(c: Context<Environment>, data: z.infer<typeof draft> | z.i
 }
 
 // Registered after the website router's /admin/* authentication middleware.
-export function mountTeam(routes: Hono<Environment>, globalAccess: Access) {
+export function createTeamRouter(globalAccess: Access) {
+  const routes = new Hono<Environment>();
   routes.get("/team", async c => {
     const { members } = await current(c.env);
     c.header("Cache-Control", "no-store");
@@ -151,4 +152,5 @@ export function mountTeam(routes: Hono<Environment>, globalAccess: Access) {
     await globalAccess(c, "content.delete");
     return change(c, await input(c, removal));
   });
+  return routes;
 }

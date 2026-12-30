@@ -14170,6 +14170,78 @@
     },
     {
       "method": "GET",
+      "path": "/v1/website/admin/team/photo/:id",
+      "sources": [
+        {
+          "file": "server/src/routes/website-team.ts",
+          "line": 133
+        }
+      ],
+      "classification": "private-operational",
+      "backend": "fresh",
+      "authorization": "Source-specific auth or capability; new routes default fresh",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/website/admin/team",
+      "sources": [
+        {
+          "file": "server/src/routes/website-team.ts",
+          "line": 151
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/website/admin/team",
+      "sources": [
+        {
+          "file": "server/src/routes/website-team.ts",
+          "line": 127
+        }
+      ],
+      "classification": "private-operational",
+      "backend": "fresh",
+      "authorization": "Source-specific auth or capability; new routes default fresh",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/website/admin/team",
+      "sources": [
+        {
+          "file": "server/src/routes/website-team.ts",
+          "line": 147
+        }
+      ],
+      "classification": "mutation",
+      "backend": "fresh",
+      "authorization": "Source router auth/signature/idempotency; no response reuse",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
       "path": "/v1/website/admin/waitlist",
       "sources": [
         {
@@ -14291,6 +14363,42 @@
       "classification": "public-reference",
       "backend": "fresh",
       "authorization": "Public, source-specific HTTP policy; latest release stays version aware",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/website/team/photo/:id",
+      "sources": [
+        {
+          "file": "server/src/routes/website-team.ts",
+          "line": 116
+        }
+      ],
+      "classification": "private-operational",
+      "backend": "fresh",
+      "authorization": "Source-specific auth or capability; new routes default fresh",
+      "mobile": {
+        "freshMs": 0,
+        "retainMs": 0
+      },
+      "portalFreshMs": 0
+    },
+    {
+      "method": "GET",
+      "path": "/v1/website/team",
+      "sources": [
+        {
+          "file": "server/src/routes/website-team.ts",
+          "line": 111
+        }
+      ],
+      "classification": "private-operational",
+      "backend": "fresh",
+      "authorization": "Source-specific auth or capability; new routes default fresh",
       "mobile": {
         "freshMs": 0,
         "retainMs": 0
