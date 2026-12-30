@@ -9,14 +9,14 @@ const feeds = [
   ["Punch", "https://punchng.com/topics/education/feed/"],
   ["Vanguard", "https://www.vanguardngr.com/category/education/feed/"],
   ["Premium Times", "https://www.premiumtimesng.com/category/education/feed"],
-  ["The Guardian Nigeria", "https://guardian.ng/category/features/education/feed/"],
   ["Tribune", "https://tribuneonlineng.com/category/education/feed/"],
   ["Daily Trust", "https://dailytrust.com/category/education/feed/"],
   ["ThisDay", "https://www.thisdaylive.com/index.php/category/education/feed/"],
   ["Daily Post", "https://dailypost.ng/tag/asuu/feed/"],
   ["BusinessDay", "https://businessday.ng/category/education/feed/"],
-  ["The Nation", "https://thenationonlineng.net/category/education/feed/"],
 ] as const;
+/** The Guardian and The Nation are not in the list, because they refuse every request that comes from a server. */
+export const newsSources = [...new Set(feeds.map(([name]) => name))];
 /**
  * The newspapers answer for one school and for one subject too, because WordPress gives every tag and every search a feed of its own.
  * Google News and Bing are not asked: their terms allow those feeds only for a person's own reading, and Google refused our server.

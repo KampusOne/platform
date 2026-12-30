@@ -4,7 +4,7 @@ import { fit, shape, tokensOf } from "../lib/small-room";
 import type { NoahSettings } from "./settings";
 export { fit, shape };
 
-export type ToolCall = { id: string; name: string; arguments: string };
+export type ToolCall = { id: string; name: string; /** Always valid JSON. */ arguments: string; /** The model wrote details that cannot be read. */ broken?: boolean };
 export type ChatMessage = { role: "system" | "user" | "assistant" | "tool"; content: string; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[]; tool_call_id?: string; name?: string };
 export type ToolSpec = { type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } };
 export type Reply = { content: string; calls: ToolCall[]; neurons: number; place: string };
@@ -30,14 +30,38 @@ export class NoThought extends AppError {
 }
 
 const clean = (text: string) => text.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").replace(/<\|[a-z_]+\|?>/gi, "").trim();
+/** Line breaks inside a text are the usual fault in what a model writes as JSON. */
+function mended(text: string) {
+  let inside = false, out = "";
+  for (let index = 0; index < text.length; index++) {
+    const letter = text[index]!;
+    if (letter === "\\" && inside) { out += letter + (text[++index] ?? ""); continue; }
+    if (letter === '"') inside = !inside;
+    out += inside && letter < " " ? (letter === "\n" ? "\\n" : letter === "\t" ? "\\t" : "") : letter;
+  }
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+/** The details of a tool call as valid JSON, or null when they cannot be read. One bad call in the talk makes some models refuse everything after it. */
+export function validArguments(given: unknown): string | null {
+  if (given && typeof given === "object") return Array.isArray(given) ? null : JSON.stringify(given);
+  const text = String(given ?? "").trim().replace(/^```(?:json)?\s*|\s*```$/g, "") || "{}";
+  for (const attempt of [text, mended(text)]) {
+    try { const value: unknown = JSON.parse(attempt); if (value && typeof value === "object" && !Array.isArray(value)) return JSON.stringify(value); } catch { /* The next attempt, or null. */ }
+  }
+  return null;
+}
 type RawCall = { id?: string; name?: string; arguments?: unknown; function?: { name?: string; arguments?: unknown } };
 type Raw = { choices?: { finish_reason?: string; message?: { content?: unknown; tool_calls?: RawCall[] } }[]; response?: unknown; tool_calls?: RawCall[]; usage?: { neurons?: number; prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } } | null;
 function readReply(value: unknown, place: string, price?: (typeof NOAH_MODELS)[number]): Reply {
   const reply = value as Raw, message = reply?.choices?.[0]?.message, used = reply?.usage;
   const calls = (message?.tool_calls ?? reply?.tool_calls ?? []).flatMap((call, index): ToolCall[] => {
     const made: { name?: string; arguments?: unknown } = call.function ?? call, name = made.name;
-    return name ? [{ id: call.id || "call_" + index, name, arguments: typeof made.arguments === "string" ? made.arguments || "{}" : JSON.stringify(made.arguments ?? {}) }] : [];
+    if (!name) return [];
+    const details = validArguments(made.arguments);
+    return [{ id: call.id || "call_" + index, name, arguments: details ?? "{}", ...(details ? {} : { broken: true }) }];
   });
+  // He ran out of room in the middle of a call. Without the long thinking there is enough.
+  if (calls.some((call) => call.broken) && reply?.choices?.[0]?.finish_reason === "length") throw new Error("EMPTY_LENGTH");
   const content = clean(String(message?.content ?? (typeof reply?.response === "string" ? reply.response : "") ?? ""));
   if (!content && !calls.length) throw new Error(reply?.choices?.[0]?.finish_reason === "length" ? "EMPTY_LENGTH" : "EMPTY_REPLY");
   const cached = Number(used?.prompt_tokens_details?.cached_tokens ?? 0);
@@ -63,7 +87,7 @@ function places(env: Bindings, settings: NoahSettings): Place[] {
   if (own) list.push({ id: "own", purse: "own", room: 60_000, ask: (work) => compatible("own", own.url.replace(/\/+$/, "").replace(/\/v1$/, "") + "/v1/chat/completions", own.key, { model: own.name, messages: plain(work.messages, true), temperature: 0.3, max_tokens: work.most, ...(work.tools.length ? { tools: work.tools } : {}) }, Math.min(work.timeout, 25_000)) });
   if (env.AI) for (const model of NOAH_MODELS) list.push({ id: model.id, purse: "cloudflare", room: 100_000, ask: async (work) => readReply(await env.AI!.run(model.id, {
     messages: plain(work.messages, model.id.includes("google")), temperature: 0.3, max_tokens: work.most, ...(work.tools.length ? { tools: work.tools } : {}),
-    ...(model.id.includes("openai") ? { reasoning_effort: work.effort } : { chat_template_kwargs: { enable_thinking: work.effort !== "low" } }),
+    ...(model.id.includes("openai") ? { reasoning_effort: work.effort } : { chat_template_kwargs: { enable_thinking: work.effort === "high" } }),
     // The same chat goes to the same machine, which still knows the beginning of it. That part is quicker and cheaper.
   }, { signal: AbortSignal.timeout(work.timeout), extraHeaders: { "x-session-affinity": work.session } } as { signal: AbortSignal }), model.id, model) });
   // Three models with an allowance each: 8,000 tokens a minute and 100 questions a day.
@@ -89,9 +113,16 @@ function rest(place: Place, error: unknown) {
 /** What is known about his thinking, for the health page and for his own answers. */
 export const thinkingState = () => ({ allowanceGone: allowanceGone(), resting: [...rests].filter(([, time]) => time > Date.now()).map(([place, time]) => ({ place, until: new Date(time).toISOString() })) });
 
-/** A private server comes first when one is connected, then Cloudflare, then Groq. */
+/**
+ * A private server comes first when one is connected, then Cloudflare, then Groq. Gemma answers an ordinary message in a second without
+ * thinking, and needs half a minute with it. A hard question goes to gpt-oss first, which thinks in two or three seconds, for free when it is short.
+ */
+const orderFor = (places: Place[], effort: Effort, tokens: number) => {
+  const rank = (place: Place) => (place.id === "own" ? 0 : place.id === "groq/openai/gpt-oss-120b" && tokens < 5_300 ? 1 : place.id.startsWith("@cf/openai") ? 2 : place.purse === "cloudflare" ? 3 : 4);
+  return effort === "high" ? [...places].sort((a, b) => rank(a) - rank(b)) : places;
+};
 export async function think(env: Bindings, settings: NoahSettings, messages: ChatMessage[], tools: ToolSpec[], timeout = 28_000, effort: Effort = "medium", session = "noah"): Promise<Reply> {
-  const deadline = Date.now() + timeout, all = places(env, settings);
+  const deadline = Date.now() + timeout, all = orderFor(places(env, settings), effort, tokensOf(messages, tools));
   for (const place of all) {
     if (until(place) > Date.now()) continue;
     // A small place needs room for the thinking and the answer too.

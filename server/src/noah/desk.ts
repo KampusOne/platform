@@ -114,7 +114,7 @@ export class NoahDesk {
       if (!job) { const started = await startJob(this.env, settings, staff, order.threadId, order.question, { about: order.about, slack: order.slack }); job = started.job; answer = started.answer; }
       if (!answer) {
         const tired = Date.now() - job.startedAt > 9 * 60_000;
-        try { answer = await advance(this.env, settings, staff, job, { steps: 3, timeout: tired ? 8_000 : 90_000 }); }
+        try { answer = await advance(this.env, settings, staff, job, { steps: 3, timeout: tired ? 8_000 : 90_000, split: true }); }
         catch (error) {
           if (!(error instanceof NoThought)) throw error;
           // The free places to think have limits for each minute. A short wait gives the real answer.

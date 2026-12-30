@@ -8,10 +8,11 @@ import { setTrend } from "../lib/feed-staff";
 import { newsletterSchools, publishNewsletter, type NewsletterItem, type NewsletterSchool } from "../routes/newsletter";
 import { similar } from "./acts";
 import { NoThought, think } from "./model";
-import { campusNews, readStory, type Story } from "./news";
+import { campusNews, readStory, type Story, newsSources } from "./news";
 import { drawCard, drawingFor, drawings, schoolPhoto, type Drawing, type Picture } from "./news-picture";
 import { audienceOf, shortNames, titleOf } from "./places";
 import { noahSettings } from "./settings";
+import { postedLately } from "./headlines";
 import { count } from "./words";
 
 /** When Noah looks for news, and whether he may post alone. Posting alone stays off until the owner turns it on. */
@@ -147,7 +148,7 @@ export async function makePicture(env: Bindings, story: StoryRow, wanted?: Pictu
 }
 /** Second half of a round: the pictures, then a word to the owner. */
 export async function finishNews(env: Bindings, order: { by?: string | null }, saved: number) {
-  const { settings } = await newsroomState(env), ready = await listStories(env);
+  const { settings, state } = await newsroomState(env), ready = await listStories(env);
   for (const story of ready.filter((item) => !item.image_url && item.picture.kind !== "NONE" && !item.picture.problem).slice(0, 6)) await makePicture(env, story);
   let posted = 0;
   if (settings.auto && settings.autoBy && saved) {
@@ -159,8 +160,11 @@ export async function finishNews(env: Bindings, order: { by?: string | null }, s
   const waiting = await listStories(env), schools = (await database(env).execute<{ id: string; name: string }>(sql`select id,name from public.universities where deleted_at is null`)).rows, names = new Map(schools.map((school) => [school.id, school]));
   await note(env, { at: new Date().toISOString(), running: null, ready: waiting.length, posted, again: false });
   if (!saved && !order.by) return;
-  const title = posted && !waiting.length ? "Noah posted " + count(posted, "campus story", "campus stories") : waiting.length ? count(waiting.length, "campus story is", "campus stories are") + " ready" : "Noah found no new campus stories";
-  const body = (posted && waiting.length ? "He posted " + count(posted, "story", "stories") + " himself.\n" : "") + waiting.slice(0, 8).map((story, index) => index + 1 + ". " + story.headline + " (" + readersOf(story, names) + ")").join("\n") + (waiting.length ? "\nTell Noah “post 1 and 3”, or open them." : "");
+  const still = !saved && waiting.length ? ", and " + count(waiting.length, "story still waits", "stories still wait") : "", title = posted && !waiting.length ? "Noah posted " + count(posted, "campus story", "campus stories") : !saved ? "No new campus news" + still : count(waiting.length, "campus story is", "campus stories are") + " ready";
+  // He asked for it, so he hears what was read, also when it brought nothing.
+  const out = !saved ? (await postedLately(env)).stories : [], silent = state.unavailable ?? [], read = newsSources.filter((name) => !silent.includes(name));
+  const nothing = saved ? "" : `I read ${read.length} newspapers just now: ${read.join(", ")}. ${state.found ? count(state.found, "headline was", "headlines were") + " new, but none is worth a post for students." : "There is no headline I have not seen."}${out.length ? "\nAlready out on the newsletter account:\n" + out.slice(0, 5).map((story) => "- " + story.headline).join("\n") + "\nWrite “email these headlines to everyone” if you want them in the inbox too." : ""}${waiting.length ? "\nStill waiting:\n" : ""}`;
+  const body = nothing + (posted && waiting.length ? "He posted " + count(posted, "story", "stories") + " himself.\n" : "") + waiting.slice(0, 8).map((story, index) => index + 1 + ". " + story.headline + " (" + readersOf(story, names) + ")").join("\n") + (waiting.length ? "\nTell Noah “post 1 and 3”, or open them." : "");
   await database(env).execute(sql`insert into app_private.noah_alerts(kind,title,body,path,dedupe_key) values('NEWS',${title},${body.slice(0, 1480)},'/admin/content/news',${"news:" + new Date().toISOString().slice(0, 16)}) on conflict(dedupe_key) do nothing`);
 }
 export async function newsFailed(env: Bindings, error: unknown) {

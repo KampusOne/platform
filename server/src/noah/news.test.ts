@@ -26,7 +26,7 @@ describe("the news sources", () => {
     const asked: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
       asked.push(url); const { hostname } = new URL(url);
-      if (hostname.includes("guardian")) return new Response("no", { status: 403 });
+      if (hostname.includes("businessday")) return new Response("no", { status: 403 });
       if (/covenant/.test(url)) return new Response("nothing here", { status: 404 });
       return new Response(/uniben/.test(url) ? feed("Hostel fees go up in January", "The new price starts next month.") : feed("Exams begin at " + hostname));
     });
@@ -34,7 +34,7 @@ describe("the news sources", () => {
     expect(new URL(asked[0]!).hostname).toBe("punchng.com"); expect(asked).toEqual(expect.arrayContaining(["https://dailypost.ng/tag/uniben/feed/", "https://punchng.com/topics/uniben/feed/", "https://dailypost.ng/tag/covenant-university/feed/"]));
     // The feeds of Google and Bing are for a person's own reading, not for an app.
     expect(asked.filter((url) => /google|bing/.test(url))).toEqual([]); expect(asked.length).toBeLessThanOrEqual(22);
-    expect(found.unavailable).toEqual(["The Guardian Nigeria"]); expect(found.stories.length).toBeGreaterThanOrEqual(8); expect(found.stories.every((story) => story.readable)).toBe(true);
+    expect(found.unavailable).toEqual(["BusinessDay"]); expect(found.stories.length).toBeGreaterThanOrEqual(8); expect(found.stories.every((story) => story.readable)).toBe(true);
     // The paper filed it under UNIBEN, although neither the headline nor the first lines say so.
     expect(found.stories.filter((story) => story.title.startsWith("Hostel")).map((story) => [story.source, story.schools])).toEqual([[expect.stringMatching(/Daily Post|Punch/), ["1"]]]);
   });

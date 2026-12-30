@@ -4,7 +4,8 @@ import { resolveAdminScope } from "../lib/admin-access";
 import { database } from "../lib/database";
 import { changeStory, listStories, newsroomState, postStories, readersOf, skipStories, startNews, type StoryRow } from "./newsroom";
 import { audienceOf } from "./places";
-import { text, tool, type Tool, type Turn } from "./tools";
+import { headlineTools } from "./headlines";
+import { text, tool, tools, type Tool, type Turn } from "./tools";
 
 /** The stories as the owner sees them now, with the numbers he uses. */
 async function room(turn: Turn) {
@@ -47,6 +48,7 @@ export const newsTools: Tool[] = [
   tool("look_for_news", "Send Noah through the news sources now. The new stories arrive in newsroom in one to three minutes, with an alert.", { topic: text("Only when he names one, such as NELFUND") }, [], z.object({ topic: z.string().trim().min(3).max(120).nullish() }).passthrough(), async (turn, value) => {
     await room(turn);
     const started = await startNews(turn.env, { by: turn.staff.id, query: value.topic ?? null });
-    return started === "busy" ? { note: "He is looking already. The stories arrive in a minute or two." } : { started: true, tellTheOwner: "Say that you are reading the news now and will show the stories in a minute or two." };
+    return started === "busy" ? { note: "You are looking already. The result comes in about a minute." } : { started: true, tellTheOwner: "Say that you are reading the newspapers now, and that he gets the result here in about a minute, also when nothing is new." };
   }),
+  ...headlineTools((turn, input) => tools.find((entry) => entry.spec.function.name === "prepare_email")!.run(turn, input)),
 ];
