@@ -33,7 +33,6 @@ import { formatPassages, indexStudySource, retrieve, studyTeaching, type StudyIn
 import { looksLikeResult } from "../lib/academic-result";
 import { asksAboutResult, lookAt, readResultPicture, readResultSource, resultFacts, schoolScale } from "../services/read-result";
 import { asksAboutTimetable, readTimetablePicture, readTimetableText, timetableFacts } from "../services/read-timetable";
-import { KIRA_FAST_MODEL } from "../lib/ai-workers";
 import { lessonEnabled, lessonInput, studioLesson, voiceReady, workerPage } from "../services/kira-studio";
 import type { Bindings, Variables } from "../types";
 
@@ -630,7 +629,7 @@ aiRoutes.post("/", async c => {
     throw new AppError(429,"RATE_LIMITED","You've reached your current usage limit. Your draft is kept.",{reason:"AI_CHAT_LIMIT",resetsAt,retryAfter,upgrade:!quota.pro});
   }
   const live = c.req.header("Accept")?.split(",").some(type => type.trim() === aiLiveStreamType) ? aiLiveStream(d.idempotencyKey, studentSafeText) : undefined;
-  const aiEnv: Bindings = guide.answers === "faster" && !c.env.WORKERS_AI_CHAT_MODEL ? { ...c.env, WORKERS_AI_CHAT_MODEL: KIRA_FAST_MODEL, WORKERS_AI_PRO_MODEL: c.env.WORKERS_AI_PRO_MODEL ?? KIRA_FAST_MODEL } : c.env;
+  const aiEnv: Bindings = guide.answers === "faster" ? { ...c.env, KIRA_THINKING: "off" } : c.env;
   const job = (async () => {
     // Source reading and inference share one bounded request deadline.
     const deadline = Date.now() + 230000;
