@@ -3,6 +3,7 @@ import {createRemoteJWKSet,importJWK,jwtVerify,type JWTVerifyGetKey} from 'jose'
 import sharp from 'sharp';
 import {decode as jpeg} from 'jpeg-js';
 import {decode as decodePng,encode as encodePng} from 'fast-png';
+import {linesAround,type WordBox} from '../../packages/contracts/src/ruled-lines';
 import {createTimetablePixels} from '../../packages/contracts/src/timetable-pixels';
 import type {TimetableImageRow} from '../../packages/contracts/src/timetable-pixels';
 
@@ -63,6 +64,14 @@ export async function deskewTimetable(bytes:Buffer) {
   return pixels.timetableLayoutImage(media)?media:undefined;
 }
 
+const wordBoxes=(value:unknown):value is WordBox[]=>Array.isArray(value)&&value.length>0&&value.length<=160&&value.every(box=>Array.isArray(box)&&box.length===4&&box.every(side=>typeof side==='number'&&side>=0&&side<=1000)&&box[2]>box[0]&&box[3]>box[1]);
+/** The printed lines around the words that the picture model found, on a page of at most 2000 points a side. */
+export async function ruledLines(bytes:Buffer,boxes:WordBox[],climb:number) {
+  const {data,info}=await sharp(bytes,{limitInputPixels:24_000_000,animated:false}).resize({width:2000,height:2000,fit:'inside',withoutEnlargement:true}).flatten({background:'white'}).greyscale().raw().toBuffer({resolveWithObject:true});
+  if(info.channels!==1)return{};
+  return{width:info.width,height:info.height,lines:linesAround({width:info.width,height:info.height,data},boxes,climb)};
+}
+
 /** Pure private CPU work. No database, user authorization, AI calls or files. */
 export async function privateTimetableImage(request:Request,getKey:JWTVerifyGetKey=signingKey) {
   const headers={'Cache-Control':'no-store'};
@@ -80,9 +89,13 @@ export async function privateTimetableImage(request:Request,getKey:JWTVerifyGetK
     if(Buffer.byteLength(body)>maxBody)return new Response(null,{status:413,headers});
     if(createHash('sha256').update(body).digest('hex')!==bodyHash)return new Response(null,{status:401,headers});
     const input=JSON.parse(body);
-    if(!['layout','rows'].includes(input.operation)||!input.media||!['image/jpeg','image/png','image/webp'].includes(input.media.mimeType)||typeof input.media.data!=='string'||!/^[A-Za-z0-9+/]*={0,2}$/.test(input.media.data))return new Response(null,{status:400,headers});
+    if(!['layout','rows','lines'].includes(input.operation)||!input.media||!['image/jpeg','image/png','image/webp'].includes(input.media.mimeType)||typeof input.media.data!=='string'||!/^[A-Za-z0-9+/]*={0,2}$/.test(input.media.data))return new Response(null,{status:400,headers});
     let media=input.media as {mimeType:string;data:string};
     const bytes=Buffer.from(media.data,'base64');
+    if(input.operation==='lines'){
+      if(!wordBoxes(input.boxes)||typeof input.climb!=='number'||Math.abs(input.climb)>1)return new Response(null,{status:400,headers});
+      return Response.json(await ruledLines(bytes,input.boxes,input.climb),{headers});
+    }
     const metadata=await sharp(bytes,{limitInputPixels:4_000_000,animated:false}).metadata();
     if(!metadata.width||!metadata.height||metadata.width*metadata.height>4_000_000||metadata.pages&&metadata.pages>1)return Response.json({},{headers});
     if(media.mimeType==='image/webp')media={mimeType:'image/png',data:(await sharp(bytes,{limitInputPixels:4_000_000}).ensureAlpha().png().toBuffer()).toString('base64')};

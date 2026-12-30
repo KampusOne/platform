@@ -6,6 +6,8 @@ import { sha256 } from "../src/lib/security";
 import { app } from "../src/app";
 import type { AuthenticatedUser, Bindings } from "../src/types";
 import { pdfFixture, scannedPdfFixture } from "./helpers/pdf";
+import { copy, page, places, truth } from "./helpers/timetable-page";
+import { linesAround } from "../../packages/contracts/src/ruled-lines";
 import {readFileSync} from 'node:fs';
 import { nativeKiraVoiceBody } from "../../mobile/src/lib/kira-voice-upload";
 
@@ -255,6 +257,19 @@ describe('complete academic import routes',()=>{
       expect((await json(await request('/ai/requests/'+body.idempotencyKey))).status).toBe('completed');
       await json(await request('/ai/requests/'+body.idempotencyKey,'GET',undefined,other),404);
     }
+  });
+  it('gives the student the hours that were measured on the page, not the ones a model counted',async()=>{
+    const mediaId=crypto.randomUUID(),bytes=Uint8Array.from(Buffer.from(readFileSync(new URL('../../scripts/fixtures/synthetic-timetable.png',import.meta.url)))),processor='https://agents.kampusone.app/internal-processing/timetable-image';
+    await db.query("insert into public.media_objects(id,owner_user_id,kind,object_key,content_type,size_bytes,original_name) values($1,$2,'resource',$3,'image/png',$4,'week.png')",[mediaId,owner,'private-'+mediaId,bytes.byteLength]);
+    env.PRIVATE_BUCKET={get:async()=>({size:bytes.byteLength,arrayBuffer:async()=>bytes.slice().buffer})} as unknown as R2Bucket;
+    const run=vi.fn(async(_model:string,input:{messages:{content:unknown}[]})=>{const text=JSON.stringify(input.messages);return {choices:[{finish_reason:'stop',message:{content:text.includes('Locate the text')?JSON.stringify(places.map(place=>({box_2d:place.box,label:place.text}))):text.includes('Copy this class timetable')?copy:JSON.stringify({documentType:'class_timetable',entries:[classEntry],events:[],warnings:[],coverage})}}]};});
+    env.AI={run} as unknown as Bindings['AI'];const elsewhere=globalThis.fetch;env.TIMETABLE_IMAGE_PROCESSOR_URL=processor;
+    vi.stubGlobal('fetch',async(url:string|URL|Request,init?:RequestInit)=>{if(String(url)!==processor)return elsewhere(url,init);const asked=JSON.parse(String(init?.body)),drawn=page();return Response.json(asked.operation==='lines'?{width:drawn.width,height:drawn.height,lines:linesAround(drawn,asked.boxes,asked.climb)}:{});});
+    try{
+      const result=await json(await request('/ai','POST',{mode:'timetable',documentKind:'class',prompt:'',mediaId,idempotencyKey:crypto.randomUUID(),consent:true}));
+      expect(result.entries.map((item:{dayOfWeek:number;startsAt:string;endsAt:string;courseCode:string;venue:string})=>`${item.dayOfWeek} ${item.startsAt}-${item.endsAt} ${item.courseCode} ${item.venue}`).sort()).toEqual([...truth].sort());
+      expect(result.warnings).toEqual([]);
+    }finally{vi.stubGlobal('fetch',elsewhere);delete env.TIMETABLE_IMAGE_PROCESSOR_URL;}
   });
   it('reads a valid owned PDF above 8 MB without rejecting it as an invalid file',async()=>{
     const original=pdfFixture(['Monday MAT 101 08:00-09:00 LT 1.']),bytes=new Uint8Array(9*1024*1024).fill(32);bytes.set(original);

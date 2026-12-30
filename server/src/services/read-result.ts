@@ -32,11 +32,11 @@ export const againPrompt = (codes: string[]) => [
 ].join("\n");
 
 /** One look with the vision model on our own account, or with the spare one when ours is off, down or silent. */
-export async function ownLook(env: Bindings, media: AIMedia, instruction: string, deadline: number, maxTokens = 3500, spare = true): Promise<string | null> {
+export async function ownLook(env: Bindings, media: AIMedia, instruction: string, deadline: number, maxTokens = 3500, spare = true, longest = 45_000): Promise<string | null> {
   const { model, configured } = workersAIConfiguration(env, "standard", true);
   if (configured && deadline - Date.now() > 1500) {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const budget = Math.min(deadline - Date.now() - 500, 45_000);
+    const budget = Math.min(deadline - Date.now() - 500, longest);
     try {
       const answer = await Promise.race([
         env.AI!.run(model, {
