@@ -120,6 +120,15 @@ describe("the desk of Noah", () => {
     expect(body.tools!.map((tool) => tool.function.name)).toContain("open_tools"); expect(body.tools!.length).toBeGreaterThanOrEqual(8);
   });
 
+  it("still talks when the backup refuses his tools", async () => {
+    const work = desk(), threadId = await newThread();
+    answer = () => { throw new Error("4006: you have used up your daily free allocation of 10,000 neurons"); };
+    groq = () => asked.at(-1)!.tools?.length ? Response.json({ error: { message: "tools.0.function.parameters: invalid schema" } }, { status: 400 }) : Response.json({ choices: [{ message: { content: "I would start with the timetable." } }] });
+    await work.start({ threadId, staffId: owner, question: "Explain what we should do first", about: null, slack: { channel: "D1", thread: null, ts: "1" } }); await work.finish();
+    expect(posts().map((post) => post.text)).toEqual(["I would start with the timetable."]); expect(asked).toHaveLength(2);
+    expect(asked[1]!.model).toBe(asked[0]!.model); expect(String(asked[1]!.messages[0]!.content)).toMatch(/you have no tools/);
+  });
+
   it("keeps his promise quietly: he tries again until he can think, and only then writes", async () => {
     const work = desk(), threadId = await newThread(), task = LATER + "Explain what we should do first this year";
     await db.query("delete from app_private.noah_follow_ups"); await db.query("insert into app_private.noah_follow_ups(owner,thread_id,task,due_at,state,runs,last_run_at) values($1,$2,$3,now(),'DONE',1,now())", [owner, threadId, task]);

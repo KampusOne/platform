@@ -46,7 +46,12 @@ function readReply(value: unknown, place: string, price?: (typeof NOAH_MODELS)[n
 }
 async function compatible(place: string, url: string, key: string | null, body: Record<string, unknown>, timeout: number) {
   const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...(key ? { Authorization: "Bearer " + key } : {}) }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
-  if (!response.ok) { await response.body?.cancel().catch(() => undefined); throw Object.assign(new Error("HTTP_" + response.status), { status: response.status, after: Number(response.headers.get("Retry-After")) || 0 }); }
+  if (!response.ok) {
+    // "Bad request" is our own fault, so the reason goes into the log. It speaks about the form of the request, not about its words.
+    const why = [400, 413, 422].includes(response.status) ? (await response.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 130) : "";
+    if (!why) await response.body?.cancel().catch(() => undefined);
+    throw Object.assign(new Error("HTTP_" + response.status + (why ? " " + why : "")), { status: response.status, after: Number(response.headers.get("Retry-After")) || 0 });
+  }
   return readReply(await response.json(), place);
 }
 
@@ -93,20 +98,23 @@ export async function think(env: Bindings, settings: NoahSettings, messages: Cha
     const fitted = shape(messages, tools, place.room - (place.room < 20_000 ? 1_900 : 700)) ?? shape(messages, tools, place.room - 700);
     if (!fitted) { console.warn(JSON.stringify({ level: "warn", event: "noah.too_long", place: place.id, tokens: tokensOf(messages, tools), tools: tools.length })); continue; }
     const { messages: list, tools: hand } = fitted;
-    // Thinking that used up all its room is tried once more without it.
-    for (const depth of effort === "low" ? (["low"] as const) : ([effort, "low"] as const)) {
+    // Thinking that used up all its room is tried once more without it. A place that cannot take the tools still can talk.
+    const tries: { depth: Effort; list: ChatMessage[]; hand: ToolSpec[] }[] = [{ depth: effort, list, hand }];
+    for (const { depth, list: words, hand: tooled } of tries) {
       const left = deadline - Date.now();
       if (left < 1500) break;
-      const from = Date.now(), most = Math.min(sizes[depth], place.room - tokensOf(list, hand));
+      const from = Date.now(), most = Math.min(sizes[depth], place.room - tokensOf(words, tooled));
       try {
-        const reply = await place.ask({ messages: list, tools: hand, most, effort: depth, timeout: Math.max(1500, Math.min(left, 45_000)), session });
-        console.info(JSON.stringify({ level: "info", event: "noah.thought", place: place.id, effort: depth, ms: Date.now() - from, neurons: Math.round(reply.neurons), calls: reply.calls.length, shortened: list !== messages, tools: hand.length }));
+        const reply = await place.ask({ messages: words, tools: tooled, most, effort: depth, timeout: Math.max(1500, Math.min(left, 45_000)), session });
+        console.info(JSON.stringify({ level: "info", event: "noah.thought", place: place.id, effort: depth, ms: Date.now() - from, neurons: Math.round(reply.neurons), calls: reply.calls.length, shortened: words !== messages, tools: tooled.length }));
         return reply;
       } catch (error) {
         const reason = error instanceof Error ? error.message : "unknown";
         console.warn(JSON.stringify({ level: "warn", event: "noah.model_unavailable", place: place.id, reason: reason.slice(0, 160) }));
         rest(place, error);
-        if (reason !== "EMPTY_LENGTH") break;
+        if (tries.length > 2) break;
+        if (reason === "EMPTY_LENGTH" && depth !== "low") tries.push({ depth: "low", list: words, hand: tooled });
+        else if (/^HTTP_4(?:00|22)\b/.test(reason) && tooled.length) tries.push({ depth: "low", list: [{ ...words[0]!, content: words[0]!.content + "\n\nAt this moment you have no tools. Answer from the talk and from the list of what you did. Give no number, name or status that is not written there: say that you look it up as soon as you can." }, ...words.slice(1)], hand: [] });
       }
     }
   }
