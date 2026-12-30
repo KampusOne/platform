@@ -1,5 +1,5 @@
 import type { AIMessage, AIProvider, AITool } from "./ai-provider";
-import { shape } from "./small-room";
+import { shape } from "./small-room.ts";
 
 /**
  * Kira's own model has a daily allowance and can be busy or down. Noah then answers
