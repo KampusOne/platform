@@ -100,6 +100,11 @@ export function Shot({ src, alt = "", big }: { src?: string | null; alt?: string
   // eslint-disable-next-line @next/next/no-img-element -- uploaded pictures come from the API
   return src ? <img className={`d-shot${big ? " d-shot--big" : ""}`} src={src} alt={alt} loading="lazy" /> : big ? null : <span className="d-shot" aria-hidden="true" />;
 }
+/** How full something is. Red from nine tenths. */
+export function Meter({ label, value, share, note }: { label: string; value: ReactNode; share: number; note?: ReactNode }) {
+  const part = Math.min(1, Math.max(0, share));
+  return <div className="d-fill"><div className="d-row d-row--apart"><strong>{label}</strong><span>{value}</span></div><div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(part * 100)}><i style={{ width: `${Math.max(1, part * 100)}%`, background: part > .9 ? "var(--bad)" : part > .7 ? "#c97a14" : "var(--board-3)" }} /></div>{note ? <p className="d-sub">{note}</p> : null}</div>;
+}
 export function Note({ tone = "note", children }: { tone?: "note" | "good" | "warn" | "bad"; children: ReactNode }) {
   return <div className={`d-note${tone === "note" ? "" : ` d-note--${tone}`}`} role={tone === "bad" ? "alert" : undefined}><Icon name={tone === "good" ? "check" : tone === "note" ? "info" : "alert"} size={19} /><div>{children}</div></div>;
 }

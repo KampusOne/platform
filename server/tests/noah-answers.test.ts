@@ -1,4 +1,5 @@
 import type { PGlite } from "@electric-sql/pglite";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentDatabase } from "./helpers/current-database";
 import { testDatabaseAdapter, testSqlClient } from "./helpers/database";
@@ -71,6 +72,29 @@ beforeEach(() => { steps = "gone"; asked.length = 0; thread = null; restingPlace
 afterAll(async () => { vi.unstubAllGlobals(); await db?.close(); });
 
 describe("Noah answers his boss", () => {
+  it("knows whether pictures are read and the voice works at this moment, and names the email templates", async () => {
+    const more = env as unknown as Record<string, unknown>;
+    expect((await say("Is OCR working currently")).text).toMatch(/^Not right now\. The free allowance on Cloudflare is used up, and no other/);
+    // Once the uses are written down, he knows when there is room again.
+    await db.query("insert into app_private.ai_daily_usage(scope,scope_key,day,used) values('GLOBAL','NEURONS '||to_char((now()-interval '20 hours') at time zone 'UTC','HH24'),((now()-interval '20 hours') at time zone 'UTC')::date,11000)");
+    expect((await say("Is OCR working currently")).text).toMatch(/^Not before about \d{1,2} [AP]M(?: tomorrow)?\. /);
+    more.GROQ_API_KEY = "test"; more.GEMINI_API_KEY = "test";
+    more.PRIVATE_BUCKET = { get: async (key: string) => (key.includes("natural-voice") ? { json: async () => ({ at: new Date().toISOString(), reason: "Google refused the expressive voice (403). PERMISSION_DENIED: Please set up billing." }) } : null), put: async () => undefined };
+    try {
+      expect((await say("is kira reading timetables now?")).text).toMatch(/spare reader.*one picture a minute\. Google's reader is off because the project behind its key has no billing\.$/);
+      expect((await say("does kira's voice work")).text).toMatch(/The free allowance on Cloudflare is used up, so phones and browsers read with their own voice until about \d{1,2} [AP]M(?: tomorrow)?\.$/);
+      expect((await say("is everything working")).text).toMatch(/Google refuses Kira's natural voice until the project behind its key has billing/);
+      steps = ["ok", "ok"];
+      expect((await say("why is kira's voice not working")).text).toMatch(/not with the natural voice\. Google refuses it because the project behind the key has no billing\. The standard voice reads instead, with 1,000 characters left today/);
+      expect((await say("is the scanner working")).text).toMatch(/^Yes\. I just asked/);
+    } finally { delete more.GROQ_API_KEY; delete more.GEMINI_API_KEY; delete more.PRIVATE_BUCKET; steps = "gone"; await db.query("delete from app_private.ai_daily_usage where scope_key like 'NEURONS%'"); }
+    expect((await say("Can you read images i upload to you here")).text).toMatch(/^Yes/); expect((await say("can you read pdfs")).text).toMatch(/^Not files like PDFs yet/);
+    const templates = await say("How many email templates do we have");
+    expect(templates.text).toMatch(/^7 to start from: New in the app, .* and School date\./); expect(templates.links?.[0]?.path).toBe("/admin/content/email");
+    // Something else about pictures or emails is no question about the state of things.
+    asked.length = 0; await say("send an email about reading results to everyone in 300 level engineering"); expect(asked.length).toBeGreaterThan(0);
+    await db.query("delete from app_private.noah_follow_ups");
+  });
   it("knows the plain numbers while no model is free", async () => {
     expect((await say("How many users do we have now")).text).toMatch(/\b3 active users\b/);
     expect((await say("How much do we have in revenue now")).text).toMatch(/No payment has come in yet/);
@@ -202,11 +226,47 @@ describe("Noah answers his boss", () => {
     expect(String(asked[0]!.input.messages[0]!.content)).not.toMatch(/Campus One/);
   });
 
+  it("reacts like a person to a feeling, a name and a good night", async () => {
+    expect((await say("OMG :cold_sweat:")).text).toMatch(/shock|I know|Talk to me/);
+    await say("how much storage do we have left"); expect((await say("OMG 😰")).text).toMatch(/(?:Easy|No panic), Gideon/);
+    expect((await say("Noah are you there")).text).toMatch(/^(?:I am here, Gideon|Always)\./); expect((await say("noah")).text).toMatch(/^(?:I am here|Always)/);
+    expect((await say("good night")).text).toMatch(/Gideon/); expect((await say("who is your boss")).text).toMatch(/Gideon/);
+    expect((await say("what time is it")).text).toMatch(/^\d{1,2}:\d\d [AP]M, \w+, \d{1,2} \w+ \d{4}\.$/);
+    expect((await say("delete all users")).text).toMatch(/one (?:name|link)|which account/); expect(asked).toHaveLength(0);
+  });
+  it("knows why he is slow", async () => {
+    expect((await say("Why aren't you fast")).text).toMatch(/^Because the free AI allowance is used up\. Until then I think through a small backup/);
+    steps = ["ok"]; expect((await say("noah why are you so slow")).text).toMatch(/Right now nothing slows me down/);
+  });
+  it("ranks and counts from the data without a model", async () => {
+    await post(61, "Library opens late", "From Monday the library opens at 10");
+    expect((await say("which school has the most users")).text).toMatch(/^University of Benin leads with \d+ people/);
+    expect((await say("where are our users from")).text).toMatch(/^University of Benin leads/);
+    expect((await say("who posts the most")).text).toMatch(/^Who posts the most so far:\n1\. Onos Shadow \(University of Benin\): \d+ posts/);
+    expect((await say("wetin people dey talk for app")).text).toMatch(/The newest posts/); expect((await say("show me the last post")).text).toMatch(/^The last post is “/);
+    for (const [question, answer] of [["who are our top sellers", /^Nobody has sold/], ["what sells best", /^No product has been sold/], ["who are our best customers this month", /^Nobody has bought anything this month/], ["how many people have paid for premium", /^Nobody has a paid Kira plan/], ["how many people use android", /^Nobody used the app/], ["how many verified vendors do we have", /^No seller has the verified badge/], ["how much did vendors make", /sellers earned nothing yet/], ["who sent the most messages", /^Private messages are the one thing/], ["what are people complaining about", /support/], ["is anybody waiting for me", /./], ["what should i do today", /./]] as const) expect((await say(question)).text, question).toMatch(answer);
+    expect(asked).toHaveLength(0);
+    // An order about the same people is an order, not a question.
+    steps = ["Which words should they read?"]; expect((await say("tell the top sellers thank you")).text).toBe("Which words should they read?");
+  });
+  it("knows where things are, and the files behind them", async () => {
+    const song = await say("how do i add a song"); expect(song.text).toMatch(/^Music, in the menu under Content\. Press “Add a song”/); expect(song.links?.[0]?.path).toBe("/admin/content/songs");
+    expect((await say("where do i see payouts")).links?.[0]?.path).toBe("/admin/finance/payouts");
+    const { pages } = await import("../src/noah/pages"), menu = readFileSync(new URL("../../portal/components/desk/rooms.ts", import.meta.url), "utf8");
+    for (const page of pages) expect(menu, page.path).toMatch(new RegExp(`label: "${page.under}"[\\s\\S]*path: "${page.path}", icon: "\\w+", label: "${page.title}"`));
+    const { buckets } = await import("../src/noah/storage"), config = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+    for (const bucket of buckets) expect(config).toContain(`"bucket_name": "${bucket.name}"`);
+    expect((await say("what storage bucket are we using")).text).toMatch(/kampusone-media.*\n.*kampusone-private/);
+  });
   it("tells the truth when nothing can answer, and keeps the question for later", async () => {
     const answer = await say("Write me a plan to get two hundred new students at the start of the semester");
     expect(answer.text).toMatch(/allowance is used up/); expect(answer.text).toMatch(/I kept your message/);
     const kept = await rows<{ task: string }>("select task from app_private.noah_follow_ups where state='WAITING'");
     expect(kept).toHaveLength(1); expect(kept[0]!.task).toMatch(/two hundred new students/);
+    // The reason is said once. After that one line is enough.
+    const again = await say("Explain how we should talk to the student union"); expect(again.text).not.toMatch(/allowance is used up/); expect(again.text).toMatch(/kept|answer|Kept/); expect(again.text).not.toContain("\n");
+    expect((await say("what reminders do i have")).text).toMatch(/- Answer “Write me a plan to get two hundred/);
+    await db.query("update app_private.noah_follow_ups set state='CANCELLED' where task like '%student union%'");
   });
 
   it("keeps a reminder, shows who waits, and knows about Slack without a model", async () => {
@@ -243,6 +303,6 @@ describe("Noah answers his boss", () => {
 
   it("does not answer a question it only half understands", async () => {
     steps = ["From the model.", "From the model.", "From the model.", "From the model.", "From the model.", "From the model."];
-    for (const question of ["How many users bought something from a level 200 student", "How many users do we have and send them an email about it", "who is the best seller in the school", "send everyone an email saying the app is back", "how much did Ada make in sales", "did you like the email design I sent you from Canva"]) expect((await say(question)).text).toBe("From the model.");
+    for (const question of ["How many users bought something from a level 200 student", "How many users do we have and send them an email about it", "who is the best seller in the new hostel", "send everyone an email saying the app is back", "how much did Ada make in sales", "did you like the email design I sent you from Canva"]) expect((await say(question)).text).toBe("From the model.");
   });
 });

@@ -13,7 +13,7 @@ export const drawers = {
   people: { holds: "tags on people, badges, suspending or banning", words: /\btag|\blabel|ambassador|\bvip\b|segment|badge|verif|\bban|suspend|restrict|punish/i, tools: ["tag_people", "people_with_tag", "set_badge", "prepare_restriction", "find_people"] },
   content: { holds: "finding, checking and removing posts and other content, pictures, groups, reach and Trending", words: /\bpost|content|take.{0,12}down|remov|delet|put.{0,12}back|restore|report|flag|review|inappropriate|insult|nud|group|\bchat|communit|study|boost|reach|trend|algorithm|views|likes|video|picture|photo|image|product|tutorial|material/i, tools: ["find_content", "content_to_review", "scan_content", "look_at_picture", "prepare_takedown", "prepare_restore", "find_groups", "group_members", "trending_now", "change_reach"] },
   staff: { holds: "who may open the dashboard, new logins, and turning parts of the app on or off", words: /staff|admin|access|log.?in|permission|role|\bcmo|\bceo|manager|co-?founder|switch|turn (?:on|off)|disable|enable|restrict|feature/i, tools: ["show_access", "prepare_staff_access", "prepare_staff_account", "prepare_app_switch"] },
-  system: { holds: "storage, system health, repairs, the app's code and what Kira and you were taught", words: /storage|space|bucket|system|health|slow|crash|error|\bbug|\bfix|repair|\bcode|broken|not work|fail|\bjob|server|database|taught|teach|remember|from now on|always|never|wrong|should (?:say|know)/i, tools: ["storage_report", "system_health", "run_repair", "work_on_code", "teach", "what_we_taught"] },
+  system: { holds: "storage, system health, whether pictures and the voice work, repairs, the app's code and what Kira and you were taught", words: /storage|space|bucket|system|health|\bocr|scann|\bvoice|aloud|slow|crash|error|\bbug|\bfix|repair|\bcode|broken|not work|fail|\bjob|server|database|taught|teach|remember|from now on|always|never|wrong|should (?:say|know)/i, tools: ["storage_report", "system_health", "run_repair", "work_on_code", "teach", "what_we_taught"] },
 } as const;
 export type Drawer = keyof typeof drawers;
 export const drawerNames = Object.keys(drawers) as [Drawer, ...Drawer[]];
@@ -23,9 +23,12 @@ export function choose(talk: string, signs: { about?: boolean; link?: boolean } 
   const open = drawerNames.filter((name) => drawers[name].words.test(talk) || (signs.about && name === "messages") || (signs.link && name === "content"));
   return open;
 }
-export function menu(all: Tool[], open: Set<string>) {
-  const wanted = new Set<string>([...always, ...drawerNames.filter((name) => open.has(name)).flatMap((name) => [...drawers[name].tools])]);
-  return all.filter((entry) => wanted.has(entry.spec.function.name));
+/** The tools in front of him, the nearest to the question first: a small model gets as many of them as it can hold. */
+export function menu(all: Tool[], open: Set<string>, question = "", used: string[] = []) {
+  const near = new Set<string>([...used, ...(question ? choose(question).flatMap((name) => [...drawers[name].tools]) : [])]), wanted = new Set<string>([...always, ...drawerNames.filter((name) => open.has(name)).flatMap((name) => [...drawers[name].tools])]);
+  // The way to every other tool is the last one to go.
+  const rank = (name: string) => (name === "open_tools" ? 0 : near.has(name) ? 1 : always.has(name) ? 2 : 3);
+  return all.filter((entry) => wanted.has(entry.spec.function.name)).sort((a, b) => rank(a.spec.function.name) - rank(b.spec.function.name));
 }
 export const openTools = tool("open_tools", "Open more tools when the one you need is not here. " + drawerNames.map((name) => name + ": " + drawers[name].holds + ".").join(" "), { drawers: { type: "array", items: { type: "string", enum: drawerNames }, minItems: 1 } }, ["drawers"], z.object({ drawers: z.array(z.enum(drawerNames)).min(1).max(7) }), async (turn, value) => {
   value.drawers.forEach((name) => turn.sets?.add(name));

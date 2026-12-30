@@ -5,10 +5,10 @@ import { runInNewContext } from 'node:vm';
 import { typescript as ts } from './helpers/typescript.mjs';
 import { hookRenderer, virtualClock } from './helpers/hook-renderer.mjs';
 
-function fixture({ loaded = true, seek, ...props } = {}) {
+function fixture({ loaded = true, seek, late = false, ...props } = {}) {
   const host = hookRenderer(), clock = virtualClock(), calls = [], retries = [];
   const status = { isLoaded: loaded, isBuffering: false, currentTime: 5, duration: 60, playing: false, didJustFinish: false, playbackState: loaded ? 'readyToPlay' : 'loading' };
-  const player = { loop: false, play: () => calls.push('play'), pause: () => calls.push('pause'), seekTo: async value => { calls.push(['seek', value]); await seek?.(value); status.currentTime = value; }, setPlaybackRate: value => calls.push(['rate', value]) };
+  const player = { loop: false, play: () => calls.push('play'), pause: () => calls.push('pause'), seekTo: async value => { calls.push(['seek', value]); await seek?.(value); if (!late) status.currentTime = value; }, setPlaybackRate: value => calls.push(['rate', value]) };
   const mocks = {
     react: host.react, 'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
     'react-native': { View: 'View', Text: 'Text', Pressable: 'Pressable', ActivityIndicator: 'ActivityIndicator' }, '@expo/vector-icons': { Ionicons: 'Icon' },
@@ -31,7 +31,7 @@ test('audio play, pause, bounded skips, scrub, repeat and speed use the live pla
   h.by('Play audio').props.onPress(); await h.settle(); assert.equal(h.calls.at(-1), 'play');
   h.status.playing = true; h.render(); h.by('Pause audio').props.onPress(); await h.settle(); assert.equal(h.calls.at(-1), 'pause');
   h.by('Back 15 seconds').props.onPress(); await h.settle(); assert.deepEqual(h.calls.at(-1), ['seek', 0]);
-  h.status.currentTime = 58; h.render(); h.by('Forward 15 seconds').props.onPress(); await h.settle(); assert.deepEqual(h.calls.at(-1), ['seek', 60]);
+  await h.clock.advance(350); h.render(); h.status.currentTime = 58; h.render(); h.by('Forward 15 seconds').props.onPress(); await h.settle(); assert.deepEqual(h.calls.at(-1), ['seek', 60]);
   h.slider().props.onPreview(23); h.render(); assert.equal(h.slider().props.value, 23);
   h.slider().props.onSeek(23); await h.settle(); assert.deepEqual(h.calls.at(-1), ['seek', 23]);
   h.by('Repeat audio').props.onPress(); await h.settle(); assert.equal(h.player.loop, true); assert.equal(h.by('Turn repeat off').props.accessibilityState.selected, true);
@@ -88,6 +88,14 @@ test('rapid audiobook taps preserve the final queued seek while a native seek is
  waits.shift()();await h.settle();h.unmount();
 });
 
+test('a slider move during a jump of the buttons is carried out afterwards', async () => {
+  const waiting = []; const h = fixture({ seek: () => new Promise(resolve => waiting.push(resolve)) });
+  h.by('Forward 15 seconds').props.onPress(); h.render();
+  assert.equal(h.by('Forward 15 seconds').props.disabled, true); assert.equal(h.slider().props.disabled, false);
+  h.slider().props.onSeek(31); h.slider().props.onSeek(32); h.render(); assert.deepEqual(h.calls, [['seek', 20]]);
+  waiting.shift()(); await h.settle(); assert.deepEqual(h.calls, [['seek', 20], ['seek', 32]]);
+  waiting.shift()(); await h.settle(); assert.equal(h.by('Forward 15 seconds').props.disabled, false); h.unmount();
+});
 test('Studio seeks and restores speed before playing, with one advance per completion',async()=>{
   let advances=0, stops=0;const progress=[];
   const h=fixture({studio:true,chapter:'Part 3 of 5',initialSeconds:18.5,initialSpeed:1.5,autoPlay:true,
@@ -106,4 +114,26 @@ test('switching lessons during a resume seek prevents orphaned playback',async()
   let finish;const h=fixture({studio:true,autoPlay:true,initialSeconds:12,seek:()=>new Promise(resolve=>finish=resolve)});
   h.unmount();finish();await h.clock.advance(0);
   assert.deepEqual(h.calls,[['seek',12]]);
+});
+
+test('a jump shows its goal at once and the next press counts from there, also while the player still reports the old place',async()=>{
+  const h=fixture({late:true});
+  h.by('Forward 15 seconds').props.onPress();await h.settle();
+  assert.equal(h.slider().props.value,20);
+  h.by('Forward 15 seconds').props.onPress();await h.settle();
+  assert.deepEqual(h.calls,[['seek',20],['seek',35]]);assert.equal(h.slider().props.value,35);
+  // A late report from before the jump changes nothing. The first one after it is believed.
+  h.status.currentTime=20;h.render();h.render();assert.equal(h.slider().props.value,35);
+  await h.clock.advance(350);h.render();assert.equal(h.slider().props.value,35);
+  h.status.currentTime=35.5;h.render();h.render();assert.equal(h.slider().props.value,35.5);
+  // A player that never arrives does not keep the line at the goal for ever.
+  h.by('Back 15 seconds').props.onPress();await h.settle();assert.equal(h.slider().props.value,20.5);
+  await h.clock.advance(350);h.render();await h.clock.advance(1200);h.render();assert.equal(h.slider().props.value,35.5);
+  h.unmount();assert.equal(h.clock.timers.size,0);
+});
+test('a place chosen before the first play is played instead of the saved one',async()=>{
+  const h=fixture({initialSeconds:18,initialSpeed:1.5});
+  h.slider().props.onSeek(40);await h.settle();
+  h.by('Play audio').props.onPress();await h.settle();
+  assert.deepEqual(h.calls,[['seek',40],['rate',1.5],'play']);h.unmount();
 });

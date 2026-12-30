@@ -44,19 +44,39 @@ async function read(url: string, timeout = 7000) {
   return response.text();
 }
 
+type Source = { name: string; url: string; readable: boolean };
+/**
+ * Reads many feeds, five at a time. A Worker holds six connections at most and lets the others wait, so a clock that starts for
+ * all of them together runs out while they queue: on 30 December slow answers of one search service cost every newspaper.
+ * Now each one gets its own time once it begins, the newspapers go first, and a service that fails twice is not asked again.
+ */
+export async function readAll(sources: Source[], limits: { each: number; total: number }): Promise<{ lists: Omit<Story, "schools">[][]; failed: Map<string, string> }> {
+  const lists: Omit<Story, "schools">[][] = [], failed = new Map<string, string>(), faults = new Map<string, number>(), good = new Set<string>(), end = Date.now() + limits.total;
+  let next = 0;
+  await Promise.all(Array.from({ length: 5 }, async () => {
+    while (next < sources.length) {
+      const source = sources[next++]!, left = end - Date.now();
+      if ((faults.get(source.name) ?? 0) >= 2 && !good.has(source.name)) continue;
+      if (left < 800) { if (!good.has(source.name)) failed.set(source.name, failed.get(source.name) ?? "no time left"); continue; }
+      try { lists.push(parseFeed(await read(source.url, Math.min(limits.each, left)), source.name, source.readable)); good.add(source.name); failed.delete(source.name); }
+      catch (error) { faults.set(source.name, (faults.get(source.name) ?? 0) + 1); if (!good.has(source.name)) failed.set(source.name, error instanceof Error ? (/timeout|abort/i.test(error.name + error.message) ? "no answer in time" : error.message.slice(0, 60)) : "unknown"); }
+    }
+  }));
+  if (failed.size) console.warn(JSON.stringify({ level: "warn", event: "news.sources_failed", reasons: Object.fromEntries(failed) }));
+  return { lists, failed };
+}
 /** Recent campus news from public feeds. One unavailable source never hides the others. */
 export async function campusNews(options: { query?: string | undefined; schools: School[]; focus: School[]; days: number; /** The newsroom looks at the whole country and at the schools with most students in one go. */ wide?: boolean }) {
   const { focus, days, query } = options, topic = query?.trim();
   const names = focus.slice(0, options.wide ? 8 : 4).map((school) => '"' + titleOf(school).replace(",", "") + '"');
   const national = ["Nigerian university students", "ASUU OR NELFUND OR JAMB OR NUC university", "polytechnic OR \"college of education\" students Nigeria", "university resumption OR matriculation OR convocation OR \"school fees\" Nigeria"];
   const queries = options.wide ? [...national, ...names] : topic ? [names.length ? "(" + names.join(" OR ") + ") " + topic : "Nigeria university " + topic] : names.length ? names : ["Nigerian university students", "ASUU OR NELFUND OR JAMB OR NUC university"];
-  const sources = [
-    // One search service for each question is enough when there are many of them. A Worker may make fifty calls in a run.
-    ...queries.flatMap((text, index) => [{ name: "Google News", url: search(text, days), readable: false }, ...(options.wide && index ? [] : [{ name: "Bing News", url: bing(text), readable: false }])]),
+  const sources: Source[] = [
     ...feeds.map(([name, url]) => ({ name, url, readable: true })),
+    // One search service for each question is enough when there are many of them. A Worker may make fifty calls in a run.
+    ...queries.flatMap((text, index) => [...(options.wide && index > 3 ? [] : [{ name: "Bing News", url: bing(text), readable: false }]), { name: "Google News", url: search(text, days), readable: false }]),
   ];
-  const failed: string[] = [];
-  const lists = await Promise.all(sources.map((source) => read(source.url).then((xml) => parseFeed(xml, source.name, source.readable)).catch(() => { failed.push(source.name); return []; })));
+  const { lists, failed } = await readAll(sources, options.wide ? { each: 9000, total: 45_000 } : { each: 6000, total: 14_000 });
   const oldest = Date.now() - days * 86_400_000, seen = new Set<string>(), wanted = new Set(focus.map((school) => school.id)), terms = topic ? words(topic).trim().split(" ").filter((term) => term.length > 3) : [];
   // The same story often comes twice. The version that can be read in full is kept.
   const stories = lists.flat().sort((a, b) => Number(b.readable) - Number(a.readable)).filter((story) => Date.parse(story.published) >= oldest && Date.parse(story.published) <= Date.now() + 3_600_000)
@@ -71,7 +91,7 @@ export async function campusNews(options: { query?: string | undefined; schools:
     })
     .sort((a, b) => Number(b.readable) - Number(a.readable) || b.published.localeCompare(a.published));
   // Newest first, but keep a readable source ahead of the same day's search result.
-  return { stories: stories.sort((a, b) => b.published.slice(0, 10).localeCompare(a.published.slice(0, 10)) || Number(b.readable) - Number(a.readable)).slice(0, options.wide ? 60 : 14), checked: sources.length - failed.length, unavailable: [...new Set(failed)] };
+  return { stories: stories.sort((a, b) => b.published.slice(0, 10).localeCompare(a.published.slice(0, 10)) || Number(b.readable) - Number(a.readable)).slice(0, options.wide ? 60 : 14), checked: new Set(sources.map((source) => source.name)).size - failed.size, unavailable: [...failed.keys()] };
 }
 
 /** The facts of one article, so a post can be written from them in new words. */

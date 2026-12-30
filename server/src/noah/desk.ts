@@ -1,6 +1,7 @@
 import type { Bindings } from "../types";
 import { database } from "../lib/database";
 import { AppError } from "../lib/errors";
+import { countedAI } from "../lib/ai-allowance";
 import { runtimeFlags } from "../lib/runtime-flags";
 import { sql } from "drizzle-orm";
 import { actionCards } from "./actions";
@@ -58,7 +59,7 @@ const MOMENT = 50_000, PATIENCE = 130_000;
  */
 export class NoahDesk {
   private env: Bindings;
-  constructor(private state: DurableObjectState, env: Bindings) { this.env = runtimeFlags(env); }
+  constructor(private state: DurableObjectState, env: Bindings) { this.env = countedAI(runtimeFlags(env), (work) => state.waitUntil(work)); }
   async fetch(request: Request) {
     if (new URL(request.url).pathname === "/news" && request.method === "POST") {
       await this.state.storage.put("news", { ...(await request.json<{ by: string | null; query?: string | null }>()), saved: null });
@@ -128,7 +129,8 @@ export class NoahDesk {
         }
         if (!answer) { await this.state.storage.put("job", job); await this.state.storage.setAlarm(Date.now() + 5); return; }
       }
-      if (order.slack) await deliver(this.env, settings, order.slack, answer);
+      if (answer.silent) console.info(JSON.stringify({ level: "info", event: "noah.postponed" }));
+      else if (order.slack) await deliver(this.env, settings, order.slack, answer);
       else if (order.reminder) await tellOwner(this.env, settings, answer).catch(() => undefined);
     } catch (error) {
       console.error(JSON.stringify({ level: "error", event: "noah.job_failed", name: error instanceof Error ? error.name : "unknown", message: error instanceof Error ? error.message.slice(0, 160) : "" }));

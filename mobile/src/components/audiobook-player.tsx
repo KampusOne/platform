@@ -52,13 +52,17 @@ export function AudiobookPlayer({
   const player = useAudioPlayer(url, { updateInterval: 250, downloadFirst: false });
   const status = useAudioPlayerStatus(player);
   const [preview, setPreview] = useState<number | null>(null);
+  // Where a jump goes, until the player says that it is there. The player reports a few times a second only, so without this
+  // the line jumps back for a moment and the next press counts from the old place.
+  const [landing, setLanding] = useState<{ at: number; settled: boolean } | null>(null);
   const [repeat, setRepeat] = useState(false),
     [speed, setSpeed] = useState(initialSpeed);
   const [busy, setBusy] = useState(false),
     [actionError, setActionError] = useState(""),
     [timedOut, setTimedOut] = useState(false);
   const alive = useRef(true),
-    pending = useRef(false);
+    pending = useRef(false),
+    moved = useRef(false);
   const locked = useRef(false);
   const [backgroundError, warn] = useState(false);
   useEffect(() => {
@@ -84,6 +88,18 @@ export function AudiobookPlayer({
     const timer = setTimeout(() => setTimedOut(true), 15000);
     return () => clearTimeout(timer);
   }, [status.isLoaded, status.isBuffering]);
+  useEffect(() => {
+    if (!landing) return;
+    // At first a report from before the jump may still arrive, so nothing is believed yet. Later the goal is given up.
+    const timer = setTimeout(
+      () => setLanding(landing.settled ? null : { at: landing.at, settled: true }),
+      landing.settled ? 1200 : 350,
+    );
+    return () => clearTimeout(timer);
+  }, [landing]);
+  useEffect(() => {
+    if (landing?.settled && Math.abs(status.currentTime - landing.at) < 1) setLanding(null);
+  }, [landing, status.currentTime]);
   const error =
     actionError ||
     (timedOut || status.playbackState === "error" || ("error" in status && status.error)
@@ -93,7 +109,7 @@ export function AudiobookPlayer({
   const duration = Number.isFinite(status.duration) ? Math.max(0, status.duration) : 0;
   const position = Math.min(
     duration,
-    Math.max(0, preview ?? (Number.isFinite(status.currentTime) ? status.currentTime : 0)),
+    Math.max(0, preview ?? landing?.at ?? (Number.isFinite(status.currentTime) ? status.currentTime : 0)),
   );
   const run = async (action: () => void | Promise<void>) => {
     if (pending.current || !ready) return;
@@ -103,24 +119,36 @@ export function AudiobookPlayer({
     try {
       await action();
     } catch {
-      if (alive.current) setActionError("Audio could not play. Check your connection and try again.");
+      if (alive.current) {
+        setLanding(null);
+        setActionError("Audio could not play. Check your connection and try again.");
+      }
     } finally {
       pending.current = false;
       if (alive.current) {
         setBusy(false);
         setPreview(null);
+        // Somebody moved the slider while something else was on its way.
+        if (queued.current !== null) void followSlider();
       }
     }
   };
+  const jump = (value: number) => {
+    const target = Math.min(duration, Math.max(0, value));
+    moved.current = true;
+    setLanding({ at: target, settled: false });
+    return player.seekTo(target);
+  };
   const seek = (value: number) => {
-    void run(() => player.seekTo(Math.min(duration, Math.max(0, value))));
+    void run(() => jump(value));
   };
   const restored = useRef(false);
   const togglePlayback = () => {
     void run(async () => {
       if (status.playing) player.pause();
       else {
-        if (!restored.current && initialSeconds > 0 && duration > 0) {
+        // Somebody who moved the line before the first play wants to hear that place, not the saved one.
+        if (!restored.current && !moved.current && initialSeconds > 0 && duration > 0) {
           await player.seekTo(initialSeconds < duration ? initialSeconds : 0);
           if (!alive.current) return;
         } else if (status.didJustFinish || (duration > 0 && status.currentTime >= duration)) {
@@ -177,15 +205,16 @@ export function AudiobookPlayer({
   const gestureSeek = (value: number) => {
     if (!ready) return;
     queued.current = value;
-    if (pending.current) return;
-    void run(async () => {
+    if (!pending.current) void followSlider();
+  };
+  const followSlider = () =>
+    run(async () => {
       while (queued.current !== null && alive.current) {
         const target = queued.current;
         queued.current = null;
-        await player.seekTo(target);
+        await jump(target);
       }
     });
-  };
   const controlStyle = {
     width: 44,
     height: 44,
@@ -264,12 +293,13 @@ export function AudiobookPlayer({
       <PlaybackSlider
         value={position}
         duration={duration}
-        disabled={disabled || duration <= 0}
+        // It stays usable while a jump is on its way: a control that goes dead under the thumb or the arrow keys loses them.
+        disabled={!ready || duration <= 0}
         color={theme.deepBrand}
         trackColor={theme.border}
         valueText={`${time(position)} of ${time(duration)}`}
         onPreview={setPreview}
-        onSeek={seek}
+        onSeek={gestureSeek}
       />
       <View style={{ flexDirection: "row", justifyContent: "space-between", marginTop: -6, marginBottom: 10 }}>
         <Text
@@ -326,7 +356,7 @@ export function AudiobookPlayer({
           accessibilityLabel="Back 15 seconds"
           accessibilityState={{ disabled }}
           disabled={disabled}
-          onPress={() => seek(status.currentTime - 15)}
+          onPress={() => seek(position - 15)}
           style={[controlStyle, { opacity: disabled ? 0.4 : 1 }]}
         >
           <Ionicons name="play-back" size={21} color={theme.deepBrand} />
@@ -364,7 +394,7 @@ export function AudiobookPlayer({
           accessibilityLabel="Forward 15 seconds"
           accessibilityState={{ disabled }}
           disabled={disabled}
-          onPress={() => seek(status.currentTime + 15)}
+          onPress={() => seek(position + 15)}
           style={[controlStyle, { opacity: disabled ? 0.4 : 1 }]}
         >
           <Ionicons name="play-forward" size={21} color={theme.deepBrand} />

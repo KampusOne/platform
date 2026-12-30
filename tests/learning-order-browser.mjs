@@ -58,7 +58,8 @@ try {
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH });
   async function scenario({ width = 390, dark = false, resource = {}, order = {}, timeline = defaultTimeline, pickupReady = true, catalogueSize = 1, tutorialCount = 0, density = 1, brandName = brand.display_name } = {}) {
     const context = await browser.newContext({ viewport: { width, height: 844 }, locale: 'en-NG', timezoneId: 'Africa/Lagos', reducedMotion: 'reduce', deviceScaleFactor: density, hasTouch: true });
-    await context.addInitScript(mode => { localStorage.setItem('k1.appearance', mode); localStorage.setItem('k1.install-intro.v2', 'done'); Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true }); }, dark ? 'dark' : 'light');
+    // The note page is a sandboxed frame without storage, so only the app itself is prepared.
+    await context.addInitScript(mode => { if (window !== window.top) return; localStorage.setItem('k1.appearance', mode); localStorage.setItem('k1.install-intro.v2', 'done'); Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true }); }, dark ? 'dark' : 'light');
     await context.addInitScript(() => {
       window.__fixtureAudio = [];
       window.Audio = new Proxy(window.Audio, { construct(target, args) { const audio = Reflect.construct(target, args); window.__fixtureAudio.push(audio); return audio; } });
@@ -96,6 +97,7 @@ try {
         else if(path === '/v1/student/tutors') body={tutors:[],pagination:{page:1,pageSize:30,total:0,totalPages:1}};
         else if([`/v1/media/${tutorId}/access`, `/v1/media/${orderId}/access`].includes(path)) body={url:`https://platformp.divine-haze-54eb.workers.dev/v1/media/${path.split('/')[3]}?access=synthetic-private-fixture`};
         else if(path === `/v1/tutorial-storage/playback/${tutorId}`) body={kind:'file'};
+        else if(path.startsWith('/v1/student/tutorial-engagement/')) body={views:12,likes:3,liked:false,saved:false,comment_count:0,comments:[]};
         else if (path === '/v1/student/pickup-hubs') body = { hubs: [] };
         else if (path === '/v1/student/delivery-places') body = url.searchParams.has('cursor') ? { places: [{ id: tutorId, name: 'Physical Science Shopping Complex', campus_name: 'Ugbowo campus', search_aliases: ['Science shops', 'Physical Sciences'], delivery_zone_id: vendorId, has_map_point: true }], nextCursor: null } : { places: Array.from({ length: 200 }, (_,n) => ({ id: `10000000-0000-4000-8000-${String(n).padStart(12,'0')}`, name: `Campus location ${n}`, campus_name: 'Ugbowo campus', has_map_point: true, delivery_zone_id: vendorId })), nextCursor: vendorId };
         else if (path === '/v1/student/order-quotes') { lastQuote = route.request().postDataJSON(); body = { quote: { id: orderId, expiresAt: new Date(Date.now()+120000).toISOString(), pricing: { listedItemsKobo: 250000, discountKobo: 0, fareKobo: 50000, payableKobo: 300000, cashDueKobo: 0, totalKobo: 300000 }, fare: { routeMetres: 700, distanceBasis: 'OSM_BICYCLE_NETWORK' } } }; }
@@ -179,6 +181,12 @@ try {
     assert.deepEqual(s.errors, []); results.push({ width, bookmarks: true, pinnedAction: true, timeline: true, review: true });
     await s.context.close();
   }
+  // A long list only holds the rows near the screen, so the check scrolls like a thumb does.
+  const reach = async (page, name) => {
+    const row = page.getByRole('button', { name });
+    for (let n = 0; n < 60 && !await row.count(); n++) { await page.mouse.move(160, 480); await page.mouse.wheel(0, 700); await page.waitForTimeout(60); }
+    assert.equal(await row.count(), 1, `The list never showed ${name}`);
+  };
   // The marketplace opens with the shops. Products are inside a shop.
   const enterShop = async page => {
     await page.getByRole('button', { name: /^Shop Campus Audio/ }).click();
@@ -255,7 +263,7 @@ try {
     await s.open('/tutorials','Video lesson 01');
     const videoCard = await s.page.getByRole('button',{name:/^Video lesson 01,/}).boundingBox();
     assert.ok(videoCard && videoCard.width >= width - 64, 'Video uses a whole row');
-    assert.equal(await s.page.getByRole('button',{name:/^Video lesson 30,/}).count(),1);assert.equal(await s.page.getByRole('button',{name:/^Video lesson 31,/}).count(),0);
+    await reach(s.page,/^Video lesson 30,/);assert.equal(await s.page.getByRole('button',{name:/^Video lesson 31,/}).count(),0);
     await s.page.getByRole('button',{name:'Tutorials page 2',exact:true}).click();await s.page.getByText('Video lesson 31',{exact:true}).waitFor();
     await s.page.getByRole('button',{name:'Tutorials page 3',exact:true}).click();await s.page.getByText('Video lesson 61',{exact:true}).waitFor();
     await s.page.getByLabel('Tutorials pagination',{exact:true}).scrollIntoViewIfNeeded();await s.page.screenshot({path:resolve(evidence,`tutorials-pagination-${width}.png`)});
