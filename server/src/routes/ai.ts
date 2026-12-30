@@ -670,7 +670,7 @@ aiRoutes.post("/", async c => {
           }
           if (d.mode === "study" && !d.notebook && (asksAboutTimetable(d.prompt) || /time\s?-?table|schedule/i.test(fileName ?? ""))) {
             const level = levelKey(firstRow(await db.execute<{ current_level: string | null }>(sql`select current_level from public.profiles where user_id=${u.id}::uuid and deleted_at is null`))?.current_level);
-            const until = Math.min(deadline, Date.now() + 60_000), scope = /^\d{3}$/.test(level) ? { level } : {};
+            const until = Math.min(deadline, Date.now() + 100_000), scope = /^\d{3}$/.test(level) ? { level } : {};
             // A page with several levels: the same careful reader as for an import, but only when it could cut out every box.
             const week = await readTimetablePicture(c.env, picture, scope, until, async () => {
               let boxed = false; const { extracted } = await generateAcademicImport(c.env, { mode: "timetable", tier: effectiveTier, prompt: "", sourceDocument: true, media: picture, deadline: until, onMeasured: () => { boxed = true; } }, "", "class", scope);

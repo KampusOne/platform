@@ -72,6 +72,9 @@ describe('one-import private cell transcription',{timeout:30000},()=>{
     vi.mocked(generateAI).mockImplementation(async(_env,call)=>{active++;peak=Math.max(peak,active);await new Promise(resolve=>setTimeout(resolve,5));active--;return{text:JSON.stringify(response(dayOf(call))),provider:'gateway'};});
     const result=await parseOrRecoverAcademicImport({},input(),broken(),'','class',{level:'200'});
     expect(result.entries).toHaveLength(20);expect(generateAI).toHaveBeenCalledTimes(5);expect(peak).toBeLessThanOrEqual(2);
+    // The model on our own account has no such limit, and a student waits for the slowest row only.
+    peak=0;let measured=0;const quick=await parseOrRecoverAcademicImport({},{...input(),provider:'workers-ai',onMeasured:()=>{measured++;}},broken(),'','class',{level:'200'});
+    expect(quick.entries).toHaveLength(20);expect(peak).toBe(5);expect(measured).toBe(1);
   });
   it('stops starting more day reads after a failure and rejects the whole week',async()=>{
     vi.mocked(generateAI).mockImplementation(async(_env,call)=>{const day=dayOf(call);if(day===1)throw new AIProviderError(422,'AI_INCOMPLETE_SCHEDULE','unreadable source');await new Promise(resolve=>setTimeout(resolve,5));return{text:JSON.stringify(response(day)),provider:'gateway'};});
