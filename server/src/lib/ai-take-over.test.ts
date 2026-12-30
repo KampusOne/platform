@@ -67,3 +67,15 @@ it("gives up for too many pictures, a question that is too long, no key and no t
   expect(await takeOver(keys, question, undefined, 2000, Date.now() + 900, false, fetcher)).toBeNull();
   expect(fetcher).not.toHaveBeenCalled();
 });
+it("answers in a long chat too: the oldest talk stays behind, all of her tools come along", async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => answer("Yes, the test is on Friday."));
+  const many: AITool[] = Array.from({ length: 20 }, (_, index) => ({ type: "function", function: { name: "tool_" + index, description: "Finds something for the student. " + "It explains at length when to use it. ".repeat(8), parameters: { type: "object", properties: { words: { type: "string", description: "What to look for, in the student's own words, with every name that was said before" } } } } }));
+  const talk: AIMessage[] = [question[0]!, ...Array.from({ length: 16 }, (_, index): AIMessage => ({ role: index % 2 ? "assistant" : "user", content: `Message ${index}. ` + "We talked about circuits. ".repeat(60) })), { role: "user", content: "And is the test on Friday?" }];
+  // Before, every place was skipped here without a word and the student read that Kira had reached her allowance.
+  expect(await takeOver(keys, talk, many, 3000, soon(), true, fetcher)).toMatchObject({ model: "openai/gpt-oss-120b" });
+  const body = JSON.parse(String(fetcher.mock.calls[0]![1]!.body)) as { messages: AIMessage[]; tools: AITool[]; max_completion_tokens: number };
+  expect(body.messages[0]).toEqual(question[0]); expect(body.messages.at(-1)!.content).toBe("And is the test on Friday?"); expect(String(body.messages.at(-2)!.content)).toMatch(/^Message 15\./);
+  expect(body.tools).toHaveLength(20); expect(body.max_completion_tokens).toBeGreaterThanOrEqual(1700); expect((JSON.stringify(body.messages).length + JSON.stringify(body.tools).length) / 3.5).toBeLessThan(6200);
+  // A document that no free place can hold is left to the next service, as before.
+  expect(await takeOver(keys, [question[0]!, { role: "user", content: "Summarise: " + "long text ".repeat(6000) }], undefined, 3000, soon(), true, fetcher)).toBeNull();
+});
