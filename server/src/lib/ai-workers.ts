@@ -12,8 +12,14 @@ export type WorkersAIEnvironment = {
   WORKERS_AI_CHAT_MODEL?: string;
   WORKERS_AI_PRO_MODEL?: string;
   WORKERS_AI_VISION_MODEL?: string;
+  /** "off" answers at once, also when a question would deserve some thought first. */
+  KIRA_THINKING?: string;
 };
-export const KIRA_MODEL = '@cf/openai/gpt-oss-120b', KIRA_FAST_MODEL = '@cf/openai/gpt-oss-20b';
+/** Kira's model, and the one on the same account that stands in when the first is busy. */
+export const KIRA_MODEL = '@cf/google/gemma-4-26b-a4b-it', KIRA_SPARE_MODEL = '@cf/openai/gpt-oss-120b';
+/** Sums, proofs and lessons are thought through before they are written. A chat is answered at once. */
+export const worthThinking = (input: Pick<AIInput, 'mode' | 'prompt' | 'requestPrompt'>) => input.mode === 'quiz' || input.mode === 'explanation' || input.mode === 'study'
+  && /\b(?:solve|derive|derivation|prove|proof|calculate|compute|evaluate|determine|integrate|differentiate|simplify|factori[sz]e|balance|find (?:the|x|y)|how (?:many|much|(?:long|far) (?:does|did|do|is|will|would|can))|probability|c?gpa|grade points?|step[ -]by[ -]step|work(?:ed)? example|why (?:does|do|is|are)|code|program|algorithm)\b|[=∫√∑^]|\d\s*[+*/×÷-]\s*\d/i.test((input.requestPrompt ?? input.prompt).slice(0, 4000));
 export function workersAIConfiguration(env: WorkersAIEnvironment, tier = 'standard', image = false) {
   // One strong open model answers everyone. Pro differs in length, memory and limits, not in correctness.
   const chat = env.WORKERS_AI_CHAT_MODEL?.trim() || KIRA_MODEL;
@@ -73,7 +79,7 @@ export async function readLiveCompletion(stream: ReadableStream<Uint8Array>, onT
 export async function workersAICompletion(env: WorkersAIEnvironment, input: AIInput, messages: AIMessage[], tools: AITool[] | undefined, maxTokens: number, timeoutMs: number): Promise<unknown> {
   const deadline = Date.now() + timeoutMs;
   const config = workersAIConfiguration(env, input.tier, Boolean(input.media));
-  const openAIFormat = /^@cf\/(?:google|openai)\//.test(config.model), reasons = config.model.startsWith('@cf/openai/');
+  const openAIFormat = /^@cf\/(?:google|openai)\//.test(config.model);
   const live = openAIFormat && !input.media && input.mode !== 'timetable' ? input.onText : undefined;
   if (!config.configured) throw new AIProviderError(503, 'AI_NOT_CONFIGURED', 'This AI option is temporarily unavailable. Your draft is kept.');
   // The native API accepts traditional function results as role=tool messages.
@@ -108,15 +114,18 @@ export async function workersAICompletion(env: WorkersAIEnvironment, input: AIIn
       if (error instanceof AIProviderError && error.reason === 'AI_DOCUMENT_TOO_LONG') throw error;
     }
   }
-  let result: unknown;
+  // What a tool gave back only has to be told, so that step never thinks again.
+  const thinks = !input.media && input.mode !== 'timetable' && env.KIRA_THINKING !== 'off' && messages.at(-1)?.role !== 'tool' && worthThinking(input);
+  const ask = async (model: string): Promise<unknown> => {
+  const gemma = model.startsWith('@cf/google/'), reasons = model.startsWith('@cf/openai/'), thought = gemma && thinks;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await input.onProgress?.('analysing');
     const remaining = Math.max(1, deadline - Date.now());
-    result = await Promise.race([env.AI!.run(config.model, {
-      messages: nativeMessages, max_tokens: maxTokens, temperature: input.mode === 'timetable' ? 0 : 0.2, stream: Boolean(live),
+    return await Promise.race([env.AI!.run(model, {
+      messages: nativeMessages, max_tokens: maxTokens + (thought ? 2500 : 0), temperature: input.mode === 'timetable' ? 0 : 0.2, stream: Boolean(live),
       ...(reasons ? { reasoning_effort: 'low' } : {}),
-      ...(openAIFormat && input.mode === 'timetable' ? { response_format: { type: 'json_object' }, ...(reasons ? {} : { chat_template_kwargs: { enable_thinking: false } }) } : {}),
+      ...(gemma ? { chat_template_kwargs: { enable_thinking: thought } } : {}),
+      ...(openAIFormat && input.mode === 'timetable' ? { response_format: { type: 'json_object' } } : {}),
       ...(input.media && !openAIFormat ? { image: `data:${input.media.mimeType};base64,${input.media.data}` } : {}),
       ...(!input.media && tools?.length ? { tools: openAIFormat ? tools : tools.map(tool => tool.function) } : {}),
     }, { signal: AbortSignal.timeout(remaining) }), new Promise<never>((_, reject) => {
@@ -135,6 +144,16 @@ export async function workersAICompletion(env: WorkersAIEnvironment, input: AIIn
     if (['5016','5018','3041','5035'].includes(code ?? '')) throw new AIProviderError(503, 'AI_MODEL_ACCESS', 'Image reading is unavailable for this AI configuration. Your file is kept; please retry after the service is restored.');
     throw new AIProviderError(503, 'AI_PROVIDER_UNAVAILABLE', 'AI could not respond right now. Your draft is kept; please try again later.');
   } finally { if (timer !== undefined) clearTimeout(timer); }
+  };
+  await input.onProgress?.('analysing');
+  let result: unknown;
+  try { result = await ask(config.model); }
+  catch (error) {
+    // Busy or down: the second model on the same account takes the same question. An empty allowance is empty for both.
+    if (config.model !== KIRA_MODEL || input.media || input.mode === 'timetable' || !(error instanceof AIProviderError) || !['AI_PROVIDER_BUSY', 'AI_PROVIDER_UNAVAILABLE'].includes(error.reason) || deadline - Date.now() < 8000) throw error;
+    console.warn(JSON.stringify({ event: 'kira.spare_model', reason: error.reason }));
+    result = await ask(KIRA_SPARE_MODEL);
+  }
   if (live && result instanceof ReadableStream) return readLiveCompletion(result as ReadableStream<Uint8Array>, live, deadline);
   if (!result || typeof result !== 'object') throw new AIProviderError(502, 'AI_INVALID_OUTPUT', 'AI returned an unreadable answer. Your draft is kept.');
   const value = result as { response?: unknown; tool_calls?: unknown; choices?: unknown; usage?: { completion_tokens?: number }; finish_reason?: unknown };

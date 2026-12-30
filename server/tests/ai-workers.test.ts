@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { aiMessages, assertAIConfiguration, completeAI, generateAI, providerConfiguration, type AIEnvironment, type AIInput } from '../src/lib/ai-provider';
+import { KIRA_MODEL, KIRA_SPARE_MODEL } from '../src/lib/ai-workers';
 const input: AIInput = {mode: 'study', prompt: 'Explain Ohm’s law'};
 const native = (result: unknown = {response: 'Voltage equals current multiplied by resistance.'}) => vi.fn().mockResolvedValue(result);
 const env = (run = native()): AIEnvironment => ({AI_ASSISTANT_ENABLED: 'true', AI_TEXT_PROVIDER: 'workers-ai', AI: {run}});
@@ -13,11 +14,30 @@ describe('Workers AI recovery', () => {
     const run = native(), fetcher = vi.fn();
     expect((await generateAI(env(run), input, fetcher)).provider).toBe('workers-ai');
     await generateAI(env(run), {...input, tier: 'pro'}, fetcher);
-    expect(run.mock.calls.map(call => call[0])).toEqual(['@cf/openai/gpt-oss-120b', '@cf/openai/gpt-oss-120b']);
-    expect(run.mock.calls[0][1]).toMatchObject({reasoning_effort:'low',stream:false});
+    expect(run.mock.calls.map(call => call[0])).toEqual([KIRA_MODEL, KIRA_MODEL]);
+    expect(run.mock.calls[0][1]).toMatchObject({chat_template_kwargs:{enable_thinking:false},stream:false});
     expect(run.mock.calls[1][1].max_tokens).toBeGreaterThan(run.mock.calls[0][1].max_tokens);
     expect(fetcher).not.toHaveBeenCalled();
     expect(run.mock.calls[0][2].signal).toBeInstanceOf(AbortSignal);
+  });
+  it('thinks about sums and lessons first, and answers a chat at once', async () => {
+    const thought = async (extra: Partial<AIInput>, more: object = {}, messages?: Parameters<typeof completeAI>[2]) => { const run = native(), ask = {...input,...extra} as AIInput; await completeAI({...env(run),...more},ask,messages ?? aiMessages(ask)); return run.mock.calls[0][1] as {chat_template_kwargs:{enable_thinking:boolean};max_tokens:number}; };
+    const chat = await thought({prompt:'how far, wetin dey sup'}), sum = await thought({prompt:'Calculate the current when V is 12 and R is 4'});
+    expect(chat.chat_template_kwargs.enable_thinking).toBe(false);expect(sum.chat_template_kwargs.enable_thinking).toBe(true);
+    // The thinking has room of its own, so it never eats the answer.
+    expect(sum.max_tokens-chat.max_tokens).toBe(2500);
+    expect((await thought({mode:'quiz',prompt:'x'})).chat_template_kwargs.enable_thinking).toBe(true);
+    expect((await thought({prompt:'Solve 2x = 4'},{KIRA_THINKING:'off'})).chat_template_kwargs.enable_thinking).toBe(false);
+    const told = {...input,prompt:'What is my GPA?'};
+    expect((await thought(told,{},[...aiMessages(told),{role:'assistant',content:null,tool_calls:[{id:'a',type:'function',function:{name:'calculate',arguments:'{}'}}]},{role:'tool',tool_call_id:'a',content:'4.2'}])).chat_template_kwargs.enable_thinking).toBe(false);
+  });
+  it('asks the second model on the same account when the first is busy, and never when the allowance is gone', async () => {
+    const run = vi.fn().mockRejectedValueOnce(new Error('3040: Capacity temporarily exceeded, please try again.')).mockResolvedValueOnce({response:'V equals I times R.'});
+    expect((await generateAI(env(run), input)).text).toBe('V equals I times R.');
+    expect(run.mock.calls.map(call => call[0])).toEqual([KIRA_MODEL, KIRA_SPARE_MODEL]);
+    expect(run.mock.calls[1][1]).toMatchObject({reasoning_effort:'low'});expect(run.mock.calls[1][1]).not.toHaveProperty('chat_template_kwargs');
+    const empty = vi.fn().mockRejectedValue(new Error('4006: you have used up your daily free allocation of 10,000 neurons'));
+    await expect(generateAI(env(empty), input)).rejects.toMatchObject({reason:'AI_PROVIDER_QUOTA'});expect(empty).toHaveBeenCalledTimes(1);
   });
   it('recovers from exhausted HF credit under the same request without retrying it', async () => {
     const run = native(), fetcher = vi.fn().mockResolvedValue(new Response('PRIVATE_PROVIDER_BODY', {status: 402}));

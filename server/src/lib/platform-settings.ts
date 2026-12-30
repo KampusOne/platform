@@ -59,7 +59,7 @@ export const settingSchemas = {
     premium: plan({ name: "Premium", messages: 120, studySessions: 300, studyMonthly: true, imports: 60, voiceSeconds: 300, benefits: ["Everything in Pro", "Higher audio and video limits", "Extended research across notebooks", "Priority help from the support team"] }),
   }).strict(),
   kira: z.object({
-    /** Best answers use the larger open model. Faster answers use the smaller one and cost about half. */
+    /** Best answers think first when a question deserves it. Faster answers never do, and cost less. */
     answers: z.enum(["best", "faster"]).default("best"),
     /** Expressive tries the most natural voice first and falls back to the standard one. */
     voice: z.enum(["standard", "expressive"]).default("expressive"),
