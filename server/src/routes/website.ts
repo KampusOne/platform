@@ -1,3 +1,4 @@
+import {mountTeam} from "./website-team";
 import {cachedVersionedRead} from "../lib/cache-revision";
 import {Hono,type Context} from 'hono';
 import {sql} from 'drizzle-orm';
@@ -82,6 +83,7 @@ websiteRoutes.put('/articles/:slug/like',requireAuth,async c=>{const user=curren
 websiteRoutes.get('/articles/:slug/like',requireAuth,async c=>{const u=currentUser(c),row=firstRow(await database(c.env).execute(sql`select exists(select 1 from app_private.website_article_likes l join public.website_articles a on a.id=l.article_id where a.slug=${c.req.param('slug')} and a.status='PUBLISHED'and l.user_id=${u.id}::uuid)liked`));c.header('Cache-Control','private,no-store');return c.json(row);});
 async function globalAccess(c:Context<{Bindings:Bindings;Variables:Variables}>,permission:string){const scope=await resolveAdminScope(c.env,currentUser(c),undefined,permission);if(scope!==null)throw new AppError(403,'FORBIDDEN','The public website requires global content access.');}
 websiteRoutes.use('/admin/*',requireAuth);
+mountTeam(websiteRoutes,globalAccess);
 websiteRoutes.get('/admin/settings',async c=>{await globalAccess(c,'content.view');return c.json(await settings(c.env));});
 const downloadUrl=z.string().trim().max(1500).refine(s=>!s||/^https:\/\/(?:testflight\.apple\.com|apps\.apple\.com|play\.google\.com)\//.test(s),'Use an official app store or TestFlight URL.');
 websiteRoutes.put('/admin/settings',async c=>{await globalAccess(c,'content.manage');const d=await input(c,z.object({waitlistEnabled:z.boolean(),iosUrl:downloadUrl,playStoreUrl:downloadUrl}).strict());const u=currentUser(c);await database(c.env).execute(sql`update app_private.website_settings set waitlist_enabled=${d.waitlistEnabled},ios_url=${d.iosUrl},play_store_url=${d.playStoreUrl},updated_by=${u.id}::uuid,updated_at=now()where singleton`);await recordAudit(c.env,{actorUserId:u.id,action:'website.settings.updated',targetType:'website',targetId:'settings',requestId:c.get('requestId'),metadata:d});return c.json({saved:true});});

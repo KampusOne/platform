@@ -1,0 +1,9 @@
+# Website team directory
+
+The public profiles in **Content → Team** belong to the website. Editing them does not change staff accounts, roles or access. Select **All schools** to manage the shared directory. Save a draft to inspect the portrait and text privately, or switch on publishing before saving. Reorder profiles in the position field. Deleting a member requires confirmation.
+
+The website router checks authentication and a global grant on every administration request. Viewing requires `content.view`, editing requires `content.manage`, and deleting requires `content.delete`. The Worker records changes in the existing audit log. The public list at `/v1/website/team` includes only published profiles. The photo handler checks publication again for every image request.
+
+The existing `PRIVATE_BUCKET` holds a small, versioned directory and the uploaded JPEGs under `website/team/`. Each conditional save compares the previous object version and fails if another editor has already changed the list. The three existing portraits are served by the public site. They seed only a missing directory, so an intentionally empty list stays empty. Removing one of these profiles removes it from the directory but leaves the original public website asset available. Newly uploaded photos are stored privately and removed when replaced or deleted. No database migration or additional secret is needed.
+
+Release the Worker before the dashboard and check that `GET /v1/website/team` succeeds anonymously and `GET /v1/website/admin/team` requires a session. Public text may take about a minute to refresh. Test with `npm test -- src/routes/website-team.test.ts` in the server package. Run `node tests/website-team-browser.mjs` from the repository with a local portal on port 3387, or set `TEAM_PORT` to its port. The browser test uses synthetic data and intercepts all API requests.

@@ -1,0 +1,13 @@
+.social { display:grid; gap:10px; margin:24px 0 14px; width:100%; }
+.social.social button {
+  margin:0; display:flex; align-items:center; justify-content:center; gap:12px; padding:10px 12px;
+  background:#fff; border:1px solid #c9bfb4; border-radius:40px; color:#29231f; font:500 15px/1.25 var(--font-inter),sans-serif;
+  letter-spacing:-.02em; min-height:50px; width:100%; cursor:pointer; transition:background-color .2s;
+}
+.social button:enabled:hover { background:#f7ece0; border-color:#a8462e; }
+.social button img { width:20px; height:20px; }
+.social.social button:disabled { color:#544b44; opacity:1; background:transparent; cursor:not-allowed; }
+.social small { font-size:11px; border-radius:5px; color:#66574d; background:#efe7dd; padding:4px 7px; }
+.social span { display:flex; gap:14px; align-items:center; margin-top:6px; font-size:13px; color:#695b53; }
+.social span::before, .social span::after { content:""; height:1px; flex:1; background:#dfd3c7; }
+@media(max-width:380px){.social.social button{gap:8px; font-size:14px; padding-inline:6px}}

@@ -65,6 +65,46 @@
           "value": "no-store"
         }
       ]
+    },
+    {
+      "source": "/return/:site/auth-callback",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "private, no-store"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        }
+      ]
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/return/website/auth-callback",
+      "destination": "https://kampusone.app/auth-callback",
+      "permanent": false
+    },
+    {
+      "source": "/return/www/auth-callback",
+      "destination": "https://www.kampusone.app/auth-callback",
+      "permanent": false
+    },
+    {
+      "source": "/return/agents/auth-callback",
+      "destination": "https://agents.kampusone.app/auth-callback",
+      "permanent": false
+    },
+    {
+      "source": "/return/vendors/auth-callback",
+      "destination": "https://vendors.kampusone.app/auth-callback",
+      "permanent": false
+    },
+    {
+      "source": "/return/agentinvite/auth-callback",
+      "destination": "https://agentinvite.kampusone.app/auth-callback",
+      "permanent": false
     }
   ]
 }

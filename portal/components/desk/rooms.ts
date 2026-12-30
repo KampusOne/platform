@@ -37,6 +37,7 @@ export const rooms: Room[] = [
     { path: "content/email", icon: "mail", label: "Email", title: "Email", need: "broadcasts.view", also: "campaigns broadcast send mail audience" },
     { path: "content/blog", icon: "edit", label: "Blog", title: "Blog", need: "content.view", also: "articles seo website journal video" },
     { path: "content/website", icon: "globe", label: "Website", title: "Website", need: "content.view", also: "waitlist download links app store" },
+    { path: "content/team", icon: "people", label: "Team", title: "Website team", need: "content.view", also: "website people profiles photos founders leadership" },
     { path: "content/songs", icon: "music", label: "Music", title: "Music", need: "content.view", also: "songs licensed stories audio" },
     { path: "content/materials", icon: "book", label: "Lessons", title: "Lessons and materials", need: "content.view", also: "tutorials resources past questions videos", badge: ["materials"] },
     { path: "content/groups", icon: "groups", label: "Groups", title: "Groups", need: "content.view", also: "group chats study groups communities classes take down members elections representatives" },
