@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import type { AuthenticatedUser, Bindings } from "../types";
 import { database, firstRow } from "../lib/database";
+import { roomAgain } from "../lib/ai-allowance";
 import { AppError } from "../lib/errors";
 import { ourName } from "../lib/our-name";
 import { NoThought, think, type ChatMessage, type Effort } from "./model";
@@ -16,12 +17,12 @@ import { newsTools } from "./news-tools";
 import { noteTools } from "./note-tools";
 import { lessonsFor } from "./lessons";
 import { quickAnswer, type About, type Link, type Memory, type Past, type Quick } from "./quick";
-import { planFollowUp, waitingFollowUps } from "./reminders";
+import { LATER, planFollowUp, postpone, waitingFollowUps } from "./reminders";
 import { sayJob } from "./say";
 import { supportTalk } from "./support";
 import { tools, type Source, type Turn } from "./tools";
 
-export type Answer = { text: string; charts: Chart[]; actions: ActionCard[]; sources: Source[]; /** Pages of the dashboard that belong to it. */ links?: Link[]; /** Prepared changes that were just confirmed or cancelled in words. */ settled?: string[] };
+export type Answer = { text: string; charts: Chart[]; actions: ActionCard[]; sources: Source[]; /** Pages of the dashboard that belong to it. */ links?: Link[]; /** Prepared changes that were just confirmed or cancelled in words. */ settled?: string[]; /** Nothing to say yet: he tries again later. */ silent?: boolean };
 /** One question being worked on. It is plain data, so a long job can rest and go on in another run. */
 export type Job = {
   threadId: string; staffId: string; question: string; about: string | null; code: boolean; messages: ChatMessage[]; step: number; neurons: number; startedAt: number; /** How long he waited for a free moment to think, in milliseconds. */ waited: number;
@@ -109,7 +110,7 @@ async function finish(env: Bindings, job: Job, answer: Answer, about: About | un
     update app_private.noah_threads set updated_at=now(),working=null,title=case when title='New chat' then left(${job.question.replace(/\s+/g, " ")},110) else title end where id=${job.threadId}::uuid`);
   return last;
 }
-const REMINDER = "Your reminder is due. Do this now and give me the result: ", LATER = "Answer his earlier message, which you could not think about at the time: ";
+const REMINDER = "Your reminder is due. Do this now and give me the result: ";
 async function quick(env: Bindings, staff: AuthenticatedUser, job: Job, memory: Memory, sure: boolean): Promise<Answer | null> {
   const plain = job.question.startsWith(REMINDER) ? job.question.slice(REMINDER.length).replace(LATER, "") : job.question;
   if (sure && plain !== job.question) return null;
@@ -142,14 +143,21 @@ export async function rescue(env: Bindings, staff: AuthenticatedUser, job: Job, 
   const memory = await readMemory(env, staff, job.threadId), simple = await quick(env, staff, job, memory, false);
   if (simple) return simple;
   const reminder = job.question.startsWith(REMINDER), task = reminder ? job.question.slice(REMINDER.length) : "";
+  const room = error.allowance ? await roomAgain(env) : { at: null, words: null }, soon = new Date(Date.now() + (error.allowance ? 60 : Math.max(error.wait / 60_000, 10)) * 60_000), due = room.at ? new Date(room.at.getTime() + 4 * 60_000) : soon;
+  const when = room.words ? "at about " + room.words : error.allowance ? "as soon as the allowance has room" : "in a few minutes";
   // What he wanted to be reminded of needs no thinking to be said.
-  if (task && !task.startsWith(LATER)) return finish(env, job, { text: `You asked me to remind you: ${task.replace(/[.]?$/, ".")}${/^(?:send|give|tell|show|check|find|report|prepare|write|look|count|compare|follow|see)\b/i.test(task) ? "\nI could not do that part myself just now, because no AI model is free. Ask me again " + (error.allowance ? "after 1 AM." : "in a few minutes.") : ""}`, charts: [], actions: [], sources: [] }, undefined, "rescued");
+  if (task && !task.startsWith(LATER)) return finish(env, job, { text: `You asked me to remind you: ${task.replace(/[.]?$/, ".")}${/^(?:send|give|tell|show|check|find|report|prepare|write|look|count|compare|follow|see)\b/i.test(task) ? `\nI could not do that part myself just now, because no AI model is free. Ask me again ${room.words ? "after " + room.words : error.allowance ? "a little later" : "in a few minutes"}.` : ""}`, charts: [], actions: [], sources: [] }, undefined, "rescued");
+  // A promise to answer later stands. He tries again and is quiet until he has the answer.
+  if (task && await postpone(env, staff.id, task, due).catch(() => false)) { await stopWorking(env, job.threadId); return { text: "", charts: [], actions: [], sources: [], silent: true }; }
   const waiting = reminder ? [] : (await waitingFollowUps(env, staff.id)).filter((item) => item.task.startsWith(LATER)), worth = !reminder && job.question.trim().split(/\s+/).length >= 3 && waiting.length < 5;
-  // The free allowance starts again at midnight UTC, which is 1 AM in Nigeria.
-  const night = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate() + 1, 0, 4)), due = error.allowance ? night : new Date(Date.now() + Math.max(error.wait, 10 * 60_000)), clock = due.toLocaleString("en-GB", { timeZone: "Africa/Lagos", hour: "numeric", minute: "2-digit", hour12: true }).toUpperCase();
   const kept = worth && !waiting.some((item) => item.task === LATER + job.question.slice(0, 1400)) ? await planFollowUp(env, staff.id, job.threadId, LATER + job.question.slice(0, 1400), due, null).then(() => true, () => false) : false;
-  const cause = error.allowance ? "Today's free AI allowance is used up, and our backup is at its limit too" : "The AI services I think with are not answering at the moment";
-  return finish(env, job, { text: `${cause}, so I cannot work this one out right now.${kept ? ` I kept your message and will answer it here at about ${clock}.` : error.allowance ? " I can think freely again after 1 AM." : " Try me again in a few minutes."}\nNumbers, a post link to take down, a person's record, how an email is going and your list still work at once.`, charts: [], actions: [], sources: [] }, undefined, "rescued");
+  // He says why once. After that one line is enough, because the same paragraph again and again helps nobody.
+  const told = memory.history.some((past) => past.role === "assistant" && /AI allowance is used up|think with are not answering/.test(past.content) && Date.now() - Date.parse(past.at) < 3 * 3_600_000), number = waiting.length + (kept ? 1 : 0), turn = job.question.length + new Date().getMinutes();
+  const text = told
+    ? kept ? [`That one needs thinking too. I kept it and answer ${when}.`, `Kept. ${number > 1 ? `${number} of your messages wait for me now, and you get the answers here` : "You get the answer here"} ${when}.`, `I answer this one ${when}. It is on my list.`][turn % 3]!
+      : [`I need to think for that one, and I can do that again ${when}.`, `Not yet. I can think again ${when}.`][turn % 2]!
+    : `${error.allowance ? "The free AI allowance is used up, and our backup is at its limit too" : "The AI services I think with are not answering at the moment"}, so I cannot work this one out right now. ${kept ? `I kept your message and answer it here ${when}.` : `I can think again ${when}.`}\nNumbers, a post link to take down, a person's record, how an email is going and your list still work at once.`;
+  return finish(env, job, { text, charts: [], actions: [], sources: [] }, undefined, "rescued");
 }
 /** Older results are shortened, so a long job stays inside what the model can read at once. */
 function trim(messages: ChatMessage[]) {

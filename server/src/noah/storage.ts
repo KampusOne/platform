@@ -4,6 +4,8 @@ import { database } from "../lib/database";
 
 export type Place = { place: string; label: string; bytes: number; items: number | null; limit: number | null; note: string; measured: string };
 const GB = 1024 ** 3;
+/** The names stand in wrangler.jsonc too. A test keeps the two the same. */
+export const buckets = [{ place: "r2:public", name: "kampusone-media", holds: "pictures and videos everyone sees" }, { place: "r2:private", name: "kampusone-private", holds: "lessons, documents and private files" }] as const;
 /** What each plan includes without paying more. R2's 10 GB is shared by every bucket. */
 const included = { files: 10 * GB, database: GB / 2 };
 

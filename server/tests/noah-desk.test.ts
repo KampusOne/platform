@@ -7,6 +7,7 @@ import { app } from "../src/app";
 import { sendAlerts } from "../src/noah/alerts";
 import { NoahDesk } from "../src/noah/desk";
 import { fit, restingPlaces, type ChatMessage } from "../src/noah/model";
+import { LATER } from "../src/noah/reminders";
 import { createSession } from "../src/services/sessions";
 import type { Bindings } from "../src/types";
 
@@ -98,6 +99,22 @@ describe("the desk of Noah", () => {
     await work.start({ threadId, staffId: owner, question: "Explain what we should do first this year", about: null, slack: { channel: "D1", thread: null, ts: "1" } });
     await work.finish();
     expect(posts()).toHaveLength(1); expect(String(posts()[0]!.text)).toMatch(/allowance is used up.*I kept your message/s);
+  });
+
+  it("keeps his promise quietly: he tries again until he can think, and only then writes", async () => {
+    const work = desk(), threadId = await newThread(), task = LATER + "Explain what we should do first this year";
+    await db.query("delete from app_private.noah_follow_ups"); await db.query("insert into app_private.noah_follow_ups(owner,thread_id,task,due_at,state,runs,last_run_at) values($1,$2,$3,now(),'DONE',1,now())", [owner, threadId, task]);
+    answer = () => { throw new Error("4006: you have used up your daily free allocation of 10,000 neurons"); }; groq = () => new Response("{}", { status: 429, headers: { "Retry-After": "3000" } });
+    const order = { threadId, staffId: owner, question: "Your reminder is due. Do this now and give me the result: " + task, about: null, slack: { channel: "D1", thread: null }, reminder: true };
+    await work.start(order); await work.finish();
+    expect(posts()).toHaveLength(0); expect(await rows("select state,(due_at>now()+interval '50 minutes') later from app_private.noah_follow_ups")).toEqual([{ state: "WAITING", later: true }]);
+    expect(await rows("select 1 from app_private.noah_messages where thread_id=$1", [threadId])).toHaveLength(0);
+    answer = () => "Start with the timetable."; restingPlaces().clear();
+    await db.query("update app_private.noah_follow_ups set state='DONE'"); await work.start(order); await work.finish();
+    expect(posts().map((post) => post.text)).toEqual(["Start with the timetable."]);
+    // After forty tries he stops and says so instead of trying for ever.
+    await db.query("update app_private.noah_follow_ups set state='DONE',runs=40"); answer = () => { throw new Error("4006: used up your daily free allocation"); }; restingPlaces().clear();
+    await work.start(order); await work.finish(); expect(posts()).toHaveLength(2);
   });
 });
 

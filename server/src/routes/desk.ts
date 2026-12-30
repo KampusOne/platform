@@ -10,6 +10,7 @@ import { AppError } from "../lib/errors";
 import { id, input } from "../lib/input";
 import { insightPeriod } from "../lib/insights";
 import { setting } from "../lib/platform-settings";
+import { allowance } from "../lib/ai-allowance";
 import { currentUser } from "../middleware/auth";
 import { allTags, tagName, tagPeople, tagsOf } from "../noah/notes";
 import { cloudSpeech, encoded, voiceService } from "../services/kira-studio";
@@ -264,8 +265,8 @@ deskRoutes.get("/desk/kira", async (c) => {
     sql`select used from app_private.ai_daily_usage where scope='GLOBAL' and scope_key='VOICE' and day=(now() at time zone 'Africa/Lagos')::date`,
     sql`select count(distinct user_id)::int people,count(*)::int facts from app_private.kira_memories`,
   ]);
-  const [{ voiceCharacters }, fault] = await Promise.all([setting(c.env, "kira"), voiceFault(c.env)]);
-  return c.json({ speed, voice: { fault, used: used[0]?.used ?? 0, limit: voiceCharacters, expressive: Boolean(c.env.GEMINI_API_KEY), paused: expressivePaused(), standard: voiceService(c.env) }, memory: saved[0] ?? { people: 0, facts: 0 } });
+  const [{ voiceCharacters }, fault, room] = await Promise.all([setting(c.env, "kira"), voiceFault(c.env), c.env.WORKERS_PAID === "true" ? null : allowance(c.env).catch(() => null)]);
+  return c.json({ allowance: room, speed, voice: { fault, used: used[0]?.used ?? 0, limit: voiceCharacters, expressive: Boolean(c.env.GEMINI_API_KEY), paused: expressivePaused(), standard: voiceService(c.env) }, memory: saved[0] ?? { people: 0, facts: 0 } });
 });
 const samples = {
   alba: "Hi, I’m Kira. Let’s take supply and demand slowly. If fuel becomes scarce in Benin, what happens to the price of a bike ride to school? Think about it, then we’ll check it together.",

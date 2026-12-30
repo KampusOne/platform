@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { roomAgain } from "../lib/ai-allowance";
 import { restingPlaces } from "../lib/ai-take-over";
 import { workersAIConfiguration } from "../lib/ai-workers";
 import { database, firstRow } from "../lib/database";
@@ -28,8 +29,9 @@ const unpaid = (reason: string) => /billing|free tier/i.test(reason);
 
 export async function picturesNow(env: Bindings, eyes: Promise<Eyes> = askEyes(env)): Promise<string> {
   const [state, fault] = await Promise.all([eyes, voiceFault(env)]), rest = [...restingPlaces()].find(([place]) => /qwen/.test(place))?.[1] ?? 0, spare = Boolean(env.GROQ_API_KEY?.trim()) && rest < Date.now() + 120_000;
+  const room = state === "empty" ? (await roomAgain(env)).words : null;
   const words = state === "works" ? "Yes. I just asked Kira's picture model and it answered, so photos, results and timetables are read."
-    : state === "empty" ? spare ? "Yes, through the spare reader. Today's free allowance on Cloudflare is used up, so until 1 AM the picture model on Groq reads photos, results and timetables, about one picture a minute." : "Not before 1 AM. Today's free allowance on Cloudflare is used up, and no other picture model is free."
+    : state === "empty" ? spare ? `Yes, through the spare reader. The free allowance on Cloudflare is used up, so ${room ? "until about " + room : "for now"} the picture model on Groq reads photos, results and timetables, about one picture a minute.` : `Not ${room ? "before about " + room : "right now"}. The free allowance on Cloudflare is used up, and no other picture model is free.`
     : state === "busy" ? "Mostly. Kira's picture model is busy this minute" + (spare ? ", so the spare one on Groq helps out." : ". It usually comes back within a minute.")
     : spare ? "Only slowly. Kira's own picture model does not answer, so the spare one on Groq reads, about one picture a minute." : "No. Kira's picture model does not answer, and no other one is free.";
   return words + (fault?.reason ? ` Google's reader is off${unpaid(fault.reason) ? " because the project behind its key has no billing" : ""}.` : "");
@@ -39,6 +41,6 @@ export async function voiceNow(env: Bindings, eyes: Promise<Eyes> = askEyes(env)
   const [{ voice, voiceCharacters }, fault, state, spent] = await Promise.all([setting(env, "kira"), voiceFault(env), eyes, database(env).execute<{ used: number }>(sql`select used from app_private.ai_daily_usage where scope='GLOBAL' and scope_key='VOICE' and day=(now() at time zone 'Africa/Lagos')::date`)]);
   const natural = voice === "expressive" && Boolean(env.GEMINI_API_KEY), left = voiceCharacters ? Math.max(0, voiceCharacters - (firstRow(spent)?.used ?? 0)) : null;
   if (natural && !fault?.reason) return "Yes. Kira reads with the natural voice from Google.";
-  const standard = state === "empty" ? "Today's free allowance on Cloudflare is used up, so phones and browsers read with their own voice until 1 AM." : left === 0 ? "The standard voice has used its day, so phones and browsers read with their own voice until tomorrow." : `The standard voice reads${natural ? " instead" : ""}${left === null ? "" : `, with ${left.toLocaleString("en-NG")} characters left today`}. After that phones and browsers read with their own voice.`;
+  const standard = state === "empty" ? `The free allowance on Cloudflare is used up, so phones and browsers read with their own voice ${await roomAgain(env).then(({ words }) => (words ? "until about " + words : "for now"))}.` : left === 0 ? "The standard voice has used its day, so phones and browsers read with their own voice until tomorrow." : `The standard voice reads${natural ? " instead" : ""}${left === null ? "" : `, with ${left.toLocaleString("en-NG")} characters left today`}. After that phones and browsers read with their own voice.`;
   return natural ? `Kira reads aloud, but not with the natural voice. Google refuses it${unpaid(fault!.reason!) ? " because the project behind the key has no billing" : ": " + fault!.reason!.replace(/^Google refused the expressive voice \(\d+\)[. ]*/, "").replace(/[.]$/, "")}. ${standard}` : (asksNatural ? "No. The natural voice is not switched on. " : "Yes. ") + standard;
 }

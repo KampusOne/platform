@@ -61,3 +61,12 @@
 - "How many email templates do we have" lists the seven starting points by name. They moved to `lib/email-templates.ts`, so the Email page and Noah read the same list.
 - **Listening:** after a jump the line jumped back until the player's next report, and a second press on "Forward 15 seconds" counted from the old place. The goal now stays on the line until the player arrives there. A place chosen before the first play is no longer overruled by the saved one. Phones get this with the next Android build, the web app at once.
 - The words of a story sit in the middle on the web as they do on phones, and the campus map says so when a browser cannot draw it.
+
+## 30 December, early morning
+
+- **The free AI allowance does not come back at 1 AM.** The price page names midnight UTC, and Noah promised that time. The account's own log shows another rule: requests were refused with 7,962 neurons since midnight and 10,474 in the last 24 hours, and again at 5:40 UTC with none since midnight. `lib/ai-allowance.ts` therefore writes down every use by the hour (in `ai_daily_usage`, no migration) and works out when there is room again. Noah says that time, and Kira's page shows how much of the allowance is used.
+- **A promise is kept quietly.** When Noah could not think he kept the message for 1:04 AM and then gave up. Now he tries again until he can answer, for up to two days, and writes only then.
+- **The same paragraph is said once.** After that one line is enough.
+- **More without a model:** who sells, buys, posts, or uses the app the most; the best products and posts; schools, devices, paid plans, verified people, what people write to support about; where a page is and what to press; which buckets hold the files; the last post; Pidgin forms of the usual questions; a good night, an "OMG", his own name.
+- Private messages are not counted for a ranking, and "delete all users" is refused in words at any hour.
+- The bars on Storage and repairs had no words since the feed page used the same class name. They have their own now.
