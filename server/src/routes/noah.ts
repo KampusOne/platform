@@ -13,6 +13,7 @@ import { sha256 } from "../lib/security";
 import { currentUser } from "../middleware/auth";
 import { cancelAction, confirmAction, prepare, recentActions, sendNotice, threadActions } from "../noah/actions";
 import { askNoah, openThread } from "../noah/agent";
+import { REMINDER } from "../noah/reminders";
 import { codeStatus, saveCodeAccess } from "../noah/code";
 import { handOver, refreshCards } from "../noah/desk";
 import { forgetLessonPause, lessonShape, listLessons, removeLesson, saveLesson, trainingFile } from "../noah/lessons";
@@ -76,7 +77,7 @@ noahRoutes.get("/noah/threads/:id", async (c) => {
   const since = /^\d{1,18}$/.test(c.req.query("since") ?? "") ? c.req.query("since")! : null;
   if (since && !working && !firstRow(await database(c.env).execute(sql`select 1 from app_private.noah_messages where thread_id=${threadId}::uuid and id>${since}::bigint limit 1`))) return c.json({ threadId, working: null, messages: null, actions: null });
   const [messages, actions] = await Promise.all([
-    database(c.env).execute(sql`select id::text,role,content,data,created_at from (select * from app_private.noah_messages where thread_id=${threadId}::uuid order by id desc limit 100) m order by m.id`),
+    database(c.env).execute(sql`select id::text,role,content,data,created_at from (select * from app_private.noah_messages where thread_id=${threadId}::uuid and not (role='user' and content like ${REMINDER + "%"}) order by id desc limit 100) m order by m.id`),
     threadActions(c.env, threadId),
   ]);
   return c.json({ threadId, working, messages: messages.rows, actions });

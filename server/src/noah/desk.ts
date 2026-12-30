@@ -5,7 +5,7 @@ import { countedAI } from "../lib/ai-allowance";
 import { runtimeFlags } from "../lib/runtime-flags";
 import { sql } from "drizzle-orm";
 import { actionCards } from "./actions";
-import { advance, rescue, sayWorking, staffMember, startJob, stopWorking, type Answer, type Job } from "./agent";
+import { advance, keepTalk, rescue, sayWorking, staffMember, startJob, stopWorking, type Answer, type Job } from "./agent";
 import { NoThought } from "./model";
 import { finishNews, gatherNews, newsFailed } from "./newsroom";
 import { sayJob } from "./say";
@@ -137,7 +137,7 @@ export class NoahDesk {
       // What was already done is still told, so a late fault never hides it.
       const did = job ? sayJob(job.messages) : null, words = did ?? sorry(error);
       if (order.slack) await deliver(this.env, settings, order.slack, words).catch(() => undefined);
-      await database(this.env).execute(sql`insert into app_private.noah_messages(thread_id,role,content,data) values(${order.threadId}::uuid,'user',${order.question.slice(0, 11_000)},'{}'),(${order.threadId}::uuid,'assistant',${words},${did ? "{}" : '{"failed":true}'}::jsonb)`).catch(() => undefined);
+      await keepTalk(this.env, order.threadId, order.question, words, did ? "{}" : '{"failed":true}').catch(() => undefined);
       await stopWorking(this.env, order.threadId);
     }
     await this.next();

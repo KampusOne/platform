@@ -237,6 +237,11 @@ describe("Noah answers his boss", () => {
   it("knows why he is slow", async () => {
     expect((await say("Why aren't you fast")).text).toMatch(/^Because the free AI allowance is used up\. Until then I think through a small backup/);
     steps = ["ok"]; expect((await say("noah why are you so slow")).text).toMatch(/Right now nothing slows me down/);
+    // A promise to answer later first looks whether the answer is known by now.
+    steps = "gone"; asked.length = 0; const late = await say("Your reminder is due. Do this now and give me the result: Answer his earlier message, which you could not think about at the time: Why aren't you fast");
+    expect(late.text).toMatch(/^You asked: “Why aren't you fast”\nBecause the free AI allowance is used up\./); expect((await call("GET", "/v1/admin/noah/threads/" + thread)).json.messages.map((message: { role: string; content: string }) => message.role + " " + message.content.slice(0, 12))).toEqual(["user Why aren't y", "assistant Because the ", "user noah why are", "assistant Numbers, lin", "assistant You asked: “"]);
+    // The model knows the reason too, so it does not make one up.
+    steps = ["Because the allowance was empty."]; await say("explain what kept you from answering me well all night, in your own words"); expect(String(asked.at(-1)!.input.messages[0]!.content)).toMatch(/Asked why you were slow or gave a stock reply/);
   });
   it("ranks and counts from the data without a model", async () => {
     await post(61, "Library opens late", "From Monday the library opens at 10");

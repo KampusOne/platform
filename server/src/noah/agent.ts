@@ -17,8 +17,9 @@ import { newsTools } from "./news-tools";
 import { noteTools } from "./note-tools";
 import { lessonsFor } from "./lessons";
 import { quickAnswer, type About, type Link, type Memory, type Past, type Quick } from "./quick";
-import { LATER, planFollowUp, postpone, waitingFollowUps } from "./reminders";
+import { dueTask, LATER, planFollowUp, postpone, waitingFollowUps } from "./reminders";
 import { sayJob } from "./say";
+import { ownState } from "./senses";
 import { supportTalk } from "./support";
 import { tools, type Source, type Turn } from "./tools";
 
@@ -79,17 +80,17 @@ const STUCK = /AI allowance is used up, and our backup|think with are not answer
 /** Puts the question together with the chat, what was taught and the support request it belongs to. */
 export async function beginJob(env: Bindings, settings: NoahSettings, staff: AuthenticatedUser, threadId: string, question: string, memory: Memory, options: { about?: string | null; slack?: Job["slack"] } = {}): Promise<Job> {
   if (!settings.enabled) throw new AppError(503, "PROVIDER_UNAVAILABLE", "Noah is switched off in Settings.");
-  const [taught, talk] = await Promise.all([lessonsFor(env, "NOAH", question, null), options.about ? supportTalk(env, options.about) : null]);
+  const [taught, talk, self] = await Promise.all([lessonsFor(env, "NOAH", question, null), options.about ? supportTalk(env, options.about) : null, ownState(env)]);
   // An answer that failed is not part of the talk. What he asked then still is.
   const history = memory.history.filter((past) => !past.data.failed && !(past.role === "assistant" && STUCK.test(past.content))), did = actsText(memory.acts), said = [...history.filter((past) => past.role === "user").slice(-8).map((past) => past.content), question].join("\n");
   return {
     said, sets: choose([...history.filter((past) => !STUCK.test(past.content)).slice(-3).map((past) => past.content), question].join("\n"), { about: Boolean(options.about), link: linksIn(question).length > 0 }), used: [], checked: false,
     threadId, staffId: staff.id, question, about: options.about ?? null, code: history.slice(-6).some((past) => past.data.code), step: 0, neurons: 0, startedAt: Date.now(), waited: 0, charts: [], actions: [], sources: [], links: [], ...(options.slack ? { slack: options.slack } : {}),
     messages: [
-      { role: "system", content: guide(memory.name) + (did ? "\n\n" + did : "") + (taught ? "\n\n" + taught : "") + (talk ? "\n\n" + supportGuide(talk) : "") },
+      { role: "system", content: guide(memory.name, self) + (did ? "\n\n" + did : "") + (taught ? "\n\n" + taught : "") + (talk ? "\n\n" + supportGuide(talk) : "") },
       ...history.map((past, index): ChatMessage => ({ role: past.role, content: (index < history.length - 4 && past.content.length > 700 ? past.content.slice(0, 680) + "… (shortened)" : past.content)
         + (past.data.actions?.length ? "\n[You prepared: " + past.data.actions.map((action) => action.title).join("; ") + ". The list of what you did says how it ended.]" : "") + (past.data.about?.person ? "\n[This was about " + past.data.about.person.name + ", person ID " + past.data.about.person.id + ".]" : "") })),
-      { role: "user", content: question },
+      { role: "user", content: question + (dueTask(question)?.later ? "\n(He sees that message above your answer. Do not repeat it.)" : "") },
     ],
   };
 }
@@ -100,22 +101,26 @@ async function runTool(turn: Turn, name: string, input: unknown) {
   if (!found) return { error: "There is no such tool." };
   return found.run(turn, input).catch((error) => { if (!(error instanceof AppError)) console.error(JSON.stringify({ level: "error", event: "noah.tool_failed", tool: name, message: error instanceof Error ? error.message.slice(0, 160) : "unknown" })); return { error: readable(error) }; });
 }
+/** A question and its answer for the chat. The words of the clock are no message of his, so of a reminder only the answer is kept. */
+const pair = (threadId: string, question: string, answer: string, data: string) => sql`insert into app_private.noah_messages(thread_id,role,content,data) values${dueTask(question) ? sql`` : sql`(${threadId}::uuid,'user',${question.slice(0, 11_000)},'{}'),`}(${threadId}::uuid,'assistant',${answer.slice(0, 11_000)},${data}::jsonb) returning 1`;
 /** Something that was said without a job, so that "it" means the same thing in the next message. */
-export const keepTalk = (env: Bindings, threadId: string, question: string, answer: string) => database(env).execute(sql`with added as (insert into app_private.noah_messages(thread_id,role,content,data) values(${threadId}::uuid,'user',${question.slice(0, 11_000)},'{}'),(${threadId}::uuid,'assistant',${answer.slice(0, 11_000)},'{}') returning 1) update app_private.noah_threads set updated_at=now() where id=${threadId}::uuid`);
+export const keepTalk = (env: Bindings, threadId: string, question: string, answer: string, data = "{}") => database(env).execute(sql`with added as (${pair(threadId, question, answer, data)}) update app_private.noah_threads set updated_at=now() where id=${threadId}::uuid`);
 /** Writes the question and the answer into the chat. */
 async function finish(env: Bindings, job: Job, answer: Answer, about: About | undefined, kind: "thought" | "quick" | "rescued"): Promise<Answer> {
-  const words = ourName(answer.text).replace(/[\u202f\u00a0]/g, " ").replace(/【[^】]*】/g, "").trim().slice(0, 11_000), last: Answer = { ...answer, text: words };
+  const due = dueTask(job.question), said = ourName(answer.text).replace(/[\u202f\u00a0]/g, " ").replace(/【[^】]*】/g, "").trim();
+  // An answer that comes hours later says what it answers.
+  const asked = due?.later ? due.plain.replace(/\s+/g, " ").trim() : "", words = ((asked ? `You asked: “${asked.length > 140 ? asked.slice(0, 137).trimEnd() + "…" : asked}”\n` : "") + said).slice(0, 11_000), last: Answer = { ...answer, text: words };
   console.info(JSON.stringify({ level: "info", event: "noah.answered", kind, steps: job.step, ms: Date.now() - job.startedAt, waited: job.waited, tools: job.used.slice(0, 12), neurons: Math.round(job.neurons) }));
-  const small = { actions: last.actions.map(({ id, title }) => ({ id, title })), ...(last.links?.length ? { links: last.links } : {}), ...(about?.person ? { about } : {}), ...(job.code ? { code: true } : {}) }, full = JSON.stringify({ charts: last.charts, sources: last.sources, ...small });
-  await database(env).execute(sql`with added as (insert into app_private.noah_messages(thread_id,role,content,data) values(${job.threadId}::uuid,'user',${job.question.slice(0, 11_000)},'{}'),(${job.threadId}::uuid,'assistant',${last.text},${full.length > 59_000 ? JSON.stringify(small) : full}::jsonb) returning 1),
+  const small = { actions: last.actions.map(({ id, title }) => ({ id, title })), ...(last.links?.length ? { links: last.links } : {}), ...(about?.person ? { about } : {}), ...(job.code ? { code: true } : {}), ...(due ? { followUp: true } : {}) }, full = JSON.stringify({ charts: last.charts, sources: last.sources, ...small });
+  await database(env).execute(sql`with added as (${pair(job.threadId, job.question, last.text, full.length > 59_000 ? JSON.stringify(small) : full)}),
     spent as (update app_private.noah_usage set neurons=neurons+${job.neurons} where day=(now() at time zone 'Africa/Lagos')::date returning 1)
     update app_private.noah_threads set updated_at=now(),working=null,title=case when title='New chat' then left(${job.question.replace(/\s+/g, " ")},110) else title end where id=${job.threadId}::uuid`);
   return last;
 }
-const REMINDER = "Your reminder is due. Do this now and give me the result: ";
 async function quick(env: Bindings, staff: AuthenticatedUser, job: Job, memory: Memory, sure: boolean): Promise<Answer | null> {
-  const plain = job.question.startsWith(REMINDER) ? job.question.slice(REMINDER.length).replace(LATER, "") : job.question;
-  if (sure && plain !== job.question) return null;
+  const due = dueTask(job.question), plain = due?.plain ?? job.question;
+  // The task of a reminder is worded for later, so it goes to the model first. A message he wrote himself is read as it stands.
+  if (sure && due && !due.later) return null;
   const turn = { ...turnFor(env, staff, job), question: plain };
   let found: Quick | null = null;
   const run = (name: string, input: Record<string, unknown>) => { job.used.push(name); return runTool(turn, name, input); };
@@ -123,7 +128,7 @@ async function quick(env: Bindings, staff: AuthenticatedUser, job: Job, memory: 
     found = await quickAnswer(turn, memory, run, sure);
     // "Send me the sales of today" was an order for later. Now it is the question "the sales of today?"
     const asked = plain.replace(/^(?:please )?(?:send|give|tell|show|bring|check|report)(?: to)?(?: me| us)?(?: about| on)? /i, "");
-    if (!found && plain !== job.question && asked !== plain) found = await quickAnswer({ ...turn, question: asked + "?" }, memory, run, sure);
+    if (!found && due && asked !== plain) found = await quickAnswer({ ...turn, question: asked + "?" }, memory, run, sure);
   }
   catch (error) {
     // A clear refusal is the answer. Anything else goes to the model, or to the honest last words.
@@ -144,11 +149,11 @@ export async function rescue(env: Bindings, staff: AuthenticatedUser, job: Job, 
   if (did) return finish(env, job, { text: did, charts: job.charts.slice(0, 2), actions: job.actions, sources: job.sources.slice(0, 6), ...(job.person ? { links: [{ title: "Open the full record", path: "/admin/people?person=" + job.person.id }] } : {}) }, job.person ? { person: job.person } : undefined, "rescued");
   const memory = await readMemory(env, staff, job.threadId), simple = await quick(env, staff, job, memory, false);
   if (simple) return simple;
-  const reminder = job.question.startsWith(REMINDER), task = reminder ? job.question.slice(REMINDER.length) : "";
+  const promise = dueTask(job.question), reminder = promise !== null, task = promise?.task ?? "";
   const room = error.allowance ? await roomAgain(env) : { at: null, words: null }, soon = new Date(Date.now() + (error.allowance ? 60 : Math.max(error.wait / 60_000, 10)) * 60_000), due = room.at ? new Date(room.at.getTime() + 4 * 60_000) : soon;
   const when = room.words ? "at about " + room.words : error.allowance ? "as soon as the allowance has room" : "in a few minutes";
   // What he wanted to be reminded of needs no thinking to be said.
-  if (task && !task.startsWith(LATER)) return finish(env, job, { text: `You asked me to remind you: ${task.replace(/[.]?$/, ".")}${/^(?:send|give|tell|show|check|find|report|prepare|write|look|count|compare|follow|see)\b/i.test(task) ? `\nI could not do that part myself just now, because no AI model is free. Ask me again ${room.words ? "after " + room.words : error.allowance ? "a little later" : "in a few minutes"}.` : ""}`, charts: [], actions: [], sources: [] }, undefined, "rescued");
+  if (promise && !promise.later) return finish(env, job, { text: `You asked me to remind you: ${task.replace(/[.]?$/, ".")}${/^(?:send|give|tell|show|check|find|report|prepare|write|look|count|compare|follow|see)\b/i.test(task) ? `\nI could not do that part myself just now, because no AI model is free. Ask me again ${room.words ? "after " + room.words : error.allowance ? "a little later" : "in a few minutes"}.` : ""}`, charts: [], actions: [], sources: [] }, undefined, "rescued");
   // A promise to answer later stands. He tries again and is quiet until he has the answer.
   if (task && await postpone(env, staff.id, task, due).catch(() => false)) { await stopWorking(env, job.threadId); return { text: "", charts: [], actions: [], sources: [], silent: true }; }
   const waiting = reminder ? [] : (await waitingFollowUps(env, staff.id)).filter((item) => item.task.startsWith(LATER)), worth = !reminder && job.question.trim().split(/\s+/).length >= 3 && waiting.length < 5;
