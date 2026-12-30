@@ -19,6 +19,12 @@ describe('printed grid pixel geometry',()=>{
     expect(result?.map(row=>row.day)).toEqual(days);
     expect(result?.every(row=>{const image=decodePng(Buffer.from(row.media.data,'base64'));return image.width>100&&image.width*image.height<=4_000_000;})).toBe(true);
   });
+  it('finds a line that wanders a few pixels away from its column',()=>{
+    // Monday, 300 level: CVE311 ends at 5, and the last hour is empty.
+    const rows=timetableImageRows({mimeType:'image/jpeg',data:bytes.toString('base64')},10,levels,days,'300');
+    expect(rows?.[0]?.cells.slice(-2).map(cell=>[cell.from,cell.to])).toEqual([[8,9],[9,10]]);
+    expect(rows?.[1]?.cells.at(-1)).toMatchObject({from:8,to:10});
+  });
   it('rejects missing printed rows, an absent level and an invalid source',()=>{
     const image={mimeType:'image/jpeg',data:bytes.toString('base64')};
     expect(timetableImageRows(image,10,levels,[1,2,3,4],'200')).toBeUndefined();

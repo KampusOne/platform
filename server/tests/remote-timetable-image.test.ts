@@ -124,4 +124,13 @@ FRI | 200 | - | - | ECP281/GET211 | EMA281/GET209 | - | GET205/MEE361(CO) | GET2
     expect(rows?.[1]?.cells.slice(0,2)).toEqual([{from:0,to:2},{from:2,to:3}]);
     expect(rows?.batch).toMatchObject({mimeType:'image/png'});
   },30000);
+  it('sees the same boxes on the phone photo as on the clean copy, in every level',async()=>{
+    vi.stubGlobal('fetch',(url:string|URL|Request,init?:RequestInit)=>privateTimetableImage(new Request(String(url),init),getKey));
+    const cells=async(source:{mimeType:string;data:string},level:string)=>(await remoteTimetableRows(env,source,10,levels,days,level,Date.now()+150000))?.map(row=>row.cells.map(cell=>cell.from+'-'+cell.to).join(' '));
+    for(const level of ['100','200','300']) {
+      const onPhoto=await cells(photo(),level);expect(onPhoto).toHaveLength(5);expect(onPhoto).toEqual(await cells(media('jpg'),level));
+      // GST212 from 3 to 5 and CVE211 from 5 to 6 were one box, because the line between them is a few pixels off.
+      if(level==='200')expect(onPhoto![2]).toBe('0-1 1-2 2-6 6-7 7-9 9-10');
+    }
+  },60000);
 });

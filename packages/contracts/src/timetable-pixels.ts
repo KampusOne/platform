@@ -158,6 +158,21 @@ function timetableImageRows(media:AIMedia,timeColumnCount:number,levels:string[]
     }
     if(!vertical)return;
     const columns=vertical.slice(2);
+    // On a photographed page a column wanders by a few pixels from row to row.
+    // Its line is thin, full height and darker than the paper on both sides,
+    // which the letters of a joined cell are not.
+    const wander=Math.max(radius*2,Math.round(im.width/230));
+    const nearbyLine=(x:number,top:number,bottom:number)=>{
+      for(let at=Math.max(radius*4,x-wander);at<=Math.min(im.width-radius*4-1,x+wander);at++) {
+        let line=0;
+        for(let y=top;y<bottom;y++) {
+          let ink=255;for(let dx=-1;dx<=1;dx++)ink=Math.min(ink,gray(at+dx,y));
+          if(ink<gray(at-radius*3,y)-22&&ink<gray(at+radius*3,y)-22)line++;
+        }
+        if(bottom>top&&line/(bottom-top)>=.92)return true;
+      }
+      return false;
+    };
     const results:TimetableImageRow[]=[];
     for(let d=0;d<days.length;d++) {
       const index=1+d*levels.length+selected,y0=horizontal[index]!,y1=horizontal[index+1]!;
@@ -166,7 +181,7 @@ function timetableImageRows(media:AIMedia,timeColumnCount:number,levels:string[]
         let count=0,total=0;
         for(let y=y0+radius*2;y<y1-radius;y++) {total++;if(darkX(columns[c]!,y,190))count++;}
         if(!total)return;
-        if(count/total>=.90)borders.push(c);
+        if(count/total>=.90||nearbyLine(columns[c]!,y0+radius*2,y1-radius))borders.push(c);
         else if(count/total>.85)return; // damaged border: do not invent a merge
       }
       borders.push(timeColumnCount);
