@@ -22,12 +22,13 @@ import { emailTemplates } from "../lib/email-templates";
 import { ourName } from "../lib/our-name";
 import { withTag } from "./notes";
 import { askEyes, picturesNow, voiceNow } from "./senses";
+import type { Drawn } from "./draw";
 /** Pictures of our own at kampusone.app/email. */
 const emailBanners = ["campus", "evening", "lecture", "exams", "calendar", "money", "market", "food", "party", "graduation", "jobs", "phone", "news", "sports"] as const;
 
 export type Source = { title: string; url: string };
 /** One question from one staff member. Every tool works inside that person's own permissions. */
-export type Turn = { env: Bindings; staff: AuthenticatedUser; threadId: string | null; charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: Set<string>; schools?: Promise<School[]>; /** The sets of tools in front of Noah. */ sets?: Set<string>; /** What the owner wrote now, and everything he wrote lately in this chat. Only these words can order something at once. */ question: string; said: string; /** The support request this chat is about. */ about?: string | null; /** Open once work on the code was asked for. */ code?: boolean; /** The one person this question turned out to be about. */ /** What a look through the posts found, in the order he sees it. */ found?: { kind: string; id: string }[]; person?: { id: string; name: string } };
+export type Turn = { env: Bindings; staff: AuthenticatedUser; threadId: string | null; charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: Set<string>; /** What he drew in this turn. */ pictures: Drawn[]; schools?: Promise<School[]>; /** The sets of tools in front of Noah. */ sets?: Set<string>; /** What the owner wrote now, and everything he wrote lately in this chat. Only these words can order something at once. */ question: string; said: string; /** The support request this chat is about. */ about?: string | null; /** Open once work on the code was asked for. */ code?: boolean; /** The one person this question turned out to be about. */ /** What a look through the posts found, in the order he sees it. */ found?: { kind: string; id: string }[]; person?: { id: string; name: string } };
 export type Tool = { spec: ToolSpec; run: (turn: Turn, input: unknown) => Promise<unknown> };
 
 export const text = (description: string) => ({ type: "string", description }), list = (description: string) => ({ type: "array", items: { type: "string" }, description });

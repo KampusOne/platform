@@ -34,7 +34,7 @@ import { count, naira } from "./words";
 export type Link = { title: string; path: string };
 /** Who an answer was about, so that "this user" means something in the next message. */
 export type About = { person?: { id: string; name: string } };
-export type Past = { role: "user" | "assistant"; content: string; at: string; data: { actions?: { id: string; title: string }[]; about?: About; failed?: boolean; found?: { kind: string; id: string }[]; code?: boolean } };
+export type Past = { role: "user" | "assistant"; content: string; at: string; data: { actions?: { id: string; title: string }[]; about?: About; failed?: boolean; found?: { kind: string; id: string }[]; pictures?: { url: string; words: string }[]; code?: boolean } };
 export type Memory = { history: Past[]; acts: Act[]; name: string };
 export type Quick = { text: string; links?: Link[]; about?: About; /** Prepared changes that were just confirmed or cancelled in words. */ settled?: string[] };
 type Run = (name: string, input: Record<string, unknown>) => Promise<unknown>;

@@ -33,12 +33,12 @@ export async function deliver(env: Bindings, settings: NoahSettings, to: NonNull
 /** A change that was confirmed in words, or on the dashboard, also loses its buttons in Slack. */
 export async function refreshCards(env: Bindings, settings: NoahSettings, ids: string[]) {
   if (!settings.token || !ids.length) return;
-  const rows = (await database(env).execute<{ slack_channel: string; slack_ts: string; content: string | null; data: { charts?: Chart[]; sources?: Source[]; links?: Answer["links"]; actions?: { id: string }[] } | null }>(sql`select distinct on (a.slack_ts) a.slack_channel,a.slack_ts,m.content,m.data from app_private.noah_actions a
+  const rows = (await database(env).execute<{ slack_channel: string; slack_ts: string; content: string | null; data: { charts?: Chart[]; sources?: Source[]; links?: Answer["links"]; pictures?: Answer["pictures"]; actions?: { id: string }[] } | null }>(sql`select distinct on (a.slack_ts) a.slack_channel,a.slack_ts,m.content,m.data from app_private.noah_actions a
     left join lateral (select x.content,x.data from app_private.noah_messages x where x.thread_id=a.thread_id and x.data->'actions' @> jsonb_build_array(jsonb_build_object('id',a.id::text)) order by x.id desc limit 1) m on true
     where a.id=any(${sql.param(ids)}::uuid[]) and a.slack_ts is not null and a.slack_channel is not null limit 5`)).rows;
   for (const row of rows) {
     if (!row.content || !row.data?.actions?.length) continue;
-    const answer: Answer = { text: row.content, charts: row.data.charts ?? [], sources: row.data.sources ?? [], actions: await actionCards(env, row.data.actions.map((action) => action.id)) };
+    const answer: Answer = { text: row.content, charts: row.data.charts ?? [], sources: row.data.sources ?? [], ...(row.data.pictures?.length ? { pictures: row.data.pictures } : {}), actions: await actionCards(env, row.data.actions.map((action) => action.id)) };
     await slack(settings.token, "chat.update", { channel: row.slack_channel, ts: row.slack_ts, text: row.content.slice(0, 3000), blocks: answerBlocks(answer, adminOrigin(env)).slice(0, 48) }).catch(() => null);
   }
 }

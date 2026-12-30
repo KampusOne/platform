@@ -73,10 +73,15 @@ export async function drawCard(env: Bindings, owner: string, card: { headline: s
   if (!response.ok || !/^image\/jpeg/.test(response.headers.get("content-type") ?? "")) throw new Error("CARD_" + response.status);
   const bytes = await response.arrayBuffer();
   if (bytes.byteLength < 5_000 || bytes.byteLength > 3_000_000) throw new Error("CARD_SIZE");
+  return keepPicture(env, owner, bytes, "image/jpeg", "campus-news.jpg");
+}
+/** Keeps a picture beside the pictures of posts and returns its address. Whoever has the address can open it. */
+export async function keepPicture(env: Bindings, owner: string, bytes: ArrayBuffer | Uint8Array, type: "image/jpeg" | "image/png", name: string): Promise<string> {
+  const store = env.MEDIA_BUCKET; if (!store) throw new Error("NO_MEDIA_BUCKET");
   const id = crypto.randomUUID(), key = `${owner}/post/${id}`;
-  await env.MEDIA_BUCKET.put(key, bytes, { httpMetadata: { contentType: "image/jpeg" } });
+  await store.put(key, bytes, { httpMetadata: { contentType: type } });
   try {
-    await database(env).execute(sql`insert into public.media_objects(id,owner_user_id,institution_id,kind,object_key,content_type,size_bytes,original_name) select ${id}::uuid,p.user_id,p.university_id,'post',${key},'image/jpeg',${bytes.byteLength},'campus-news.jpg' from public.profiles p where p.user_id=${owner}::uuid`);
-  } catch (error) { await env.MEDIA_BUCKET.delete(key); throw error; }
+    await database(env).execute(sql`insert into public.media_objects(id,owner_user_id,institution_id,kind,object_key,content_type,size_bytes,original_name) select ${id}::uuid,p.user_id,p.university_id,'post',${key},${type},${bytes.byteLength},${name} from public.profiles p where p.user_id=${owner}::uuid`);
+  } catch (error) { await store.delete(key); throw error; }
   return (env.PUBLIC_API_ORIGIN ?? "https://platformp.divine-haze-54eb.workers.dev").replace(/\/$/, "") + "/v1/media/" + id;
 }

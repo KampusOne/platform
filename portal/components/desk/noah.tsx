@@ -13,7 +13,7 @@ import { Button, Go, Status, useAct, useToast } from "./ui";
 
 export type NoahChart = { title: string; type: "bar" | "line" | "pie"; unit?: ChartUnit; points: { label: string; value: number }[] };
 export type Action = { id: string; kind: string; title: string; preview: { lines: { label: string; value: string }[]; body?: string; warning?: string; campaign?: string }; status: string; result: string | null; createdAt?: string; person?: string | null; decidedBy?: string | null };
-type Extra = { charts?: NoahChart[]; actions?: Action[]; sources?: { title: string; url: string }[]; /** Pages of the dashboard that belong to the answer. */ links?: { title: string; path: string }[] };
+type Extra = { charts?: NoahChart[]; /** What Noah drew. */ pictures?: { url: string; words: string }[]; actions?: Action[]; sources?: { title: string; url: string }[]; /** Pages of the dashboard that belong to the answer. */ links?: { title: string; path: string }[] };
 type Message = { id: string; role: "user" | "assistant"; text: string; data: Extra };
 type Saved = { working: { step: string } | null; messages: { id: string; role: Message["role"]; content: string; data: Extra | null }[] | null; actions: Action[] | null };
 type Noah = { mine: boolean; open: boolean; step: string; setOpen(open: boolean): void; ask(text: string): void; messages: Message[]; busy: boolean; error: string; thread: string | null; start(): void; load(id: string): Promise<void>; settle(action: Action): void; listen(): Promise<void>; /** Words waiting in the writing field, such as the start of a change. */ hint: string; setHint(words: string): void };
@@ -161,6 +161,9 @@ export function NoahPanel({ onClose, page, name, before }: { onClose?(): void; p
       {empty ? <div className="d-chat__hello"><h1>{hello()}{name ? `, ${name}` : ""}</h1><p>Paste a link and say “take this down”, ask for a number, or give me a job for later. Nothing goes out to people until you say yes.</p></div> : null}
       {messages.map((message) => message.role === "user" ? <p key={message.id} className="d-chat__me">{message.text}</p> : <div key={message.id} className="d-chat__it">
         <RichText text={message.text} />{message.data.charts?.map((chart) => <div key={chart.title} className="d-paper"><NoahDrawing chart={chart} /></div>)}
+        {message.data.pictures?.map((picture) => <a key={picture.url} className="d-chat__pic" href={picture.url} target="_blank" rel="noreferrer" title="Open the picture">
+          {/* eslint-disable-next-line @next/next/no-img-element -- a drawing that comes from the API */}
+          <img src={picture.url} alt={picture.words} width={1024} height={1024} loading="lazy" decoding="async" /></a>)}
         {message.data.actions?.map((action) => <ActionPaper key={action.id} action={action} onDone={(next) => { settle(next); router.refresh(); }} />)}
         {message.data.links?.length ? <div className="d-row">{message.data.links.map((link) => <Go key={link.path} href={link.path} small>{link.title}</Go>)}</div> : null}
         <div className="d-chat__foot"><Copy text={message.text} />{message.data.sources?.length ? <span>From {message.data.sources.map((source, index) => <span key={source.url}>{index ? ", " : ""}<a href={source.url} target="_blank" rel="noreferrer">{source.title}</a></span>)}</span> : null}</div></div>)}

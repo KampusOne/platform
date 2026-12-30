@@ -76,7 +76,8 @@ export async function postSlack(token: string, message: Outgoing) {
   const body = { channel: message.channel, text: cut(message.text, 3000), unfurl_links: false, unfurl_media: false, ...(message.thread ? { thread_ts: message.thread } : {}) };
   const first = await slack(token, "chat.postMessage", { ...body, ...(message.blocks?.length ? { blocks: message.blocks.slice(0, 48) } : {}) });
   if (first.ok || !/invalid_blocks|unsupported|msg_blocks_too_long/.test(first.error ?? "") || !message.blocks) return first;
-  const plain = message.blocks.filter((block) => ["header", "section", "context", "actions", "divider"].includes(String(block.type)));
+  // A picture that Slack cannot fetch becomes a link to it.
+  const plain = message.blocks.map((block) => (block.type === "image" ? { type: "section", text: { type: "mrkdwn", text: "<" + String(block.image_url) + "|Open the picture>" } } : block)).filter((block) => ["header", "section", "context", "actions", "divider"].includes(String(block.type)));
   return slack(token, "chat.postMessage", { ...body, ...(plain.length ? { blocks: plain } : {}) });
 }
 

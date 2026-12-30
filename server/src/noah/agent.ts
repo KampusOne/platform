@@ -12,6 +12,7 @@ import { choose, menu, openTools } from "./toolbox";
 import type { NoahSettings } from "./settings";
 import type { ActionCard, Chart } from "./slack";
 import { codeTools, deskTools } from "./desk-tools";
+import { drawTools, type Drawn } from "./draw";
 import { guide, supportGuide } from "./guide";
 import { newsTools } from "./news-tools";
 import { noteTools } from "./note-tools";
@@ -25,15 +26,15 @@ import { visitTools } from "./visits";
 import { supportTalk } from "./support";
 import { tools, type Source, type Turn } from "./tools";
 
-export type Answer = { text: string; charts: Chart[]; actions: ActionCard[]; sources: Source[]; /** Pages of the dashboard that belong to it. */ links?: Link[]; /** Prepared changes that were just confirmed or cancelled in words. */ settled?: string[]; /** Nothing to say yet: he tries again later. */ silent?: boolean };
+export type Answer = { text: string; charts: Chart[]; actions: ActionCard[]; sources: Source[]; /** Pages of the dashboard that belong to it. */ links?: Link[]; /** What he drew for this answer. */ pictures?: Drawn[]; /** Prepared changes that were just confirmed or cancelled in words. */ settled?: string[]; /** Nothing to say yet: he tries again later. */ silent?: boolean };
 /** One question being worked on. It is plain data, so a long job can rest and go on in another run. */
 export type Job = {
   threadId: string; staffId: string; question: string; about: string | null; code: boolean; messages: ChatMessage[]; step: number; neurons: number; startedAt: number; found?: { kind: string; id: string }[]; /** How long he waited for a free moment to think, in milliseconds. */ waited: number;
   /** What the owner wrote lately here, the tool sets in front of Noah, the tools he used, and whether his answer was checked once. */ said: string; sets: string[]; used: string[]; checked: boolean;
-  charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: string[]; person?: { id: string; name: string } | undefined; slack?: { channel: string; thread: string | null; ts?: string | undefined; /** Other messages that this answer covers. */ also?: string[] | undefined } | undefined;
+  charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: string[]; pictures?: Drawn[]; person?: { id: string; name: string } | undefined; slack?: { channel: string; thread: string | null; ts?: string | undefined; /** Other messages that this answer covers. */ also?: string[] | undefined } | undefined;
 };
 const DAILY_LIMIT = 1500, STEPS = 9, CODE_STEPS = 26;
-const every = [...tools, ...deskTools, ...actTools, ...newsTools, ...noteTools, ...visitTools, openTools], toolByName = new Map([...every, ...codeTools].map((entry) => [entry.spec.function.name, entry]));
+const every = [...tools, ...deskTools, ...actTools, ...newsTools, ...noteTools, ...visitTools, ...drawTools, openTools], toolByName = new Map([...every, ...codeTools].map((entry) => [entry.spec.function.name, entry]));
 
 export async function staffMember(env: Bindings, userId: string): Promise<AuthenticatedUser | null> {
   const row = firstRow(await database(env).execute<{ id: string; email: string; roles: string[]; university_id: string | null; operator_roles: string[] }>(sql`select u.id,u.email,u.roles::text[] roles,p.university_id,
@@ -88,16 +89,16 @@ export async function beginJob(env: Bindings, settings: NoahSettings, staff: Aut
   const history = memory.history.filter((past) => !past.data.failed && !(past.role === "assistant" && STUCK.test(past.content))), did = actsText(memory.acts), said = [...history.filter((past) => past.role === "user").slice(-8).map((past) => past.content), question].join("\n");
   return {
     said, sets: choose([...history.filter((past) => !STUCK.test(past.content)).slice(-3).map((past) => past.content), question].join("\n"), { about: Boolean(options.about), link: linksIn(question).length > 0 }), used: [], checked: false,
-    threadId, staffId: staff.id, question, about: options.about ?? null, code: history.slice(-6).some((past) => past.data.code), step: 0, neurons: 0, startedAt: Date.now(), waited: 0, charts: [], actions: [], sources: [], links: [], ...(options.slack ? { slack: options.slack } : {}),
+    threadId, staffId: staff.id, question, about: options.about ?? null, code: history.slice(-6).some((past) => past.data.code), step: 0, neurons: 0, startedAt: Date.now(), waited: 0, charts: [], actions: [], sources: [], links: [], pictures: [], ...(options.slack ? { slack: options.slack } : {}),
     messages: [
       { role: "system", content: guide(memory.name, self) + (did ? "\n\n" + did : "") + (posted ? "\n\n" + posted : "") + (taught ? "\n\n" + taught : "") + (talk ? "\n\n" + supportGuide(talk) : "") },
       ...history.map((past, index): ChatMessage => ({ role: past.role, content: (index < history.length - 4 && past.content.length > 700 ? past.content.slice(0, 680) + "… (shortened)" : past.content)
-        + (past.data.actions?.length ? "\n[You prepared: " + past.data.actions.map((action) => action.title).join("; ") + ". The list of what you did says how it ended.]" : "") + (past.data.about?.person ? "\n[This was about " + past.data.about.person.name + ", person ID " + past.data.about.person.id + ".]" : "") })),
+        + (past.data.actions?.length ? "\n[You prepared: " + past.data.actions.map((action) => action.title).join("; ") + ". The list of what you did says how it ended.]" : "") + (past.data.pictures?.length ? "\n[You drew and showed: " + past.data.pictures.map((picture) => picture.words + ", " + picture.url).join("; ") + "]" : "") + (past.data.about?.person ? "\n[This was about " + past.data.about.person.name + ", person ID " + past.data.about.person.id + ".]" : "") })),
       { role: "user", content: question + (dueTask(question)?.later ? "\n(He sees that message above your answer. Do not repeat it.)" : "") },
     ],
   };
 }
-const turnFor = (env: Bindings, staff: AuthenticatedUser, job: Job): Turn => ({ env, staff, threadId: job.threadId, charts: job.charts, actions: job.actions, sources: job.sources, links: new Set(job.links), about: job.about, code: job.code, question: job.question, said: job.said, sets: new Set(job.sets), ...(job.person ? { person: job.person } : {}) });
+const turnFor = (env: Bindings, staff: AuthenticatedUser, job: Job): Turn => ({ env, staff, threadId: job.threadId, charts: job.charts, actions: job.actions, sources: job.sources, links: new Set(job.links), pictures: job.pictures ??= [], about: job.about, code: job.code, question: job.question, said: job.said, sets: new Set(job.sets), ...(job.person ? { person: job.person } : {}) });
 /** Runs one tool. A refusal is an answer too, never a crash. */
 async function runTool(turn: Turn, name: string, input: unknown) {
   const found = toolByName.get(name);
@@ -114,7 +115,7 @@ async function finish(env: Bindings, job: Job, answer: Answer, about: About | un
   // An answer that comes hours later says what it answers.
   const asked = due?.later ? due.plain.replace(/\s+/g, " ").trim() : "", words = ((asked ? `You asked: “${asked.length > 140 ? asked.slice(0, 137).trimEnd() + "…" : asked}”\n` : "") + said).slice(0, 11_000), last: Answer = { ...answer, text: words };
   console.info(JSON.stringify({ level: "info", event: "noah.answered", kind, steps: job.step, ms: Date.now() - job.startedAt, waited: job.waited, tools: job.used.slice(0, 12), neurons: Math.round(job.neurons) }));
-  const small = { actions: last.actions.map(({ id, title }) => ({ id, title })), ...(last.links?.length ? { links: last.links } : {}), ...(about?.person ? { about } : {}), ...(job.code ? { code: true } : {}), ...(due ? { followUp: true } : {}), ...(job.found?.length ? { found: job.found } : {}) }, full = JSON.stringify({ charts: last.charts, sources: last.sources, ...small });
+  const small = { actions: last.actions.map(({ id, title }) => ({ id, title })), ...(last.links?.length ? { links: last.links } : {}), ...(last.pictures?.length ? { pictures: last.pictures } : {}), ...(about?.person ? { about } : {}), ...(job.code ? { code: true } : {}), ...(due ? { followUp: true } : {}), ...(job.found?.length ? { found: job.found } : {}) }, full = JSON.stringify({ charts: last.charts, sources: last.sources, ...small });
   await database(env).execute(sql`with added as (${pair(job.threadId, job.question, last.text, full.length > 59_000 ? JSON.stringify(small) : full)}),
     spent as (update app_private.noah_usage set neurons=neurons+${job.neurons} where day=(now() at time zone 'Africa/Lagos')::date returning 1)
     update app_private.noah_threads set updated_at=now(),working=null,title=case when title='New chat' then left(${job.question.replace(/\s+/g, " ")},110) else title end where id=${job.threadId}::uuid`);
@@ -140,7 +141,7 @@ async function quick(env: Bindings, staff: AuthenticatedUser, job: Job, memory: 
   }
   if (!found) return null;
   if (turn.found) job.found = turn.found;
-  return finish(env, job, { text: found.text, charts: turn.charts.slice(0, 2), actions: turn.actions, sources: [], ...(found.links ? { links: found.links } : {}), ...(found.settled ? { settled: found.settled } : {}) }, found.about, sure ? "quick" : "rescued");
+  return finish(env, job, { text: found.text, charts: turn.charts.slice(0, 2), actions: turn.actions, sources: [], ...(turn.pictures.length ? { pictures: turn.pictures } : {}), ...(found.links ? { links: found.links } : {}), ...(found.settled ? { settled: found.settled } : {}) }, found.about, sure ? "quick" : "rescued");
 }
 /** Starts on a question. What needs no thinking is answered at once. */
 export async function startJob(env: Bindings, settings: NoahSettings, staff: AuthenticatedUser, threadId: string, question: string, options: { about?: string | null; slack?: Job["slack"] } = {}): Promise<{ job: Job; answer: Answer | null }> {
@@ -150,7 +151,7 @@ export async function startJob(env: Bindings, settings: NoahSettings, staff: Aut
 /** The model is away. He still gets what was looked up or done, or an answer from the data, or the plain truth with a promise that is kept. */
 export async function rescue(env: Bindings, staff: AuthenticatedUser, job: Job, error: NoThought): Promise<Answer> {
   const did = sayJob(job.messages);
-  if (did) return finish(env, job, { text: did, charts: job.charts.slice(0, 2), actions: job.actions, sources: job.sources.slice(0, 6), ...(job.person ? { links: [{ title: "Open the full record", path: "/admin/people?person=" + job.person.id }] } : {}) }, job.person ? { person: job.person } : undefined, "rescued");
+  if (did) return finish(env, job, { text: did, charts: job.charts.slice(0, 2), actions: job.actions, sources: job.sources.slice(0, 6), ...(job.pictures?.length ? { pictures: job.pictures } : {}), ...(job.person ? { links: [{ title: "Open the full record", path: "/admin/people?person=" + job.person.id }] } : {}) }, job.person ? { person: job.person } : undefined, "rescued");
   const memory = await readMemory(env, staff, job.threadId), simple = await quick(env, staff, job, memory, false);
   if (simple) return simple;
   const promise = dueTask(job.question), reminder = promise !== null, task = promise?.task ?? "";
@@ -223,7 +224,7 @@ export async function advance(env: Bindings, settings: NoahSettings, staff: Auth
   if (!finished) return null;
   const words = text || (turn.actions.length ? "It is ready. Check it, then write “send it” or press Confirm." : sayJob(job.messages) ?? "I could not finish that. Ask me for one part of it.");
   const used = turn.sources.filter((source) => turn.actions.some((action) => action.kind === "news_post") || words.includes(source.title.split(":")[0]!)).slice(0, 8);
-  return finish(env, job, { text: words, charts: turn.charts.slice(0, 2), actions: turn.actions, sources: used, ...(turn.person && job.used.includes("customer_record") ? { links: [{ title: "Open the full record", path: "/admin/people?person=" + turn.person.id }] } : {}) }, turn.person ? { person: turn.person } : undefined, "thought");
+  return finish(env, job, { text: words, charts: turn.charts.slice(0, 2), actions: turn.actions, sources: used, ...(turn.pictures.length ? { pictures: turn.pictures } : {}), ...(turn.person && job.used.includes("customer_record") ? { links: [{ title: "Open the full record", path: "/admin/people?person=" + turn.person.id }] } : {}) }, turn.person ? { person: turn.person } : undefined, "thought");
 }
 export const stopWorking = (env: Bindings, threadId: string) => note(database(env), threadId, null);
 export const sayWorking = (env: Bindings, threadId: string, words: string) => note(database(env), threadId, words);
