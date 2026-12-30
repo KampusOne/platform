@@ -19,6 +19,9 @@ import { activeSellers, countThings, countableWords, crowd, newestPosts, schools
 import { shortNames } from "./places";
 import { LATER, waitingFollowUps } from "./reminders";
 import { clockOf, quoted, sayResult, whenWas } from "./say";
+import { judge } from "./moderation";
+import { newsSources } from "./news";
+import { sayVisits, visitors } from "./visits";
 import { askEyes, picturesNow, voiceNow } from "./senses";
 import { pageFor } from "./pages";
 import { rankFor, rankWords } from "./ranks";
@@ -31,7 +34,7 @@ import { count, naira } from "./words";
 export type Link = { title: string; path: string };
 /** Who an answer was about, so that "this user" means something in the next message. */
 export type About = { person?: { id: string; name: string } };
-export type Past = { role: "user" | "assistant"; content: string; at: string; data: { actions?: { id: string; title: string }[]; about?: About; failed?: boolean; code?: boolean } };
+export type Past = { role: "user" | "assistant"; content: string; at: string; data: { actions?: { id: string; title: string }[]; about?: About; failed?: boolean; found?: { kind: string; id: string }[]; code?: boolean } };
 export type Memory = { history: Past[]; acts: Act[]; name: string };
 export type Quick = { text: string; links?: Link[]; about?: About; /** Prepared changes that were just confirmed or cancelled in words. */ settled?: string[] };
 type Run = (name: string, input: Record<string, unknown>) => Promise<unknown>;
@@ -60,7 +63,7 @@ const spanOf = (text: string) => { const found = spans.find(([words]) => words.t
 async function schoolIn(q: Q, words: string) {
   const name = words.trim();
   if (!name) return null;
-  if (name.split(" ").length > 6 || !new RegExp("\\b(?:in|at|from|for|of)\\s+(?:the )?" + name.split(" ")[0]!.replace(/[^\p{L}\p{N}]/gu, ".")).test(q.flat)) return undefined;
+  if (name.split(" ").length > 6 || !new RegExp("\\b(?:in|at|from|for|of|to)\\s+(?:the )?" + name.split(" ")[0]!.replace(/[^\p{L}\p{N}]/gu, ".")).test(q.flat)) return undefined;
   return findSchool(q.turn, name).catch(() => undefined);
 }
 const short = (name: string | null | undefined) => (name ? shortNames({ id: "", name })[0] ?? name : null);
@@ -141,17 +144,49 @@ async function isItDone(q: Q): Promise<Quick | null> {
 }
 
 /* Links, taking things down and putting them back. */
-const down = /\b(?:take|pull|bring|taking)\b[^?]{0,40}\bdown\b|\b(?:remove|delete|unpublish|hide|comot|commot)\b[^?]{0,24}\b(?:posts?|it|am|this|that|videos?|comments?|products?|story|event|materials?|tutorials?|groups?|page|content|picture|photo|link)\b/;
+const down = /\b(?:take|pull|bring|taking)\b[^?]{0,40}\bdown\b|\b(?:remove|delete|unpublish|hide|comot|commot)\b[^?]{0,24}\b(?:posts?|it|am|this|that|videos?|comments?|products?|story|event|materials?|tutorials?|groups?|page|content|picture|photo|link)\b|\b(?:remove|delete|comot)\b (?:the )?(?:numbers? |no\.? )?(?:\d{1,2}\b|all\b|both\b|them\b)/;
 const back = /\b(?:put|bring|take)\b[^?]{0,24}\bback\b|\brestore\b|\bundo\b|\breinstate\b/;
 const thing = /^(?:take|taking|pull|bring|put|back|down|remove|delete|unpublish|hide|comot|commot|restore|undo|reinstate|post|posts|am|it|them|video|videos|comment|comments|product|products|story|event|material|materials|tutorial|tutorials|group|chat|community|page|content|picture|photo|link|immediately|here|asap|again|too|as|well|from|feed|one|then|quick|quickly|fast|let|let's|lets|should|must|need|here's|na|sef)$/;
 const pointing = /^(?:this|that|it|here|see|na)?\s*(?:is|it is|the|na|one|am)?\s*(?:the|this)?\s*(?:post|link|one|video|it|group|product|thing)?$/;
 const why = /\b(?:because|bcos|cos|cuz|since|reason|as|for|it's|its|he's|she's|they|he|she|e)\b\s+(.{4,})$/;
 /** Words that talk about a change instead of ordering it now. "Can you" and "will you" are polite orders. */
 const talksAbout = /^(?:how|why|who|whom|when|where|what|which|if|whether|did|do i|do we|does|was|were|is|are|am|has|have|had|should|shall|must|may|might|(?:would|could|can|will) (?!you\b|u\b)|(?:we|they|he|she) (?:should|may|might|could|can|would))\b|\b(?:don't|dont|do not|never|not|no need|instead of|without|before|after|until|unless|if|tomorrow|tonight|later|maybe|perhaps)\b/;
+/** "How about this post", "is this one okay": he wants my opinion on what is behind the link. */
+const judging = /^(?:so |and |but |ok(?:ay)? |then )*(?:(?:how|what) about|what of)\b|\b(?:offensive|okay|fine|bad|allowed|appropriate|inappropriate|against (?:the|our)|rules?|guid?e?lines?|violat\w*|abusive|insult\w*)\b|\bwhat do (?:you|u) (?:think|see|say)\b|^(?:check|judge|review|rate|look at|see) (?:this|that|it|the)\b/;
+const ruled: Record<string, string> = { THREAT: "It threatens somebody", HARASSMENT: "It insults or attacks a person", PROFANITY: "It uses strong swearing", SEXUAL: "It is sexual", SCAM: "It looks like a scam", HATE: "It attacks a group of people", RECRUITMENT: "It recruits for a cult or a gang" };
+const scanned = /^I checked \d[\d,]* public texts? from/;
+async function opinion(q: Q): Promise<Quick | null> {
+  const opened = await q.run("open_link", {}) as Record<string, unknown>, words = sayResult("open_link", opened);
+  if (!words || opened.error || opened.group || opened.person) return null;
+  const { finding, read } = await judge(q.turn.env, [opened.title, opened.words].filter(Boolean).join("\n")), live = /^live/.test(String(opened.state ?? ""));
+  const missed = finding && q.memory.history.some((past) => past.role === "assistant" && scanned.test(past.content) && recent(past, 60) && !past.content.includes(String(opened.id)));
+  return { text: words + "\n" + (finding ? `${ruled[finding.label] ?? finding.reason}, so it breaks our rules.${missed ? " My check should have caught that." : ""}${live ? " Write “take it down” and it goes, with that reason." : ""}`
+    : read ? `I find nothing in ${opened.hasPicture ? "its words" : "it"} that breaks our rules.${opened.hasPicture ? " Write “look at the picture” and I check that too." : ""}${live ? " If you want it down anyway, write “take it down because …”." : ""}`
+    : "No forbidden word is in it. What it means I could not check, because no AI model is free at the moment.") };
+}
+/** What I listed for him last, so that "take down 1 and 3" and "take it down" mean what he sees. Null when there is no such list. */
+function fromList(q: Q): { kind: string; id: string }[] | null {
+  const past = q.memory.history.slice(-8), shown = [...past].reverse().find((entry) => entry.role === "assistant" && recent(entry, 60) && entry.data.found?.length), numbers = [...q.flat.matchAll(/(?<![\w/-])\d{1,2}(?![\w/-])/g)].map(([number]) => Number(number));
+  if (!shown) return null;
+  const found = shown.data.found!;
+  if (numbers.length) return numbers.flatMap((number) => found[number - 1] ?? []);
+  if (/\b(?:all|both|them|everything|those|these)\b/.test(q.flat)) return found;
+  // "Take it down" is about the last thing we spoke of.
+  return shown !== past.at(-1) ? null : found.length === 1 ? found : [];
+}
 async function links(q: Q): Promise<Quick | null> {
   const order = !talksAbout.test(q.flat), wantsDown = order && down.test(q.flat), wantsBack = order && back.test(q.flat) && !/\btake\b.{0,20}\bdown\b/.test(q.flat);
   // A link from half an hour ago may be a different post than the one he is looking at now.
   const inWords = linksIn(lately(q, wantsBack ? 4320 : 30, 8).map((past) => past.content).join("\n")).at(-1), target = q.links.at(-1) ?? inWords;
+  // He means what I just listed for him, by number or as a whole.
+  const chosen = wantsDown && !q.links.length ? fromList(q) : null;
+  if (chosen) {
+    if (!chosen.length) return { text: "Which one of the list do you mean? Write its number, or “take down all”." };
+    const said: string[] = [];
+    for (const item of chosen.slice(0, 8)) { q.turn.said += "\n" + item.id; said.push(sayResult("take_down", await q.run("take_down", { kind: item.kind, id: item.id })) ?? "It is down."); }
+    return { text: said.join("\n") };
+  }
+  if (!wantsDown && !wantsBack && q.links.at(-1)?.type === "content" && judging.test(q.flat)) return opinion(q);
   // The link came alone. If he ordered a takedown just before without a link, this is the missing half of it.
   if (!wantsDown && !wantsBack) {
     // "This is the post", after the link already did it.
@@ -183,7 +218,35 @@ async function takeDown(q: Q, asked: string, reason = why.exec(asked.replace(dow
   return { text: (sayResult("take_down", result) ?? "It is down.") + (!reason && (result as { takenDown?: boolean }).takenDown ? " Give me a reason and I will tell them more." : "") };
 }
 
+/* What stands in public. */
+
+const checkWord = /\b(?:audit|scan|check|monitor|inspect|moderate|go through|look (?:through|into|at)|search|sweep)\b/, publicWord = /\b(?:feeds?|posts?|content|comments?|timeline|app|everything|everywhere|products?|platform)\b/, badWord = /\b(?:offensive|bad|inappropriate|insult\w*|abus\w*|threat\w*|nud\w*|sexual|violat\w*|guid?e?lines?|rules?|harass\w*|swear\w*|scams?|hate|harmful|toxic)\b/;
+/** "Audit the feeds", "any offensive posts?", "check again": the whole look, at once and with what I could not read. */
+async function audit(q: Q): Promise<Quick | null> {
+  const said = q.flat.replace(/\?+$/, "").trim(), before = q.memory.history.at(-1), again = before?.role === "assistant" && recent(before, 60) && (scanned.test(before.content) || /\b(?:scan|offensive|breaks? the rules)\b/i.test(before.content)) && /^(?:(?:check|scan|look|audit|search|try)(?: (?:it|them|that|the feeds?|well|properly|very well))*(?: (?:again|once more|one more time))?|again|are you sure|you sure)$/.test(said);
+  const asks = checkWord.test(said) && (publicWord.test(said) && badWord.test(said) || /\b(?:audit|scan|moderate)\b.*\b(?:feeds?|posts?|content|app|timeline)\b/.test(said)) || /^(?:is there |are there |do we have )?(?:any|show(?: me)?|find|list)(?: \w+)? (?:offensive|bad|inappropriate|abusive|harmful|flagged)\b.*\b(?:posts?|content|comments?|ones?|things?)\b/.test(said);
+  if (!again && !asks || q.links.length || /\b(?:email|kira|code|bug|picture|image|support|student results?)\b/.test(said)) return null;
+  const days = { today: 1, yesterday: 2, "7d": 7, "30d": 30, month: 31, "90d": 90, all: 365 }[(spanOf(said)?.key ?? "7d") as string] ?? 7;
+  return { text: sayResult("scan_content", await q.run("scan_content", { days })) ?? "I could not check the posts just now.", links: [{ title: "Open Moderation", path: "/admin/moderation" }] };
+}
+
 /* People. */
+
+const inApp = /\b(?:log(?:ged|s|ging)?[ -]?(?:in|on)|logins?|sign(?:ed|s|ing)?[ -]?in|(?:open(?:ed)?|us(?:ed?|ing)|visit(?:ed)?|enter(?:ed)?|was on|were on|been on|came (?:on|to)) (?:the |our |to )?(?:app|kampusone)|came online|active|online)\b/;
+const notVisits = /\b(?:can|cannot|can['’]?t|cant|unable|problems?|issues?|errors?|fail\w*|passwords?|otp|codes?|how (?:do|to|can|should)|staff|admins?|dashboard|sellers?|vendors?|riders?|agents?|plans?|subscri\w*|most|least|campaigns?|e-?mails?|streaks?|google|apple|kira|products?|accounts?)\b/;
+const wholeFollow = /^(?:(?:and|so|okay|ok|but|also) )*(?:who(?: (?:are|were) (?:they|those|these|the (?:people|users)))?|names?|(?:the|their) names?|(?:what|wetin) (?:are|is|be) (?:their|the|dem) (?:names?|schools?)|who and (?:what|which|where)(?: (?:school|university|campus)s?)?|(?:what|which) schools?(?: (?:are|do|did|is) (?:they|those)(?: from)?)?|(?:the|their) (?:names?|schools?) and (?:names?|schools?)|(?:list|show|name|give)(?: me)? (?:them|their names?|the names?|names?|the list)|from (?:what|which) schools?|where are they from|(?:the )?(?:ones|people|users) that (?:logged|signed) in|logged in too|who (?:logged in|signed in|used the app|opened it))$/;
+/** Who was in the app, with name and school. "Signed in" means the same to him as "logged in". */
+async function visits(q: Q): Promise<Quick | null> {
+  const said = q.flat.replace(/\?+$/, "").trim(), before = q.memory.history.at(-1), counted = before?.role === "assistant" && recent(before, 45) && /\b(?:logged in|signed in|used the app|opened (?:it|the app)|in the app right now|no logins)\b/i.test(before.content), follows = counted && wholeFollow.test(said);
+  const span = spanOf(said) ?? (follows ? spanOf(flatten(before!.content)) : null), now = /\b(?:online|(?:in|on|using) the app)\b/.test(said) && /\b(?:who|names?|which)\b/.test(said);
+  const asks = inApp.test(said) && !notVisits.test(said) && (/\b(?:who|whose|which|names?|list|show|how many|hw many|number of|anyone|anybody|people|users?|students?)\b/.test(said) || Boolean(span)) && (Boolean(span) || now || /\b(?:logged|signed)\b/.test(said));
+  if (!follows && !asks || /\b(?:joined|signed up|registered|new users?|total)\b/.test(said)) return null;
+  const rest = follows ? "" : leftover(said.replace(inApp, " "), /^(?:who|whose|which|names?|list|show|how|many|hw|number|anyone|anybody|people|ppl|users?|students?|person|persons|today|yesterday|week|month|days?|last|past|this|morning|their|them|schools?|what|give|tell|see|too|also|only|exactly|so|far|right|currently)$/), school = await schoolIn(q, rest);
+  if (school === undefined) return null;
+  const where = school ? " at " + (short(school.name) ?? school.name) : "", period = span && span.key !== "all" ? span : { key: "today" as const, words: "today" }, found = await visitors(q.turn.env, period.key, school?.id ?? null), link = [{ title: "Open People", path: "/admin/people" }];
+  if (now && !span) { const here = found.people.filter((person) => Date.now() - Date.parse(person.last) < 6 * 60_000); return { text: here.length ? `In the app right now${where}:\n` + here.map((person) => `- ${person.name}, ${short(person.school) ?? "no school yet"}`).join("\n") : `Nobody is in the app this minute${where}. ${found.total ? count(found.total, "person", "people") : "Nobody"} opened it today.`, links: link }; }
+  return { text: sayVisits(found, period.words, where, /\b(?:how many|hw many|number of)\b/.test(said) && !/\b(?:who|names?|list)\b/.test(said) && found.total > 8 ? 5 : 12), links: link };
+}
 const him = /^(?:this|that|the|same)? ?(?:user|person|student|guy|girl|account|one|him|her|them|he|she|his|hers)$/;
 async function record(q: Q, query: string): Promise<Quick | null> {
   const found = await onePerson(q.turn, query, null).catch((error: unknown) => (error instanceof AppError ? error.message : null));
@@ -272,6 +335,8 @@ async function things(q: Q): Promise<Quick | null> {
 /** Who leads, what sells best, who pays. */
 async function ranks(q: Q): Promise<Quick | null> {
   const words = q.flat.replace(/\?+$/, "").trim(), rank = rankFor(words);
+  // "Who and what school", "which school are they from": about the people of the last answer, not a ranking.
+  if (/^(?:and |so )*who and (?:what|which)\b|\b(?:they|their|them|those|these)\b/.test(words) && q.memory.history.some((past) => past.role === "assistant" && recent(past, 30))) return null;
   if (!rank || words.split(" ").length > 16 || /\b(?:why|should|vs|versus|compare|between|email|tag|send|than)\b|^(?:(?:tell|give|write|text) (?!me\b|us\b)|message|thank|reward|congrat\w*|pay|verify|ban|suspend|warn|ask|invite|notify|inform|remove|delete|add|make|create|prepare|call)\b/.test(words)) return null;
   const extra = /^(?:people|paid|paying|premium|pro|plus|plans?|subscri\w+|android|iphones?|ios|web|website|browser|laptops?|devices?|phones?|complain\w*|about|issues?|problems?|common|main|messages?|dms|sends?|sent|texts?|chatted|texted|power|anyone|anybody|they|kira's|person|where|from|per|each)$/;
   const school = await schoolIn(q, leftover(words, new RegExp(rankWords.source + "|" + extra.source)));
@@ -349,7 +414,7 @@ async function talk(q: Q, first: string): Promise<Quick | null> {
   }
   if (/^(?:thanks?|thank you|thank u|tnx|thx|nice|nice one|good job|well done|great|great job|perfect|awesome|wow|cool|love it|i love it|sharp|correct|e good|good|good work|you try|you too much|e se|imela|nagode)(?: (?:noah|man|bro|so much|very much|a lot|work|job|my guy|one|boy))*$/.test(clean)) return { text: pick(q, ["Anytime.", "That is what I am here for.", "My pleasure.", "Glad it worked."]) };
   if (/\bkampus ?one\b.{0,30}\bnot\b.{0,14}\bcampus[ -]?one\b/.test(first)) return { text: pick(q, ["Right: KampusOne, one word with a K. That is how I write it everywhere.", "Understood. It is KampusOne, and I will not write it any other way."]) };
-  if (/^(?:ok|okay|okk|alright|k|noted|got it|i see|understood|no wahala|no problem|fine|later|hmm+|lol|haha+)$/.test(first.replace(/\?+$/, "").trim())) { const ready = q.memory.acts.find((act) => act.here && act.status === "PENDING" && !act.expired && Date.now() - Date.parse(act.created_at) < 3_600_000); return { text: ready ? `One thing: ${actWords(ready)} still waits. Write “send it” when you want it out.` : pick(q, ["Good.", "Alright.", "I am here."]) }; }
+  if (/^(?:(?:ok|okay|okk|alright|aight|k|noted|got it|i see|i hear|understood|no wahala|no wam|no yawa|no shaking|no vex|no worries|no problem|we move|e go be|fine|later|hmm+|lol|haha+)(?: (?:bro|boss|guy|my guy|man|noah|jare|o|sha|dear))*[ ,]*)+$/.test(first.replace(/\?+$/, "").trim())) { const ready = q.memory.acts.find((act) => act.here && act.status === "PENDING" && !act.expired && Date.now() - Date.parse(act.created_at) < 3_600_000); return { text: ready ? `One thing: ${actWords(ready)} still waits. Write “send it” when you want it out.` : pick(q, ["Good.", "Alright.", "I am here."]) }; }
   if (/^(?:what can you do|what do you do|help|help me|how can you help(?: me)?|what are you able to do|who are you|what are you|introduce yourself)$/.test(clean)) return { text: "I run the day-to-day of KampusOne with you. Ask me the way you would ask a person:\n- “How are sales this week?”, “who joined today?”\n- Paste a post link and write “take it down”, or “put it back”\n- “Everything about @username”\n- “Send everyone an email about …”, then “how is it going?”\n- “Tag @username as ambassador”, “add call the printer to my list”\n- “Remind me tomorrow at 9 to …”\nIn a support thread, tell me what to say and I send it." };
   if (!q.sure && /^(?:i(?:'m| am| feel| dey)? )?(?:so |very |really |just |too )*(?:tired|stressed|exhausted|burnt out|sad|down|not (?:okay|ok|fine|feeling well)|sick|frustrated|overwhelmed|tire)(?: (?:today|now|o|jare))*$/.test(said)) return { text: pick(q, [`Then rest a little, ${q.memory.name}. I keep an eye on everything and only call you for what cannot wait.`, `Take a break, ${q.memory.name}. Nothing falls over while you rest, and I write you if something does.`]) };
   if (!q.sure && /^(?:really|seriously|for real|are you (?:serious|sure)|you sure|is that true)$/.test(said)) return { text: "Yes. It comes straight from the data. Ask me for the details and I show them." };
@@ -410,8 +475,25 @@ async function report(q: Q): Promise<Quick | null> {
 }
 
 /* Campus stories and what rises in the feed. */
+/** "Send the newsletter posts to everyone by email, titled …": what is already out goes into the inbox. */
+async function headlines(q: Q): Promise<Quick | null> {
+  if (!mailWord.test(q.flat) || !/\b(?:newsletters?|headlines?|(?:campus|school|today['’]?s|latest|the) news|news(?: posts?| stor(?:y|ies))|stor(?:y|ies) you posted)\b/.test(q.flat) || !/\b(?:send|share|e-?mail|mail|prepare|write|make|push|forward|put)\b/.test(q.flat)) return null;
+  if (/^(?:how|did|has|have|is|was|were|are|who|what|when|why|where|which|does|do)\b|\b(?:don['’]?t|dont|do not|never|cancel|stop|tomorrow|later|every (?:day|week|morning)|unsubscribe|template)\b/.test(q.flat)) return null;
+  const words = q.turn.question.replace(/\s+/g, " "), title = /\b(?:titled?|title(?: it)?(?: is| as)?|called|subject(?: line)?(?: is| as)?|heading(?: is| as)?|headed)\b[ :"“']+(.{3,120}?)(?:["”]|\s+(?:and|with|then)\s+(?:a |the |put |add |one )*(?:buttons?|links?|banner|picture)|[.\n]|$)/i.exec(words)?.[1]?.trim();
+  const school = await schoolIn(q, leftover(q.flat.replace(title ? flatten(title) : /$^/, " ").replace(mailWord, " "), /^(?:send|share|prepare|write|make|push|forward|put|newsletters?|headlines?|news|campus|kampusone|posts?|postbto|postto|stor(?:y|ies)|posted|everyone|everybody|all|users?|students?|people|inbox|their|titled?|called|subject|line|heading|headed|buttons?|links?|redirects?|opens?|goes|leads|takes|app|pages?|account|today|today's|todays|latest|as|by|via|into|through|them|from|you|earlier|morning|two|both|these|those|ones?|each|person|specifically|with)$/));
+  if (school === undefined) return null;
+  const result = await q.run("prepare_headlines_email", { ...(title ? { title } : {}), school: school?.name ?? "ALL" }) as { prepared?: boolean; stories?: string[]; preview?: { lines?: { label: string; value: string }[] } };
+  if (result.prepared !== true) return { text: sayResult("prepare_headlines_email", result) ?? "I could not prepare that email." };
+  const line = (label: string) => result.preview?.lines?.find((entry) => entry.label === label)?.value ?? "", list = result.stories ?? [];
+  return { text: `It is ready for ${count(Number(line("People")) || 0, "person", "people")}: “${line("Subject")}”, with ${list.length === 1 ? "the story" : `the ${list.length} stories`} from the newsletter account and a button that opens the newsletter in the app.\n${list.map((headline) => "- " + headline).join("\n")}\nWrite “send it” or press Confirm.` };
+}
 async function stories(q: Q): Promise<Quick | null> {
   const said = q.flat.replace(/\?+$/, "").trim(), link = [{ title: "Open Campus news", path: "/admin/content/news" }];
+  if (/\bwhere (?:do|did|does) (?:you|u|we|noah) (?:get|find|take|read|pick|see|source)\b.*\bnews\b|\b(?:what|which) (?:are |is )?(?:your |the |our )?(?:news ?papers?|news (?:sources?|sites?|websites?|channels?))\b|\bsources? of (?:the |your |our )?news\b/.test(said)) return { text: `From the campus and education pages of ${newsSources.slice(0, -1).join(", ")} and ${newsSources.at(-1)}, and from their pages about single schools such as UNIBEN. I look at 7 AM and 4 PM, read the full report, write it in my own words and name the paper. Write “look for news” and I read them now.`, links: link };
+  // "Is there any now?" after we spoke about news is an order to look.
+  const last = q.memory.history.at(-1), spoke = last?.role === "assistant" && recent(last, 20) && /\b(?:news|newspapers?|newsroom|headlines?)\b/i.test(last.content);
+  const look = /^(?:go (?:and )?)?(?:look|search|check|find|get|scan|hunt|fetch|read|bring)(?: me| us)?(?: out| up)?(?: for| through)?(?: (?:some|the|any|more|new|fresh|latest|today's|campus|school|university|trending))* (?:news(?: ?papers?)?|headlines?|gist)(?: (?:now|again|today|please|for (?:me|us|today)))*(?: (?:about|on|concerning) (.{3,80}))?$/.exec(said), any = spoke && /^(?:is there |are there |do (?:you|we) have |you get )?any(?: (?:new|fresh|more|other))*(?: (?:ones?|stories|news|gist))?(?: (?:now|today|yet|again|new|currently))*$|^(?:look|check|search|read)(?: (?:now|again|for (?:some|more|new ones?)))+$/.test(said);
+  if (look || any) return { text: sayResult("look_for_news", await q.run("look_for_news", look?.[1] ? { topic: look[1] } : {})) ?? "I am reading the newspapers now.", links: link };
   const pickOf = (words: string) => (/\b(?:all|everything|both|them)\b/.test(words) ? "all" as const : [...new Set((words.match(/\d{1,2}/g) ?? []).map(Number))]);
   const many = "((?:(?:numbers?|no|stor(?:y|ies)|news)? ?\\d{1,2}(?:,|&| and| )*)+|all(?: of them)?|everything|both|them all)", tail = "(?: (?:the )?(?:news|stor(?:y|ies)|now|please))*";
   const both = new RegExp(`^(?:yes )?(?:post|publish) (?:the )?${many}${tail}(?:,? (?:and )?(?:then )?(?:skip|drop|remove|leave) ${many}${tail})?$`).exec(said), skip = new RegExp(`^(?:skip|drop) (?:the )?${many}${tail}$`).exec(said);
@@ -499,7 +581,7 @@ export async function quickAnswer(turn: Turn, memory: Memory, run: Run, sure: bo
   const flat = first.replace(before, "").replace(after, "").trim() || first;
   const seed = [...first].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) >>> 0, memory.history.length + Math.floor(Date.now() / 60_000));
   const q: Q = { turn, memory, run, sure, flat, asks: /\?/.test(text) || /^(?:how|what|who|when|where|which|why|is|are|was|were|did|do|does|has|have|any|can|could|will|should)\b/.test(flat), links: linksIn(text), seed };
-  for (const intent of [reply, toEveryone, links, remind, report, stories, decide, notes, templates, aboutMail, isItDone, crowds, money, where, ranks, things, storage, whatWaits, senses, slow, health, latestPosts, guard, person, (entry: Q) => talk(entry, first)]) {
+  for (const intent of [reply, toEveryone, links, headlines, audit, visits, remind, report, stories, decide, notes, templates, aboutMail, isItDone, crowds, money, where, ranks, things, storage, whatWaits, senses, slow, health, latestPosts, guard, person, (entry: Q) => talk(entry, first)]) {
     // Inside a support thread the words are usually meant for the student, so only what he asks for there is answered.
     const answer = await intent(turn.about && !sure && intent !== reply ? { ...q, sure: true } : q);
     if (answer) return answer;

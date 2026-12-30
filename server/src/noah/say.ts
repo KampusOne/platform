@@ -17,6 +17,9 @@ export function whenWas(at: string | null | undefined, now = Date.now()) {
   const day = (time: number) => new Date(time + 3_600_000).toISOString().slice(0, 10), of = day(Date.parse(at));
   return of === day(now) ? "today at " + clockOf(at) : of === day(now - 86_400_000) ? "yesterday at " + clockOf(at) : lagos(at, { day: "numeric", month: "short", year: "numeric" });
 }
+/** The link that opens an item in the app. Comments, stories and reviews have none of their own. */
+const shareNames: Record<string, string> = { POST: "post", PRODUCT: "product", STORE: "business", MATERIAL: "material", TUTORIAL: "tutorial", EVENT: "event" };
+export const shareLink = (kind: string, id: string) => (shareNames[kind] && id ? `https://kampusone.app/s/${shareNames[kind]}/${id}` : "");
 export const quoted = (value: string, most = 180) => "“" + (value.replace(/\s+/g, " ").trim().length > most ? value.replace(/\s+/g, " ").trim().slice(0, most - 1) + "…" : value.replace(/\s+/g, " ").trim()) + "”";
 /** A post without its own title has the first line twice. */
 const once = (words: string) => words.replace(/\s+/g, " ").trim().replace(/^(.{6,200}?) \1/, "$1");
@@ -90,7 +93,14 @@ export function sayResult(name: string, value: unknown): string | null {
     case "newsroom": { const waiting = list(result.waiting); return many([waiting.length ? `${count(waiting.length, "campus story", "campus stories")} ready:` : `No campus story is waiting. ${result.lastLook === "not yet" ? "I have not looked yet." : "I looked " + whenWas(text(result.lastLook)) + "."}`, ...waiting.slice(0, 12).map((story) => `${text(story.number)}. ${text(story.headline)} (${text(story.for)}, from ${text(story.source)})`), waiting.length ? "Write “post 1”, “post all” or “skip 2”." : "", text(result.problem) ? "The last round had a problem: " + text(result.problem) : ""]); }
     case "post_news": { const posted = list(result.posted), left = list(result.notPosted); return many([posted.length ? (posted.length === 1 ? "It is live: " : "Live now:\n") + posted.map((item) => (posted.length === 1 ? "" : "- ") + quoted(text(item.headline), 110) + ", for " + text(item.for)).join("\n") + (posted.length === 1 ? "." : "") : "", ...left.map((item) => `- Not posted: ${quoted(text(item.headline), 90)}. ${text(item.why)}`)]) || null; }
     case "skip_news": { const skipped = Array.isArray(result.skipped) ? result.skipped.map(text) : []; return skipped.length ? "Dropped: " + skipped.map((headline) => quoted(headline, 80)).join(", ") + "." : "Those stories were dealt with already."; }
-    case "look_for_news": return result.started ? "I am reading the news sources now. The stories come here in a minute or two." : "I am looking already. The stories come in a minute or two.";
+    case "look_for_news": return result.started ? "I am reading the newspapers now. You get the result here in about a minute, also when nothing is new." : "I am reading them already. The result comes here in about a minute.";
+    case "scan_content": {
+      const found = list(result.waiting), read = Number(result.checked ?? 0), unread = Number(result.unread ?? 0), days = Number(result.days ?? 7);
+      const how = `${count(read, "public text")} from ${days === 1 ? "the last 24 hours" : `the last ${days} days`}`, shown = found.slice(0, 8).map((item, index) => `${index + 1}. ${text(item.kind).toLowerCase().replace(/_/g, " ").replace(/^./, (first) => first.toUpperCase())} by ${text(item.author) || "someone"}: ${quoted(once(text(item.text) || text(item.title)), 130)} ${text(item.why).replace(/[.]?$/, ".")}${shareLink(text(item.kind), text(item.id)) ? ` [Open](${shareLink(text(item.kind), text(item.id))})` : ""}`);
+      return many([`I checked ${how}: posts, comments, products and profiles${unread ? "" : ", each word and what it means"}.${found.length ? "" : unread ? " No forbidden word is in them." : " None of them breaks the rules."}`,
+        unread ? `For ${unread === read ? "all of them" : `${unread} of them`} I could only look for known words, because no AI model was free to read what they mean. Ask me again a little later.` : "",
+        found.length ? `${count(found.length, "thing breaks", "things break")} the rules and ${found.length === 1 ? "waits" : "wait"} for you:` : "", ...shown, found.length ? (found.length === 1 ? "Write “take it down” and it goes." : "Write “take down 1 and 2” or “take down all”.") : ""]);
+    }
     case "trending_now": { const posts = list(result.posts); return posts.length ? "Rising now:\n" + posts.slice(0, 8).map((post, index) => `${index + 1}. ${quoted(text(post.title), 90)} by ${text(post.by) || "someone"}, ${count(Number(post.views ?? 0), "view")}, ${count(Number(post.likes ?? 0), "like")}${post.state === "kept in Trending" ? " (you keep it there)" : post.state === "kept out" ? " (you keep it out)" : ""}`).join("\n") : "Nothing rises at the moment. The feed is quiet."; }
     case "support_inbox": {
       const requests = list(result.requests), mails = list(result.emailsFromPeopleWithoutAnAccount), all = Math.max(Number(result.total ?? 0), requests.length);

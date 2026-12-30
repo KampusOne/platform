@@ -232,14 +232,16 @@ describe("Noah answers his boss", () => {
 
   it("never sends a message without words, and thinks with the first model that is free", async () => {
     steps = [[["business_report", { period: "7d" }]], "Three people joined Campus One this week."];
-    const answer = await say("Compare this week with the week before and explain what changed");
+    const answer = await say("Look at this week and the week before and tell me what is different between them");
     expect(answer.text).toBe("Three people joined KampusOne this week.");
-    expect(asked[0]!.model).toBe("@cf/google/gemma-4-26b-a4b-it");
+    // An ordinary message is answered without long thinking, which takes half a minute. A hard one goes to the model that thinks fast.
+    expect(asked[0]).toMatchObject({ model: "@cf/google/gemma-4-26b-a4b-it", input: { chat_template_kwargs: { enable_thinking: false } } });
     expect(asked.flatMap((entry) => entry.input.messages.map((message) => message.content))).not.toContain(null);
     expect(asked[1]!.input.messages.at(-1)).toMatchObject({ role: "tool", name: "business_report" });
     // Few tools and short instructions: a question must stay cheap.
     expect(JSON.stringify(asked[0]!.input).length).toBeLessThan(17_000);
     expect(String(asked[0]!.input.messages[0]!.content)).not.toMatch(/Campus One/);
+    asked.length = 0; steps = ["Because fewer people came."]; await say("Explain why this week was weaker than the week before"); expect(asked[0]).toMatchObject({ model: "@cf/openai/gpt-oss-120b", input: { reasoning_effort: "high" } });
   });
 
   it("reacts like a person to a feeling, a name and a good night", async () => {

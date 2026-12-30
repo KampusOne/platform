@@ -27,7 +27,7 @@ const emailBanners = ["campus", "evening", "lecture", "exams", "calendar", "mone
 
 export type Source = { title: string; url: string };
 /** One question from one staff member. Every tool works inside that person's own permissions. */
-export type Turn = { env: Bindings; staff: AuthenticatedUser; threadId: string | null; charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: Set<string>; schools?: Promise<School[]>; /** The sets of tools in front of Noah. */ sets?: Set<string>; /** What the owner wrote now, and everything he wrote lately in this chat. Only these words can order something at once. */ question: string; said: string; /** The support request this chat is about. */ about?: string | null; /** Open once work on the code was asked for. */ code?: boolean; /** The one person this question turned out to be about. */ person?: { id: string; name: string } };
+export type Turn = { env: Bindings; staff: AuthenticatedUser; threadId: string | null; charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: Set<string>; schools?: Promise<School[]>; /** The sets of tools in front of Noah. */ sets?: Set<string>; /** What the owner wrote now, and everything he wrote lately in this chat. Only these words can order something at once. */ question: string; said: string; /** The support request this chat is about. */ about?: string | null; /** Open once work on the code was asked for. */ code?: boolean; /** The one person this question turned out to be about. */ /** What a look through the posts found, in the order he sees it. */ found?: { kind: string; id: string }[]; person?: { id: string; name: string } };
 export type Tool = { spec: ToolSpec; run: (turn: Turn, input: unknown) => Promise<unknown> };
 
 export const text = (description: string) => ({ type: "string", description }), list = (description: string) => ({ type: "array", items: { type: "string" }, description });
@@ -140,7 +140,7 @@ async function onceOnly(turn: Turn, kind: "email" | "notice" | "news_post", word
 export async function propose(turn: Turn, action: Prepared) {
   const card = await prepare(turn.env, turn.staff, turn.threadId, action);
   turn.actions.push(card);
-  return { prepared: true, waitingFor: "The person must press Confirm under your message. Nothing has happened yet.", title: card.title, preview: card.preview };
+  return { prepared: true, next: "Tell him it is ready and what it says. It happens when he writes “send it” or presses Confirm. Nothing has happened yet.", title: card.title, preview: card.preview };
 }
 export const roleSets: Record<string, string[]> = {
   "content editor": ["overview.view", "content.view", "content.create", "content.manage", "content.delete"],
@@ -215,8 +215,10 @@ export const tools: Tool[] = [
   tool("scan_content", "Look through public content now for threats, insults, swearing, sexual content, scams and cult recruitment. Private messages are never read.", { days: { type: "integer", minimum: 1, maximum: 365 }, kinds: { type: "array", items: { type: "string", enum: [...contentKinds] } }, school }, ["days"],
     z.object({ days: z.coerce.number().int().min(1).max(365), kinds: z.array(z.enum(contentKinds)).nullish(), school: optional }), async (turn, value) => {
       const { scope, label } = await scoped(turn, value.school, "content.manage"), result = await scanContent(turn.env, { scope, days: value.days, kinds: value.kinds as ContentKind[] | undefined });
+      if (result.unread) Object.assign(result, { honest: `No AI model was free, so ${result.unread} of them were only checked for known words, not for what they mean. Say so.` });
       const rows = await reviewQueue(turn.env, scope, "OPEN", null, 20);
-      return { where: label, ...result, waiting: rows.map((row) => ({ kind: row.kind, id: row.content_id, title: row.title, text: row.excerpt.slice(0, 240), problem: row.label, why: row.reason, severity: row.severity, author: row.author, school: row.school })) };
+      turn.found = rows.slice(0, 8).map((row) => ({ kind: row.kind, id: row.content_id }));
+      return { where: label, days: value.days, ...result, waiting: rows.map((row) => ({ kind: row.kind, id: row.content_id, title: row.title, text: row.excerpt.slice(0, 240), problem: row.label, why: row.reason, severity: row.severity, author: row.author, school: row.school })) };
     }),
   tool("campus_news", "Search public news feeds for recent stories about Nigerian campuses. Returns headlines, sources, links and the listed schools each story names.", { topic: text("Optional topic, such as ASUU strike, NELFUND, matriculation"), schools: list("School names, or empty for all"), days: { type: "integer", minimum: 1, maximum: 14 } }, ["days"],
     z.object({ topic: optional, schools: z.array(z.string().max(160)).max(6).nullish(), days: z.coerce.number().int().min(1).max(14) }), async (turn, value) => {
