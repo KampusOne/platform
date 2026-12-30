@@ -108,6 +108,8 @@ export function codesOf(text: string): string[] {
   }
   return [...new Set(found)];
 }
+/** The same class in two readings: by its codes, or by its name when it has none. */
+export function sameClass(a: string, b: string): boolean { const one = codesOf(a), two = codesOf(b); return one.length || two.length ? one.some((code) => two.includes(code)) : same(a).slice(0, 18) === same(b).slice(0, 18); }
 const codeKey = (code: string) => code.replace(/[^A-Z0-9]/gi, "").toUpperCase();
 type Course = { title: string; lecturer: string; venue: string };
 function sayBox(text: string, codes: string[], known: Map<string, Course>): Pick<CopiedClass, "title" | "courseCode" | "venue" | "lecturer"> {
@@ -240,16 +242,23 @@ export function withMeasuredHours(copied: TimetableCopy, measured: TimetableCopy
       const twin = left.filter((other) => named(other) === named(item) && (!sameDay || other.dayOfWeek === item.dayOfWeek)).sort((a, b) => Number(overlap(b, item)) - Number(overlap(a, item)) || Math.abs(start(a) - start(item)) - Math.abs(start(b) - start(item)))[0];
       if (twin) { left.splice(left.indexOf(twin), 1); found.set(item, twin); }
     }
+    // Several levels are printed, but nobody saw which row a class stands in.
+    const blind = copied.levels.length > 1 && measured.levels.length < 2;
     classes = copied.classes.map((item) => {
       const twin = found.get(item); if (!twin) return doubt(item);
       const fixed = { ...item, startsAt: twin.startsAt, endsAt: twin.endsAt };
-      return unsure.has(twin) || twin.dayOfWeek !== item.dayOfWeek || [item.courseCode || item.title, item.venue].some((text) => text.includes("?")) ? doubt(fixed) : fixed;
+      return blind || unsure.has(twin) || twin.dayOfWeek !== item.dayOfWeek || [item.courseCode || item.title, item.venue].some((text) => text.includes("?")) ? doubt(fixed) : fixed;
     });
-    if (copied.levels.length < 2) for (const item of left) if (item.courseCode && !classes.some((held) => overlap(held, item))) classes.push(doubt(item));
+    if (!blind) for (const item of left) if ((item.courseCode || !unsure.has(item)) && !classes.some((held) => overlap(held, item))) classes.push(doubt(item));
     classes = [...new Map(classes.map((item) => [classKey(item) + item.venue, item])).values()].sort((a, b) => (a.dayOfWeek || 7) - (b.dayOfWeek || 7) || a.startsAt.localeCompare(b.startsAt));
   }
   const sure = Boolean(measured?.classes.length) && !doubts.size && classes.length >= 3;
-  if (!sure && classes.length) warnings.push(doubts.size ? "Look at these again: " + [...doubts.values()].slice(0, 8).join("; ") + (doubts.size > 8 ? ` and ${doubts.size - 8} more.` : ".") : "Compare the hours with your paper before you save.");
+  if (!sure && classes.length) {
+    if (doubts.size) warnings.push("Look at these again: " + [...doubts.values()].slice(0, 8).join("; ") + (doubts.size > 8 ? ` and ${doubts.size - 8} more.` : "."));
+    // Without a measured week every hour comes from a model that miscounts joined boxes.
+    if (!doubts.size || !measured?.classes.length) warnings.push("Compare the hours with your paper before you save.");
+  }
   return { classes, warnings, sure };
 }
+export const crowdedProblem = (level: string) => `This page holds several levels, and the rows of ${level} level could not be read with certainty. Take the photo straight from above in good light, or cut it to the rows of ${level} level, and try again.`;
 export const levelProblem = (levels: string[], wanted?: string) => `This timetable shows ${levels.length > 1 ? levels.slice(0, -1).join(", ") + " and " + levels.at(-1) : levels[0]} level${wanted ? `, not ${wanted}` : ""}. Choose the level and read it again.`;

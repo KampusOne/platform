@@ -30,6 +30,14 @@ On an import, a week in which every box was measured is shown at once. Otherwise
 - 450 random pages with 6,632 classes on ruled paper (screenshots, tilted photos, thin lines, up to four levels): 98.7 percent exactly right, one class wrong without a warning.
 - Coloured timetables without any lines work too, less surely. Then the days are checked against the copied table.
 
+## Pages with several levels
+
+The first live check on the real faculty photo (five levels, 65 classes) showed two more things: listing that many places takes the model more than a minute, and its plain copy puts classes into the wrong rows. So on such a page
+
+- the older reader, which cuts out the rows of one level along their printed lines, comes first, now also in the chat with Kira. On an import whichever reader is certain first is shown;
+- the level of a class is read from the printed row it stands in, not from the copy (`withPlacedLevels`);
+- when neither reader is certain, the student is asked for a better photo instead of getting a wrong week.
+
 ## When something is missing
 
 The picture service being away, a page without lines or a model that answers without places never stops an import. The hours then come from the middle of the words and from the copied table, and the student is asked to check them.

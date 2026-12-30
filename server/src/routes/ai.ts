@@ -670,7 +670,12 @@ aiRoutes.post("/", async c => {
           }
           if (d.mode === "study" && !d.notebook && (asksAboutTimetable(d.prompt) || /time\s?-?table|schedule/i.test(fileName ?? ""))) {
             const level = levelKey(firstRow(await db.execute<{ current_level: string | null }>(sql`select current_level from public.profiles where user_id=${u.id}::uuid and deleted_at is null`))?.current_level);
-            const week = await readTimetablePicture(c.env, picture, /^\d{3}$/.test(level) ? { level } : {}, Math.min(deadline, Date.now() + 60_000));
+            const until = Math.min(deadline, Date.now() + 60_000), scope = /^\d{3}$/.test(level) ? { level } : {};
+            // A page with several levels: the same careful reader as for an import, but only when it could cut out every box.
+            const week = await readTimetablePicture(c.env, picture, scope, until, async () => {
+              let boxed = false; const { extracted } = await generateAcademicImport(c.env, { mode: "timetable", tier: effectiveTier, prompt: "", sourceDocument: true, media: picture, deadline: until, onMeasured: () => { boxed = true; } }, "", "class", scope);
+              return boxed ? extracted.entries : null;
+            });
             if (week && (week.entries.length >= 3 || week.problem)) return { text: week.entries.length ? timetableFacts(week) : week.problem, heading: "\n\n" };
           }
           const copy = await lookAt(c.env, picture, picturePrompt, Math.min(deadline, Date.now() + 45_000), 3000);
@@ -741,19 +746,25 @@ aiRoutes.post("/", async c => {
       const classWeek = d.mode === "timetable" && d.documentKind !== "calendar" && d.documentKind !== "exam", picture = media;
       // Two readers work side by side. The first one copies the page and measures every box on its printed lines.
       const copying = classWeek && picture ? readTimetablePicture(c.env, picture, timetableScope, Math.min(deadline - 1500, Date.now() + 75_000)) : null;
-      const asImport = ({ sure: _sure, problem: _problem, ...extracted }: ReadTimetable) => ({ text: "", provider: selectedProvider, extracted });
+      const asImport = ({ sure: _sure, problem: _problem, crowded: _crowded, ...extracted }: ReadTimetable) => ({ text: "", provider: selectedProvider, extracted });
       const importTimetable = async () => {
-        const careful = generateAcademicImport(c.env, aiInput, sourceText, d.documentKind, timetableScope);
+        let boxed = false;
+        const careful = generateAcademicImport(c.env, { ...aiInput, onMeasured: () => { boxed = true; } }, sourceText, d.documentKind, timetableScope);
         careful.catch(() => undefined);
-        // The careful reader checks joined boxes only on pages with several levels. A week that was measured box by box is right, and it is there sooner.
-        const measured = copying ? await copying : null;
-        if (measured?.sure) return asImport(measured);
+        // The careful reader cuts out every box on a page with several levels, the other one measures the boxes of a page with one. Whichever is certain first is right.
+        type Found = Awaited<typeof careful> | ReturnType<typeof asImport>;
+        const certain = copying ? await new Promise<Found | null>((done) => {
+          let open = 2; const give = (found: Found | null) => { if (found) done(found); else if (!--open) done(null); };
+          copying.then((week) => give(week?.sure ? asImport(week) : null), () => give(null));
+          careful.then((found) => give(boxed ? found : null), () => give(null));
+        }) : null;
+        if (certain) return certain;
         try { return await careful; }
         catch (error) {
           // It gives up when one line is unsure. Then the student gets the copied week, with what to check.
-          const week = classWeek ? measured ?? (sourceText ? readTimetableText(sourceText, timetableScope) : null) : null;
+          const week = !classWeek ? null : copying ? await copying : sourceText ? readTimetableText(sourceText, timetableScope) : null;
           if (week?.entries.length) return asImport(week);
-          if (week?.problem) throw new AIProviderError(422, "AI_LEVEL_NOT_FOUND", week.problem + " No import credit was used.");
+          if (week?.problem) throw new AIProviderError(422, week.crowded ? "AI_INCOMPLETE_SCHEDULE" : "AI_LEVEL_NOT_FOUND", week.problem + " No import credit was used.");
           throw error;
         }
       };

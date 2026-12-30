@@ -31,6 +31,6 @@ describe("the hours of a timetable, measured on the page", () => {
     expect(readPlaces('```json\n[\n  {"box_2d": [105, 46, 126, 95], "label": "TIME"},\n  {"label": "GET 205\\n\\"ENG\\" AUD", "box_2d": [1,2,3.5,4]},\n  {"box_2d": [9, 9, 9, 9], "label": "flat"}, {"box_2d": [1, 2, 3, 4000], "label": "far"}, {"box_2d": [300, 46, 3'))
       .toEqual([{ text: "TIME", box: [105, 46, 126, 95] }, { text: 'GET 205 "ENG" AUD', box: [1, 2, 3.5, 4] }]);
     expect(readPlaces("I cannot see a timetable.")).toEqual([]);
-    expect(placesPrompt()).not.toMatch(/level/); expect(placesPrompt("200")).toMatch(/not for 200 level/);
+    expect(placesPrompt()).not.toMatch(/not for/); expect(placesPrompt("200")).toMatch(/not for 200 level/);
   });
 });

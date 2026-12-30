@@ -101,9 +101,13 @@ export async function verifyAcademicImports(env: AIEnvironment, fixtures: {
   }
   if(fixtures.facultyWebp&&(!fixtures.case||fixtures.case==='facultyWebp100'))faculty.push(await checked('facultyWebp100','class',"I'm in 100lvl",{mimeType:'image/webp',data:fixtures.facultyWebp},true,{level:'100'}));
   if(fixtures.facultyPhoto&&(!fixtures.case||fixtures.case==='facultyPhoto100'))faculty.push(await checked('facultyPhoto100','class',"I'm in 100lvl",{mimeType:'image/jpeg',data:fixtures.facultyPhoto},true,{level:'100'}));
-  // The reader that measures every box on its printed lines, on a page that was photographed at an angle.
+  // The way a timetable takes in the chat with Kira: one page with five levels, photographed at an angle.
   if(fixtures.facultyPhoto&&(!fixtures.case||fixtures.case==='measuredPhoto200')) {
-    const start=Date.now(),week=await readTimetablePicture({...env,AI_ASSISTANT_ENABLED:'true'} as unknown as Bindings,{mimeType:'image/jpeg',data:fixtures.facultyPhoto},{level:'200'},Date.now()+90000);
+    const start=Date.now(),media={mimeType:'image/jpeg',data:fixtures.facultyPhoto},live={...env,AI_ASSISTANT_ENABLED:'true'} as unknown as Bindings,scope={level:'200'};
+    const week=await readTimetablePicture(live,media,scope,start+90000,async()=>{
+      let boxed=false;const {extracted}=await generateAcademicImport(live,{mode:'timetable',tier:'pro',prompt:'',sourceDocument:true,media,deadline:start+90000,onMeasured:()=>{boxed=true;}},'','class',scope);
+      return boxed?extracted.entries:null;
+    });
     const actual=(week?.entries??[]).map(row=>[row.dayOfWeek,(row.courseCode??'').replace(/\s/g,''),row.startsAt,row.endsAt]),mismatches=expectedFaculty200.filter(expected=>!actual.some(row=>JSON.stringify(row)===JSON.stringify(expected)));
     faculty.push({name:'facultyMeasured200',outcome:week?.sure&&!mismatches.length&&actual.length===expectedFaculty200.length?'extraction_succeeded':'extraction_unusable',provider:'workers-ai',classes:actual.length,events:0,elapsedMs:Date.now()-start,actual,...(mismatches.length||!week?.sure?{diagnostic:{mismatches,sure:week?.sure??false,warnings:week?.warnings??[],problem:week?.problem??'nothing was read'}}:{})});
   }

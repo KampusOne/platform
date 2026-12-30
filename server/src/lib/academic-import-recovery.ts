@@ -153,10 +153,11 @@ export async function parseOrRecoverAcademicImport(env: AIEnvironment, input: AI
           while(nextCrop<crops.length&&!failed){const index=nextCrop++;try{rows[index]=await readCrop(crops[index]!);}catch(error){failed=true;failure=error;}}
         }));
         if(failed)throw failure;
-        return parseAcademicImport(JSON.stringify({documentType:'class_timetable',entries:[],events:[],warnings:[],
+        const boxed=parseAcademicImport(JSON.stringify({documentType:'class_timetable',entries:[],events:[],warnings:[],
           coverage:{complete:true,daysRead:ordered,rowCount:rows.length,uncertain:[]},
           grid:{timeSlots,levels:[printedLevel],daysSeen:ordered,rows},
         }),sourceText,kind,{strict:true,scope});
+        input.onMeasured?.();return boxed;
       }
       // Photos, WebP, large originals and faint/skewed rules are valid uploads.
       // Pixel isolation is an optimization, not an admission requirement. Read
