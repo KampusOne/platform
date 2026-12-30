@@ -82,3 +82,10 @@
 - The answer named a reason for being slow that was not true, because the model knew nothing about its own state. The instructions now say which models Noah uses and whether the free allowance has room, read fresh for every question.
 - An answer that comes hours later begins with "You asked: ...". The words with which the clock starts a reminder are no longer stored or shown as a message of the owner.
 - A promise to answer later first looks whether the data already knows the answer.
+
+### 30 December, the second news round
+
+- At 8 AM six of nine sources answered, 26 stories were found and two were ready. The owner got them as one message in Slack, with the words written by the backup, because the free allowance was empty.
+- Google News refused our server (HTTP 503), and so did The Guardian (403) and Premium Times (503). News about single schools was asked only at Google, so there was none.
+- **Google News and Bing are gone.** Their terms allow those feeds only for a person's own reading. The newspapers answer for one school (`/tag/uniben/feed/`) and for one subject (their own search as a feed) too, so Noah asks them directly. A paper without a page for a school has no news about it, which is no fault. BusinessDay and The Nation were added.
+- What a paper files under a school belongs to that school, also when the headline does not name it.
