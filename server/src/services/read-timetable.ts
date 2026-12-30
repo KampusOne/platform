@@ -1,7 +1,7 @@
 import { timetableEntrySchema, type TimetableEntryInput } from "@kampusone/contracts";
 import type { AIMedia } from "../lib/ai-provider";
-import { remoteLinesAround } from "../lib/remote-timetable-image";
-import { boxesOf, crowdedProblem, levelProblem, tablePrompt, weekOf, withMeasuredHours, type CopiedClass, type TimetableCopy } from "../lib/timetable-copy";
+import { remoteLinesAround, remoteTimetableLayout } from "../lib/remote-timetable-image";
+import { boxesOf, crowdedProblem, joinedBoxes, levelProblem, tablePrompt, weekOf, withMeasuredHours, type CopiedClass, type TimetableCopy } from "../lib/timetable-copy";
 import type { TimetableScope } from "../lib/timetable-extraction";
 import { climbOf, placedBoxes, placesPrompt, placeWeek, readPlaces, withPlacedLevels } from "../lib/timetable-places";
 import type { Bindings } from "../types";
@@ -20,22 +20,30 @@ function together(copied: TimetableCopy, measured: TimetableCopy | null, scope: 
   // A model that copies a crowded page puts classes into the wrong rows. Without measured rows nobody should plan a week with it.
   if (picture && scope.level && copied.levels.length > 1 && !measured?.classes.length) return { ...none(crowdedProblem(scope.level)), crowded: true };
   const { classes, warnings, sure } = withMeasuredHours(copied, measured), entries = valid(classes);
+  // Nobody has many classes at the same time. Then the rows of several levels were taken for one.
+  const clashing = entries.filter((item) => entries.some((other) => other !== item && other.dayOfWeek === item.dayOfWeek && other.startsAt < item.endsAt && item.startsAt < other.endsAt)).length;
+  if (picture && clashing > 6 && clashing > entries.length * 0.4) return { ...none(crowdedProblem(scope.level)), crowded: true };
   return entries.length ? { documentType: "class_timetable", entries, events: [], warnings, sure, problem: "" } : null;
 }
 /**
  * Looks at the picture twice: once for the words, once for where they stand. The hours are then measured on the printed lines,
- * because a model cannot count joined boxes. A page with several levels has too many places for one look, so there the row
- * reader comes first. It never throws: no answer means nothing could be read.
+ * because a model cannot count joined boxes. A page with several levels has too many places for one look, and there a model
+ * draws a tidy table of its own. The pixels tell such a page apart at once, and then only the row reader counts.
+ * It never throws: no answer means nothing could be read.
  */
 export async function readTimetablePicture(env: Bindings, media: AIMedia, scope: TimetableScope, deadline: number, rows?: RowReader): Promise<ReadTimetable | null> {
   try {
     // The spare picture model has room for one look a minute. It goes to the table, which holds everything.
+    const byRows = async (level: string) => {
+      const from = Date.now(), week = valid(await rows!().catch(() => null) ?? []);
+      console.log(JSON.stringify({ event: "timetable.rows", classes: week.length, ms: Date.now() - from }));
+      if (week.length < 3) return { ...none(crowdedProblem(level)), crowded: true as const };
+      const warnings = joinedBoxes(week);
+      return { documentType: "class_timetable" as const, entries: week, events: [], warnings, sure: !warnings.length, problem: "" };
+    };
+    if (rows && scope.level && await remoteTimetableLayout(env, media, Math.min(deadline, Date.now() + 9000)).catch(() => undefined)) return await byRows(scope.level);
     const placing = ownLook(env, media, placesPrompt(scope.level), deadline - 6000, 3800, false, 60_000), table = await ownLook(env, media, tablePrompt, deadline, 3600), copied = boxesOf(table ?? "");
-    if (rows && scope.level && new Set(copied.boxes.flatMap((box) => box.level)).size > 1) {
-      const week = valid(await rows().catch(() => null) ?? []);
-      console.log(JSON.stringify({ event: "timetable.rows", classes: week.length }));
-      if (week.length >= 3) return { documentType: "class_timetable", entries: week, events: [], warnings: [], sure: true, problem: "" };
-    }
+    if (rows && scope.level && new Set(copied.boxes.flatMap((box) => box.level)).size > 1) { const week = await byRows(scope.level); if (week.entries.length) return week; }
     const places = readPlaces(await placing ?? ""), lines = places.length >= 6 ? await remoteLinesAround(env, media, places.map((place) => place.box), climbOf(places), Math.min(deadline, Date.now() + 9000)) : null, week = placeWeek(places, lines), placed = week ? placedBoxes(week, copied.boxes) : [];
     // Which row a class stands in is only known where most boxes were found between printed lines.
     const lined = week && (new Set(copied.boxes.flatMap((box) => box.level)).size < 2 || week.classes.filter((item) => item.exact).length >= week.classes.length / 2);

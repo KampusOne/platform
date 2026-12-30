@@ -222,6 +222,22 @@ const classKey = (item: CopiedClass) => [item.dayOfWeek, item.startsAt, item.end
 
 const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const say = (item: CopiedClass) => `${dayNames[item.dayOfWeek]} ${item.startsAt} to ${item.endsAt}, ${item.courseCode || item.title.slice(0, 40)}`;
+const inMinutes = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
+/**
+ * Two classes that share one box because the thin line between them was missed. The two names of one course ("MEE 211/GET 207")
+ * always stand together. Here nothing joins them, or one of the two also stands alone.
+ */
+export function joinedBoxes(week: { dayOfWeek: number; startsAt: string; endsAt: string; title: string; courseCode?: string | null | undefined }[]): string[] {
+  const boxes = week.map((item) => { const label = tidy(item.title); const codes = codesOf(label); return { item, label, codes: codes.length ? codes : codesOf(item.courseCode ?? "") }; });
+  return boxes.flatMap(({ item, label, codes }, at) => {
+    const [one, two] = codes;
+    if (codes.length !== 2 || inMinutes(item.endsAt) - inMinutes(item.startsAt) < 100) return [];
+    const others = boxes.filter((_, index) => index !== at).map((box) => box.codes), holds = (list: string[], code: string | undefined) => list.includes(code!);
+    if (others.some((list) => holds(list, one) && holds(list, two))) return [];
+    const mark = /[\/&,+]|\b(?:or|and)\b/i.test(label);
+    return mark && !others.some((list) => holds(list, one) || holds(list, two)) ? [] : [`Look at ${dayNames[item.dayOfWeek]} ${item.startsAt.slice(0, 5)} to ${item.endsAt.slice(0, 5)} again: ${one} and ${two} may be two classes, one after the other.`];
+  });
+}
 const overlap = (a: CopiedClass, b: CopiedClass) => a.dayOfWeek === b.dayOfWeek && a.startsAt < b.endsAt && b.startsAt < a.endsAt;
 /**
  * The copied table knows the words, the days and the level. The measured week knows where every box begins and ends.
@@ -260,5 +276,5 @@ export function withMeasuredHours(copied: TimetableCopy, measured: TimetableCopy
   }
   return { classes, warnings, sure };
 }
-export const crowdedProblem = (level: string) => `This page holds several levels, and the rows of ${level} level could not be read with certainty. Take the photo straight from above in good light, or cut it to the rows of ${level} level, and try again.`;
+export const crowdedProblem = (level?: string) => level ? `This page holds several levels, and the rows of ${level} level could not be read with certainty. Take the photo straight from above in good light, or cut it to the rows of ${level} level, and try again.` : "This page holds the classes of several levels or groups, and they could not be told apart. Cut the photo to your own rows and try again.";
 export const levelProblem = (levels: string[], wanted?: string) => `This timetable shows ${levels.length > 1 ? levels.slice(0, -1).join(", ") + " and " + levels.at(-1) : levels[0]} level${wanted ? `, not ${wanted}` : ""}. Choose the level and read it again.`;

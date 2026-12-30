@@ -103,13 +103,21 @@ export async function verifyAcademicImports(env: AIEnvironment, fixtures: {
   if(fixtures.facultyPhoto&&(!fixtures.case||fixtures.case==='facultyPhoto100'))faculty.push(await checked('facultyPhoto100','class',"I'm in 100lvl",{mimeType:'image/jpeg',data:fixtures.facultyPhoto},true,{level:'100'}));
   // The way a timetable takes in the chat with Kira: one page with five levels, photographed at an angle.
   if(fixtures.facultyPhoto&&(!fixtures.case||fixtures.case==='measuredPhoto200')) {
-    const start=Date.now(),media={mimeType:'image/jpeg',data:fixtures.facultyPhoto},live={...env,AI_ASSISTANT_ENABLED:'true'} as unknown as Bindings,scope={level:'200'};
+    const start=Date.now(),media={mimeType:'image/jpeg',data:fixtures.facultyPhoto},scope={level:'200'},steps:unknown[]=[];
+    // The page is public, so the check may show what the model answered at each step.
+    const watched=env.AI?{...env.AI,run:async(model:string,args:Record<string,unknown>,options?:{signal?:AbortSignal})=>{
+      const from=Date.now(),asked=JSON.stringify((args.messages as {content:unknown}[]|undefined)?.at(-1)?.content??'').replace(/[A-Za-z0-9+/=]{300,}/g,'[picture]').slice(0,90);
+      try{const answer=await env.AI!.run(model,args,options) as {choices?:{message?:{content?:unknown}}[];response?:unknown};steps.push({at:from-start,ms:Date.now()-from,model,asked,answer:String(answer?.choices?.[0]?.message?.content??answer?.response??'').slice(0,asked.includes('Locate the text')?9000:700)});return answer;}
+      catch(error){steps.push({at:from-start,ms:Date.now()-from,model,asked,failed:error instanceof Error?error.message.slice(0,160):'unknown'});throw error;}
+    }}:undefined;
+    const live={...env,...(watched?{AI:watched}:{}),AI_ASSISTANT_ENABLED:'true'} as unknown as Bindings;
     const week=await readTimetablePicture(live,media,scope,start+90000,async()=>{
-      let boxed=false;const {extracted}=await generateAcademicImport(live,{mode:'timetable',tier:'pro',prompt:'',sourceDocument:true,media,deadline:start+90000,onMeasured:()=>{boxed=true;}},'','class',scope);
-      return boxed?extracted.entries:null;
+      const from=Date.now();let boxed=false;
+      try{const {extracted,provider}=await generateAcademicImport(live,{mode:'timetable',tier:'pro',prompt:'',sourceDocument:true,media,deadline:start+90000,onMeasured:()=>{boxed=true;}},'','class',scope);steps.push({rows:extracted.entries.length,boxed,provider,at:from-start,ms:Date.now()-from});return boxed?extracted.entries:null;}
+      catch(error){steps.push({rows:'gave up',reason:(error as {reason?:string}).reason??'unknown',message:error instanceof Error?error.message.slice(0,200):'',at:from-start,ms:Date.now()-from});throw error;}
     });
     const actual=(week?.entries??[]).map(row=>[row.dayOfWeek,(row.courseCode??'').replace(/\s/g,''),row.startsAt,row.endsAt]),mismatches=expectedFaculty200.filter(expected=>!actual.some(row=>JSON.stringify(row)===JSON.stringify(expected)));
-    faculty.push({name:'facultyMeasured200',outcome:week?.sure&&!mismatches.length&&actual.length===expectedFaculty200.length?'extraction_succeeded':'extraction_unusable',provider:'workers-ai',classes:actual.length,events:0,elapsedMs:Date.now()-start,actual,...(mismatches.length||!week?.sure?{diagnostic:{mismatches,sure:week?.sure??false,warnings:week?.warnings??[],problem:week?.problem??'nothing was read'}}:{})});
+    faculty.push({name:'facultyMeasured200',outcome:week?.sure&&!mismatches.length&&actual.length===expectedFaculty200.length?'extraction_succeeded':'extraction_unusable',provider:'workers-ai',classes:actual.length,events:0,elapsedMs:Date.now()-start,actual,...(mismatches.length||!week?.sure?{diagnostic:{mismatches,sure:week?.sure??false,warnings:week?.warnings??[],problem:week?.problem??'nothing was read',steps}}:{})});
   }
   return [...await baseline,...faculty];
 }

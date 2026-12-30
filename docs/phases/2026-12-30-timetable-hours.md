@@ -34,7 +34,7 @@ On an import, a week in which every box was measured is shown at once. Otherwise
 
 The first live check on the real faculty photo (five levels, 65 classes) showed two more things: listing that many places takes the model more than a minute, and its plain copy puts classes into the wrong rows. So on such a page
 
-- the older reader, which cuts out the rows of one level along their printed lines, comes first, now also in the chat with Kira. On an import whichever reader is certain first is shown;
+- the pixels tell a crowded page apart in half a second, before any model is asked. The older reader, which cuts out the rows of one level along their printed lines, then reads it alone, now also in the chat with Kira. On an import whichever reader is certain first is shown;
 - the level of a class is read from the printed row it stands in, not from the copy (`withPlacedLevels`);
 - the older reader also looks a few pixels beside a column for its line. On a photographed page GST 212 and CVE 211 had become one box, and for 300 level CVE 311 ended an hour late even on the clean copy. Now both copies of the page give the same boxes in all 25 rows;
 - when neither reader is certain, the student is asked for a better photo instead of getting a wrong week.
@@ -50,3 +50,9 @@ A timetable now costs about 60 instead of 27 units of the free daily AI allowanc
 `server/src/lib/timetable-places.test.ts`, `server/src/lib/timetable-copy.test.ts`, `server/tests/remote-timetable-image.test.ts` (the real photo, through the signed service) and `server/tests/ai-study-provider.test.ts` (a whole import). The workflow "Verify complete timetable extraction" has a new case `measuredPhoto200` that runs the real model on the real photo. It can now be started for one case alone.
 
 No database change and no new app version is needed.
+
+When a thin line between two classes is missed, both names stand in one box. The two names of one course always stand together, so a pair of which one also stands alone, or that nothing joins, is not called sure: the student reads which hours to look at.
+
+The picture service runs on the dashboard's web project. A change to `ruled-lines.ts` or `timetable-pixels.ts` is live only after the next web release, not with the Worker.
+
+On 30 December the daily limit of 100 web releases was reached. 65 of them were previews of pull requests: the rule `"*": false` in `vercel.json` stops at a slash, so branches such as `claude/noah-draws` were published all the same. `"**": false` covers them. Only `main` is published now.
