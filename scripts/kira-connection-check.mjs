@@ -20,7 +20,7 @@ export async function probe(request, env, readPrivateAIPdf, verifyAcademicImport
   if(env.PROBE_COLLECTIONS_ONLY==='true')return Response.json({kind:'kampusone-kira-probe-v1',collections:await verifySavedStorePayments(env)},{headers:{'Cache-Control':'no-store'}});
   if(env.PROBE_ACADEMIC_ONLY==='true') {
     const academicCase=request.headers.get('x-probe-academic-case');
-    if(!['baseline','facultyGrid200','facultyGrid100','facultyWebp100','facultyPhoto100'].includes(academicCase))return new Response(null,{status:400});
+    if(!['baseline','facultyGrid200','facultyGrid100','facultyWebp100','facultyPhoto100','measuredPhoto200'].includes(academicCase))return new Response(null,{status:400});
     return Response.json({kind:'kampusone-kira-probe-v1',academicImports:await verifyAcademicImports(env,{printedImage:env.PROBE_TIMETABLE_PNG,handwriting:env.PROBE_HANDWRITING.pngBase64,calendarPdf:env.PROBE_CALENDAR_PDF,facultyImage:env.PROBE_FACULTY_JPEG,facultyWebp:env.PROBE_FACULTY_WEBP,facultyPhoto:env.PROBE_FACULTY_PHOTO,case:academicCase,...(env.PROBE_GATEWAY_ONLY==='true'?{provider:'gateway'}:{})})},{headers:{'Cache-Control':'no-store'}});
   }
   const messages=[{role:'system',content:'Answer briefly and accurately.'},{role:'user',content:"State Ohm's law in one sentence."}];
@@ -234,7 +234,7 @@ if(process.argv.includes('--self-test')) {
       // three independent dense-table imports in one Worker invocation.
       const academicImports=[];
       const selected=process.env.PROBE_ACADEMIC_CASE;
-      const cases=['baseline','facultyGrid200','facultyGrid100','facultyWebp100','facultyPhoto100'];
+      const cases=['baseline','facultyGrid200','facultyGrid100','facultyWebp100','facultyPhoto100','measuredPhoto200'];
       if(selected&&!cases.includes(selected))throw new Error('Invalid academic case');
       for(const name of selected?[selected]:cases) {
         const value=await run(name);
@@ -245,7 +245,7 @@ if(process.argv.includes('--self-test')) {
     } else result=await run();
     if(process.env.PROBE_KIRA_ONLY!=='true'&&process.env.PROBE_AI_MODELS_ONLY!=='true'&&process.env.PROBE_IMAGE_KEY_ONLY!=='true'&&process.env.PROBE_COLLECTIONS_ONLY!=='true') {
     if(process.env.PROBE_ACADEMIC_ONLY==='true'){
-      const expected=process.env.PROBE_ACADEMIC_CASE?(process.env.PROBE_ACADEMIC_CASE==='baseline'?4:1):8;
+      const expected=process.env.PROBE_ACADEMIC_CASE?(process.env.PROBE_ACADEMIC_CASE==='baseline'?4:1):9;
       if(!Array.isArray(result.academicImports)||result.academicImports.length!==expected)throw new Error('Missing academic extraction proofs');
       for(const item of result.academicImports){report(`Academic ${item.name}: ${item.outcome}; rows ${item.classes??0}, events ${item.events??0}; ${item.elapsedMs}ms${/^AI_[A-Z_]+$/.test(item.reason??'')?`; ${item.reason}`:''}`);if(item.name.startsWith('faculty')&&Array.isArray(item.actual))report('Faculty fixture cells: '+JSON.stringify(item.actual));if(item.diagnostic)report('Academic fixture validation: '+JSON.stringify(item.diagnostic));if(item.outcome!=='extraction_succeeded')process.exitCode=1;}
       report('Private academic extraction checks only. No payment sessions, bank lookups or student-data writes.');

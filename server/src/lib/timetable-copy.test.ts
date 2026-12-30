@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { codesOf, compareLooks, dayOf, levelProblem, levelsOf, printedTime, readTimetableCopy, settle } from "./timetable-copy";
+import { codesOf, dayOf, levelProblem, levelsOf, printedTime, readTimetableCopy, settle, withMeasuredHours } from "./timetable-copy";
 
 const week = (text: string, scope = {}) => readTimetableCopy(text, scope).classes.map((item) => `${item.dayOfWeek} ${item.startsAt}-${item.endsAt} ${item.courseCode || item.title}${item.venue ? " @" + item.venue : ""}${item.lecturer ? " /" + item.lecturer : ""}`);
 const slots = (...cells: string[]) => settle(cells.map((cell) => printedTime(cell)!)).map((slot) => `${slot.from / 60}-${slot.to / 60}`);
@@ -107,18 +107,24 @@ describe("pages as students really send them", () => {
   });
 });
 
-describe("two looks at the same page", () => {
+describe("the copied table and the measured week together", () => {
   const first = readTimetableCopy(`DAY | 8-9 | 9-10 | 10-11 | 11-12\nMON | MTH 101 | MTH 101 | - | GST 111\nTUE | - | PHY 101 | - | -\nWED | CHM 101 | - | - | -`);
+  const hours = (classes: { dayOfWeek: number; startsAt: string; endsAt: string; courseCode: string }[]) => classes.map((item) => `${item.dayOfWeek} ${item.startsAt}-${item.endsAt} ${item.courseCode}`);
   it("is sure where both agree", () => {
     const second = readTimetableCopy(`MON | 8 am | 10 am | - | MTH 101\nMON | 11 am | 12 noon | - | GST 111\nTUE | 9 am | 10 am | - | PHY 101\nWED | 8 am | 9 am | - | CHM 101`);
-    expect(compareLooks(first, second)).toMatchObject({ sure: true, warnings: [] });
+    expect(withMeasuredHours(first, second)).toMatchObject({ sure: true, warnings: [] });
   });
-  it("names the class where they differ, with the other hour", () => {
-    const second = readTimetableCopy(`MON | 8:00 | 9:00 | - | MTH 101\nMON | 11:00 | 12:00 | - | GST 111\nTUE | 9:00 | 10:00 | - | PHY 101\nWED | 8:00 | 9:00 | - | CHM 101\nFRI | 8:00 | 9:00 | - | BIO 101`), both = compareLooks(first, second);
-    expect(both.sure).toBe(false); expect(both.classes).toHaveLength(5);
-    expect(both.warnings[0]).toBe("Look at these again: Monday 08:00 to 10:00, MTH 101 (or 08:00 to 09:00); Friday 08:00 to 09:00, BIO 101.");
+  it("takes the hours that were measured, and names a class that only one of them saw", () => {
+    const second = readTimetableCopy(`MON | 8:00 | 9:00 | - | MTH 101\nMON | 11:00 | 12:00 | - | GST 111\nTUE | 9:00 | 10:00 | - | PHY 101\nWED | 8:00 | 9:00 | - | CHM 101\nFRI | 8:00 | 9:00 | - | BIO 101`), both = withMeasuredHours(first, second);
+    expect(hours(both.classes)).toEqual(["1 08:00-09:00 MTH 101", "1 11:00-12:00 GST 111", "2 09:00-10:00 PHY 101", "3 08:00-09:00 CHM 101", "5 08:00-09:00 BIO 101"]);
+    expect(both.sure).toBe(false); expect(both.warnings).toEqual(["Look at these again: Friday 08:00 to 09:00, BIO 101."]);
   });
-  it("asks for a check when there was only one look", () => {
-    expect(compareLooks(first, null)).toMatchObject({ sure: false, warnings: ["Compare the hours with your paper before you save."] });
+  it("keeps the day of the copy when the two put a class on different days, and says so", () => {
+    const both = withMeasuredHours(first, readTimetableCopy(`MON | 8:00 | 10:00 | - | MTH 101\nMON | 11:00 | 12:00 | - | GST 111\nWED | 10:00 | 11:00 | - | PHY 101\nWED | 8:00 | 9:00 | - | CHM 101`));
+    expect(hours(both.classes)).toEqual(["1 08:00-10:00 MTH 101", "1 11:00-12:00 GST 111", "2 10:00-11:00 PHY 101", "3 08:00-09:00 CHM 101"]);
+    expect(both.warnings).toEqual(["Look at these again: Tuesday 10:00 to 11:00, PHY 101."]);
+  });
+  it("asks for a check when nothing was measured", () => {
+    expect(withMeasuredHours(first, null)).toMatchObject({ sure: false, warnings: ["Compare the hours with your paper before you save."] });
   });
 });

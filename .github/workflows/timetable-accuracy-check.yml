@@ -6,8 +6,14 @@ on:
     - cron: '45 23 * * 6'
   push:
     branches: [fix/ai-upload-capacity-20261014, fix/ai-upload-completion-20261014, fix/timetable-accuracy-credit-recovery-20261014, fix/checkout-agent-orders-upload-20261014, fix/free-image-processing-20261014, fix/timetable-import-completion-20261014]
-    paths: ['scripts/kira-connection-check.mjs', 'scripts/fixtures/uniben-engineering-*', 'server/scripts/verify-academic-imports.ts', 'server/src/lib/ai*.ts', 'server/src/lib/timetable-*.ts', 'server/src/lib/remote-timetable-image.ts', 'server/src/lib/image-processing-auth.ts', 'portal/lib/private-timetable-image.ts', 'packages/contracts/src/timetable-pixels.ts', 'server/src/lib/academic-import*.ts', 'server/src/lib/schedule-document.ts', 'server/src/routes/ai.ts', '.github/workflows/timetable-accuracy-check.yml']
+    paths: ['scripts/kira-connection-check.mjs', 'scripts/fixtures/uniben-engineering-*', 'server/scripts/verify-academic-imports.ts', 'server/src/lib/ai*.ts', 'server/src/lib/timetable-*.ts', 'server/src/lib/remote-timetable-image.ts', 'server/src/lib/image-processing-auth.ts', 'portal/lib/private-timetable-image.ts', 'packages/contracts/src/timetable-pixels.ts', 'packages/contracts/src/ruled-lines.ts', 'server/src/lib/academic-import*.ts', 'server/src/lib/schedule-document.ts', 'server/src/routes/ai.ts', '.github/workflows/timetable-accuracy-check.yml']
   workflow_dispatch:
+    inputs:
+      case:
+        description: One check costs far less of the shared allowance than all of them
+        type: choice
+        default: all
+        options: [all, baseline, facultyGrid200, facultyGrid100, facultyWebp100, facultyPhoto100, measuredPhoto200]
 permissions:
   contents: read
 jobs:
@@ -16,7 +22,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        case: [baseline, facultyGrid200, facultyGrid100, facultyWebp100, facultyPhoto100]
+        case: ${{ fromJSON(inputs.case && inputs.case != 'all' && format('["{0}"]', inputs.case) || '["baseline","facultyGrid200","facultyGrid100","facultyWebp100","facultyPhoto100","measuredPhoto200"]') }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 6

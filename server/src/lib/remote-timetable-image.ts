@@ -1,7 +1,9 @@
 import type {AIEnvironment,AIMedia} from './ai-provider';
 import {AIProviderError} from './ai-error';
 import {imageProcessingToken} from './image-processing-auth';
+import type {LinesAround,WordBox} from '../../../packages/contracts/src/ruled-lines';
 import type {TimetableImageRow,TimetableLayoutImage} from './timetable-image-grid';
+import type {Measured} from './timetable-places';
 
 export const imageProcessorURL='https://agents.kampusone.app/internal-processing/timetable-image';
 async function imageOperation(env:AIEnvironment,body:Record<string,unknown>,deadline?:number) {
@@ -20,7 +22,7 @@ async function imageOperation(env:AIEnvironment,body:Record<string,unknown>,dead
     if(Number(response.headers.get('content-length')??0)>4_200_000)throw new Error('Invalid image service response');
     const text=await response.text();if(text.length>4_200_000)throw new Error('Invalid image service response');
     const value=JSON.parse(text);if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid image service response');
-    return value as {layout?:TimetableLayoutImage;rows?:TimetableImageRow[];batch?:AIMedia};
+    return value as {layout?:TimetableLayoutImage;rows?:TimetableImageRow[];batch?:AIMedia;width?:unknown;height?:unknown;lines?:unknown};
   } catch {
     console.warn(JSON.stringify({event:'timetable.image.unavailable',stage,httpStatus:httpStatus??null,operation:body.operation}));
     throw new AIProviderError(503,'AI_PROVIDER_BUSY','The image reader is temporarily unavailable. Your full file is kept; no import credit was used.');
@@ -37,4 +39,13 @@ export async function remoteTimetableRows(env:AIEnvironment,media:AIMedia,timeCo
   if(rows&&(!Array.isArray(rows)||rows.length!==days.length||rows.some((row,i)=>row.day!==days[i]||!mediaValid(row.media)||!Array.isArray(row.cells)||row.cells.length<1||row.cells.length>24||row.cells.some((cell,j)=>!Number.isInteger(cell.from)||!Number.isInteger(cell.to)||cell.from!==(j?row.cells[j-1]!.to:0)||cell.to<=cell.from||cell.to>timeColumnCount)||row.cells.at(-1)?.to!==timeColumnCount)))throw new AIProviderError(502,'AI_INCOMPLETE_SCHEDULE','The image cells could not be verified. Your full file is kept; no import credit was used.');
   if(rows?.some(row=>row.cells.some(cell=>cell.blank!==undefined&&cell.blank!==true))||batch&&!mediaValid(batch))throw new AIProviderError(502,'AI_INCOMPLETE_SCHEDULE','The image cells could not be verified. Your full file is kept; no import credit was used.');
   return rows&&batch?Object.assign(rows,{batch}):rows;
+}
+const alongPage=(value:unknown):value is number[]=>Array.isArray(value)&&value.length<=200&&value.every((line,i)=>typeof line==='number'&&line>=0&&line<=1000&&(!i||line>=value[i-1]));
+/** The printed lines around each box of words. Without them the timetable is still read, only with less certainty, so this never throws. */
+export async function remoteLinesAround(env:AIEnvironment,media:AIMedia,boxes:WordBox[],climb:number,deadline?:number):Promise<Measured|null> {
+  try {
+    const {width,height,lines}=await imageOperation(env,{operation:'lines',media,boxes,climb},deadline);
+    if(typeof width!=='number'||typeof height!=='number'||!(width>0&&height>0)||!Array.isArray(lines)||lines.length!==boxes.length||!lines.every((line)=>line&&alongPage(line.x)&&alongPage(line.y)))return null;
+    return {width,height,lines:lines as LinesAround[]};
+  }catch{return null;}
 }

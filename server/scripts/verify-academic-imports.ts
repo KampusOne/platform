@@ -4,12 +4,23 @@ import { readPrivateAIPdf } from '../src/lib/ai-pdf-reader';
 import { examImportInstruction } from '../src/lib/exam-schedule';
 import { decodeAIText } from '../src/lib/ai-document';
 import { timetableExtractionInstruction, type TimetableScope } from '../src/lib/timetable-extraction';
+import { readTimetablePicture } from '../src/services/read-timetable';
+import type { Bindings } from '../src/types';
+
+/** The 200 level week on the public faculty timetable: day, codes, from, to. The laboratory has no code. */
+const expectedFaculty200 = [
+  [1,'EMA281/GET209','08:00','10:00'],[1,'','10:00','14:00'],[1,'CVE211','15:00','16:00'],
+  [2,'EEE211/GET201','09:00','11:00'],[2,'ECP281/GET211','11:00','12:00'],[2,'ENT211','12:00','14:00'],[2,'GET205/MEE361','14:00','15:00'],[2,'PRE211','16:00','17:00'],
+  [3,'MEE211/GET207','08:00','09:00'],[3,'ECP281/GET211','09:00','10:00'],[3,'','10:00','14:00'],[3,'GST212','15:00','17:00'],[3,'CVE211','17:00','18:00'],
+  [4,'EEE211/GET201','10:00','11:00'],[4,'GET203/MEE221','11:00','14:00'],[4,'MEE211/GET207','14:00','16:00'],[4,'PRE211','16:00','17:00'],
+  [5,'ECP281/GET211','10:00','11:00'],[5,'EMA281/GET209','11:00','12:00'],[5,'GET205/MEE361','13:00','15:00'],
+];
 
 /** Live checks use the app's actual inference and validation adapters, not a
  * short transcription request that cannot certify a structured schedule. */
 export async function verifyAcademicImports(env: AIEnvironment, fixtures: {
   printedImage: string; handwriting: string; calendarPdf: string; facultyImage?: string; facultyWebp?: string; facultyPhoto?: string;
-  case?: 'baseline'|'facultyGrid200'|'facultyGrid100'|'facultyWebp100'|'facultyPhoto100';
+  case?: 'baseline'|'facultyGrid200'|'facultyGrid100'|'facultyWebp100'|'facultyPhoto100'|'measuredPhoto200';
   provider?:'gateway';
 }) {
   let alternativeCheck:Promise<Record<string,unknown>>|undefined;
@@ -48,13 +59,6 @@ export async function verifyAcademicImports(env: AIEnvironment, fixtures: {
       const generated = await generateAcademicImport({ ...observedEnv, AI_ASSISTANT_ENABLED: 'true' }, input,prompt,kind,scope);
       generatedText=generated.text;
       const result = generated.extracted;
-      const expectedFaculty200 = [
-        [1,'EMA281/GET209','08:00','10:00'],[1,'','10:00','14:00'],[1,'CVE211','15:00','16:00'],
-        [2,'EEE211/GET201','09:00','11:00'],[2,'ECP281/GET211','11:00','12:00'],[2,'ENT211','12:00','14:00'],[2,'GET205/MEE361','14:00','15:00'],[2,'PRE211','16:00','17:00'],
-        [3,'MEE211/GET207','08:00','09:00'],[3,'ECP281/GET211','09:00','10:00'],[3,'','10:00','14:00'],[3,'GST212','15:00','17:00'],[3,'CVE211','17:00','18:00'],
-        [4,'EEE211/GET201','10:00','11:00'],[4,'GET203/MEE221','11:00','14:00'],[4,'MEE211/GET207','14:00','16:00'],[4,'PRE211','16:00','17:00'],
-        [5,'ECP281/GET211','10:00','11:00'],[5,'EMA281/GET209','11:00','12:00'],[5,'GET205/MEE361','13:00','15:00'],
-      ];
       const expectedFaculty100 = [
         [1,'PHY101','08:00','09:00'],[1,'CHM101','09:00','10:00'],[1,'GST111','12:00','14:00'],[1,'MTH101','15:00','16:00'],
         [2,'STA112','08:00','10:00'],[2,'MTH102','10:00','11:00'],[2,'PHY104','11:00','12:00'],[2,'MTH102','12:00','13:00'],[2,'CHM101','13:00','14:00'],
@@ -97,5 +101,11 @@ export async function verifyAcademicImports(env: AIEnvironment, fixtures: {
   }
   if(fixtures.facultyWebp&&(!fixtures.case||fixtures.case==='facultyWebp100'))faculty.push(await checked('facultyWebp100','class',"I'm in 100lvl",{mimeType:'image/webp',data:fixtures.facultyWebp},true,{level:'100'}));
   if(fixtures.facultyPhoto&&(!fixtures.case||fixtures.case==='facultyPhoto100'))faculty.push(await checked('facultyPhoto100','class',"I'm in 100lvl",{mimeType:'image/jpeg',data:fixtures.facultyPhoto},true,{level:'100'}));
+  // The reader that measures every box on its printed lines, on a page that was photographed at an angle.
+  if(fixtures.facultyPhoto&&(!fixtures.case||fixtures.case==='measuredPhoto200')) {
+    const start=Date.now(),week=await readTimetablePicture({...env,AI_ASSISTANT_ENABLED:'true'} as unknown as Bindings,{mimeType:'image/jpeg',data:fixtures.facultyPhoto},{level:'200'},Date.now()+90000);
+    const actual=(week?.entries??[]).map(row=>[row.dayOfWeek,(row.courseCode??'').replace(/\s/g,''),row.startsAt,row.endsAt]),mismatches=expectedFaculty200.filter(expected=>!actual.some(row=>JSON.stringify(row)===JSON.stringify(expected)));
+    faculty.push({name:'facultyMeasured200',outcome:week?.sure&&!mismatches.length&&actual.length===expectedFaculty200.length?'extraction_succeeded':'extraction_unusable',provider:'workers-ai',classes:actual.length,events:0,elapsedMs:Date.now()-start,actual,...(mismatches.length||!week?.sure?{diagnostic:{mismatches,sure:week?.sure??false,warnings:week?.warnings??[],problem:week?.problem??'nothing was read'}}:{})});
+  }
   return [...await baseline,...faculty];
 }
