@@ -205,6 +205,22 @@ describe("Noah answers his boss", () => {
     expect((await say("cancel the notice")).text).toMatch(/Nothing went out/); expect(await waiting()).toBe("CANCELLED");
   });
 
+  it("stops an email that counts the days wrong, and prepares it when he insists", async () => {
+    const asks = "So send me a 40 day to Christmas email to like all the users. Send all the users like 40 days to Christmas reminder.", draft = { subject: "400 days to Christmas", body: "Hey there!\n\nCan you believe it? 400 days to Christmas! The countdown is on.", school: "ALL", kind: "NEWS", look: "letter" };
+    steps = [[["prepare_email", draft]], "Christmas does not fit today. Shall I write a New Year message instead?"];
+    const answer = await say(asks);
+    expect(answer.actions).toEqual([]); expect(answer.text).toMatch(/New Year message/); expect(await rows("select 1 from app_private.noah_actions where title like 'Email%' and preview->>'body' like '%400 days%'")).toHaveLength(0);
+    const told = JSON.parse(String(asked.at(-1)!.input.messages.at(-1)!.content)); expect(told).toMatchObject({ prepared: false }); expect(told.error).toMatch(/^Today is \w+, \d+ \w+ \d{4}\. Christmas .* so “400 days to Christmas” is not right\. I have not prepared it/);
+    // His own words without a model go through the same check.
+    steps = "gone"; restingPlaces().clear();
+    const own = await say("send an email to everyone saying 400 days to christmas, get ready"); expect(own.actions).toEqual([]); expect(own.text).toMatch(/“400 days to christmas” is not right\. I have not prepared it\. What should it say\?$/i);
+    // He is the boss. The card still says what does not fit.
+    steps = [[["prepare_notice", { title: "400 days to Christmas", message: "The countdown is on.", school: "ALL" }]], "It is ready."]; restingPlaces().clear();
+    const anyway = await say("I know, prepare it like that anyway"); expect(anyway.actions).toHaveLength(1);
+    expect((await rows<{ warning: string }>("select preview->>'warning' warning from app_private.noah_actions where id=$1", [anyway.actions[0]!.id]))[0]!.warning).toMatch(/“400 days to Christmas” is not right/);
+    await db.query("update app_private.noah_actions set status='CANCELLED',decided_at=now() where id=$1", [anyway.actions[0]!.id]);
+  });
+
   it("says what he did when the model stops after the work", async () => {
     // His first step ran a tool, then the allowance ended. This used to answer "Nothing was changed".
     const item = await post(43, "Party", "Come to the party on Friday");

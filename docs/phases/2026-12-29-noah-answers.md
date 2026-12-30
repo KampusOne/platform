@@ -89,3 +89,10 @@
 - Google News refused our server (HTTP 503), and so did The Guardian (403) and Premium Times (503). News about single schools was asked only at Google, so there was none.
 - **Google News and Bing are gone.** Their terms allow those feeds only for a person's own reading. The newspapers answer for one school (`/tag/uniben/feed/`) and for one subject (their own search as a feed) too, so Noah asks them directly. A paper without a page for a school has no news about it, which is no fault. BusinessDay and The Nation were added.
 - What a paper files under a school belongs to that school, also when the headline does not name it.
+
+### 30 December, 8:13 AM: an email with a wrong count
+
+- The owner dictated "send all the users a 40 days to Christmas reminder". Noah prepared it and fifty people got it, five days after Christmas.
+- `noah/calendar.ts` now reads every email, notice and news post before it is prepared: how many days, weeks or months it is to a feast (Easter included), a wish "in advance" after the feast, a weekday that does not belong to its date, and a date that does not exist. Noah says what is wrong and prepares nothing. When the owner wants it all the same he gets it, and the card carries the warning.
+- A message that repeats a mistake to correct it passes.
+- The instructions ask Noah to check other facts too, and to offer the right version.
