@@ -54,3 +54,5 @@ No database change and no new app version is needed.
 When a thin line between two classes is missed, both names stand in one box. The two names of one course always stand together, so a pair of which one also stands alone, or that nothing joins, is not called sure: the student reads which hours to look at.
 
 The picture service runs on the dashboard's web project. A change to `ruled-lines.ts` or `timetable-pixels.ts` is live only after the next web release, not with the Worker.
+
+On 30 December the daily limit of 100 web releases was reached. 65 of them were previews of pull requests: the rule `"*": false` in `vercel.json` stops at a slash, so branches such as `claude/noah-draws` were published all the same. `"**": false` covers them. Only `main` is published now.
