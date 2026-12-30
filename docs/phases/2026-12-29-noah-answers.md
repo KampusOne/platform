@@ -75,3 +75,10 @@
 - **The first real news round found two headlines.** All eight newspapers and Google News were marked as not answering. Every source had started its seven-second clock at once, while a Worker lets only six connections work and the others wait: one slow service cost all of them. Five sources are read at a time now, each with its own clock, the newspapers first, and a service that fails twice is left alone. The log says why a source failed (`news.sources_failed`).
 - **Kira had the same hole.** In a long chat her request passed what the backup can hold, every place was skipped and the student read that she had reached her allowance. `lib/small-room.ts` makes a request fit for both of them: the oldest talk stays behind, tools are described in short words, and there is always room for an answer. What still does not fit is written to the log as `kira.relief_too_long`.
 - A backup that refuses the form of Noah's tools is asked again without them, so he can still talk, and the log names the reason of a refused request.
+
+### 30 December, after the first kept promise
+
+- The Groq backup answered in production with 26 tools in about a second. That was the first real proof.
+- The answer named a reason for being slow that was not true, because the model knew nothing about its own state. The instructions now say which models Noah uses and whether the free allowance has room, read fresh for every question.
+- An answer that comes hours later begins with "You asked: ...". The words with which the clock starts a reminder are no longer stored or shown as a message of the owner.
+- A promise to answer later first looks whether the data already knows the answer.

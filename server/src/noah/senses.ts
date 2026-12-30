@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { roomAgain } from "../lib/ai-allowance";
+import { allowanceGone } from "./model";
 import { restingPlaces } from "../lib/ai-take-over";
 import { workersAIConfiguration } from "../lib/ai-workers";
 import { database, firstRow } from "../lib/database";
@@ -24,6 +25,12 @@ export async function askEyes(env: Bindings, timeout = 6000): Promise<Eyes> {
     const words = error instanceof Error ? error.message : "";
     return /\b(?:4006|3036)\b|daily free allocation|used up/i.test(words) ? "empty" : /\b3040\b|out of capacity|capacity/i.test(words) ? "busy" : "down";
   } finally { clearTimeout(timer); }
+}
+/** What Noah knows about his own thinking, so that he never has to guess why something was slow. */
+export async function ownState(env: Bindings): Promise<string> {
+  if (env.WORKERS_PAID === "true") return "The paid Cloudflare plan is on, so no allowance limits you.";
+  const { words } = await roomAgain(env);
+  return words || allowanceGone() ? `Right now the free AI allowance is used up${words ? " until about " + words : ""}. Until then the backup thinks for you, a few questions a minute, so a hard one can wait for its turn. The $5 Cloudflare plan ends this.` : "Right now the free AI allowance has room, so nothing slows you down.";
 }
 const unpaid = (reason: string) => /billing|free tier/i.test(reason);
 

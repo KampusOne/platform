@@ -3,7 +3,7 @@ import type { Bindings } from "../types";
 import { database, firstRow } from "../lib/database";
 import type { Act } from "./acts";
 import { fixStatus } from "./code";
-import { nextTime, type Repeat } from "./reminders";
+import { nextTime, REMINDER, type Repeat } from "./reminders";
 import { handOver } from "./desk";
 import { ownerChannel } from "./support";
 import { noahSettings } from "./settings";
@@ -60,7 +60,7 @@ export async function startFollowUps(env: Bindings, now = new Date()) {
     const threadId = item.thread_id ?? firstRow(await db.execute<{ id: string }>(sql`insert into app_private.noah_threads(owner,channel,title) values(${item.owner}::uuid,'ADMIN',${item.task.slice(0, 110)}) returning id`))!.id;
     // A Slack chat has a key made of team, channel and thread, so the answer can go back to the same place.
     const [, channel, thread] = (item.slack_key ?? "").split(":"), slack = channel ? { channel, thread: thread && thread !== "direct" ? thread : null } : undefined;
-    const taken = await handOver(env, { threadId, staffId: item.owner, question: "Your reminder is due. Do this now and give me the result: " + item.task, about: null, ...(slack ? { slack } : {}), reminder: true });
+    const taken = await handOver(env, { threadId, staffId: item.owner, question: REMINDER + item.task, about: null, ...(slack ? { slack } : {}), reminder: true });
     if (taken === "started" || taken === "queued") started++;
     // The desk is busy or away: try again in two minutes, without losing the reminder.
     else await db.execute(sql`update app_private.noah_follow_ups set state='WAITING',due_at=now()+interval '2 minutes',runs=greatest(0,runs-1) where id=${item.id}::uuid and ${next === null}`);

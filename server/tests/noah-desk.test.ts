@@ -139,7 +139,10 @@ describe("the desk of Noah", () => {
     expect(await rows("select 1 from app_private.noah_messages where thread_id=$1", [threadId])).toHaveLength(0);
     answer = () => "Start with the timetable."; restingPlaces().clear();
     await db.query("update app_private.noah_follow_ups set state='DONE'"); await work.start(order); await work.finish();
-    expect(posts().map((post) => post.text)).toEqual(["Start with the timetable."]);
+    // Hours later he has to say what he answers, and the words of the clock are no message of the owner.
+    expect(posts().map((post) => post.text)).toEqual(["You asked: “Explain what we should do first this year”\nStart with the timetable."]);
+    expect(await rows("select role,content,data->>'followUp' late from app_private.noah_messages where thread_id=$1", [threadId])).toEqual([{ role: "assistant", content: "You asked: “Explain what we should do first this year”\nStart with the timetable.", late: "true" }]);
+    expect(String(asked.at(-1)!.messages[0]!.content)).toMatch(/About yourself\n- You think with free open models/);
     // After forty tries he stops and says so instead of trying for ever.
     await db.query("update app_private.noah_follow_ups set state='DONE',runs=40"); answer = () => { throw new Error("4006: used up your daily free allocation"); }; restingPlaces().clear();
     await work.start(order); await work.finish(); expect(posts()).toHaveLength(2);

@@ -10,6 +10,14 @@ export type FollowUp = { id: string; task: string; due_at: string; repeats: Repe
 const LIMIT = 40;
 /** Begins the task when he promised to answer a message as soon as he can think again. */
 export const LATER = "Answer his earlier message, which you could not think about at the time: ";
+/** Begins the question that the clock asks when something is due. */
+export const REMINDER = "Your reminder is due. Do this now and give me the result: ";
+/** What is due, or null for a message he wrote himself. `later` is a promise to answer something he asked before. */
+export function dueTask(question: string): { task: string; plain: string; later: boolean } | null {
+  if (!question.startsWith(REMINDER)) return null;
+  const task = question.slice(REMINDER.length), later = task.startsWith(LATER);
+  return { task, plain: later ? task.slice(LATER.length) : task, later };
+}
 
 export async function planFollowUp(env: Bindings, owner: string, threadId: string | null, task: string, due: Date, repeats: Repeat | null) {
   const row = firstRow(await database(env).execute<{ id: string; open: number }>(sql`with open as (select count(*)::int n from app_private.noah_follow_ups where owner=${owner}::uuid and state='WAITING'), saved as (insert into app_private.noah_follow_ups(owner,thread_id,task,due_at,repeats) select ${owner}::uuid,${threadId}::uuid,${task},${due.toISOString()}::timestamptz,${repeats} from open where n<${LIMIT} returning id) select saved.id,(select n from open) open from (select 1) x left join saved on true`));
