@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { codesOf, dayOf, levelProblem, levelsOf, printedTime, readTimetableCopy, settle, withMeasuredHours } from "./timetable-copy";
+import { codesOf, dayOf, levelProblem, levelsOf, printedTime, readTimetableCopy, settle, withMeasuredHours, joinedBoxes } from "./timetable-copy";
 
 const week = (text: string, scope = {}) => readTimetableCopy(text, scope).classes.map((item) => `${item.dayOfWeek} ${item.startsAt}-${item.endsAt} ${item.courseCode || item.title}${item.venue ? " @" + item.venue : ""}${item.lecturer ? " /" + item.lecturer : ""}`);
 const slots = (...cells: string[]) => settle(cells.map((cell) => printedTime(cell)!)).map((slot) => `${slot.from / 60}-${slot.to / 60}`);
@@ -126,5 +126,16 @@ describe("the copied table and the measured week together", () => {
   });
   it("asks for a check when nothing was measured", () => {
     expect(withMeasuredHours(first, null)).toMatchObject({ sure: false, warnings: ["Compare the hours with your paper before you save."] });
+  });
+
+  it("says where two classes may share one box", () => {
+    const box = (dayOfWeek: number, startsAt: string, endsAt: string, title: string) => ({ dayOfWeek, startsAt, endsAt, title });
+    const week = [box(1, "12:00", "13:00", "CVE211"), box(2, "08:00", "10:00", "PRE211"), box(3, "08:00", "10:00", "MEE211/GET207"), box(4, "13:00", "15:00", "MEE211/ GET207")];
+    expect(joinedBoxes(week)).toEqual([]);
+    // CVE 211 also stands alone, so this is not one course with two names, whether or not a stroke was read between them.
+    for (const title of ["GST212 CVE211", "GST212/CVE211"]) expect(joinedBoxes([...week, box(3, "15:00", "18:00", title)])).toEqual(["Look at Wednesday 15:00 to 18:00 again: GST 212 and CVE 211 may be two classes, one after the other."]);
+    // Nothing joins the names. A box of one hour cannot hold two classes in a row.
+    expect(joinedBoxes([box(5, "09:00", "11:00", "ACC 201 BUS 203")])).toHaveLength(1);
+    expect(joinedBoxes([box(5, "09:00", "10:00", "ACC 201 BUS 203"), box(5, "10:00", "12:00", "MTH 201/203"), box(5, "12:00", "14:00", "Anatomy practical")])).toEqual([]);
   });
 });

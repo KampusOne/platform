@@ -51,4 +51,6 @@ A timetable now costs about 60 instead of 27 units of the free daily AI allowanc
 
 No database change and no new app version is needed.
 
+When a thin line between two classes is missed, both names stand in one box. The two names of one course always stand together, so a pair of which one also stands alone, or that nothing joins, is not called sure: the student reads which hours to look at.
+
 The picture service runs on the dashboard's web project. A change to `ruled-lines.ts` or `timetable-pixels.ts` is live only after the next web release, not with the Worker.

@@ -6,6 +6,7 @@ import { timetableImageRows, timetableLayoutImage, type TimetableLayoutImage, ty
 import { prepareTimetableImage } from './webp-pixels';
 import {remoteTimetableLayout,remoteTimetableRows} from './remote-timetable-image';
 import {academicGatewayConfigured} from './ai-gateway';
+import { joinedBoxes } from './timetable-copy';
 
 const dayNames=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const printedDays:Record<string,number>={sun:0,sunday:0,mon:1,monday:1,tue:2,tues:2,tuesday:2,wed:3,wednesday:3,thu:4,thur:4,thurs:4,thursday:4,fri:5,friday:5,sat:6,saturday:6};
@@ -158,6 +159,8 @@ export async function parseOrRecoverAcademicImport(env: AIEnvironment, input: AI
           coverage:{complete:true,daysRead:ordered,rowCount:rows.length,uncertain:[]},
           grid:{timeSlots,levels:[printedLevel],daysSeen:ordered,rows},
         }),sourceText,kind,{strict:true,scope});
+        // The thin line between two classes can be missed on a photo. The student is told where to look.
+        boxed.warnings.push(...joinedBoxes(boxed.entries as Parameters<typeof joinedBoxes>[0]));
         input.onMeasured?.();return boxed;
       }
       // Photos, WebP, large originals and faint/skewed rules are valid uploads.

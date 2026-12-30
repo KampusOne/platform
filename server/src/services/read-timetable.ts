@@ -1,7 +1,7 @@
 import { timetableEntrySchema, type TimetableEntryInput } from "@kampusone/contracts";
 import type { AIMedia } from "../lib/ai-provider";
 import { remoteLinesAround, remoteTimetableLayout } from "../lib/remote-timetable-image";
-import { boxesOf, crowdedProblem, levelProblem, tablePrompt, weekOf, withMeasuredHours, type CopiedClass, type TimetableCopy } from "../lib/timetable-copy";
+import { boxesOf, crowdedProblem, joinedBoxes, levelProblem, tablePrompt, weekOf, withMeasuredHours, type CopiedClass, type TimetableCopy } from "../lib/timetable-copy";
 import type { TimetableScope } from "../lib/timetable-extraction";
 import { climbOf, placedBoxes, placesPrompt, placeWeek, readPlaces, withPlacedLevels } from "../lib/timetable-places";
 import type { Bindings } from "../types";
@@ -37,11 +37,13 @@ export async function readTimetablePicture(env: Bindings, media: AIMedia, scope:
     const byRows = async (level: string) => {
       const from = Date.now(), week = valid(await rows!().catch(() => null) ?? []);
       console.log(JSON.stringify({ event: "timetable.rows", classes: week.length, ms: Date.now() - from }));
-      return week.length >= 3 ? { documentType: "class_timetable" as const, entries: week, events: [], warnings: [], sure: true, problem: "" } : { ...none(crowdedProblem(level)), crowded: true as const };
+      if (week.length < 3) return { ...none(crowdedProblem(level)), crowded: true as const };
+      const warnings = joinedBoxes(week);
+      return { documentType: "class_timetable" as const, entries: week, events: [], warnings, sure: !warnings.length, problem: "" };
     };
     if (rows && scope.level && await remoteTimetableLayout(env, media, Math.min(deadline, Date.now() + 9000)).catch(() => undefined)) return await byRows(scope.level);
     const placing = ownLook(env, media, placesPrompt(scope.level), deadline - 6000, 3800, false, 60_000), table = await ownLook(env, media, tablePrompt, deadline, 3600), copied = boxesOf(table ?? "");
-    if (rows && scope.level && new Set(copied.boxes.flatMap((box) => box.level)).size > 1) { const week = await byRows(scope.level); if (week.sure) return week; }
+    if (rows && scope.level && new Set(copied.boxes.flatMap((box) => box.level)).size > 1) { const week = await byRows(scope.level); if (week.entries.length) return week; }
     const places = readPlaces(await placing ?? ""), lines = places.length >= 6 ? await remoteLinesAround(env, media, places.map((place) => place.box), climbOf(places), Math.min(deadline, Date.now() + 9000)) : null, week = placeWeek(places, lines), placed = week ? placedBoxes(week, copied.boxes) : [];
     // Which row a class stands in is only known where most boxes were found between printed lines.
     const lined = week && (new Set(copied.boxes.flatMap((box) => box.level)).size < 2 || week.classes.filter((item) => item.exact).length >= week.classes.length / 2);
