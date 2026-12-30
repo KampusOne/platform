@@ -36,6 +36,7 @@ The first live check on the real faculty photo (five levels, 65 classes) showed 
 
 - the older reader, which cuts out the rows of one level along their printed lines, comes first, now also in the chat with Kira. On an import whichever reader is certain first is shown;
 - the level of a class is read from the printed row it stands in, not from the copy (`withPlacedLevels`);
+- the older reader also looks a few pixels beside a column for its line. On a photographed page GST 212 and CVE 211 had become one box, and for 300 level CVE 311 ended an hour late even on the clean copy. Now both copies of the page give the same boxes in all 25 rows;
 - when neither reader is certain, the student is asked for a better photo instead of getting a wrong week.
 
 ## When something is missing
