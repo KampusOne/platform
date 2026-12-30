@@ -8,7 +8,7 @@ const moved: [string, string][] = [
   ["payments", "finance"], ["revenue", "finance"], ["orders", "finance/orders"], ["operations", "finance/orders"], ["payouts", "finance/payouts"], ["withdrawals", "finance/payouts"], ["pricing", "finance/fees"],
   ["content", "content/feed"], ["publishers", "content/newsletter"], ["broadcasts", "content/email"], ["website", "content/blog"], ["tutorials", "content/materials"], ["video-storage", "content/materials"], ["communities", "content/groups"], ["communities/:id", "content/groups"],
   ["universities", "campus"], ["campuses", "maps"], ["calendar", "campus/calendar"], ["academics", "campus/courses"], ["catalogue", "campus/courses"], ["sources", "campus/rules"], ["documents", "campus/files"],
-  ["acquisition", "growth"], ["milestones", "growth"], ["reports", "growth/product"], ["messages-statistics", "growth/product"], ["summary", ""],
+  ["acquisition", "growth"], ["milestones", "reports"], ["messages-statistics", "growth/product"], ["summary", ""],
   ["ai", "controls/kira"], ["kira-studio", "controls/kira"], ["app-health", "controls/system"], ["notifications", "controls/system"], ["system", "controls/system"], ["audit", "controls/audit"],
 ];
 

@@ -10,7 +10,7 @@ import { Block, Empty, Figures, Go, Head, Show } from "../ui";
 const platforms: Record<string, string> = { android: "Android", ios: "iPhone", web: "Web", unknown: "Not recorded" };
 const screen = (name: string) => words(name.replace(/^\//, "").replace(/\//g, " ").replace(/\[|\]|\(tabs\)/g, "")) || "Home";
 export default function Product() {
-  const { at, period } = useDesk(), read = useRead<Insights>(at("/v1/admin/insights", { period }));
+  const { at, period } = useDesk(), read = useRead<Insights>(at("/v1/admin/insights", { period }), { every: period === "today" ? 60_000 : undefined, warnOnFailure: true });
   const back = useRead<{ retention?: { eligible_users: number; returned_users: number } }>(at("/v1/admin/reports/engagement", { days: 90 })), stay = back.data?.retention;
   return <><Head title="Product" lead="How people use the app: sessions, time, screens and Kira."><PeriodPick /></Head><Show read={read} rows={9}>{(data) => { const use = data.activity, against = comparedWith(data.period), kira = data.kira; if (!use) return <Empty title="Your access does not include app activity">Ask the platform administrator for the analytics permission.</Empty>; return <div className="d-stack">
     <Figures items={[{ label: "People active", value: count(use.active), now: use.active, before: use.activeBefore, against, note: `${percent(use.active, data.people.total)} of everyone` }, { label: "Sessions", value: count(use.sessions), now: use.sessions, before: use.sessionsBefore, against }, { label: "Time in the app", value: minutes(use.minutes), note: use.sessions ? `${(use.minutes / use.sessions).toFixed(1)} min a session` : undefined }, { label: "Screens viewed", value: count(use.views), now: use.views, before: use.viewsBefore, against }]} />

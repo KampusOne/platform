@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { database, firstRow } from "../lib/database";
+import { resolveAdminScope } from "../lib/admin-access";
 import { AppError } from "../lib/errors";
 import { roomAgain } from "../lib/ai-allowance";
 import { emailTemplates } from "../lib/email-templates";
@@ -20,8 +21,9 @@ import { shortNames } from "./places";
 import { LATER, waitingFollowUps } from "./reminders";
 import { clockOf, quoted, sayResult, whenWas } from "./say";
 import { judge } from "./moderation";
+import { postedLately } from "./headlines";
 import { newsSources } from "./news";
-import { sayVisits, visitors } from "./visits";
+import { sayVisits, visitors, type Cohort } from "./visits";
 import { askEyes, picturesNow, voiceNow } from "./senses";
 import { pageFor } from "./pages";
 import { rankFor, rankWords } from "./ranks";
@@ -33,7 +35,7 @@ import { count, naira } from "./words";
 /** A page of the dashboard that belongs to an answer. */
 export type Link = { title: string; path: string };
 /** Who an answer was about, so that "this user" means something in the next message. */
-export type About = { person?: { id: string; name: string } };
+export type About = { cohort?: Cohort; scan?: { days: number; school?: string }; headlines?: { ids: string[]; period?: "today" | "yesterday" }; person?: { id: string; name: string } };
 export type Past = { role: "user" | "assistant"; content: string; at: string; data: { actions?: { id: string; title: string }[]; about?: About; failed?: boolean; found?: { kind: string; id: string }[]; pictures?: { url: string; words: string }[]; code?: boolean } };
 export type Memory = { history: Past[]; acts: Act[]; name: string };
 export type Quick = { text: string; links?: Link[]; about?: About; /** Prepared changes that were just confirmed or cancelled in words. */ settled?: string[] };
@@ -97,6 +99,7 @@ async function decide(q: Q): Promise<Quick | null> {
   if (!open.length) return q.sure ? null : { text: "Nothing is waiting for your yes at the moment." };
   // A bare "yes", "do it" or "no" answers the last thing Noah said. It never sends something older that still waits.
   const last = [...q.memory.history].reverse().find((past) => past.role === "assistant"), asked = open.some((act) => last?.data.actions?.some((action) => action.id === act.id)) || open.length === 1 && /“send it”/.test(last?.content ?? "");
+  if (!asked && /^(?:send|post|publish) (?:it|them|both)$/.test(said)) return { text: "There is an older draft waiting. Please confirm the exact draft on its card." };
   if (!asked && !/\b(?:send|sending|confirm(?:ed)?|approved?|post|posting|publish|release|cancel|scrap|abort|drop)\b/.test(said)) return null;
   // The card he is looking at comes first. An older one only counts when it is the only one.
   const shown = new Set([...q.memory.history].reverse().find((past) => past.role === "assistant" && past.data.actions?.length)?.data.actions?.map((action) => action.id) ?? []), near = open.filter((act) => shown.has(act.id));
@@ -168,8 +171,10 @@ async function opinion(q: Q): Promise<Quick | null> {
 function fromList(q: Q): { kind: string; id: string }[] | null {
   const past = q.memory.history.slice(-8), shown = [...past].reverse().find((entry) => entry.role === "assistant" && recent(entry, 60) && entry.data.found?.length), numbers = [...q.flat.matchAll(/(?<![\w/-])\d{1,2}(?![\w/-])/g)].map(([number]) => Number(number));
   if (!shown) return null;
+  // Do not apply numbers from the latest conversation to an old moderation list.
+  if (shown !== past.at(-1)) return numbers.length || /\b(?:all|both|them)\b/.test(q.flat) ? [] : null;
   const found = shown.data.found!;
-  if (numbers.length) return numbers.flatMap((number) => found[number - 1] ?? []);
+  if (numbers.length) return numbers.some((n) => !found[n - 1]) ? [] : [...new Set(numbers)].map((n) => found[n - 1]!);
   if (/\b(?:all|both|them|everything|those|these)\b/.test(q.flat)) return found;
   // "Take it down" is about the last thing we spoke of.
   return shown !== past.at(-1) ? null : found.length === 1 ? found : [];
@@ -226,26 +231,56 @@ async function audit(q: Q): Promise<Quick | null> {
   const said = q.flat.replace(/\?+$/, "").trim(), before = q.memory.history.at(-1), again = before?.role === "assistant" && recent(before, 60) && (scanned.test(before.content) || /\b(?:scan|offensive|breaks? the rules)\b/i.test(before.content)) && /^(?:(?:check|scan|look|audit|search|try)(?: (?:it|them|that|the feeds?|well|properly|very well))*(?: (?:again|once more|one more time))?|again|are you sure|you sure)$/.test(said);
   const asks = checkWord.test(said) && (publicWord.test(said) && badWord.test(said) || /\b(?:audit|scan|moderate)\b.*\b(?:feeds?|posts?|content|app|timeline)\b/.test(said)) || /^(?:is there |are there |do we have )?(?:any|show(?: me)?|find|list)(?: \w+)? (?:offensive|bad|inappropriate|abusive|harmful|flagged)\b.*\b(?:posts?|content|comments?|ones?|things?)\b/.test(said);
   if (!again && !asks || q.links.length || /\b(?:email|kira|code|bug|picture|image|support|student results?)\b/.test(said)) return null;
-  const days = { today: 1, yesterday: 2, "7d": 7, "30d": 30, month: 31, "90d": 90, all: 365 }[(spanOf(said)?.key ?? "7d") as string] ?? 7;
-  return { text: sayResult("scan_content", await q.run("scan_content", { days })) ?? "I could not check the posts just now.", links: [{ title: "Open Moderation", path: "/admin/moderation" }] };
+  const previous = again ? before?.data.about?.scan : undefined;
+  const requested = /\b(?:last |past )?(\d{1,3}) days?\b/.exec(said);
+  const days = previous?.days ?? (requested ? Number(requested[1]) : { today: 1, yesterday: 2, "7d": 7, "30d": 30, month: 31, "90d": 90, all: 365 }[(spanOf(said)?.key ?? "7d") as string] ?? 7);
+  const named = /\b(?:at|in|from) (?!the\b)([a-z][\w -]{1,65}?)(?= (?:for|today|yesterday|over|last|during|in|and)\b|$)/.exec(said)?.[1];
+  const school = previous?.school ?? (named ? (await findSchool(q.turn, named))?.name : undefined);
+  const scan = { days, ...(school ? { school } : {}) };
+  return { text: sayResult("scan_content", await q.run("scan_content", scan)) ?? "I could not check the posts just now.", links: [{ title: "Open Moderation", path: "/admin/moderation" }], about: { scan } };
 }
 
 /* People. */
 
-const inApp = /\b(?:log(?:ged|s|ging)?[ -]?(?:in|on)|logins?|sign(?:ed|s|ing)?[ -]?in|(?:open(?:ed)?|us(?:ed?|ing)|visit(?:ed)?|enter(?:ed)?|was on|were on|been on|came (?:on|to)) (?:the |our |to )?(?:app|kampusone)|came online|active|online)\b/;
+const signIn = /\b(?:log(?:ged|s|ging)?[ -]?(?:ins?|on)|sign(?:ed|s|ing)?[ -]?ins?)\b/;
+const signUp = /\b(?:sign(?:ed|s|ing)?[ -]?ups?|joined|registered|registrations?|new (?:users?|students?|accounts?))\b/;
+const inApp = /\b(?:(?:open(?:ed)?|us(?:ed?|ing)|visit(?:ed)?|enter(?:ed)?|was on|were on|been on|came (?:on|to)) (?:the |our |to )?(?:app|kampusone)|came online|active|online)\b/;
 const notVisits = /\b(?:can|cannot|can['’]?t|cant|unable|problems?|issues?|errors?|fail\w*|passwords?|otp|codes?|how (?:do|to|can|should)|staff|admins?|dashboard|sellers?|vendors?|riders?|agents?|plans?|subscri\w*|most|least|campaigns?|e-?mails?|streaks?|google|apple|kira|products?|accounts?)\b/;
 const wholeFollow = /^(?:(?:and|so|okay|ok|but|also) )*(?:who(?: (?:are|were) (?:they|those|these|the (?:people|users)))?|names?|(?:the|their) names?|(?:what|wetin) (?:are|is|be) (?:their|the|dem) (?:names?|schools?)|who and (?:what|which|where)(?: (?:school|university|campus)s?)?|(?:what|which) schools?(?: (?:are|do|did|is) (?:they|those)(?: from)?)?|(?:the|their) (?:names?|schools?) and (?:names?|schools?)|(?:list|show|name|give)(?: me)? (?:them|their names?|the names?|names?|the list)|from (?:what|which) schools?|where are they from|(?:the )?(?:ones|people|users) that (?:logged|signed) in|logged in too|who (?:logged in|signed in|used the app|opened it))$/;
-/** Who was in the app, with name and school. "Signed in" means the same to him as "logged in". */
+/** Keep the actual metric, school and cutoff for a drill down. Never infer a filter from numbers in a previous answer. */
 async function visits(q: Q): Promise<Quick | null> {
-  const said = q.flat.replace(/\?+$/, "").trim(), before = q.memory.history.at(-1), counted = before?.role === "assistant" && recent(before, 45) && /\b(?:logged in|signed in|used the app|opened (?:it|the app)|in the app right now|no logins)\b/i.test(before.content), follows = counted && wholeFollow.test(said);
-  const span = spanOf(said) ?? (follows ? spanOf(flatten(before!.content)) : null), now = /\b(?:online|(?:in|on|using) the app)\b/.test(said) && /\b(?:who|names?|which)\b/.test(said);
-  const asks = inApp.test(said) && !notVisits.test(said) && (/\b(?:who|whose|which|names?|list|show|how many|hw many|number of|anyone|anybody|people|users?|students?)\b/.test(said) || Boolean(span)) && (Boolean(span) || now || /\b(?:logged|signed)\b/.test(said));
-  if (!follows && !asks || /\b(?:joined|signed up|registered|new users?|total)\b/.test(said)) return null;
-  const rest = follows ? "" : leftover(said.replace(inApp, " "), /^(?:who|whose|which|names?|list|show|how|many|hw|number|anyone|anybody|people|ppl|users?|students?|person|persons|today|yesterday|week|month|days?|last|past|this|morning|their|them|schools?|what|give|tell|see|too|also|only|exactly|so|far|right|currently)$/), school = await schoolIn(q, rest);
+  const said = q.flat.replace(/\?+$/, "").trim(), last = q.memory.history.at(-1);
+  const prior = last?.role === "assistant" && recent(last, 45) && !last.data.failed ? last.data.about?.cohort : undefined;
+  const details = wholeFollow.test(said) || /^(?:(?:show|give|tell) me )?(?:the |their )?(?:devices?|details|more|names? and (?:their )?schools?|what time|how long|breakdown|the rest)(?: too)?$/.test(said);
+  const changePeriod = /^(?:(?:how|what) about |for )?(?:today|yesterday|(?:last|this) (?:week|month)|this year|(?:last |past )?(?:7|30|90) days)(?: too)?$/.test(said);
+  const changeSchool = prior && /^(?:what about |how about |only )?(?:for |at |in |from )([a-z][\w -]{1,65})$/.exec(said)?.[1];
+  const refresh = /^(?:check again|refresh|update|now|what about now)$/.test(said);
+  const kind = signIn.test(said) ? "signins" : signUp.test(said) ? "registrations" : inApp.test(said) ? (/\bonline\b|\bnow\b/.test(said) && !spanOf(said) ? "online" : "activity") : null;
+  const switched = /^(?:(?:what|how) about )?(?:(?:who |those (?:who |that ))?(?:logged in|signed in|used the app|signed up|joined|registered)|sign[ -]?(?:ups?|ins?)|logins?|new users?)(?: too| instead)?$/.test(said);
+  const follows = Boolean(prior && (details || changePeriod || changeSchool || switched || refresh));
+  if (!follows && (!kind || notVisits.test(said.replace(signUp, " ")) || !(/\b(?:who|whose|which|names?|list|show|how many|hw many|number of|anyone|anybody|ppl|people|users?|students?|total)\b/.test(said) || spanOf(said) || switched))) return null;
+  if (kind === "activity" && !spanOf(said) && !/\b(?:app|kampusone)\b/.test(said)) return null;
+  if (signIn.test(said) && signUp.test(said)) return null;
+  const span = spanOf(said);
+  const previous = follows ? prior : undefined;
+  const rest = follows ? (changePeriod ? "" : changeSchool || "") : leftover(said.replace(signIn, " ").replace(signUp, " ").replace(inApp, " "), /^(?:who|whose|which|names?|list|show|how|many|hw|number|anyone|anybody|people|ppl|users?|students?|person|persons|today|yesterday|week|month|days?|last|past|this|morning|their|them|schools?|what|give|tell|see|too|also|only|exactly|so|far|right|currently|from|about|that)$/);
+  const school = await schoolIn(q, rest);
   if (school === undefined) return null;
-  const where = school ? " at " + (short(school.name) ?? school.name) : "", period = span && span.key !== "all" ? span : { key: "today" as const, words: "today" }, found = await visitors(q.turn.env, period.key, school?.id ?? null), link = [{ title: "Open People", path: "/admin/people" }];
-  if (now && !span) { const here = found.people.filter((person) => Date.now() - Date.parse(person.last) < 6 * 60_000); return { text: here.length ? `In the app right now${where}:\n` + here.map((person) => `- ${person.name}, ${short(person.school) ?? "no school yet"}`).join("\n") : `Nobody is in the app this minute${where}. ${found.total ? count(found.total, "person", "people") : "Nobody"} opened it today.`, links: link }; }
-  return { text: sayVisits(found, period.words, where, /\b(?:how many|hw many|number of)\b/.test(said) && !/\b(?:who|names?|list)\b/.test(said) && found.total > 8 ? 5 : 12), links: link };
+  const scope = await resolveAdminScope(q.turn.env, q.turn.staff, school?.id ?? previous?.scope ?? undefined, "users.view");
+  const where = school ? " at " + (short(school.name) ?? school.name) : previous?.where ?? "";
+  const metric = kind ?? (changePeriod && previous?.metric === "online" ? "activity" : previous?.metric ?? "activity");
+  const cohort: Cohort = {
+    metric, scope, where, period: span?.key ?? previous?.period ?? "today", words: span?.words ?? previous?.words ?? "today",
+    asOf: previous && !refresh && !changePeriod ? previous.asOf : Date.now(),
+  };
+  const links = [{ title: "Open People", path: "/admin/people" }];
+  try {
+    const found = await visitors(q.turn.env, cohort);
+    const limit = details ? 30 : /\b(?:how many|hw many|number of)\b/.test(said) && found.total > 8 ? 5 : 12;
+    return { text: sayVisits(found, cohort, limit), links, about: { cohort } };
+  } catch {
+    return { text: "I couldn't read that activity report just now. The count is unavailable.", links, about: { cohort } };
+  }
 }
 const him = /^(?:this|that|the|same)? ?(?:user|person|student|guy|girl|account|one|him|her|them|he|she|his|hers)$/;
 async function record(q: Q, query: string): Promise<Quick | null> {
@@ -277,7 +312,7 @@ async function crowds(q: Q): Promise<Quick | null> {
   if (school === undefined) return null;
   const where = school ? " at " + (short(school.name) ?? school.name) : "";
   if (online && !joined) { const seen = await crowd(q.turn.env, "today", school?.id ?? null); return { text: `${seen.now ? count(seen.now, "person is", "people are") + " in the app right now" : "Nobody is in the app this minute"}${where}. ${count(seen.opened, "person has", "people have")} opened it today.` }; }
-  if (joined || span && /\bjoin|\bsign|\bregister|\bnew\b/.test(q.flat)) {
+  if (joined || span && /\bjoin|\bsign(?:ed)? ?up|\bregister|\bnew\b/.test(q.flat)) {
     const key = span ?? { key: "7d" as const, words: "in the last 7 days" }, seen = await crowd(q.turn.env, key.key, school?.id ?? null);
     return { text: `${seen.joined ? count(seen.joined, "person", "people") : "Nobody"} joined${where} ${key.words}${seen.joined ? ": " + names(seen.newest) : ""}.${seen.before && earlier[key.key] ? ` It was ${seen.before} ${earlier[key.key]}.` : ""} That makes ${count(seen.active, "active account")}.`, links: [{ title: "Open People", path: "/admin/people" }] };
   }
@@ -475,14 +510,51 @@ async function report(q: Q): Promise<Quick | null> {
 }
 
 /* Campus stories and what rises in the feed. */
+/** A numbered list of published stories is independent of the unpublished newsroom queue. */
+async function published(q: Q): Promise<Quick | null> {
+  const said = q.flat.replace(/\?+$/, "").trim(), last = q.memory.history.at(-1);
+  const previous = last?.role === "assistant" && recent(last, 30) ? last.data.about?.headlines : undefined;
+  const list = /^(?:show(?: me)?|list|which|what|did you|what did you|what have you|what went out)\b/.test(said)
+    && /\b(?:posted|published|went out|live|did you post|have you put|newsletter account)\b/.test(said)
+    && /\b(?:newsletter|headlines?|news|stories)\b/.test(said) && !mailWord.test(said);
+  const quotedTitles = [...q.turn.question.matchAll(/[“"]([^"”\n]{6,180})["”]/g)].map((match) => flatten(match[1]!));
+  const exact = quotedTitles.length && /\b(?:these|those|this|the ones?)\b.{0,18}\b(?:specifically|only|exactly)\b/.test(said);
+  if (!list && !exact) return null;
+  const period = /\byesterday\b/.test(said) ? "yesterday" : /\btoday\b/.test(said) ? "today" : exact ? previous?.period : undefined;
+  const scope = await resolveAdminScope(q.turn.env, q.turn.staff, undefined, "content.view");
+  const { stories } = await postedLately(q.turn.env, scope, period);
+  const found = exact ? stories.filter((row) => quotedTitles.includes(flatten(row.headline))) : stories;
+  if (exact && found.length !== new Set(quotedTitles).size) return { text: "I couldn't match every quoted title to a live newsletter post. Ask for the published list and pick the numbers." };
+  if (!found.length) return { text: "No newsletter posts were published " + (period ?? "in the last 36 hours") + "." };
+  return {
+    text: "Published on the newsletter account " + (period ?? "in the last 36 hours") + ":\n" +
+      found.map((story, i) => `${i + 1}. ${story.headline} · ${whenWas(story.at)} [Open](https://kampusone.app/s/post/${story.id})`).join("\n"),
+    about: { headlines: { ids: found.map((story) => story.id), ...(period ? { period } : {}) } },
+    links: [{ title: "Open Newsletter", path: "/admin/content/newsletter" }],
+  };
+}
 /** "Send the newsletter posts to everyone by email, titled …": what is already out goes into the inbox. */
 async function headlines(q: Q): Promise<Quick | null> {
-  if (!mailWord.test(q.flat) || !/\b(?:newsletters?|headlines?|(?:campus|school|today['’]?s|latest|the) news|news(?: posts?| stor(?:y|ies))|stor(?:y|ies) you posted)\b/.test(q.flat) || !/\b(?:send|share|e-?mail|mail|prepare|write|make|push|forward|put)\b/.test(q.flat)) return null;
+  const last = q.memory.history.at(-1), previous = last?.role === "assistant" && recent(last, 30) ? last.data.about?.headlines : undefined;
+  const selected = /^(?:send|prepare|draft|email|e-mail|mail) (?:an? email (?:with|for) |only |the |these |those |headlines? |stories |posts? |numbers? )*(\d{1,2}(?: (?:and )?\d{1,2})*|these|those|them|both|all|the first one|the second one)(?: only)?(?: to (?:everyone|everybody|all users))?(?: by email| via email)?[?]*$/.exec(q.flat);
+  const choosing = selected && mailWord.test(q.flat);
+  if (choosing && q.asks && previous) return { text: "I can prepare those published stories for review. No draft was created.", about: { headlines: previous } };
+  if (!previous && choosing && !/\b(?:headlines?|newsletter|stories|posts?)\b/.test(q.flat)) return null;
+  if (!choosing && (!mailWord.test(q.flat) || !/\b(?:newsletters?|headlines?|(?:campus|school|today['’]?s|latest|the) news|news(?: posts?| stor(?:y|ies))|stor(?:y|ies) you posted)\b/.test(q.flat) || !/\b(?:send|share|e-?mail|mail|prepare|write|make|push|forward|put)\b/.test(q.flat))) return null;
   if (/^(?:how|did|has|have|is|was|were|are|who|what|when|why|where|which|does|do)\b|\b(?:don['’]?t|dont|do not|never|cancel|stop|tomorrow|later|every (?:day|week|morning)|unsubscribe|template)\b/.test(q.flat)) return null;
   const words = q.turn.question.replace(/\s+/g, " "), title = /\b(?:titled?|title(?: it)?(?: is| as)?|called|subject(?: line)?(?: is| as)?|heading(?: is| as)?|headed)\b[ :"“']+(.{3,120}?)(?:["”]|\s+(?:and|with|then)\s+(?:a |the |put |add |one )*(?:buttons?|links?|banner|picture)|[.\n]|$)/i.exec(words)?.[1]?.trim();
-  const school = await schoolIn(q, leftover(q.flat.replace(title ? flatten(title) : /$^/, " ").replace(mailWord, " "), /^(?:send|share|prepare|write|make|push|forward|put|newsletters?|headlines?|news|campus|kampusone|posts?|postbto|postto|stor(?:y|ies)|posted|everyone|everybody|all|users?|students?|people|inbox|their|titled?|called|subject|line|heading|headed|buttons?|links?|redirects?|opens?|goes|leads|takes|app|pages?|account|today|today's|todays|latest|as|by|via|into|through|them|from|you|earlier|morning|two|both|these|those|ones?|each|person|specifically|with)$/));
+  let ids: string[] | undefined;
+  if (choosing && selected) {
+    if (!previous) return { text: "Which published headlines? Ask for the newsletter list, then pick the numbers." };
+    const choices = selected[1]!.replace("the first one","1").replace("the second one","2");
+    const numbers = choices.match(/\d+/g)?.map(Number) ?? [];
+    if (numbers.some((n) => !previous.ids[n - 1]) || (choices === "both" && previous.ids.length !== 2)) return { text: "That selection doesn't match the published list. No draft was created.", about: { headlines: previous } };
+    ids = numbers.length ? numbers.map((n) => previous.ids[n - 1]!) : previous.ids;
+  }
+  const period = choosing ? previous?.period : /\byesterday\b/.test(q.flat) ? "yesterday" : /\btoday\b/.test(q.flat.replace(title ? flatten(title) : /$^/, " ")) ? "today" : undefined;
+  const school = choosing ? null : await schoolIn(q, leftover(q.flat.replace(title ? flatten(title) : /$^/, " ").replace(mailWord, " "), /^(?:send|share|prepare|write|make|push|forward|put|newsletters?|headlines?|news|campus|kampusone|posts?|postbto|postto|stor(?:y|ies)|posted|everyone|everybody|all|users?|students?|people|inbox|their|titled?|called|subject|line|heading|headed|buttons?|links?|redirects?|opens?|goes|leads|takes|app|pages?|account|today|today's|todays|latest|as|by|via|into|through|them|from|you|earlier|morning|two|both|these|those|ones?|each|person|specifically|with)$/));
   if (school === undefined) return null;
-  const result = await q.run("prepare_headlines_email", { ...(title ? { title } : {}), school: school?.name ?? "ALL" }) as { prepared?: boolean; stories?: string[]; preview?: { lines?: { label: string; value: string }[] } };
+  const result = await q.run("prepare_headlines_email", { ...(ids ? { ids } : {}), ...(period ? { period } : {}), ...(title ? { title } : {}), school: school?.name ?? "ALL" }) as { prepared?: boolean; stories?: string[]; preview?: { lines?: { label: string; value: string }[] } };
   if (result.prepared !== true) return { text: sayResult("prepare_headlines_email", result) ?? "I could not prepare that email." };
   const line = (label: string) => result.preview?.lines?.find((entry) => entry.label === label)?.value ?? "", list = result.stories ?? [];
   return { text: `It is ready for ${count(Number(line("People")) || 0, "person", "people")}: “${line("Subject")}”, with ${list.length === 1 ? "the story" : `the ${list.length} stories`} from the newsletter account and a button that opens the newsletter in the app.\n${list.map((headline) => "- " + headline).join("\n")}\nWrite “send it” or press Confirm.` };
@@ -576,12 +648,13 @@ async function toEveryone(q: Q): Promise<Quick | null> {
 /** Answers what needs no thinking, or null. The order matters: an order comes before a question about the same words. */
 export async function quickAnswer(turn: Turn, memory: Memory, run: Run, sure: boolean): Promise<Quick | null> {
   const text = turn.question, first = flatten(text);
-  if (sure && (text.length > 420 || turn.about || turn.code || first.split(" ").length > 26)) return null;
+  if (sure && (turn.about || turn.code)) return null;
   // "Thanks" alone is the whole message, not a polite word around one.
   const flat = first.replace(before, "").replace(after, "").trim() || first;
   const seed = [...first].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) >>> 0, memory.history.length + Math.floor(Date.now() / 60_000));
   const q: Q = { turn, memory, run, sure, flat, asks: /\?/.test(text) || /^(?:how|what|who|when|where|which|why|is|are|was|were|did|do|does|has|have|any|can|could|will|should)\b/.test(flat), links: linksIn(text), seed };
-  for (const intent of [reply, toEveryone, links, headlines, audit, visits, remind, report, stories, decide, notes, templates, aboutMail, isItDone, crowds, money, where, ranks, things, storage, whatWaits, senses, slow, health, latestPosts, guard, person, (entry: Q) => talk(entry, first)]) {
+  if (sure && (text.length > 420 || first.split(" ").length > 26)) return /[“"]/.test(text) ? published(q) : null;
+  for (const intent of [reply, published, headlines, toEveryone, links, audit, visits, remind, report, stories, decide, notes, templates, aboutMail, isItDone, crowds, money, where, ranks, things, storage, whatWaits, senses, slow, health, latestPosts, guard, person, (entry: Q) => talk(entry, first)]) {
     // Inside a support thread the words are usually meant for the student, so only what he asks for there is answered.
     const answer = await intent(turn.about && !sure && intent !== reply ? { ...q, sure: true } : q);
     if (answer) return answer;

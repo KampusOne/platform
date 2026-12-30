@@ -75,7 +75,7 @@ export async function insights(env: Bindings, scope: string | null, period: Peri
   const before = (column: string) => sql`${sql.raw(column)}>=${previousStart}::timestamptz and ${sql.raw(column)}<${until}::timestamptz`;
   const joined = sql.raw("(u.created_at at time zone 'UTC')");
   const none = sql`select 1 where false`;
-  const [kinds = [], money = [], leaders = [], people = [], growth = [], usage = [], screens = [], platforms = [], kira = [], queues = [], web = [], campuses = []] = await batch<Record<string, unknown>[][]>(env, [
+  const [kinds = [], money = [], leaders = [], people = [], growth = [], usage = [], screens = [], platforms = [], kira = [], queues = [], web = [], campuses = [], logins = []] = await batch<Record<string, unknown>[][]>(env, [
     include.money ? sql`select kind,count(*) filter(where ${current("paid_at")})::int sales,coalesce(sum(gross_kobo) filter(where ${current("paid_at")}),0)::float8 gross,
         coalesce(sum(service_kobo) filter(where ${current("paid_at")}),0)::float8 service,coalesce(sum(delivery_kobo) filter(where ${current("paid_at")}),0)::float8 delivery,
         count(*) filter(where ${before("paid_at")})::int "previousSales",coalesce(sum(gross_kobo) filter(where ${before("paid_at")}),0)::float8 "previousGross",coalesce(sum(service_kobo) filter(where ${before("paid_at")}),0)::float8 "previousService"
@@ -109,12 +109,18 @@ export async function insights(env: Bindings, scope: string | null, period: Peri
       from app_private.ai_requests r left join public.profiles p on p.user_id=r.user_id where ${current("r.created_at")} and ${mine("p.university_id")} group by 1 order by 2 desc`,
     waitingWork(scope),
     include.activity && scope === null ? sql`select 'total' part,null at,null name,count(*)::int views,count(distinct visitor)::int people,0 previous from app_private.website_visits where ${current("created_at")}
+      union all select 'recent',null,null,count(*)::int,count(distinct visitor)::int,0 from app_private.website_visits
+        where ${period.key}='today' and created_at>=${end}::timestamptz - interval '5 minutes' and created_at<${end}::timestamptz
       union all select 'before',null,null,count(*)::int,count(distinct visitor)::int,0 from app_private.website_visits where ${before("created_at")}
       union all select 'slot',${slot("created_at")},null,count(*)::int,count(distinct visitor)::int,0 from app_private.website_visits where ${current("created_at")} group by 2
       union all select * from (select 'page',null,path,count(*)::int,count(distinct visitor)::int,0 from app_private.website_visits where ${current("created_at")} group by path order by 4 desc limit 10) p
       union all select * from (select 'source',null,source,count(*)::int,count(distinct visitor)::int,0 from app_private.website_visits where ${current("created_at")} group by source order by 4 desc limit 10) s` : none,
     sql`select s.name,count(*)::int total,count(*) filter(where ${joined}>=${start}::timestamptz and ${joined}<${end}::timestamptz)::int joined
       from public.users u join public.profiles p on p.user_id=u.id join public.universities s on s.id=p.university_id where u.deleted_at is null and u.email_verified_at is not null and ${mine("p.university_id")} group by s.id,s.name order by 2 desc,1 limit 15`,
+    // Count each successful signer once per period. Resuming an existing session is a different event.
+    include.activity ? sql`select ${slot("occurred_at")} at, count(distinct actor_user_id)::int people
+      from app_private.audit_events where action='auth.signin' and outcome='succeeded' and ${current("occurred_at")}
+      and ${mine("university_id")} group by grouping sets ((1), ())` : none,
   ]);
   const byKind = kinds as unknown as Kind[], sum = (key: keyof Omit<Kind, "kind">) => byKind.reduce((total, row) => total + Number(row[key]), 0);
   const person = people[0] as { total: number; joined: number; joinedBefore: number; sellers: number } | undefined;
@@ -132,11 +138,14 @@ export async function insights(env: Bindings, scope: string | null, period: Peri
     } : null,
     people: { total: person?.total ?? 0, joined: person?.joined ?? 0, joinedBefore: person?.joinedBefore ?? 0, sellers: person?.sellers ?? 0, timeline: growth as Point[], schools: campuses as { name: string; total: number; joined: number }[] },
     activity: include.activity ? {
+      signedIn: Number(logins.find(row => row.at === null)?.people ?? 0),
+      signInTimeline: logins.filter(row => row.at != null) as Point[],
       sessions: total?.sessions ?? 0, sessionsBefore: total?.sessionsBefore ?? 0, minutes: Math.round((total?.seconds ?? 0) / 60), views: total?.views ?? 0, viewsBefore: total?.viewsBefore ?? 0,
       active: total?.active ?? 0, activeBefore: total?.activeBefore ?? 0, timeline: usage.filter((row) => row.part === "slot").map(({ at, sessions, views, active }) => ({ at, sessions, views, active })) as Point[],
       screens: screens as { name: string; views: number; people: number }[], platforms: platforms as { name: string; views: number; people: number }[],
     } : null,
     website: include.activity && scope === null ? {
+      recentVisitors: period.key === "today" ? visits("recent")[0]?.people ?? 0 : null,
       views: visits("total")[0]?.views ?? 0, visitors: visits("total")[0]?.people ?? 0, viewsBefore: visits("before")[0]?.views ?? 0, visitorsBefore: visits("before")[0]?.people ?? 0,
       timeline: visits("slot").map(({ at, views, people: visitors }) => ({ at, views, visitors })).sort((a, b) => a.at.localeCompare(b.at)) as Point[],
       pages: visits("page").map(({ name, views, people: visitors }) => ({ name, views, visitors })), sources: visits("source").map(({ name, views, people: visitors }) => ({ name, views, visitors })),

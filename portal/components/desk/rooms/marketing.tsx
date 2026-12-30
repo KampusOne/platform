@@ -9,7 +9,7 @@ import type { Insights } from "../types";
 import { Block, Button, Empty, Figures, Go, Head, Sheet, Show } from "../ui";
 
 export default function Marketing() {
-  const { at, period, school } = useDesk(), [levels, setLevels] = useState(false), read = useRead<Insights>(at("/v1/admin/insights", { period }));
+  const { at, period, school } = useDesk(), [levels, setLevels] = useState(false), read = useRead<Insights>(at("/v1/admin/insights", { period }), { every: period === "today" ? 60_000 : undefined, warnOnFailure: true });
   const heard = useRead<{ totals: { context: string; source: string; users: number }[] }>(at("/v1/featured-brands/acquisition"));
   const asked = (heard.data?.totals ?? []).filter((row) => row.context === "STUDENT");
   return <><Head title="Marketing" lead="Who comes to the website, where they come from and how many join."><Button icon="growth" onClick={() => setLevels(true)}>Milestones</Button><PeriodPick /></Head><Show read={read} rows={9}>{(data) => { const web = data.website, against = comparedWith(data.period); return <div className="d-stack">
@@ -24,7 +24,7 @@ export default function Marketing() {
 }
 type Level = { key: string; label: string; definition: string; state: string; message?: string; value: number | null; progress: { next: number | null; previous: number; remaining: number | null; progress: number } | null; reached: { threshold: number; reachedAt: string }[] };
 /** Loaded only when it is opened: it counts everything since the first day. */
-function Milestones({ onClose }: { onClose(): void }) {
+export function Milestones({ onClose }: { onClose(): void }) {
   const { at } = useDesk(), read = useRead<{ metrics: Level[] }>(at("/v1/admin/reports/milestones/progress"));
   return <Sheet title="Milestones" lead="Since the first day of KampusOne." onClose={onClose}><Show read={read} rows={6}>{({ metrics }) => <ul className="d-lines">{metrics.map((metric) => <li key={metric.key}><div className="d-row d-row--apart"><strong>{metric.label}</strong><strong>{metric.value === null ? "Not counted here" : count(metric.value)}</strong></div>{metric.progress?.next ? <><progress className="d-progress" value={metric.progress.progress} max={1} aria-label={`${metric.label}: on the way to ${count(metric.progress.next)}`} /><p className="d-hint">{count(metric.progress.remaining ?? 0)} to go until {count(metric.progress.next)}.{metric.reached.length ? ` ${count(metric.reached.at(-1)!.threshold)} was reached on ${day(metric.reached.at(-1)!.reachedAt)}.` : ""}</p></> : <p className="d-hint">{metric.message ?? metric.definition}</p>}</li>)}</ul>}</Show></Sheet>;
 }

@@ -11,8 +11,8 @@ const isDark = () => { const look = read(); return look === "dark" || look === "
 function paint() {
   const dark = isDark();
   document.querySelector<HTMLElement>(".desk")?.setAttribute("data-look", dark ? "dark" : "light");
-  document.documentElement.style.colorScheme = dark ? "dark" : ""; document.body.style.background = dark ? "#0d1210" : "";
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#0d1210" : "#edf1ec");
+  document.documentElement.style.colorScheme = dark ? "dark" : ""; document.body.style.background = dark ? "#191512" : "";
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#191512" : "#faf7f2");
 }
 const changed = () => { paint(); watchers.forEach((tell) => tell()); };
 function watch(tell: () => void) { watchers.add(tell); return () => { watchers.delete(tell); }; }

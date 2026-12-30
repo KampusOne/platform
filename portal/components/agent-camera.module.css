@@ -1,0 +1,46 @@
+.retry {
+  display: grid;
+  gap: 10px;
+  padding: clamp(16px, 3vw, 24px);
+  margin-top: 16px;
+  background: #fffaf5;
+  border: 1px solid #e7d4c3;
+  border-radius: 18px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.retry strong {
+  font-size: 17px;
+  letter-spacing: -0.03em;
+  color: #843318;
+}
+.retry p {
+  margin: 0;
+  color: #5e4d42;
+}
+.retry details summary {
+  color: #81391e;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+.retry details p {
+  margin-top: 10px;
+}
+.retry :global(.button-row) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin: 4px 0 0;
+}
+.retry :global(.button-row .button) {
+  padding-inline: 14px;
+  flex: auto;
+  min-height: 46px;
+}
+.retry :global(.text-button) {
+  min-height: 44px;
+  padding-inline: 8px;
+  color: #49382f;
+}

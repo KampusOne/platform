@@ -87,7 +87,16 @@ export function sayResult(name: string, value: unknown): string | null {
     case "run_repair": return text(result.repair) + ": " + text(result.result);
     case "business_report": {
       const sales = result.sales as Loose | string | undefined, people = (result.people ?? {}) as Loose, app = result.app as Loose | undefined;
-      return many([`${text(result.where) === "all schools" ? "KampusOne" : text(result.where)}, ${text(result.period).toLowerCase()}:`, typeof sales === "object" && sales ? `- Sales ${text(sales.total)} from ${count(Number(sales.payments ?? 0), "payment")}, ${text(sales.change)}. You keep ${text(sales.platformKeeps)}.` : "", `- ${count(Number(people.joined ?? 0), "person", "people")} joined, ${text(people.total)} in all.`, app ? `- ${count(Number(app.activePeople ?? 0), "person", "people")} used the app, ${text(app.minutesUsed)} minutes together.` : "", result.kira ? `- Kira answered ${count(Number((result.kira as Loose).requests ?? 0), "question")}.` : ""]);
+      const website = result.website as Loose | undefined, kira = result.kira as Loose | undefined;
+      return many([
+        `${text(result.where) === "all schools" ? "KampusOne" : text(result.where)}, ${text(result.period).toLowerCase()}:`,
+        typeof sales === "object" && sales ? `- Sales ${text(sales.total)} from ${count(Number(sales.payments ?? 0), "payment")}, ${text(sales.change)}. You keep ${text(sales.platformKeeps)}.` : "",
+        `- ${count(Number(people.joined ?? 0), "person", "people")} joined, ${text(people.total)} in all.`,
+        app ? `- ${count(Number(app.signedIn), "person", "people")} signed in. ${count(Number(app.activePeople), "person", "people")} viewed an app screen.` : "",
+        app ? `- ${count(Number(app.sessions), "session")}, ${count(Number(app.minutesUsed), "minute")} in the app.` : "",
+        website ? `- Website had ${count(Number(website.visitors), "distinct visitor")} and ${count(Number(website.pageViews), "page view")}.${website.visitorsInLast5Minutes != null ? " " + count(Number(website.visitorsInLast5Minutes), "distinct visitor") + " in the last 5 minutes." : ""}` : "",
+        kira ? `- Kira received ${count(Number(kira.requests), "request")}, ${text(kira.failed)} failed.` : "",
+      ]);
     }
     case "look_up_data": { const rows = list(result.rows); return !rows.length ? "The data has nothing for that." : rows.length === 1 && Object.keys(rows[0]!).length === 1 ? text(Object.values(rows[0]!)[0]) || "0" : rows.slice(0, 12).map((row) => "- " + Object.entries(row).filter(([key]) => !/(?:^|_)id$/.test(key)).slice(0, 5).map(([, part]) => (typeof part === "string" && /^\d{4}-\d\d-\d\dT/.test(part) ? whenWas(part) : text(part) || (part === true ? "yes" : part === false ? "no" : "none"))).join(", ")).join("\n") + (rows.length > 12 ? "\nand " + (rows.length - 12) + " more." : ""); }
     case "newsroom": { const waiting = list(result.waiting); return many([waiting.length ? `${count(waiting.length, "campus story", "campus stories")} ready:` : `No campus story is waiting. ${result.lastLook === "not yet" ? "I have not looked yet." : "I looked " + whenWas(text(result.lastLook)) + "."}`, ...waiting.slice(0, 12).map((story) => `${text(story.number)}. ${text(story.headline)} (${text(story.for)}, from ${text(story.source)})`), waiting.length ? "Write “post 1”, “post all” or “skip 2”." : "", text(result.problem) ? "The last round had a problem: " + text(result.problem) : ""]); }
@@ -97,9 +106,12 @@ export function sayResult(name: string, value: unknown): string | null {
     case "scan_content": {
       const found = list(result.waiting), read = Number(result.checked ?? 0), unread = Number(result.unread ?? 0), days = Number(result.days ?? 7);
       const how = `${count(read, "public text")} from ${days === 1 ? "the last 24 hours" : `the last ${days} days`}`, shown = found.slice(0, 8).map((item, index) => `${index + 1}. ${text(item.kind).toLowerCase().replace(/_/g, " ").replace(/^./, (first) => first.toUpperCase())} by ${text(item.author) || "someone"}: ${quoted(once(text(item.text) || text(item.title)), 130)} ${text(item.why).replace(/[.]?$/, ".")}${shareLink(text(item.kind), text(item.id)) ? ` [Open](${shareLink(text(item.kind), text(item.id))})` : ""}`);
-      return many([`I checked ${how}: posts, comments, products and profiles${unread ? "" : ", each word and what it means"}.${found.length ? "" : unread ? " No forbidden word is in them." : " None of them breaks the rules."}`,
-        unread ? `For ${unread === read ? "all of them" : `${unread} of them`} I could only look for known words, because no AI model was free to read what they mean. Ask me again a little later.` : "",
-        found.length ? `${count(found.length, "thing breaks", "things break")} the rules and ${found.length === 1 ? "waits" : "wait"} for you:` : "", ...shown, found.length ? (found.length === 1 ? "Write “take it down” and it goes." : "Write “take down 1 and 2” or “take down all”.") : ""]);
+      const place = text(result.where), flagged = Number(result.flagged ?? 0);
+      return many([`I checked ${how}${place && place !== "all schools" ? " at " + place : ""}. I checked text only.`,
+        result.next ? "This covers the latest 400 items. Older items in this period may still need checking." : "",
+        unread ? `${count(unread, "item received", "items received")} word checks only. The full review was incomplete.` : "",
+        found.length ? `${count(found.length, "match needs", "matches need")} review from this scan (${flagged} newly flagged).` : "No matching items are waiting for review from this scan.",
+        ...shown, found.length > shown.length ? "Open Moderation for more matches." : ""]);
     }
     case "trending_now": { const posts = list(result.posts); return posts.length ? "Rising now:\n" + posts.slice(0, 8).map((post, index) => `${index + 1}. ${quoted(text(post.title), 90)} by ${text(post.by) || "someone"}, ${count(Number(post.views ?? 0), "view")}, ${count(Number(post.likes ?? 0), "like")}${post.state === "kept in Trending" ? " (you keep it there)" : post.state === "kept out" ? " (you keep it out)" : ""}`).join("\n") : "Nothing rises at the moment. The feed is quiet."; }
     case "support_inbox": {

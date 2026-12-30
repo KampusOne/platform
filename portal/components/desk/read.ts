@@ -10,11 +10,11 @@ type Held<T> = { path: string; data?: T; error: string; status: number };
  * Loads one address. Null means "nothing to load". While a new period or school loads, the
  * previous figures stay on the page (busy is true), so nothing jumps; another list never shows through.
  */
-export function useRead<T>(path: string | null, options: { every?: number } = {}): Read<T> {
+export function useRead<T>(path: string | null, options: { every?: number; warnOnFailure?: boolean; exact?: boolean } = {}): Read<T> {
   const [held, setHeld] = useState<Held<T>>();
   const [turn, setTurn] = useState(0);
   const [settled, setSettled] = useState("");
-  const key = `${path}#${turn}`, every = options.every ?? 0;
+  const key = `${path}#${turn}`, every = options.every ?? 0, warn = options.warnOnFailure;
   useEffect(() => {
     if (!path) return;
     const stop = new AbortController();
@@ -22,15 +22,15 @@ export function useRead<T>(path: string | null, options: { every?: number } = {}
       (data) => { if (!stop.signal.aborted) { setHeld({ path, data, error: "", status: 200 }); setSettled(key); } },
       (error: unknown) => {
         const status = error instanceof PortalApiError ? error.status : 0;
-        if (stop.signal.aborted || quiet && ![401, 403, 404].includes(status)) return;
+        if (stop.signal.aborted || quiet && !warn && ![401, 403, 404].includes(status)) return;
         setHeld((old) => ({ path, ...(old && old.path === path && ![401, 403, 404].includes(status) ? { data: old.data } : {}), error: problem(error), status })); setSettled(key);
       });
     void load(false);
     const timer = every ? setInterval(() => { if (document.visibilityState === "visible") void load(true); }, every) : undefined;
     return () => { stop.abort(); if (timer) clearInterval(timer); };
-  }, [path, key, turn, every]);
+  }, [path, key, turn, every, warn]);
   const reload = useCallback(() => setTurn((value) => value + 1), []);
-  const same = held && path && held.path.split("?")[0] === path.split("?")[0];
+  const same = held && path && (options.exact ? held.path === path : held.path.split("?")[0] === path.split("?")[0]);
   return { data: same ? held.data : undefined, error: same && settled === key ? held.error : "", status: same ? held.status : 0, busy: Boolean(path) && settled !== key, reload };
 }
 

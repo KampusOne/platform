@@ -42,7 +42,7 @@ export function Key({ series }: { series: Series[] }) { return <ul className="d-
 /** Change over time: a line with a light fill, or columns when each day stands alone. */
 export function Trend({ title, note, points, series, unit = "count", kind = "line", height = 200, side }: { title: string; note?: ReactNode; points: Point[]; series: Series[]; unit?: ChartUnit; kind?: "line" | "bar"; height?: number; side?: ReactNode }) {
   const [box, width] = useWidth(), [at, setAt] = useState<number | null>(null), name = useId();
-  const total = series.map((_, index) => points.reduce((sum, point) => sum + (point.values[index] ?? 0), 0));
+
   const rows = points.map((point) => [point.label, ...series.map((_, index) => say(point.values[index] ?? 0, unit))]);
   const ticks = steps(Math.max(0, ...points.flatMap((point) => point.values)), unit), top = ticks.at(-1)!, left = Math.max(...ticks.map((value) => tick(value, unit).length)) * 7 + 12;
   const plot = { x: left, y: 8, w: Math.max(10, width - left - 8), h: height - 34 }, slot = plot.w / Math.max(points.length, 1);
@@ -51,9 +51,9 @@ export function Trend({ title, note, points, series, unit = "count", kind = "lin
   const near = (event: PointerEvent<SVGSVGElement>) => { const seen = event.currentTarget.getBoundingClientRect(), place = event.clientX - seen.left; setAt(Math.max(0, Math.min(points.length - 1, kind === "bar" || points.length < 2 ? Math.floor((place - plot.x) / slot) : Math.round((place - plot.x) / plot.w * (points.length - 1))))); };
   const keys = (event: KeyboardEvent<SVGSVGElement>) => { const move = { ArrowRight: 1, ArrowLeft: -1 }[event.key]; if (move) { event.preventDefault(); setAt(Math.max(0, Math.min(points.length - 1, (at ?? (move > 0 ? -1 : points.length)) + move))); } if (event.key === "Escape") setAt(null); };
   const shown = at === null ? undefined : points[at], bar = Math.min(24, Math.max(2, (slot - 4) / series.length - 2));
-  return <Chart title={title} note={note} side={side} head={["Day", ...series.map((item) => item.name)]} rows={rows}>
+  return <Chart title={title} note={note} side={side} head={[points[0]?.label.includes(":") ? "Hour" : "Day", ...series.map((item) => item.name)]} rows={rows}>
     {series.length > 1 ? <Key series={series} /> : null}
-    <div className="d-chart__plot" ref={box} style={{ height }}>{width > 0 ? <svg width={width} height={height} role="img" tabIndex={0} aria-label={`${title}. ${series.map((item, index) => `${item.name}: ${say(total[index]!, unit)} in total`).join(". ")}. Use the arrow keys to read each point.`} onPointerMove={near} onPointerDown={near} onPointerLeave={() => setAt(null)} onKeyDown={keys} onBlur={() => setAt(null)}>
+    <div className="d-chart__plot" ref={box} style={{ height }}>{width > 0 ? <svg width={width} height={height} role="img" tabIndex={0} aria-label={`${title}. ${series.map(item => item.name).join(", ")}. Use the arrow keys to read each point.`} onPointerMove={near} onPointerDown={near} onPointerLeave={() => setAt(null)} onKeyDown={keys} onBlur={() => setAt(null)}>
       {ticks.map((value) => <g key={value}><line x1={plot.x} x2={plot.x + plot.w} y1={y(value)} y2={y(value)} stroke={value ? "var(--rule)" : "var(--rule-2)"} /><text x={plot.x - 8} y={y(value) + 4} textAnchor="end">{tick(value, unit)}</text></g>)}
       {points.map((point, index) => index % every === 0 && (index + every <= points.length || index === points.length - 1) ? <text key={index} x={x(index)} y={height - 6} textAnchor={index === 0 && kind === "line" ? "start" : index === points.length - 1 && kind === "line" ? "end" : "middle"}>{point.label}</text> : null)}
       {at !== null && kind === "line" ? <line x1={x(at)} x2={x(at)} y1={plot.y} y2={plot.y + plot.h} stroke="var(--ink-3)" /> : null}

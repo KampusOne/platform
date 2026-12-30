@@ -33,22 +33,32 @@ try {
   await new Promise(resolve=>setTimeout(resolve,100));
  }
  browser=await chromium.launch({executablePath:process.env.EXCLUSIVE_TEST_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
- for(const [agentType,width] of [['VENDOR',390],['TUTOR',390],['RIDER',1280]]){
+ for(const [agentType,width] of [['VENDOR',390],['TUTOR',320],['RIDER',1280]]){
   console.log(`Checking ${agentType} at ${width}px`);
   const context=await browser.newContext({viewport:{width,height:900},reducedMotion:'reduce'});
   const page=await context.newPage();
   page.on('pageerror',error=>results.pageErrors.push(error.message));
   const applications=[];
   let failContext=false;
+  let signed=false;
+  const advance=async()=>{
+   await page.getByRole('button',{name:'Continue',exact:true}).click();
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   assert.equal(await page.locator('video,input[type="file"],input[name="nin"]').count(),0);
+  };
+  await context.route('https://www.kampusone.app/campus/**',route=>route.abort());
+  await context.route('https://kampusone.app/campus/**',route=>route.abort());
   await context.route('**/v1/**',async route=>{
    const request=route.request(),pathname=new URL(request.url()).pathname;
    const send=(body,status=200)=>route.fulfill({status,contentType:'application/json',headers:{'access-control-allow-origin':origin,'access-control-allow-credentials':'true','access-control-allow-headers':'Content-Type, Authorization, X-Device-Label','access-control-allow-methods':'GET, POST, PATCH, OPTIONS'},body:JSON.stringify(body)});
    if(request.method()==='OPTIONS')return send({});
+   if(pathname.endsWith('/auth/refresh')&&!signed)return send({error:{code:"UNAUTHENTICATED"}},401);
    if(pathname.endsWith('/auth/refresh'))return send({accessToken:'fixture-token',refreshToken:'fixture-refresh',expiresIn:3600,user});
    if(pathname.endsWith('/trusted-vendors/context'))return failContext?send({error:{code:'PROVIDER_UNAVAILABLE',message:'Fixture: Exclusive onboarding unavailable.'}},503):send({context:{university_name:'Fixture campus',applications,application_id:null}});
    if(pathname.endsWith('/trusted-vendors/submit')){
     const body=request.postDataJSON();
     assert.equal(body.agentType,agentType);
+    for(const key of ['nin','identityDocumentId','portraitDocumentId','portraitSource'])assert.equal(body[key],undefined);
     assert.equal(body.category,agentType==='VENDOR'?'Other':agentType==='TUTOR'?'Tutoring':'Delivery');
     assert.equal(body.adultAuthorized,true);assert.equal(body.terms,true);assert.equal(body.token,undefined);
     assert.equal(body.operations.primaryOffer,'Fixture campus service');
@@ -59,6 +69,12 @@ try {
    return send({});
   });
   await page.goto(origin+'/exclusive');
+  await page.getByRole("heading",{name:"Set up your agent profile."}).waitFor();
+  assert.equal(await page.getByRole('form',{name:'Other ways to sign in'}).getAttribute('action'),'/auth-callback?next=%2Fexclusive');
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.screenshot({path:path.join(output,`${agentType.toLowerCase()}-login-${width}.png`),fullPage:true});
+  signed=true;
+  await page.reload();
   await page.getByRole('heading',{name:'Your Exclusive agent profile'}).waitFor();
   const roleName=agentType==='VENDOR'?'Vendor':agentType==='TUTOR'?'Tutor':'Rider';
   await page.getByRole('radio').first().waitFor({state:'visible'});
@@ -67,12 +83,15 @@ try {
   await page.getByRole('button',{name:'Continue',exact:true}).click();
   await page.getByText('Choose Vendor, Tutor or Rider.',{exact:true}).waitFor();
   await page.getByRole('radio',{name:new RegExp('^'+roleName)}).check();
+  assert.equal(await page.locator("form").getByRole("alert").count(),0);
+  await page.screenshot({path:path.join(output,`${agentType.toLowerCase()}-role-${width}.png`),fullPage:true});
+  await advance();
   await page.getByLabel(/^Full name/).fill('Exclusive Fixture Agent');
   await page.getByLabel('Birth Day').selectOption('01');
   await page.getByLabel('Birth Month').selectOption('01');
   await page.getByLabel('Birth Year').selectOption('2000');
   await page.locator('#exclusive-phone').fill('8012345678');
-  await page.getByRole('button',{name:'Continue',exact:true}).click();
+  await advance();
   const nameLabel=agentType==='VENDOR'?'Business name':agentType==='TUTOR'?'Tutor or teaching name':'Rider or delivery service name';
   await page.getByLabel(nameLabel,{exact:true}).fill('Exclusive Fixture Service');
   if(agentType==='VENDOR')await page.getByLabel(/^Business category/).selectOption('Other');
@@ -80,16 +99,20 @@ try {
   await page.getByLabel('Campus or service area',{exact:true}).fill('Fixture campus');
   const addressLabel=agentType==='VENDOR'?'Business or pickup address':agentType==='TUTOR'?'Teaching or contact address':'Base or pickup address';
   await page.getByLabel(addressLabel,{exact:true}).fill('12 Fixture Road, Campus service area');
-  await page.getByRole('button',{name:'Continue',exact:true}).click();
+  await page.reload();
+  await page.getByLabel(nameLabel,{exact:true}).waitFor();
+  assert.equal(await page.getByLabel(nameLabel,{exact:true}).inputValue(),'Exclusive Fixture Service');
+  await advance();
   const offerLabel=agentType==='VENDOR'?'What products or services do you offer?':agentType==='TUTOR'?'Which courses or subjects do you teach?':'What delivery services and areas do you cover?';
   await page.getByLabel(offerLabel,{exact:true}).fill('Fixture campus service');
   await page.getByLabel('What brings you to KampusOne?').selectOption('Reach more students');
+  await page.getByLabel('Meet at an agreed location',{exact:true}).check();
+  await advance();
   await page.getByLabel('Monday',{exact:true}).check();
   await page.getByLabel('From',{exact:true}).fill('08:00');await page.getByLabel('To',{exact:true}).fill('18:00');
-  await page.getByLabel('Meet at an agreed location',{exact:true}).check();
   await page.getByLabel(/^Customer support/).selectOption('WhatsApp');
   await page.getByLabel(/^Usual response time/).selectOption('Within 1 hour');
-  await page.getByRole('button',{name:'Continue',exact:true}).click();
+  await advance();
   await page.getByRole('heading',{name:'Review & submit',exact:true}).waitFor();
   assert.match(await page.locator('dl.application-review').innerText(),new RegExp(roleName));
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
@@ -108,7 +131,7 @@ try {
   failContext=false;
   await page.getByRole('button',{name:'Try again',exact:true}).click();
   await page.getByRole('radio',{name:new RegExp('^'+anotherRole)}).waitFor();
-  results.checks.push(`${roleName}: four-step application, correct role payload and category, role-specific fields, review, success, another role and error recovery at ${width}px`);
+  results.checks.push(`${roleName}: six-step application, no camera or ID upload, draft recovery, correct role payload and category, role-specific fields, review, success, another role and error recovery at ${width}px`);
   await context.close();
  }
  enabled=false;

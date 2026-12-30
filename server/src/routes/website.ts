@@ -1,4 +1,4 @@
-import {createTeamRouter} from "./website-team";
+import {createTeamRouter,publicBylines} from "./website-team";
 import {cachedVersionedRead} from "../lib/cache-revision";
 import {Hono,type Context} from 'hono';
 import {sql} from 'drizzle-orm';
@@ -51,7 +51,8 @@ websiteRoutes.get('/articles',async c=>{
   (await database(c.env).execute(sql`select ${summary},a.hide_from_search from public.website_articles a where ${live} order by a.published_at desc,a.id limit 200`)).rows);
  // Publication revisions are checked on each request; browser/CDN snapshots
  // would otherwise keep an archived article visible after invalidation.
- c.header('Cache-Control','no-store');return c.json({articles});
+ const byline=await publicBylines(c.env).catch(()=>null);
+ c.header('Cache-Control','no-store');return c.json({articles:byline?articles.map(byline):articles});
 });
 websiteRoutes.get('/articles/:slug',async c=>{
  const slug=z.string().regex(/^[a-z0-9][a-z0-9-]{1,119}$/).safeParse(c.req.param('slug'));if(!slug.success)throw new AppError(404,'NOT_FOUND','Article not found.');
@@ -60,7 +61,9 @@ websiteRoutes.get('/articles/:slug',async c=>{
   if(!row)throw new AppError(404,'NOT_FOUND','Article not found.');
   const related=await db.execute(sql`select ${summary} from public.website_articles a where a.id<>${row.id}::uuid and ${live} and not a.hide_from_search order by (cardinality(array(select unnest(a.tags) intersect select unnest(${sql.param(row.tags)}::text[])))) desc,(a.category=${row.category}) desc,a.published_at desc limit 3`);
   return {article:row,related:related.rows};
- });c.header('Cache-Control','no-store');return c.json(found);
+ });
+ const byline=await publicBylines(c.env).catch(()=>null);
+ c.header('Cache-Control','no-store');return c.json(byline?{article:byline(found.article),related:found.related.map(byline)}:found);
 });
 /** One line per visit to the public website. No cookie, address or name is stored. */
 const visitInput=z.object({path:z.string().regex(/^\/[^\s?#]{0,199}$/),referrer:z.string().max(500).default(''),campaign:z.string().trim().max(80).default(''),width:z.number().int().min(0).max(10000).default(0)}).strict();

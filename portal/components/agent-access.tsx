@@ -7,6 +7,7 @@ import { SocialOptions, googleError } from "./social-options";
 
 import { type Session, PortalApiError, webAuth } from "@/lib/api";
 import styles from "./agent-intake.module.css";
+import campaign from "./exclusive.module.css";
 
 type Stage = "email" | "code";
 
@@ -26,7 +27,16 @@ export function AgentAccess({
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const path = usePathname();
-  const [error, setError] = useState(() => typeof window === "undefined" ? "" : googleError(new URLSearchParams(window.location.search).get("google")));
+  const exclusive =
+    path === "/exclusive" ||
+    (path === "/" &&
+      typeof window !== "undefined" &&
+      window.location.hostname === "vendors.kampusone.app");
+  const [error, setError] = useState(() =>
+    typeof window === "undefined"
+      ? ""
+      : googleError(new URLSearchParams(window.location.search).get("google")),
+  );
   const [notice, setNotice] = useState("");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -68,23 +78,39 @@ export function AgentAccess({
   }
 
   return (
-    <main className={styles.root}>
+    <main
+      className={
+        exclusive ? [styles.root, campaign.login].join(" ") : styles.root
+      }
+    >
       <header className={styles.entryHeader}>
-        <a href="https://kampusone.app"><Image
-          className={styles.logo}
-          src="/brand/kampusone-horizontal-ink.svg"
-          alt="KampusOne"
-          width={190}
-          height={46}
-          priority
-        /></a>
+        <a href="https://kampusone.app">
+          <Image
+            className={styles.logo}
+            src="/brand/kampusone-horizontal-ink.svg"
+            alt="KampusOne"
+            width={190}
+            height={46}
+            priority
+          />
+        </a>
         <a href="https://kampusone.app/agents">About agents ↗</a>
       </header>
       <div className={styles.entryShell}>
         <section className={styles.entryCopy}>
-          <p className={styles.kicker}>KampusOne agents</p>
-          <h1>Sell, teach or deliver.</h1>
-          <p>Use your KampusOne account to work with students on your campus.</p>
+          <p className={styles.kicker}>
+            {exclusive ? "KampusOne Exclusive" : "KampusOne agents"}
+          </p>
+          <h1>
+            {exclusive
+              ? "Your campus. Your business."
+              : "Sell, teach or deliver."}
+          </h1>
+          <p>
+            {exclusive
+              ? "Open a shop, teach a course or deliver orders to students."
+              : "Use your KampusOne account to work with students on your campus."}
+          </p>
         </section>
 
         <section
@@ -97,17 +123,28 @@ export function AgentAccess({
             </p>
             <h2 id="agent-access-title">
               {stage === "email"
-                ? "Sign in to apply."
+                ? exclusive
+                  ? "Set up your agent profile."
+                  : "Sign in to apply."
                 : "Check your email."}
             </h2>
             <p className="muted">
               {stage === "email"
-                ? "Choose Google or get a code by email."
+                ? exclusive
+                  ? "Sign in to share your contact and service details. No ID uploads or face photo needed."
+                  : "Choose Google or get a code by email."
                 : `We sent a six-digit code for ${email}.`}
             </p>
           </header>
 
-          {stage === "email" && <SocialOptions target={path === "/" ? (typeof window !== "undefined" && window.location.hostname === "vendors.kampusone.app" ? "/exclusive" : "/agents") : path} disabled={busy} />}
+          {stage === "email" && (
+            <SocialOptions
+              target={
+                exclusive ? "/exclusive" : path === "/" ? "/agents" : path
+              }
+              disabled={busy}
+            />
+          )}
           <form
             key={stage}
             className="form-stack agent-login-form"
@@ -207,7 +244,9 @@ export function AgentAccess({
             </div>
           )}
           <p className="agent-auth-help">
-            New here? <a href="https://kampusone.app/signup">Create an account</a> first, then return with the same email.
+            New here?{" "}
+            <a href="https://kampusone.app/signup">Create an account</a> first,
+            then return with the same email.
           </p>
         </section>
       </div>

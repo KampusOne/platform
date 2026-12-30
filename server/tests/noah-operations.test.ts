@@ -73,6 +73,25 @@ describe("staff work through the dashboard, Noah and Slack", () => {
     }
   });
 
+  it("separates recent website traffic, successful sign ins and school scoped metrics", async () => {
+    await db.query(`insert into app_private.website_visits(visitor,path,created_at) values
+      (repeat('a',24), '/', now()),(repeat('a',24), '/team', now()),(repeat('b',24), '/', now()-interval '8 minutes')`);
+    await db.query(`insert into app_private.audit_events(actor_user_id, university_id, action, target_type, target_id, outcome)
+      values ($1,$2,'auth.signin','session','second','succeeded')`, [reader,south]);
+    const path = "/v1/admin/insights?period=today";
+    const all = await call("GET", path);
+    expect(all.status, JSON.stringify(all.json)).toBe(200);
+    expect(all.json.website.recentVisitors).toBe(1);
+    expect(all.json.activity.signedIn).toBe(5);
+    expect(all.json.activity.signInTimeline.length).toBeGreaterThan(0);
+    const selected = await call("GET", path + "&universityId=" + south);
+    expect(selected.json.website).toBeNull();
+    expect(selected.json.activity.signedIn).toBe(1);
+    const limited = await call("GET", path + "&universityId=" + north, undefined, editor);
+    expect(limited.json.activity).toBeNull();
+    expect(limited.json.money).toBeNull();
+  });
+
   it("keeps tags on people and the owner's own list", async () => {
     const tag = (person: string, value: object, who = owner) => call("PUT", `/v1/admin/desk/people/${person}/tags`, value, who);
     expect((await tag(author, { tag: "Ambassador", on: true }, reader)).status).toBe(403);

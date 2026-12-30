@@ -95,12 +95,14 @@ export function AgentOperationsFields({
   value,
   onChange,
   errors = {},
+  group = "all",
   offerLabel = "What products or services do you offer?",
   offerPlaceholder = "e.g. Fresh meals, groceries or printing",
 }: {
   value: AgentOperations;
   onChange(value: AgentOperations): void;
   errors?: Record<string, string>;
+  group?: "all" | "services" | "availability";
   offerLabel?: string;
   offerPlaceholder?: string;
 }) {
@@ -163,50 +165,65 @@ export function AgentOperationsFields({
   );
   return (
     <div className={styles.operations}>
-      <label>
-        {offerLabel}
-        <input
-          value={value.primaryOffer}
-          maxLength={200}
-          placeholder={offerPlaceholder}
-          onChange={(event) => update("primaryOffer", event.target.value)}
-          aria-invalid={Boolean(errors.primaryOffer)}
-        />
-        {error("primaryOffer")}
-      </label>
-      {select("joiningReason", "What brings you to KampusOne?")}
-      {multi("serviceDays", "When are you available?")}
-      <fieldset className={styles.optionField}>
-        <legend>Service hours</legend>
-        <div className={styles.hours}>
+      {group !== "availability" && (
+        <>
           <label>
-            From
+            {offerLabel}
             <input
-              type="time"
-              value={value.openingTime}
-              onChange={(event) => update("openingTime", event.target.value)}
+              value={value.primaryOffer}
+              maxLength={200}
+              placeholder={offerPlaceholder}
+              onChange={(event) => update("primaryOffer", event.target.value)}
+              aria-invalid={Boolean(errors.primaryOffer)}
             />
+            {error("primaryOffer")}
           </label>
-          <label>
-            To
-            <input
-              type="time"
-              value={value.closingTime}
-              onChange={(event) => update("closingTime", event.target.value)}
-            />
-          </label>
-        </div>
-        <small className="field-help">
-          Times use your campus local time. A closing time before opening means
-          overnight service.
-        </small>
-        {error("serviceHours")}
-      </fieldset>
-      {multi("fulfilmentMethods", "How will customers receive your service?")}
-      <div className={styles.twoColumns}>
-        {select("supportChannel", "Customer support")}
-        {select("responseTime", "Usual response time")}
-      </div>
+          {select("joiningReason", "What brings you to KampusOne?")}
+          {multi(
+            "fulfilmentMethods",
+            "How will customers receive your service?",
+          )}
+        </>
+      )}
+      {group !== "services" && (
+        <>
+          {multi("serviceDays", "When are you available?")}
+          <fieldset className={styles.optionField}>
+            <legend>Service hours</legend>
+            <div className={styles.hours}>
+              <label>
+                From
+                <input
+                  type="time"
+                  value={value.openingTime}
+                  onChange={(event) =>
+                    update("openingTime", event.target.value)
+                  }
+                />
+              </label>
+              <label>
+                To
+                <input
+                  type="time"
+                  value={value.closingTime}
+                  onChange={(event) =>
+                    update("closingTime", event.target.value)
+                  }
+                />
+              </label>
+            </div>
+            <small className="field-help">
+              Times use your campus local time. A closing time before opening
+              means overnight service.
+            </small>
+            {error("serviceHours")}
+          </fieldset>
+          <div className={styles.twoColumns}>
+            {select("supportChannel", "Customer support")}
+            {select("responseTime", "Usual response time")}
+          </div>
+        </>
+      )}
     </div>
   );
 }

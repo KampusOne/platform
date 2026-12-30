@@ -31,19 +31,22 @@ export async function slack(token: string, method: string, body: Record<string, 
   return granted ? { ...reply, scopes: granted.split(",").map((scope) => scope.trim()).filter(Boolean) } : reply;
 }
 
-export type Chart = { title: string; type: "bar" | "line" | "pie"; unit?: "naira" | "count"; points: { label: string; value: number }[]; compare?: { name: string; values: number[] } };
+export type Chart = { title: string; type: "bar" | "line" | "pie"; distinct?: boolean; unit?: "naira" | "count"; points: { label: string; value: number }[]; compare?: { name: string; values: number[] } };
 export type Block = Record<string, unknown>;
 const cut = (value: string, length: number) => (value.length > length ? value.slice(0, length - 1) + "…" : value);
 
 export function chartBlock(chart: Chart): Block | null {
-  const points = chart.points.filter((point) => Number.isFinite(point.value));
+  const valid = chart.points.filter((point) => Number.isFinite(point.value));
+  // Summing adjacent distinct counts could count the same person twice.
+  const trim = chart.distinct && valid.length > 20;
+  const points = trim ? valid.slice(-20) : valid;
   if (!points.length) return null;
-  const title = cut(chart.title, 50);
+  const title = trim ? cut(chart.title, 32) + " (last 20 points)" : cut(chart.title, 50);
   if (chart.type === "pie") {
     const segments = points.filter((point) => point.value > 0).slice(0, 12).map((point) => ({ label: cut(point.label, 20), value: point.value }));
     return segments.length ? { type: "data_visualization", title, chart: { type: "pie", segments } } : null;
   }
-  // Slack takes twenty points. A longer series is grouped, never cut off.
+  // Slack takes twenty points. Group longer additive series.
   const step = Math.ceil(points.length / 20), grouped = Array.from({ length: Math.ceil(points.length / step) }, (_, index) => {
     const part = points.slice(index * step, index * step + step);
     return { label: cut(part[0]!.label, 20), value: Math.round(part.reduce((sum, point) => sum + point.value, 0) * 100) / 100 };

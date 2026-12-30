@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
+import styles from "./agent-camera.module.css";
 export function AgentFaceCapture({
   hasPortrait,
   disabled,
@@ -10,7 +11,9 @@ export function AgentFaceCapture({
   disabled: boolean;
   onUpload: (file: File) => Promise<boolean>;
 }) {
-  const [mode, setMode] = useState<"closed" | "camera" | "preview">("closed"),
+  const [mode, setMode] = useState<
+      "closed" | "camera" | "preview" | "denied" | "interrupted"
+    >("closed"),
     [photo, setPhoto] = useState<File | null>(null),
     [preview, setPreview] = useState(""),
     [error, setError] = useState(""),
@@ -91,12 +94,16 @@ export function AgentFaceCapture({
       })
       .catch((e: unknown) => {
         if (version !== generation.current || !live.current) return;
+        const denied =
+          e instanceof DOMException &&
+          (e.name === "NotAllowedError" || e.name === "SecurityError");
+        setMode(denied ? "denied" : "interrupted");
         setError(
           e instanceof DOMException && e.name === "NotSupportedError"
             ? "Camera access needs a secure browser and a supported camera. Open this application on a device with a camera, then try again."
-            : e instanceof DOMException && e.name === "NotAllowedError"
-              ? "Camera permission was denied. Allow camera access in your browser, then close and reopen the camera."
-              : "We could not open your camera. Check that another app is not using it, then close and reopen the camera.",
+            : denied
+              ? "Camera access is off."
+              : "We couldn’t start your camera. Close any other app using it and try again.",
         );
       });
     return () => {
@@ -110,9 +117,8 @@ export function AgentFaceCapture({
         generation.current++;
         stop();
         setReady(false);
-        setError(
-          "Camera paused while this page was away. Close and reopen it to continue.",
-        );
+        setMode("interrupted");
+        setError("Your camera paused when you left this tab.");
       }
     };
     document.addEventListener("visibilitychange", leave);
@@ -186,104 +192,150 @@ export function AgentFaceCapture({
         Use good light, remove face coverings and fit your face inside the
         guide. A reviewer checks this photo alongside your documents.
       </p>
-      <div className="button-row">
-        <button
-          type="button"
-          className="button button--secondary"
-          disabled={disabled || busy}
-          onClick={startCamera}
-        >
-          {hasPortrait ? "Retake face photo" : "Open camera"}
-        </button>
-        {hasPortrait && (
-          <span className="status-badge" role="status">
-            Portrait uploaded
-          </span>
-        )}
-      </div>
-      {mode !== "closed" && (
-        <div className="face-capture-panel">
-          <div className="face-frame">
-            {mode === "camera" ? (
-              <>
-                <video
-                  aria-label="Camera preview"
-                  ref={video}
-                  autoPlay
-                  muted
-                  playsInline
-                  onLoadedData={() =>
-                    setReady(
-                      Boolean(
-                        video.current?.videoWidth && stream.current?.active,
-                      ),
-                    )
-                  }
-                />
-                <div className="face-oval" aria-hidden="true" />
-              </>
-            ) : preview ? (
-              <Image
-                src={preview}
-                alt="Your captured portrait, ready to confirm or retake"
-                unoptimized
-                fill
-                sizes="340px"
-              />
-            ) : null}
-          </div>
-          <p className="field-help">
-            {mode === "preview"
-              ? "Is this picture clear? Confirm it or retake before submitting."
-              : ready
-                ? "Look toward the camera. Capture when you are ready."
-                : "Preparing your camera…"}
-          </p>
-          {error && (
-            <p className="form-error" role="alert">
-              {error}
-            </p>
+      {mode === "closed" && (
+        <div className="button-row">
+          <button
+            type="button"
+            className="button button--secondary"
+            disabled={disabled || busy}
+            onClick={startCamera}
+          >
+            {hasPortrait ? "Retake face photo" : "Open camera"}
+          </button>
+          {hasPortrait && (
+            <span className="status-badge" role="status">
+              Portrait uploaded
+            </span>
+          )}
+        </div>
+      )}
+      {mode === "denied" || mode === "interrupted" ? (
+        <section className={styles.retry} aria-label="Camera access">
+          <strong role="alert">{error}</strong>
+          {mode === "denied" && (
+            <>
+              <p>
+                Try again and choose <b>Allow</b> when your browser asks.
+              </p>
+              <details>
+                <summary>No permission prompt?</summary>
+                <p>
+                  In Chrome, tap the icon beside the address, open{" "}
+                  <b>Permissions</b> and allow the camera. In Safari, open the
+                  page menu and choose <b>Website Settings</b>, then{" "}
+                  <b>Camera</b> and <b>Allow</b>.
+                </p>
+                <p>
+                  If the camera is still blocked, enable camera access for your
+                  browser in your phone settings. Return here and try again.
+                </p>
+              </details>
+            </>
           )}
           <div className="button-row">
-            {mode === "camera" ? (
-              <button
-                type="button"
-                className="button button--primary"
-                disabled={!ready || busy || disabled}
-                onClick={() => void capture()}
-              >
-                {busy ? "Capturing…" : "Take photo"}
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="button button--secondary"
-                  disabled={busy || disabled}
-                  onClick={startCamera}
-                >
-                  Retake
-                </button>
-                <button
-                  type="button"
-                  className="button button--primary"
-                  disabled={busy || disabled || !photo}
-                  onClick={() => void accept()}
-                >
-                  {busy ? "Uploading privately…" : "Use this photo"}
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              className="button button--primary"
+              disabled={disabled || busy}
+              onClick={startCamera}
+            >
+              {mode === "denied" ? "Allow camera access" : "Try camera again"}
+            </button>
             <button
               type="button"
               className="text-button"
               disabled={busy}
               onClick={close}
             >
-              Close camera
+              Close
             </button>
           </div>
-        </div>
+        </section>
+      ) : (
+        mode !== "closed" && (
+          <div className="face-capture-panel">
+            <div className="face-frame">
+              {mode === "camera" ? (
+                <>
+                  <video
+                    aria-label="Camera preview"
+                    ref={video}
+                    autoPlay
+                    muted
+                    playsInline
+                    onLoadedData={() =>
+                      setReady(
+                        Boolean(
+                          video.current?.videoWidth && stream.current?.active,
+                        ),
+                      )
+                    }
+                  />
+                  <div className="face-oval" aria-hidden="true" />
+                </>
+              ) : preview ? (
+                <Image
+                  src={preview}
+                  alt="Your captured portrait, ready to confirm or retake"
+                  unoptimized
+                  fill
+                  sizes="340px"
+                />
+              ) : null}
+            </div>
+            <p className="field-help">
+              {mode === "preview"
+                ? "Is this picture clear? Confirm it or retake before submitting."
+                : ready
+                  ? "Look toward the camera. Capture when you are ready."
+                  : "Preparing your camera…"}
+            </p>
+            {error && (
+              <p className="form-error" role="alert">
+                {error}
+              </p>
+            )}
+            <div className="button-row">
+              {mode === "camera" ? (
+                <button
+                  type="button"
+                  className="button button--primary"
+                  disabled={!ready || busy || disabled}
+                  onClick={() => void capture()}
+                >
+                  {busy ? "Capturing…" : "Take photo"}
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="button button--secondary"
+                    disabled={busy || disabled}
+                    onClick={startCamera}
+                  >
+                    Retake
+                  </button>
+                  <button
+                    type="button"
+                    className="button button--primary"
+                    disabled={busy || disabled || !photo}
+                    onClick={() => void accept()}
+                  >
+                    {busy ? "Uploading privately…" : "Use this photo"}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="text-button"
+                disabled={busy}
+                onClick={close}
+              >
+                Close camera
+              </button>
+            </div>
+          </div>
+        )
       )}
     </section>
   );

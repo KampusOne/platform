@@ -4,6 +4,11 @@ import { notFound } from "next/navigation";
 import { AccessGate } from "@/components/access-gate";
 import { ExclusiveAgentApplication } from "@/components/trusted-vendor-application";
 
+export const metadata = {
+  title: "Exclusive agent application",
+  description: "Set up your campus shop, tutoring or delivery profile with KampusOne.",
+};
+
 export default async function ExclusiveCampaignPage() {
   // Resolve before rendering a Suspense boundary so disabled campaigns send HTTP 404.
   const origin = (

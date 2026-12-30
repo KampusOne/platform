@@ -7,7 +7,7 @@ import { insightPeriod, waitingWork, type PeriodKey, type Waiting } from "../lib
 export type Crowd = { active: number; joined: number; before: number; opened: number; now: number; newest: { name: string; school: string | null }[] };
 export async function crowd(env: Bindings, key: PeriodKey, school: string | null) {
   const { start, end, previousStart } = insightPeriod(key);
-  return firstRow(await database(env).execute<Crowd>(sql`with everyone as (select u.id,u.created_at at time zone 'UTC' joined,u.status::text status,coalesce(p.display_name,p.username,'Someone') name,s.name school from public.users u left join public.profiles p on p.user_id=u.id left join public.universities s on s.id=p.university_id where u.deleted_at is null and (${school}::uuid is null or p.university_id=${school}::uuid)),
+  return firstRow(await database(env).execute<Crowd>(sql`with everyone as (select u.id,u.created_at at time zone 'UTC' joined,u.status::text status,coalesce(p.display_name,p.username,'Someone') name,s.name school from public.users u left join public.profiles p on p.user_id=u.id left join public.universities s on s.id=p.university_id where u.deleted_at is null and u.email_verified_at is not null and (${school}::uuid is null or p.university_id=${school}::uuid)),
     used as (select f.user_id,max(f.ended_at) seen from app_private.foreground_usage_samples f where f.ended_at>=least(${start}::timestamptz,now()-interval '6 minutes') and f.started_at<${end}::timestamptz group by 1)
     select (select count(*)::int from everyone where status='ACTIVE') active,
       (select count(*)::int from everyone where joined>=${start}::timestamptz and joined<${end}::timestamptz) joined,

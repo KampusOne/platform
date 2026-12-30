@@ -1,47 +1,15 @@
 "use client";
 import { useState } from "react";
+import { preparePhoto } from "../portrait";
 import { useDesk } from "../context";
 import { FileButton } from "../files";
 import { problem, useRead } from "../read";
 import { Block, Button, Empty, Field, Go, Head, Note, Pick, Sheet, Show, Switch, Table, Tag, Text, Trouble, useAct } from "../ui";
 
 const endpoint = "/v1/website/admin/team";
-type Person = { id: string; name: string; role: string; bio: string; published: boolean; photo: string | null };
+type Person = { id: string; name: string; role: string; bio: string; published: boolean; bylineOnly?: boolean; photo: string | null };
 type Directory = { members: Person[]; revision: string };
 type Editing = { data: Directory; existing?: Person };
-
-// The public website always shows a 4:5 master portrait. Sending only the
-// resized, re-encoded image also removes EXIF data before leaving the phone.
-async function preparePhoto(file: File) {
-  if (!/^image\/(jpeg|webp|png)$/i.test(file.type) || file.size > 16 * 1024 * 1024) {
-    throw new Error("Choose a JPG, PNG or WebP photo under 16 MB.");
-  }
-  const picture = await createImageBitmap(file, { imageOrientation: "from-image" }).catch(() => {
-    throw new Error("This photo could not be opened. Try a different picture.");
-  });
-  try {
-    const unit = Math.min(240, Math.floor(picture.width / 4), Math.floor(picture.height / 5));
-    if (unit < 40) throw new Error("Choose a photo at least 160 by 200 pixels.");
-    const canvas = document.createElement("canvas");
-    const sx = Math.min(picture.width, picture.height * 0.8), sy = sx * 1.25;
-    for (const scale of [1, 0.8, 0.6]) {
-      const size = Math.max(40, Math.floor(unit * scale));
-      canvas.width = size * 4; canvas.height = size * 5;
-      const ctx = canvas.getContext("2d", { alpha: false });
-      if (!ctx) throw new Error("This browser cannot resize photos. Try another browser.");
-      ctx.fillStyle = "#fbf7f2";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(picture, (picture.width - sx) / 2, (picture.height - sy) * 0.3, sx, sy, 0, 0, canvas.width, canvas.height);
-      for (const quality of [0.88, 0.76, 0.64]) {
-        const data = canvas.toDataURL("image/jpeg", quality);
-        if (data.startsWith("data:image/jpeg;base64,") && data.length <= 240000) return data.split(",")[1];
-      }
-    }
-    throw new Error("This photo is too large to send. Try a smaller picture.");
-  } finally {
-    picture.close();
-  }
-}
 
 export default function Team() {
   const { school, can } = useDesk();
@@ -50,7 +18,7 @@ export default function Team() {
   const manage = can("content.manage"), remove = can("content.delete");
   if (school) return <><Head title="Website team" /><Empty title="The team is shared across schools">Choose “All schools” to view the team.</Empty></>;
   return <>
-    <Head title="Website team" lead="Edit the profiles shown on the homepage and Team page.">
+    <Head title="Website team" lead="Manage team portraits and the writers who appear on the blog.">
       <Go href="https://kampusone.app/team" icon="expand">View team</Go>
       {manage && list.data && <Button icon="plus" kind="main" disabled={list.busy || list.data.members.length >= 100} onClick={() => setEditing({ data: list.data! })}>Add member</Button>}
     </Head>
@@ -60,7 +28,7 @@ export default function Team() {
           onOpen={existing => { if (!list.busy) setEditing({ data, existing }); }}
           empty={<Empty title="No team profiles yet">Add a member to start the directory.</Empty>}
           columns={[
-            { label: "Name", phone: "full", show: person => <>{person.name}<span className="d-sub">{person.role}</span></> },
+            { label: "Name", phone: "full", show: person => <>{person.name}<span className="d-sub">{person.bylineOnly ? "Blog author" : person.role}</span></> },
             { label: "Position", show: person => data.members.indexOf(person) + 1 },
             { label: "Portrait", phone: "hide", show: person => person.photo ? "Photo" : "Initials" },
             { label: "Website", end: true, show: person => person.published ? <Tag tone="good">Published</Tag> : <Tag>Draft</Tag> },
@@ -75,6 +43,7 @@ function Editor({ data, existing, manage, remove, close, done }: Editing & { man
   const [name, setName] = useState(existing?.name ?? "");
   const [role, setRole] = useState(existing?.role ?? "");
   const [bio, setBio] = useState(existing?.bio ?? "");
+  const [bylineOnly, setBylineOnly] = useState(existing?.bylineOnly ?? false);
   const [published, setPublished] = useState(existing?.published ?? false);
   const [position, setPosition] = useState(String(existing ? data.members.indexOf(existing) + 1 : data.members.length + 1));
   const [jpeg, setJpeg] = useState<string | null>();
@@ -99,7 +68,7 @@ function Editor({ data, existing, manage, remove, close, done }: Editing & { man
     const fields = { revision: data.revision, id: existing?.id };
     const failed = deleting
       ? await act("DELETE", endpoint, fields, "Profile removed", done)
-      : await act("PUT", endpoint, { ...fields, name, role, bio, published, position: Number(position), jpeg }, published ? "Team profile published" : "Draft saved", done);
+      : await act("PUT", endpoint, { ...fields, name, role, bio, published, ...(bylineOnly || existing?.bylineOnly ? { bylineOnly } : {}), position: Number(position), jpeg }, published ? "Team profile published" : "Draft saved", done);
     if (failed) setError(failed);
   }
   if (deleting) return <Sheet title={"Delete " + existing?.name + "?"} onClose={() => { if (!busy) setDeleting(false); }}
@@ -134,6 +103,7 @@ function Editor({ data, existing, manage, remove, close, done }: Editing & { man
     <Field label="Role"><Text value={role} onChange={setRole} required max={100} disabled={blocked} /></Field>
     <Field label="Short bio" hint={bio.length + " / 360"}><Text value={bio} onChange={setBio} rows={4} max={360} disabled={blocked} /></Field>
     <Field label="Display position"><Pick value={position} options={positions} onChange={setPosition} disabled={blocked} /></Field>
+    <Switch title="Blog only" note="Use this portrait on articles with the same byline. Keep it off the homepage and Team page." on={bylineOnly} onChange={setBylineOnly} disabled={blocked} />
     <Switch title="Publish on the website" note="Leave off to keep this profile and its uploaded photo private." on={published} onChange={setPublished} disabled={blocked} />
   </Sheet>;
 }

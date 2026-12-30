@@ -9,7 +9,7 @@ import { Block, Empty, Figures, Go, Head, Show } from "../ui";
 
 const ranked = (list: Leader[], link = false) => list.map((row) => ({ label: row.name, value: row.gross, note: plural(row.sales, "sale"), ...(link ? { href: `/admin/people?person=${row.id}` } : {}) }));
 export default function Sales() {
-  const { at, period } = useDesk(), read = useRead<Insights>(at("/v1/admin/insights", { period }));
+  const { at, period } = useDesk(), read = useRead<Insights>(at("/v1/admin/insights", { period }), { every: period === "today" ? 60_000 : undefined, warnOnFailure: true });
   return <><Head title="Sales" lead="What students paid for, who sold it and what KampusOne kept."><PeriodPick /></Head><Show read={read} rows={9}>{(data) => { const cash = data.money, against = comparedWith(data.period); if (!cash) return <Empty title="Your access does not include money">Ask the platform administrator for the finance permission.</Empty>; return <div className="d-stack">
     <Figures items={[{ label: "Sales", value: count(cash.sales), now: cash.sales, before: cash.previous.sales, against }, { label: "Paid by students", value: money(cash.gross), now: cash.gross, before: cash.previous.gross, against }, { label: "Average sale", value: money(cash.sales ? Math.round(cash.gross / cash.sales / 100) * 100 : 0) }, { label: "Service charge kept", value: money(cash.service), now: cash.service, before: cash.previous.service, against }]} />
     {cash.sales ? <><Block><Trend title="Money paid each day" unit="naira" height={250} series={[{ name: "Paid by students", color: 1 }]} points={fill(cash.timeline, data.period, ["gross"])} side={<Go href="/admin/finance/orders" kind="plain" small>Orders</Go>} /></Block>

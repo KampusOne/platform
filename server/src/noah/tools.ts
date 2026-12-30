@@ -79,11 +79,11 @@ function filled(report: Insights, points: { at: string }[], key: string) {
   for (let at = Date.parse(start) + 3_600_000; at < Date.parse(end) + 3_600_000 && out.length < 100; at += step) { const label = new Date(at).toISOString().slice(0, 16); out.push({ label: slot(label, bucket), value: known.get(label) ?? 0 }); }
   return out;
 }
-const chartNames = ["sales_over_time", "sales_by_type", "top_sellers", "top_buyers", "top_products", "sales_by_school", "signups", "active_people", "sessions", "page_views", "website_visitors", "kira_use"] as const;
+const chartNames = ["sales_over_time", "sales_by_type", "top_sellers", "top_buyers", "top_products", "sales_by_school", "signups", "signins", "active_people", "sessions", "page_views", "website_visitors", "kira_use"] as const;
 export function chartFor(report: Insights, name: (typeof chartNames)[number], where: string): Chart | null {
   const suffix = ", " + report.period.label.toLowerCase(), money = report.money, money_ = (kobo: number) => Math.round(kobo) / 100;
   const leaders = (title: string, rows: { name: string; gross: number }[] | undefined): Chart | null => (rows?.length ? { title: title + suffix, type: "bar", unit: "naira", points: rows.map((row) => ({ label: row.name, value: money_(row.gross) })) } : null);
-  const line = (title: string, points: { at: string }[] | undefined, key: string, unit: Chart["unit"] = "count"): Chart | null => (points ? { title: title + suffix, type: "line", ...(unit ? { unit } : {}), points: filled(report, points, key).map((point) => (unit === "naira" ? { ...point, value: money_(point.value) } : point)) } : null);
+  const line = (title: string, points: { at: string }[] | undefined, key: string, unit: Chart["unit"] = "count"): Chart | null => (points ? { title: title + suffix, type: "line", ...(["signins", "active_people", "website_visitors"].includes(name) ? { distinct: true } : {}), ...(unit ? { unit } : {}), points: filled(report, points, key).map((point) => (unit === "naira" ? { ...point, value: money_(point.value) } : point)) } : null);
   void where;
   if (name === "sales_over_time") { const chart = line("Sales", money?.timeline, "gross", "naira"); return chart ? { ...chart, type: "bar" } : null; }
   if (name === "sales_by_type") return money?.kinds.length ? { title: "Sales by type" + suffix, type: "pie", unit: "naira", points: money.kinds.map((row) => ({ label: row.name, value: money_(row.gross) })) } : null;
@@ -92,7 +92,8 @@ export function chartFor(report: Insights, name: (typeof chartNames)[number], wh
   if (name === "top_products") return leaders("Best sellers", money?.topItems);
   if (name === "sales_by_school") return leaders("Sales by school", money?.schools);
   if (name === "signups") return line("New people", report.people.timeline, "joined");
-  if (name === "active_people") return line("Active people", report.activity?.timeline, "active");
+  if (name === "signins") return line("People signing in", report.activity?.signInTimeline, "people");
+  if (name === "active_people") return line("App screen viewers", report.activity?.timeline, "active");
   if (name === "sessions") return line("Sessions", report.activity?.timeline, "sessions");
   if (name === "page_views") return line("Page views", report.activity?.timeline, "views");
   if (name === "website_visitors") return line("Website visitors", report.website?.timeline, "visitors");
@@ -131,7 +132,9 @@ async function onceOnly(turn: Turn, kind: "email" | "notice" | "news_post", word
   const twin = await repeats(turn.env, turn.staff.id, { kind } as Prepared, words);
   if (!twin) return null;
   if (twin.status === "PENDING") {
-    if (kind === "email" && twin.subject === words.title && similar(twin.body ?? "", words.body) > 0.97) return { prepared: false, id: twin.id.slice(0, 8), state: actState(twin), tellTheOwner: "This is already waiting for him to press Confirm. Do not prepare it again." };
+    // A strict subset of yesterday's headlines can share every word. Its links still identify a different draft.
+    const postLinks = (value: string) => (value.match(/https:\/\/kampusone\.app\/s\/post\/[a-f0-9-]+/gi) ?? []).join(" ");
+    if (kind === "email" && twin.subject === words.title && postLinks(twin.body ?? "") === postLinks(words.body) && similar(twin.body ?? "", words.body) > 0.97) return { prepared: false, id: twin.id.slice(0, 8), state: actState(twin), tellTheOwner: "This is already waiting for him to press Confirm. Do not prepare it again." };
     await drop(twin.id);
     return null;
   }
@@ -175,7 +178,7 @@ export const chosenSchools = async (turn: Turn, names: string[] | null | undefin
 };
 
 export const tools: Tool[] = [
-  tool("business_report", "How the business is doing in a period: sales, service charges, buyers, sellers, sign-ups, active people, sessions, page views, website visitors and Kira use, each compared with the period before. Charts are optional.",
+  tool("business_report", "Period totals for sales, service charges, buyers, sellers, sign-ups, distinct successful sign-ins, app screen viewers, sessions, page views, website visitors and Kira requests. For live website traffic use today. Optional charts.",
     { period, school, charts: { type: "array", items: { type: "string", enum: [...chartNames] }, description: "Up to 2, shown under your answer" } }, ["period"],
     z.object({ period: z.string().max(30), school: optional, charts: z.array(z.enum(chartNames)).max(6).nullish() }), async (turn, value) => {
       const { scope, label } = await scoped(turn, value.school, "overview.view");
@@ -188,8 +191,8 @@ export const tools: Tool[] = [
           byType: m.kinds.map((row) => ({ type: row.name, payments: row.sales, total: naira(row.gross), platformKeeps: naira(row.service) })), topSellers: m.topSellers.slice(0, 5).map((row) => row.name + ": " + naira(row.gross)), topBuyers: m.topBuyers.slice(0, 5).map((row) => row.name + ": " + naira(row.gross)),
           topProducts: m.topItems.slice(0, 5).map((row) => row.name + ": " + naira(row.gross)), bySchool: m.schools.slice(0, 5).map((row) => row.name + ": " + naira(row.gross)) } } : { sales: "This person may not see money." }),
         people: { total: report.people.total, joined: report.people.joined, change: percent(report.people.joined, report.people.joinedBefore), activeSellers: report.people.sellers },
-        ...(a ? { app: { activePeople: a.active, change: percent(a.active, a.activeBefore), sessions: a.sessions, pageViews: a.views, minutesUsed: a.minutes, topScreens: a.screens.slice(0, 5), platforms: a.platforms } } : {}),
-        ...(w ? { website: { visitors: w.visitors, pageViews: w.views, topPages: w.pages.slice(0, 5), from: w.sources.slice(0, 5) } } : {}),
+        ...(a ? { app: { signedIn: a.signedIn, activePeople: a.active, change: percent(a.active, a.activeBefore), sessions: a.sessions, pageViews: a.views, minutesUsed: a.minutes, topScreens: a.screens.slice(0, 5), platforms: a.platforms } } : {}),
+        ...(w ? { website: { visitors: w.visitors, visitorsInLast5Minutes: w.recentVisitors, pageViews: w.views, topPages: w.pages.slice(0, 5), from: w.sources.slice(0, 5) } } : {}),
         kira: { requests: report.kira.requests, failed: report.kira.failed, liked: report.kira.likes, disliked: report.kira.dislikes, use: report.kira.modes.slice(0, 6) }, waiting: report.queues,
         note: "Sale types: " + Object.values(saleKinds).join(", ") + ". 'platformKeeps' is the service charge and Kira income.",
       };
@@ -215,11 +218,10 @@ export const tools: Tool[] = [
     }),
   tool("scan_content", "Look through public content now for threats, insults, swearing, sexual content, scams and cult recruitment. Private messages are never read.", { days: { type: "integer", minimum: 1, maximum: 365 }, kinds: { type: "array", items: { type: "string", enum: [...contentKinds] } }, school }, ["days"],
     z.object({ days: z.coerce.number().int().min(1).max(365), kinds: z.array(z.enum(contentKinds)).nullish(), school: optional }), async (turn, value) => {
-      const { scope, label } = await scoped(turn, value.school, "content.manage"), result = await scanContent(turn.env, { scope, days: value.days, kinds: value.kinds as ContentKind[] | undefined });
-      if (result.unread) Object.assign(result, { honest: `No AI model was free, so ${result.unread} of them were only checked for known words, not for what they mean. Say so.` });
-      const rows = await reviewQueue(turn.env, scope, "OPEN", null, 20);
+      const { scope, label } = await scoped(turn, value.school, "content.manage"), { matches: rows = [], ...result } = await scanContent(turn.env, { scope, days: value.days, kinds: value.kinds as ContentKind[] | undefined, includeMatches: true });
+      if (result.unread) Object.assign(result, { honest: `${result.unread} texts received word checks only. Mention the incomplete review.` });
       turn.found = rows.slice(0, 8).map((row) => ({ kind: row.kind, id: row.content_id }));
-      return { where: label, days: value.days, ...result, waiting: rows.map((row) => ({ kind: row.kind, id: row.content_id, title: row.title, text: row.excerpt.slice(0, 240), problem: row.label, why: row.reason, severity: row.severity, author: row.author, school: row.school })) };
+      return { where: label, days: value.days, kinds: value.kinds, ...result, waiting: rows.map((row) => ({ kind: row.kind, id: row.content_id, title: row.title, text: row.excerpt.slice(0, 240), problem: row.label, why: row.reason, severity: row.severity, author: row.author, school: row.school })) };
     }),
   tool("campus_news", "Search public news feeds for recent stories about Nigerian campuses. Returns headlines, sources, links and the listed schools each story names.", { topic: text("Optional topic, such as ASUU strike, NELFUND, matriculation"), schools: list("School names, or empty for all"), days: { type: "integer", minimum: 1, maximum: 14 } }, ["days"],
     z.object({ topic: optional, schools: z.array(z.string().max(160)).max(6).nullish(), days: z.coerce.number().int().min(1).max(14) }), async (turn, value) => {

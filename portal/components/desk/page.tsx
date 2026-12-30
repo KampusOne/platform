@@ -6,7 +6,7 @@ import { Bones, Empty } from "./ui";
 
 /** Each room is fetched the first time it is opened, so the first screen stays light. */
 const views: Record<string, ComponentType> = {
-  "": lazy(() => import("./rooms/today")), alerts: lazy(() => import("./rooms/alerts")), noah: lazy(() => import("./rooms/noah-page")),
+  "": lazy(() => import("./rooms/today")), reports: lazy(() => import("./rooms/reports")), alerts: lazy(() => import("./rooms/alerts")), noah: lazy(() => import("./rooms/noah-page")),
   growth: lazy(() => import("./rooms/marketing")), "growth/product": lazy(() => import("./rooms/product")), "growth/sales": lazy(() => import("./rooms/sales")),
   finance: lazy(() => import("./rooms/money")), "finance/orders": lazy(() => import("./rooms/orders")), "finance/payouts": lazy(() => import("./rooms/payouts")), "finance/refunds": lazy(() => import("./rooms/refunds")), "finance/fees": lazy(() => import("./rooms/fees")),
   people: lazy(() => import("./rooms/people")), support: lazy(() => import("./rooms/support")), sellers: lazy(() => import("./rooms/applications")), "sellers/active": lazy(() => import("./rooms/sellers")), "sellers/stores": lazy(() => import("./rooms/shops")), "people/staff": lazy(() => import("./rooms/staff")),

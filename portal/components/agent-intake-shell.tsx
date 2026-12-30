@@ -10,18 +10,22 @@ export function AgentIntakeShell({
   children,
   title,
   description,
+  headingClassName,
+  className = "",
   approved = false,
 }: {
   children: ReactNode;
   title: string;
   description: string;
+  headingClassName?: string;
+  className?: string;
   approved?: boolean;
 }) {
   const { user, signOut } = usePortalAuth();
   const [error, setError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
   return (
-    <div className={styles.root}>
+    <div className={[styles.root, className].join(" ")}>
       <header className={styles.siteHeader}>
         <Link href="/agents" aria-label="KampusOne agents home">
           <Image
@@ -70,7 +74,7 @@ export function AgentIntakeShell({
             {error}
           </p>
         )}
-        <header className={styles.pageHeading}>
+        <header className={headingClassName ?? styles.pageHeading}>
           <p className={styles.kicker}>KampusOne agents</p>
           <h1>{title}</h1>
           <p>{description}</p>

@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { encode } from "jpeg-js";
 import { AppError } from "../lib/errors";
 import type { Bindings, Variables } from "../types";
+import { publicBylines } from "./website-team";
 import { websiteRoutes } from "./website";
 
 const state = vi.hoisted(() => ({ scope: vi.fn(), audit: vi.fn() }));
@@ -63,6 +64,19 @@ beforeEach(() => {
 });
 
 describe("website team directory", () => {
+  it("shares a portrait across matching articles without putting a blog author in the team stack", async () => {
+    expect((await write({ ...draft, bylineOnly: true, published: true, jpeg })).status).toBe(200);
+    const first = await read(), author = first.members[0]!;
+    expect(await (await get("team")).text()).not.toContain(draft.name);
+    const byline = await publicBylines(env);
+    expect(byline({author_name:" EXAMPLE  Person "}).author_photo).toBe(author.photo);
+    expect((await get("team/photo/" + author.photo)).status).toBe(200);
+    expect((await write({ ...draft, name:"example person", revision:first.revision, bylineOnly:true, published:true })).status).toBe(409);
+    expect((await write({ ...draft, revision:first.revision, id:author.id })).status).toBe(200);
+    expect((await publicBylines(env))({author_name:draft.name}).author_photo).toBeNull();
+    expect((await get("team/photo/" + author.photo)).status).toBe(404);
+  });
+
   it("requires sign-in and a global grant for each operation", async () => {
     expect((await get("admin/team")).status).toBe(401);
     expect((await write(draft, "PUT", false)).status).toBe(401);

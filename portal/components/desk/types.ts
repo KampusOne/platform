@@ -6,8 +6,8 @@ export type Insights = {
   period: Period; generatedAt: string;
   money: { sales: number; gross: number; service: number; delivery: number; sellers: number; previous: { sales: number; gross: number; service: number }; kinds: { kind: string; name: string; sales: number; gross: number; service: number; delivery: number; previousSales: number; previousGross: number; previousService: number }[]; timeline: Slot[]; schools: Leader[]; topSellers: Leader[]; topBuyers: Leader[]; topItems: Leader[] } | null;
   people: { total: number; joined: number; joinedBefore: number; sellers: number; timeline: Slot[]; schools: { name: string; total: number; joined: number }[] };
-  activity: { sessions: number; sessionsBefore: number; minutes: number; views: number; viewsBefore: number; active: number; activeBefore: number; timeline: Slot[]; screens: { name: string; views: number; people: number }[]; platforms: { name: string; views: number; people: number }[] } | null;
-  website: { views: number; visitors: number; viewsBefore: number; visitorsBefore: number; timeline: Slot[]; pages: { name: string; views: number; visitors: number }[]; sources: { name: string; views: number; visitors: number }[] } | null;
+  activity: { signedIn?: number; signInTimeline?: Slot[]; sessions: number; sessionsBefore: number; minutes: number; views: number; viewsBefore: number; active: number; activeBefore: number; timeline: Slot[]; screens: { name: string; views: number; people: number }[]; platforms: { name: string; views: number; people: number }[] } | null;
+  website: { recentVisitors?: number | null; views: number; visitors: number; viewsBefore: number; visitorsBefore: number; timeline: Slot[]; pages: { name: string; views: number; visitors: number }[]; sources: { name: string; views: number; visitors: number }[] } | null;
   kira: { requests: number; failed: number; likes: number; dislikes: number; modes: { mode: string; requests: number; people: number; failed: number; likes: number; dislikes: number }[] };
   queues: Partial<Record<"reviews" | "reports" | "applications" | "products" | "materials" | "support" | "payouts" | "disputes" | "jobs", number>>;
 };

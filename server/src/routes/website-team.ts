@@ -18,6 +18,7 @@ const fields = z.object({
   role: z.string().trim().min(1).max(100),
   bio: z.string().trim().max(360),
   published: z.boolean(),
+  bylineOnly: z.boolean().optional(),
 }).strict();
 const member = fields.extend({ id: identifier, photo: identifier.nullable() });
 const revision = z.string().min(1).max(80);
@@ -74,6 +75,11 @@ async function change(c: Context<Environment>, data: z.infer<typeof draft> | z.i
   let newPhoto: string | undefined;
   if ("name" in data) {
     if (data.position > next.length + 1 || next.length >= 100) throw conflict();
+    const bylineOnly = data.bylineOnly ?? old?.bylineOnly ?? false;
+    if (data.published && (bylineOnly || next.some(other => other.bylineOnly)) &&
+        (bylineKey(data.name) === "kampusone team" || next.some(other => other.published && bylineKey(other.name) === bylineKey(data.name)))) {
+      throw new AppError(409, "CONFLICT", "That byline already exists. Choose the saved profile or use a distinct full name.");
+    }
     let photo = data.jpeg === null ? null : old?.photo ?? null;
     if (data.jpeg) {
       const bytes = portrait(data.jpeg);
@@ -82,7 +88,7 @@ async function change(c: Context<Environment>, data: z.infer<typeof draft> | z.i
       photo = newPhoto;
     }
     next.splice(data.position - 1, 0, {
-      id, name: data.name, role: data.role, bio: data.bio, published: data.published, photo,
+      id, name: data.name, role: data.role, bio: data.bio, published: data.published, photo, ...(bylineOnly ? { bylineOnly: true } : {}),
     });
   }
   // A stale editor must never restore a removed member or overwrite a newer photo.
@@ -105,13 +111,29 @@ async function change(c: Context<Environment>, data: z.infer<typeof draft> | z.i
   return c.json({ saved: true, id });
 }
 
+// Articles already store a public byline. Match it to a published portrait without
+// sending draft names, photos or the private directory to the public blog.
+const bylineKey = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+export async function publicBylines(env: Bindings) {
+  const { members } = await current(env);
+  const photos = new Map<string, string | null>();
+  for (const person of members) {
+    if (!person.published) continue;
+    const key = bylineKey(person.name);
+    photos.set(key, photos.has(key) ? null : person.photo);
+  }
+  return (article: Record<string, unknown>) => ({
+    ...article, author_photo: photos.get(bylineKey(String(article.author_name))) ?? null,
+  });
+}
+
 // Registered after the website router's /admin/* authentication middleware.
 export function createTeamRouter(globalAccess: Access) {
   const routes = new Hono<Environment>();
   routes.get("/team", async c => {
     const { members } = await current(c.env);
     c.header("Cache-Control", "no-store");
-    return c.json({ members: members.filter(person => person.published).map(({ id, name, role, bio, photo }) => ({ id, name, role, bio, photo })) });
+    return c.json({ members: members.filter(person => person.published && !person.bylineOnly).map(({ id, name, role, bio, photo }) => ({ id, name, role, bio, photo })) });
   });
   routes.get("/team/photo/:id", async c => {
     const id = z.string().uuid().safeParse(c.req.param("id"));

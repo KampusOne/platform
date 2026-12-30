@@ -7,6 +7,7 @@ export type Room = { id: string; label: string; icon: IconName; sections: Sectio
 export const rooms: Room[] = [
   { id: "today", label: "Today", icon: "today", sections: [
     { path: "", icon: "today", label: "Today", title: "Today", need: "overview.view", also: "home overview alerts pending waiting" },
+    { path: "reports", icon: "chart", label: "Reports", title: "Reports and milestones", need: "analytics.view", also: "daily sign ins sales milestones goals statistics downloads CSV" },
     { path: "alerts", icon: "bell", label: "Alerts", title: "Alerts", need: "overview.view", also: "notifications activity feed news" },
   ] },
   { id: "growth", label: "Growth", icon: "growth", sections: [

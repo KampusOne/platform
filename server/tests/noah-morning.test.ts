@@ -70,6 +70,10 @@ beforeAll(async () => {
   await db.query("insert into app_private.email_delivery_controls(singleton) values(true) on conflict do nothing");
   await db.query("insert into app_private.email_personas(id,display_name) values($1,'KampusOne')", [persona]).catch(async () => { await db.query("insert into app_private.email_personas(id,display_name,description,created_by,updated_by) values($1,'KampusOne','Test',$2,$2)", [persona, owner]); });
   token = (await createSession(env, { id: owner, email: "gideon@example.invalid", roles: ["STUDENT"], operatorRoles: ["PLATFORM_ADMIN"], universityId: school })).accessToken;
+  // The owner signs in during setup. A second person signs in twice. Resumes and failed attempts do not count.
+  await db.query(`insert into app_private.audit_events(actor_user_id,university_id,action,target_type,outcome)
+    values ($1,$3,'auth.signin','session','succeeded'),($1,$3,'auth.signin','session','succeeded'),
+           ($2,$3,'auth.resume','session','succeeded'),($2,$3,'auth.signin','session','failed')`, [student, other, school]);
   vi.stubGlobal("fetch", async () => Response.json({ ok: true }));
 }, 120_000);
 beforeEach(() => { steps = "gone"; asked.length = 0; thread = null; restingPlaces().clear(); });
@@ -78,22 +82,67 @@ afterAll(async () => { vi.unstubAllGlobals(); await db?.close(); });
 describe("the morning of 30 December, without a model", () => {
   it("names the people who logged in, also when he asks in two steps", async () => {
     const first = (await say("How many users signed in today")).text;
-    expect(first).toMatch(/^\d (?:person|people) logged in and used the app today:\n/); expect(first).toContain("Onos Shadow (@cranos), UNIBEN"); expect(first).toMatch(/on Android/);
+    expect(first).toMatch(/^2 people signed in today:\n/); expect(first).toContain("Onos Shadow (@cranos), UNIBEN"); expect(first).toMatch(/on Android/);
     for (const follow of ["Who and what school", "What are their names", "names", "Logged in too?"]) expect((await say(follow)).text, follow).toContain("Onos Shadow (@cranos), UNIBEN");
     expect((await say("who logged in yesterday")).text).toMatch(/yesterday/);
     expect(asked).toHaveLength(0);
     // The old questions about the size of the crowd stay what they were.
     expect((await say("how many users do we have")).text).toMatch(/4 active users/);
   });
+  it("reports distinct recent visitors and separates logins from screen views", async () => {
+    await db.query("insert into app_private.website_visits(visitor,path) values (repeat('a',24),'/'),(repeat('a',24),'/team')");
+    const daily = await say("daily report");
+    expect(daily.text).toContain("2 people signed in. 0 people viewed an app screen.");
+    expect(daily.text).toContain("1 distinct visitor and 2 page views. 1 distinct visitor in the last 5 minutes.");
+    expect((await say("weekly report")).text).not.toContain("last 5 minutes");
+    expect(asked).toHaveLength(0);
+  });
+  it("keeps the campus, time and metric across follow ups and refreshes only on request", async () => {
+    const uni = id(2);
+    await db.query("insert into public.universities(id,name,slug,updated_at) values($1,'Example Institute','example-institute',now())", [uni]);
+    await db.query("update public.profiles set university_id=$1 where user_id=$2", [uni, other]);
+    const event = (person: string, campus: string) => db.query("insert into app_private.audit_events(actor_user_id,university_id,action,target_type,outcome) values($1,$2,'auth.signin','session','succeeded')", [person, campus]);
+    try {
+      await event(other, uni);
+      const first = await say("How many ppl logged in at UNIBEN today");
+      expect(first.text).toMatch(/^2 people signed in at UNIBEN today/);
+      await event(paper, school);
+      for (const follow of ["Who and what school", "Their devices", "What are their names"]) {
+        const answer = await say(follow);
+        expect(answer.text).toMatch(/^2 people signed in at UNIBEN today/);
+        expect(answer.text).not.toMatch(/Ada Obi|KampusOne Newsletter/);
+      }
+      expect((await say("Check again")).text).toMatch(/^3 people signed in at UNIBEN today/);
+      expect((await say("What about yesterday?")).text).toMatch(/^Nobody signed in at UNIBEN yesterday/);
+      expect((await say("Their names")).text).toMatch(/^Nobody signed in at UNIBEN yesterday/);
+      expect((await say("Who used the app today?")).text).toMatch(/^2 people used the app today/);
+      expect((await say("Signed up too?")).text).toMatch(/^4 people joined today/);
+      expect((await say("Their names")).text).toContain("Ada Obi");
+      expect(asked).toHaveLength(0);
+    } finally {
+      await db.query("update public.profiles set university_id=$1 where user_id=$2", [school,other]);
+    }
+  });
   it("audits the feed, says how, and takes down what it listed by number", async () => {
     const threat = await post(41, "If adeze catch you in school I'm going to kill you, you are mad and stupid", "If adeze catch you in school I'm going to kill you, you are mad and stupid"), scam = await post(42, "Send your OTP and double your money today", "Send your OTP and double your money today"), fine = await post(43, "Library opens at 8", "The library opens at eight on Monday.");
     const answer = (await say("Audit the feeds and check for offensive post")).text;
-    expect(answer).toMatch(/^I checked \d+ public texts from the last 7 days/); expect(answer).toMatch(/I could only look for known words, because no AI model was free/); expect(answer).toMatch(/2 things break the rules and wait for you:/);
+    expect(answer).toMatch(/^I checked \d+ public texts from the last 7 days/); expect(answer).toMatch(/word checks only/); expect(answer).toMatch(/2 matches need review from this scan \(2 newly flagged\)/);
     expect(answer).toContain(link(threat)); expect(answer).toContain(link(scam)); expect(answer).not.toContain(link(fine));
-    const number = /^(\d)\. .*going to kill you.*$/m.exec(answer)![1];
+    const repeated = (await say("Check again")).text;
+    expect(repeated).toMatch(/2 matches need review from this scan \(0 newly flagged\)/);
+    const number = /^(\d)\. .*going to kill you.*$/m.exec(repeated)![1];
     expect((await say("take down " + number)).text).toMatch(/^It is down: the post by Onos Shadow/);
     expect((await rows<{ status: string }>("select status::text from public.feed_posts where id=$1", [threat]))[0]!.status).toBe("ARCHIVED"); expect((await rows<{ status: string }>("select status::text from public.feed_posts where id=$1", [scam]))[0]!.status).toBe("PUBLISHED");
     expect((await say("Check again")).text).not.toMatch(/going to kill you/);
+  });
+  it("keeps a scoped audit separate from unrelated pending cases", async () => {
+    await db.query("update public.feed_posts set updated_at=now()-interval '6 days',published_at=now()-interval '6 days',created_at=now()-interval '6 days' where id=$1", [id(42)]);
+    const recent = await post(47, "Exam scam", "Double your money on the exam today.");
+    const result = await say("Audit the feed at UNIBEN for the last 2 days");
+    expect(result.text).toContain("last 2 days at University of Benin");
+    expect(result.text).toContain(link(recent));
+    expect(result.text).not.toContain(link(id(42)));
+    expect((await say("Check again")).text).toContain("last 2 days at University of Benin");
   });
   it("gives his opinion on a post, and takes it down when he says so", async () => {
     const bad = await post(44, "You are mad and stupid, all of you in 200 level", "You are mad and stupid, all of you in 200 level"), good = await post(45, "Free tutorial on Kirchhoff tonight", "Free tutorial on Kirchhoff tonight");
@@ -110,6 +159,32 @@ describe("the morning of 30 December, without a model", () => {
     const mail = (await rows<{ subject: string; body: string; design: { button: { url: string; label: string } } }>("select subject,body,design from app_private.email_campaigns order by created_at desc limit 1"))[0]!;
     expect(mail.subject).toBe("Campus headlines for today"); expect(mail.design.button.url).toBe("https://kampusone.app/s/profile/" + paper); expect(mail.body).toContain("## TETFund ranks second in ICPC scorecard\nThe fund placed second among 388 agencies. Tribune reports.\n[Read it in the app](" + link(id(51)) + ")");
     expect(mail.body.match(/TETFund/g)).toHaveLength(1);
+  });
+  it("pins selected published posts to the list shown and checks they are still live", async () => {
+    const one = await post(53, "Library hours extended", "The reading rooms now stay open later.");
+    const two = await post(54, "Bursary deadline extended", "Applications close on the last Friday.");
+    await db.query("update public.feed_posts set author_user_id=$1,published_at=now() where id in ($2,$3)", [paper, one, two]);
+    const published = (await say("What did you post on the newsletter account today?")).text;
+    expect(published).toContain("1. Library hours extended");
+    expect(published).toContain("2. Bursary deadline extended");
+    expect((await say("Email both?")).actions).toHaveLength(0);
+    const invalid = await say("Email only 1 and 12 to everyone");
+    expect(invalid.actions).toHaveLength(0);
+    const fresh = await post(55, "New scholarship", "Applications are now open.");
+    await db.query("update public.feed_posts set author_user_id=$1,published_at=now() where id=$2", [paper, fresh]);
+    const ready = await say("Email only 2 to everyone");
+    expect(ready.actions).toHaveLength(1);
+    expect(ready.text).toContain("Bursary deadline extended");
+    expect(ready.text).not.toContain("Library hours");
+    const selected = await say('“Library hours extended” and “Bursary deadline extended” these ones specifically');
+    expect(selected.actions).toHaveLength(0);
+    expect(selected.text).not.toContain("New scholarship");
+    await db.query("update public.feed_posts set status='ARCHIVED' where id=$1", [two]);
+    const stale = await say("Email both to everyone");
+    expect(stale.actions).toHaveLength(0);
+    expect(stale.text).toContain("unavailable");
+    expect((await say("Send it")).text).toContain("older draft");
+    expect(asked).toHaveLength(0);
   });
   it("says where the news comes from, looks when he asks, and understands no wam", async () => {
     expect((await say("Where do you get news from")).text).toMatch(/^From the campus and education pages of Punch, .* and BusinessDay/);
