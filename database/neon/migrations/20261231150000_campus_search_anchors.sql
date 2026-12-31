@@ -1,6 +1,6 @@
 -- Each point is a search anchor, never a verified entrance or boundary.
 -- See docs/maps/campus-coverage.csv and mobile/public/maps/campus-sources.txt.
--- The 65 town previews and all archived or previously entered sites are intentionally excluded.
+-- The 63 town previews and all archived or previously entered sites are intentionally excluded.
 insert into public.institution_campuses(id,institution_id,name,slug,latitude,longitude,source_url,status)
 select r.id,r.u,r.name,r.slug,r.y,r.x,r.source,'PUBLISHED'
 from jsonb_to_recordset($anchors$[
@@ -229,7 +229,9 @@ from jsonb_to_recordset($anchors$[
 {"u":"9960125e-8635-4660-b835-af56a9907837","id":"3ff70f25-c10f-58dd-a89b-a20762521b6f","slug":"wd-q7987775","name":"Campus area","x":5.6888094,"y":5.9981127,"source":"https://www.wikidata.org/entity/Q7987775"},
 {"u":"784a6f7c-6d05-435d-85a2-c7c6d91efad1","id":"8cc36ba3-ae3f-5f0c-a196-3eba82c12594","slug":"wd-q108770468","name":"Campus area","x":4.1908,"y":7.6241,"source":"https://www.wikidata.org/entity/Q108770468"},
 {"u":"7bea4e36-c704-46e3-8fe0-f6dae3b3e381","id":"5a7786e0-e9df-5f44-bcaf-7babbec6828d","slug":"wd-q133499828","name":"Campus area","x":6.873043,"y":4.967912,"source":"https://www.wikidata.org/entity/Q133499828"},
-{"u":"f35c7dbf-920a-4cfc-b1a2-52ba4f4e736d","id":"a57be072-c617-56f3-98b3-597059a0c2ad","slug":"wd-q100351283","name":"Campus area","x":6.0448891,"y":12.569853,"source":"https://www.wikidata.org/entity/Q100351283"}
+{"u":"f35c7dbf-920a-4cfc-b1a2-52ba4f4e736d","id":"a57be072-c617-56f3-98b3-597059a0c2ad","slug":"wd-q100351283","name":"Campus area","x":6.0448891,"y":12.569853,"source":"https://www.wikidata.org/entity/Q100351283"},
+{"u":"b6e2cc67-38b4-40e6-834f-08346200511c","id":"aebac0a0-21b6-5322-8602-5d82725f632b","slug":"osm-way-745380537","name":"Oto/Ijanikin","x":3.1118932,"y":6.5000159,"source":"https://www.openstreetmap.org/way/745380537"},
+{"u":"1b6b9a35-f620-4565-911e-26fe166d3a55","id":"73a78f4e-2e03-526a-8267-0e62cecd466f","slug":"osm-way-198322773","name":"Pankshin","x":9.3915158,"y":9.3403663,"source":"https://www.openstreetmap.org/way/198322773"}
 ]$anchors$::jsonb) r(u uuid,id uuid,slug text,name text,x numeric,y numeric,source text)
 join public.universities u on u.id=r.u and u.deleted_at is null
 where not exists (

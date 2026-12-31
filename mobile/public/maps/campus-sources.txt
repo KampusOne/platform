@@ -1,4 +1,4 @@
-KampusOne campus atlas · Nigeria · 30 December 2026
+KampusOne campus atlas · Nigeria · 31 December 2026
 
 Coordinates are longitude, latitude in WGS84. A campus outline is an OpenStreetMap
 feature, not a surveyed or university-certified boundary. A campus area is a search
@@ -12,6 +12,14 @@ https://opendatacommons.org/licenses/odbl/1-0/
 UNIBEN also includes OSM shapes from KampusOne’s 2026-10-01 extract.
 Nigeria extract from Geofabrik, 2026-12-30
 https://download.geofabrik.de/africa/nigeria.html
+The Oto/Ijanikin and Pankshin outlines and nearby features came from
+the OpenStreetMap API on 31 December 2026. The universities identify
+these sites by their predecessor colleges. The boundaries and paths
+are community-mapped. Campus gate positions still need confirmation.
+https://www.openstreetmap.org/way/745380537
+https://www.lasued.edu.ng/
+https://www.openstreetmap.org/way/198322773
+https://fuep.edu.ng/about
 Selected and filtered by campus or search radius. Path segments are clipped at
 existing vertices. Buildings and attributes were simplified for offline use.
 The adapted OSM database is available on the same ODbL terms, as the packed

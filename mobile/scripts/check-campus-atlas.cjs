@@ -63,9 +63,20 @@ for(const school of file.schools){
   }
   if(routed)schoolsWithPaths++;
 }
-assert.equal(area,65);
-assert.equal(outlines,79);
-assert.ok(studied>=255);
+assert.equal(area,63);
+assert.equal(outlines,81);
+assert.equal(studied,276);
+assert.equal(schoolsWithPaths,254);
+for(const [name,slug,expectedPaths,expectedBuildings] of [
+  ['LASUED','osm-way-745380537',26,161],
+  ['FUEP','osm-way-198322773',19,165],
+]){
+  const u=file.schools.find(s=>s.shortName===name);
+  const campus=openAtlas(u.id,slug);
+  assert.equal(campus.entry.precision,'outline');
+  assert.equal(campus.paths.length,expectedPaths);
+  assert.equal(campus.features.filter(f=>f.properties.building).length,expectedBuildings);
+}
 const b=file.branches.find(c=>c.slug==='ugbowo');
 assert.equal(combineCampuses(b.u,[{id:'live',slug:'ugbowo',name:'Ugbowo',latitude:'6',longitude:'5'}])[0].id,'live');
 assert.deepEqual(mergePlaces([{name:'Faculty of Law',id:'1'}],[{name:'Faculty of law',id:'2'}]),[{name:'Faculty of Law',id:'1'}]);
