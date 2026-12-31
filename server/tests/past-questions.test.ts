@@ -149,6 +149,14 @@ describe("teaching from it", () => {
     expect(now(told("give me 3 questions", { earlier })).match(/past question, question \d/g)).toEqual(["past question, question 2", "past question, question 3", "past question, question 4"]);
     expect(now(told("next one", { earlier: algebra }))).toMatch(/^NOW: every printed question has been asked already/);
   });
+  it("goes on with the part that was not asked yet, before the next question", () => {
+    const earlier = "Student: Ask me the questions one at a time.\nKira: From your UNIBEN 2024/2025 MTH 110 past question, question 1 (a): (a) State the binomial theorem for a positive integer n. Your turn.";
+    const words = now(told("Next question", { earlier }));
+    expect(words).toMatch(/^NOW: part \(b\) of question 1 has not been asked yet/); expect(words).toContain("question 1 [Page 1], part (b)"); expect(words).toContain("(b) Use it to expand"); expect(words).not.toContain("State the binomial theorem");
+    expect(now(told("test me on progression, the ones about arithmetic with first terms", { earlier }))).toContain("question 4 [Page 2]");
+    expect(now(told("Next question", { earlier: earlier + "\nStudent: Next question\nKira: Part (b): Use it to expand (2 + 3x)^4 and give the term in x^3." }))).toContain("question 2 [Page 1]");
+    expect(told("Next question")).toContain("Ask one question at a time, whole");
+  });
   it("follows the pattern of the question they talk about when a similar one is wanted", () => {
     const earlier = "Student: Ask me a question\nKira: From your UNIBEN 2024/2025 MTH 110 past question, question 4: The 5th term of an arithmetic progression is 17 and the 9th term is 33. Find the first term and the common difference.";
     for (const wish of ["Okay, give me another question that is similar to this pattern", "abeg set another one like this", "one more with different numbers"]) { const words = now(told(wish, { earlier })); expect(words).toContain("wants a new question in the pattern"); expect(words).toContain("question 4 [Page 2]"); }
@@ -159,8 +167,26 @@ describe("teaching from it", () => {
     const earlier = "Student: Next question\nKira: From your UNIBEN 2024/2025 MTH 110 past question, question 5: Solve the equation sin 2θ = cos θ for 0° ≤ θ ≤ 360°.";
     for (const wish of ["Show me the solution", "I don't understand, explain", "give me a hint and the answer"]) expect(now(told(wish, { earlier }))).toMatch(/^NOW: this is most likely about the question you two are working on, .+question 5 \[Page 3\]/);
     // Her own question is on the table now, so no printed one is put in its place.
-    expect(now(told("Show me the solution", { earlier: earlier + "\nStudent: One more like it\nKira: New question, in the style of question 5: Solve sin 2x = sin x for 0° ≤ x ≤ 180°." }))).toBe("");
+    const own = "\nStudent: One more like it\nKira: **New question, in the style of question 5 [1]:**\n\n> Solve sin 2x = sin x for 0° ≤ x ≤ 180°.";
+    for (const more of ["", "\nStudent: Show me the solution\nKira: **Solution**\n1. Write sin 2x as 2 sin x cos x."]) {
+      const words = now(told("explain step by step", { earlier: earlier + own + more }));
+      expect(words).toMatch(/^NOW: this is most likely about the new question that you wrote yourself, not about a printed one/); expect(words).toContain('"""\nSolve sin 2x = sin x for 0° ≤ x ≤ 180°.\n"""'); expect(words).not.toContain("cos θ");
+    }
+    // A later printed one is on the table again.
+    expect(now(told("Show me the solution", { earlier: own.trim() + "\nStudent: Next question\nKira: From your UNIBEN 2024/2025 MTH 110 past question, question 5: Solve the equation sin 2θ = cos θ for 0° ≤ θ ≤ 360°." }))).toContain("question 5 [Page 3]");
+    // Another one takes other numbers than the ones before.
+    expect(now(told("One more like it", { earlier: earlier + own }))).toContain('You wrote these already, so take others: "Solve sin 2x = sin x for 0° ≤ x ≤ 180°."');
     expect(now(told("Which topics come up most often?"))).toContain("Group them by topic"); expect(now(told("Ask me the questions one at a time."))).toContain("question 1 [Page 1]");
+  });
+  it("marks the answer to the question that she has just asked", () => {
+    const asked = "Student: Next question\nKira: From your UNIBEN 2024/2025 MTH 110 past question, question 5: Solve the equation sin 2θ = cos θ for 0° ≤ θ ≤ 360°.";
+    const words = now(told("θ = 30, 90, 150 and 270", { earlier: asked }));
+    expect(words).toMatch(/^NOW: you have just asked UNIBEN 2024\/2025 MTH 110 past question, question 5 \[Page 3\]/); expect(words).toContain("say what is right"); expect(words).toContain("When he asks something else, answer that");
+    expect(now(told("x = 0, 60, 180", { earlier: asked + "\nStudent: One more like it\nKira: New question, in the style of question 5: Solve sin 2x = sin x for 0° ≤ x ≤ 180°." }))).toContain("your own new question");
+    expect(now(told("okay thanks", { earlier: asked + "\nStudent: Show me the solution\nKira: **Solution to question 5**\n1. 2 sin θ cos θ = cos θ, so cos θ = 0 or sin θ = 1/2." }))).toBe("");
+    // The pairs of a notebook read the same.
+    const pair = notebookTalk(notebook("x = 3 or 4", JSON.stringify({ question: "One more like it", answer: "**New question, in the style of question 2 [1]:**\n\n> Solve the quadratic equation\n> \\[\n> x^{2} - 7x + 12 = 0\n> \\]" })));
+    expect(now(sourceTeaching(studyOf(notebook("x"), schools), pair)!)).toContain('your own new question:\n"""\nSolve the quadratic equation\n\\[\nx^{2} - 7x + 12 = 0\n\\]\n"""');
   });
   it("puts the question that the student names in front of her", () => {
     expect(now(told("Solve question 3"))).toMatch(/^NOW: the student means UNIBEN 2024\/2025 MTH 110 past question, question 3 \[Page 2\]/);
