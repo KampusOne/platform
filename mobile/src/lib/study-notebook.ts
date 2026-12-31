@@ -135,6 +135,20 @@ export function parseCards(text: string): Flashcard[] {
   return items.slice(0, 24);
 }
 
+const paperHead = /\b(?:19|20)\d\d\s*[/–—-]\s*(?:19|20)?\d\d\b|\b(?:semester|degree|final)\s+exam|\bpast questions?\b|\bexaminations?\b/i;
+/** "PHY 101 2018/2019 SESSION" stands above the questions of that year. */
+function headingOf(line: string) {
+  const plain = line.trim(), letters = plain.replace(/[^A-Za-z]/g, "");
+  if (plain.length < 6 || plain.length > 110 || /[.?,]$/.test(plain) || !paperHead.test(plain)) return "";
+  return letters.replace(/[^A-Z]/g, "").length > letters.length * 0.6 || plain.split(/\s+/).length < 10 ? plain : "";
+}
+/** Whether a source is a past question, a test or a sheet of exercises. */
+export function holdsQuestions(text: string) {
+  const start = text.slice(0, 60000);
+  return (start.match(/^\s*(?:question\s+\w+|\(?\d{1,3}\s*[.)]\s*(?:\(?[a-h][.)]\s*)?(?=[A-Z("“]))/gim) ?? []).length >= 3 &&
+    /\b(?:past questions?|examinations?|answer (?:all|any|only)|\d\s*(?:marks?|mks?)|which of the following|exercises?)\b/i.test(start);
+}
+
 function excerpts(text: string, query: string, max: number) {
   if (text.length <= max) return text;
   const size = Math.min(920, Math.max(180, Math.floor((max - 70) / 3)));
@@ -163,19 +177,30 @@ function excerpts(text: string, query: string, max: number) {
   // even when the question hits the middle of a long page.
   const pages=text.split(/(?=^\[Page \d+\]\s*$)/gim);
   const requested=Number(/\bpage\s+(\d+)/i.exec(query)?.[1]);
+  const wanted=/\b(?:question|number|no\.?|q)\s*(\d{1,3})\b/i.exec(query)?.[1];
+  const asked=wanted?new RegExp("^\\s*(?:question\\s+|q\\s*)?\\(?"+wanted+"\\s*[a-h.)(]","im"):undefined;
+  // An excerpt from the middle of a past question still says which paper it belongs to.
+  let head="";
   for(const page of pages){
     const match=/^\[Page (\d+)\]\s*/i.exec(page);
     const label=match?"[Page "+match[1]+"]\n":"";
     const content=page.slice(match?.[0].length??0);
-    for(let offset=0;offset<content.length;offset+=size){
-      const chunk=label+content.slice(offset,offset+size);
+    for(let offset=0;offset<content.length;){
+      let end=Math.min(content.length,offset+size);
+      // Whole lines, so that a question isn't cut in the middle.
+      const line=end<content.length?content.lastIndexOf("\n",end):-1;
+      if(line>offset+size*.55)end=line;
+      const piece=content.slice(offset,end), titles=piece.split("\n").map(headingOf).filter(Boolean);
+      const chunk=label+(head && !piece.trimStart().startsWith(titles[0]||"\n")?head+"\n":"")+piece;
       const lower=chunk.toLowerCase();
-      const weight=Number(match?.[1])===requested ? 50 : 0;
+      const weight=(Number(match?.[1])===requested ? 50 : 0)+(asked?.test(piece)?6:0);
       blocks.push({i:blocks.length,chunk,score:words.reduce((s,w)=>s+(lower.includes(w)?1:0),weight)});
+      head=titles.at(-1)??head;
+      offset=end;
     }
   }
   if(!blocks.length)return "[No readable excerpts]";
-  const count=Math.min(blocks.length,Math.max(1,Math.floor((max-42)/(size+22))));
+  const count=Math.min(blocks.length,Math.max(1,Math.floor((max-42)/(size+22+(head?70:0)))));
   const picked = blocks.some((b) => b.score)
     ? blocks
         .sort((a, b) => b.score - a.score)
@@ -228,6 +253,9 @@ export function notebookInput(book: Book, kind: Kind | "chat", question: string,
       : "") +
     context +
     "\n\n";
+  // "One more like that" says little by itself. The answer before it holds the question that is meant.
+  const before = kind === "chat" ? book.chat.filter((e) => e.refs.join() === refs.join()).at(-1) : undefined;
+  const looking = question + " " + (before?.question ?? "") + (before && question.length < 90 ? " " + before.text.slice(0, 500) : "");
   const file = selected.find((s) => s.mediaId && s.kind === "pdf");
   const room = file ? 27000 : 19600 - intro.length;
   const each = Math.floor(room / selected.length);
@@ -239,7 +267,7 @@ export function notebookInput(book: Book, kind: Kind | "chat", question: string,
         "] " +
         s.name.replace(/[\r\n]/g, " ").slice(0, 100) +
         "\n" +
-        excerpts(s.text, question+" "+(kind==="chat" ? book.chat.filter(e=>e.refs.join()===refs.join()).at(-1)?.question??"":""), each - 125),
+        excerpts(s.text, looking, each - 125),
     )
     .join("\n\n");
   const mode =

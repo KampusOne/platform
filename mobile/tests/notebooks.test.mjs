@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { notebookInput, parseCards, speechScript } from "../src/lib/study-notebook.ts";
+import { holdsQuestions, notebookInput, parseCards, speechScript } from "../src/lib/study-notebook.ts";
 
 function sample(n = 2) {
   return {
@@ -61,4 +61,26 @@ test("cards preserve formulas and support common plain text, table and JSON resp
 test("a short lesson is speakable and a long response fits Android input limits", () => {
   assert.equal(speechScript("**Introduction** [2]\nAC and DC."), "Introduction AC and DC.");
   assert.ok(speechScript("Sentence. ".repeat(500)).length <= 3750);
+});
+
+const year = (session, words = "") => ["UNIVERSITY OF LAGOS", "PHY 101 " + session + " SESSION", ...Array.from({ length: 12 }, (_, i) => i + 1 + ". Calculate the " + (i === 6 ? words : "force") + " on body " + (i + 1) + " of session " + session + " when the mass is known and the surface is rough. (4 marks)")].join("\n");
+test("an excerpt keeps whole questions and the year they belong to", () => {
+  const b = sample(1);
+  b.sources[0].text = Array.from({ length: 40 }, (_, i) => year(1980 + i + "/" + (1981 + i), i === 25 ? "impedance" : "force")).join("\n");
+  const { prompt } = notebookInput(b, "chat", "impedance");
+  assert.match(prompt, /Selected excerpts only/);
+  const chunk = prompt.split("\n…\n").find((part) => part.includes("impedance on body 7"));
+  assert.match(chunk, /PHY 101 2005\/2006 SESSION/);
+  // Every question in an excerpt ends where it ends in the paper.
+  for (const line of prompt.split("\n").filter((line) => /^\d+\. Calculate/.test(line))) assert.match(line, /\(4 marks\)$/);
+});
+test("one more like that finds the question that the last answer quoted", () => {
+  const b = sample(1);
+  b.sources[0].text = Array.from({ length: 40 }, (_, i) => year(1980 + i + "/" + (1981 + i), i === 30 ? "capacitance" : "force")).join("\n");
+  b.chat.push({ question: "ask me one", text: "From your past question, question 7: Calculate the capacitance on body 7 of session 2010/2011.", refs: ["0"] });
+  assert.match(notebookInput(b, "chat", "One more like it").prompt.split("[1] Lecture 0")[1], /capacitance on body 7/);
+});
+test("a past question is known from a note", () => {
+  assert.equal(holdsQuestions(year("2018/2019")), true);
+  assert.equal(holdsQuestions("LECTURE NOTE\n1. Introduction\nThe cell is the unit of life.\n2. Types\n3. Organelles"), false);
 });

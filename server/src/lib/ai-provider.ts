@@ -79,7 +79,7 @@ const instructions: Record<AIMode, string> = {
   summary: "Give a detailed, structured summary of the supplied material: the main argument, every important concept with its explanation, formulas with their symbols, and the key takeaways. Keep important detail. Cite the page or section when the source shows one. Do not invent missing content.",
   explanation: teach + "Teach the supplied topic or material as a complete university lesson. Start with the goal and what the student must know first. Explain why each concept works. Give at least one fully worked example. Address common mistakes, counterexamples and limits. Finish with two short practice questions and explained answers. A brief summary is not an explanation. Say which facts come from the supplied source, with its page when shown, and which are general teaching. Never invent material from an unreadable attachment.",
   notes: "Turn the supplied material into thorough revision notes: headings, definitions, formulas with symbols and units, worked explanations where the source supports them, likely exam points and a short recap. Identify gaps instead of inventing facts.",
-  quiz: "Create five practice questions grounded in the supplied material, from easy to exam level, with at least one calculation when the subject has them. Follow with a separate answer key that explains each answer step by step.",
+  quiz: "Prepare a practice quiz grounded in the supplied material. Questions that are printed in it come first, word for word. When it holds none, write five from easy to exam level, with at least one calculation when the subject has them. Follow with a separate answer key that explains each answer step by step.",
   timetable: scheduleInstruction,
 };
 export function aiSystemInstruction(mode: AIMode): string {
@@ -119,7 +119,7 @@ export function aiMessages(input: AIInput): AIMessage[] {
 export function aiCompletionBudget(input: Pick<AIInput,"mode"|"tier"|"sourceDocument"|"scheduleLayout"|"resultLayout"|"requestPrompt">) {
   if (input.resultLayout) return { maxTokens: 2048, timeoutMs: 55000 };
   if (input.mode === "timetable") return { maxTokens: input.scheduleLayout?2048:8192, timeoutMs: 150000 };
-  const detailed = input.mode === "explanation" || input.mode === "notes" ||
+  const detailed = input.mode === "explanation" || input.mode === "notes" || input.mode === "quiz" ||
     (input.mode === "study" && /\b(?:explain|teach|derive|step[ -]by[ -]step|worked example|in detail|struggl\w*|how does|why does)\b/i.test(input.requestPrompt ?? ""));
   // Reading a document and producing revision notes needs more time than a
   // short Ask turn. The deadline covers every model attempt, including fallback.

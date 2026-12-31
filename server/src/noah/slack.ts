@@ -55,7 +55,7 @@ export function chartBlock(chart: Chart): Block | null {
   return { type: "data_visualization", title, chart: { type: chart.type, series: [{ name: chart.unit === "naira" ? "Naira" : "Total", data }], axis_config: { categories: data.map((point) => point.label), ...(chart.unit === "naira" ? { y_label: "Naira" } : {}) } } };
 }
 
-export type ActionCard = { id: string; kind: string; title: string; preview: { lines: { label: string; value: string }[]; body?: string | undefined; warning?: string | undefined }; status: string; result?: string | null };
+export type ActionCard = { id: string; kind: string; title: string; preview: { lines: { label: string; value: string }[]; body?: string | undefined; warning?: string | undefined; people?: { id: string; name: string }[] | undefined }; status: string; result?: string | null };
 /** A change Noah prepared. Nothing happens until a permitted person presses the first button. */
 export function actionBlocks(action: ActionCard): Block[] {
   const lines = action.preview.lines.slice(0, 10).map((line) => "*" + line.label + ":* " + line.value).join("\n");

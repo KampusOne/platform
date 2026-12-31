@@ -8,7 +8,19 @@ export function notificationPath(value: unknown) {
     /[\\\u0000-\u001f]/.test(value)
   )
     return null;
-  return value === "/support" ? "/support?history=1" : value;
+  const path = value.replace(/([?&])button=[^&#]*(&?)/, (_, before: string, after: string) => (after ? before : ""));
+  return path === "/support" ? "/support?history=1" : path;
+}
+/** The words on the button of a notice travel in its address. A version that
+ * does not know them still opens the right screen. */
+export function notificationButton(value: unknown) {
+  const words = notificationPath(value) ? /[?&]button=([^&#]{1,120})/.exec(String(value))?.[1] : undefined;
+  if (!words) return null;
+  try {
+    return decodeURIComponent(words).replace(/\s+/g, " ").trim().slice(0, 32) || null;
+  } catch {
+    return null;
+  }
 }
 
 export function isAlarmCategory(category: unknown) {

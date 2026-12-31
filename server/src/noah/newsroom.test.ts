@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { drawingFor, rankPhotos } from "./news-picture";
-import { copiedRun, faultOf } from "./newsroom";
-import { audienceOf, schoolsIn, stateOf, titleOf } from "./places";
+import { copiedRun, faultOf, sameNews } from "./newsroom";
+import { audienceOf, groupNamed, kindsOf, readersFor, roomsFor, schoolsIn, stateOf, titleOf } from "./places";
 
 const names = ["University of Benin", "University of Lagos", "Lagos State University, Ojo", "Lagos State University of Education, Ijanikin", "Lagos State University of Science and Technology, Ikorodu", "Ambrose Alli University, Ekpoma", "Obafemi Awolowo University, Ile-Ife", "University of Ibadan", "University of Nigeria, Nsukka", "Nile University of Nigeria, Abuja", "Federal University, Oye-Ekiti, Ekiti State", "Federal University, Lafia, Nasarawa State", "Niger Delta University, Yenagoa", "Bayero University, Kano"];
 const schools = names.map((name) => ({ id: name, name })), who = (text: string) => audienceOf(text, schools);
@@ -31,6 +31,45 @@ describe("who a story is for", () => {
     expect(stateOf("Niger Delta University, Yenagoa")).toBe("Bayelsa");
     expect(stateOf("Nile University of Nigeria, Abuja")).toBe("FCT");
     expect(titleOf({ id: "x", name: "Federal University, Lafia, Nasarawa State" })).toBe("Federal University, Lafia");
+  });
+});
+describe("groups of schools", () => {
+  const every = [...schools, ...["Kwara State University, Ilorin, Kwara State", "Landmark University, Omu-Aran", "Covenant University, Ota", "Babcock University, Ilishan-Remo", "Bayero University, Kano", "Federal University of Technology, Akure", "Umar Musa Yar' Adua University, Katsina", "University of Maiduguri"].map((name) => ({ id: name, name }))], read = (headline: string, report = "", hint = "") => readersFor(headline, report, every, hint);
+  it("knows who runs a school and what it teaches", () => {
+    expect(["University of Benin", "Federal University of Technology, Akure", "Lagos State University, Ojo", "Umar Musa Yar' Adua University, Katsina", "Covenant University, Ota", "Nile University of Nigeria, Abuja"].map((name) => kindsOf(name).join())).toEqual(["FEDERAL", "FEDERAL,TECHNOLOGY", "STATE", "STATE", "PRIVATE", "PRIVATE"]);
+  });
+  it("puts a story with its group when no school is named", () => {
+    expect(read("FG rolls out N50,000 grants for Kwara businesses", "The Federal Government has begun the grants.")).toMatchObject({ reach: "SCHOOLS", schools: ["Kwara State University, Ilorin, Kwara State", "Landmark University, Omu-Aran"], why: "It is about schools in Kwara State.", sure: true });
+    expect(read("Private universities in Ogun raise their fees").schools).toEqual(["Covenant University, Ota", "Babcock University, Ilishan-Remo"]);
+    expect(read("ASUU accuses FG over funds of federal universities").why).toBe("It is about federal universities.");
+    expect(read("Edo State universities get new vice chancellors").schools.sort()).toEqual(["Ambrose Alli University, Ekpoma", "University of Benin"]);
+    expect(read("Muhammadu Buhari University fixes its matriculation").schools).toEqual(["University of Maiduguri"]);
+  });
+  it("shows everybody what belongs to no school, and what touches every student", () => {
+    for (const headline of ["Adegbuyi: From grassroots prospect to Sportsperson of The Year", "AI ambitions, harsh realities: Nigeria’s struggle to catch up"]) expect(read(headline), headline).toEqual({ reach: "EVERYONE", schools: [], why: "It names no school, so everybody sees it.", sure: false });
+    expect(read("2027 UTME: Lagos leads states in registration race")).toMatchObject({ reach: "EVERYONE", sure: true });
+    // A speech at a school is no news about that school.
+    expect(read("Tinubu urges universities to turn research into economic solutions", "He spoke at the University of Benin.").reach).toBe("EVERYONE");
+    expect(read("Lecturer wins N5m prize", "A lecturer of the University of Benin has won it.").schools).toEqual(["University of Benin"]);
+    // What the model thinks counts only when the words say nothing, and it is never sure.
+    expect(read("New hostel opens its doors", "", "UNIBEN")).toMatchObject({ schools: ["University of Benin"], sure: false });
+  });
+  it("reads a group that he names, and leaves the name of one school alone", () => {
+    expect(["Edo State", "the South West", "private universities in Ogun State", "federal and state universities"].map((name) => groupNamed(name, every)?.name)).toEqual(["schools in Edo State", "schools in the south-west", "private universities in Ogun State", "federal universities and state universities"]);
+    expect(["University of Benin", "Lagos State University", "Niger Delta University", "everyone"].map((name) => groupNamed(name, every))).toEqual([null, null, null, null]);
+  });
+  it("sends a group to the schools with people, a named school to itself, and never to nobody", () => {
+    const byId = new Map(every.map((school) => [school.id, school])), here = new Set(["University of Benin"]);
+    expect(roomsFor({ reach: "SCHOOLS", schools: ["Ambrose Alli University, Ekpoma", "University of Benin"], why: "It is about schools in Edo State." }, byId, here)).toEqual({ everyone: false, campuses: ["University of Benin"], readers: "schools in Edo State (so far people from UNIBEN are here)", empty: false });
+    expect(roomsFor({ reach: "SCHOOLS", schools: ["Bayero University, Kano"], why: "It is about schools in Kano State." }, byId, here)).toMatchObject({ everyone: true, readers: "everybody, because nobody from schools in Kano State has joined yet" });
+    expect(roomsFor({ reach: "SCHOOLS", schools: ["University of Ibadan"], why: "It names University of Ibadan." }, byId, here)).toEqual({ everyone: false, campuses: ["University of Ibadan"], readers: "University of Ibadan", empty: true });
+    expect(roomsFor({ reach: "SCHOOLS", schools: [], why: "The report does not say which school." }, byId, here)).toMatchObject({ everyone: true, readers: "everybody" });
+  });
+  it("knows one event from two papers, and two schools with the same trouble", () => {
+    expect(sameNews("FG starts N50,000 grants for Kwara beneficiaries", "FG begins N50,000 grant distribution in Kwara", every)).toBe(true);
+    expect(sameNews("FG rolls out N50,000 grants for Kwara businesses FG starts N50,000 grants for Kwara beneficiaries", "FG disburses N50,000 grants to Kwara traders", every)).toBe(true);
+    expect(sameNews("UNIBEN students protest against school fees increment", "OAU students protest against school fees increment", every)).toBe(false);
+    expect(sameNews("NELFUND opens loan portal for new students", "NELFUND warns students about fake loan agents", every)).toBe(false);
   });
 });
 describe("what may go out", () => {

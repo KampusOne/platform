@@ -45,6 +45,8 @@ export const publicWords = (env: Bindings, kind: GroupKind, id: string, limit = 
 export type GroupDecision = { id: string; kind: GroupKind; sort: GroupSort; name: string; ownerId: string | null; institutionId: string | null; membersTold: number; state: string };
 export async function decideGroup(env: Bindings, actor: string, scope: string | null, kind: GroupKind, id: string, action: "REMOVE" | "RESTORE", reason: string) {
   const decided = firstRow(await database(env).execute<{ decided: GroupDecision | null }>(sql`select app_private.decide_group(${actor}::uuid,${scope}::uuid,${kind},${id}::uuid,${action},${reason}) decided`))?.decided ?? null;
+  // The function in the database still writes the old name into the note for the members.
+  if (decided && action === "REMOVE") await database(env).execute(sql`update public.in_app_notifications set body=replace(body,'Campus One','KampusOne') where dedupe_key like ${"group-closed:" + id + ":%"} and body like 'Campus One%'`).catch(() => undefined);
   if (decided) { forgetClosedGroups(); if (action === "REMOVE") await tellByEmail(env, { userId: decided.ownerId, what: sortName[decided.sort], kind: "GROUP", id: decided.id, title: decided.name, reason }); }
   return decided;
 }

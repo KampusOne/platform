@@ -4,10 +4,11 @@ import { AppError } from '../lib/errors';
 import { escapeEmailHtml as escapeTemplateHtml, renderBroadcastEmail } from '../lib/email-template';
 import { emailStyles, renderStyledEmail, type EmailDesign } from '../lib/email-styles';
 import { resolveAdminScope } from '../lib/admin-access';
+import { inGroup, type PeopleGroup } from '../lib/people-group';
 import type { Bindings } from '../types';
 
 export type EmailBindings = Bindings & { RESEND_WEBHOOK_SECRET?: string };
-export type EmailSegment = { role: 'ALL'|'STUDENT'|'AGENT'|'VENDOR'|'TUTOR'|'RIDER'|'BUYER'|'STAFF'; userIds: string[]; facultyId?: string; departmentId?: string; agentStatus?: 'ACTIVE'|'PAUSED'|'SUSPENDED'; /** Only people who got this earlier email. */ follows?: string|undefined; /** The first email of the conversation, so mail apps keep the follow-ups together. */ thread?: string|undefined };
+export type EmailSegment = { role: 'ALL'|'STUDENT'|'AGENT'|'VENDOR'|'TUTOR'|'RIDER'|'BUYER'|'STAFF'; userIds: string[]; facultyId?: string; departmentId?: string; agentStatus?: 'ACTIVE'|'PAUSED'|'SUSPENDED'; /** Only people who got this earlier email. */ follows?: string|undefined; /** The first email of the conversation, so mail apps keep the follow-ups together. */ thread?: string|undefined; /** Schools of a state or a kind, people who just joined, or accounts that still lack something. */ group?: PeopleGroup|undefined };
 export type Campaign = { id:string; institution_id:string|null; created_by:string; persona_id:string; kind:'OPERATIONAL'|'MARKETING'; subject:string; body:string; segment:EmailSegment; revision:number; status:string; scheduled_at:string|null; display_name:string; reviewed_snapshot_id:string|null; design?:Partial<EmailDesign>|null };
 export type AudienceMember = { user_id:string;email:string;display_name:string;institution_id:string|null;eligible:boolean;suppressed:boolean;consented:boolean };
 export type EmailContent = { from:string; reply_to?:string; subject:string; body:string; senderName:string; kind:'OPERATIONAL'|'MARKETING'; postalAddress:string; apiOrigin:string; design?:EmailDesign; thread?:{id:string;reply:boolean} };
@@ -77,6 +78,7 @@ export async function audienceForCampaign(env:Bindings,c:Campaign):Promise<Audie
  and ${emailUniversityMembership(scope)}
  and ${role} ${s.userIds.length?sql`and u.id=any(${sql.param(s.userIds)}::uuid[])`:sql``}
  ${s.follows?sql`and exists(select 1 from app_private.email_recipients got where got.campaign_id=${s.follows}::uuid and got.user_id=u.id and not got.is_test and got.status in ('ACCEPTED','DELIVERED'))`:sql``}
+ ${s.group?sql`and ${inGroup(s.group)}`:sql``}
  ${s.facultyId?sql`and p.faculty_id=${s.facultyId}::uuid`:sql``} ${s.departmentId?sql`and p.department_id=${s.departmentId}::uuid`:sql``}
  order by u.id limit 10001`);
  if(rows.rows.length>10000)throw new AppError(409,'CONFLICT','This segment exceeds 10,000 accounts. Narrow the university or role selection.');

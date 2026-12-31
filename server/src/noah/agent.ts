@@ -6,7 +6,8 @@ import { AppError } from "../lib/errors";
 import { ourName } from "../lib/our-name";
 import { NoThought, think, type ChatMessage, type Effort } from "./model";
 import { actTools } from "./act-tools";
-import { actsText, recentActs } from "./acts";
+import { confirmAction } from "./actions";
+import { actsText, recentActs, similar } from "./acts";
 import { linksIn } from "../lib/open-link";
 import { choose, menu, openTools } from "./toolbox";
 import type { NoahSettings } from "./settings";
@@ -17,11 +18,12 @@ import { guide, supportGuide } from "./guide";
 import { newsTools } from "./news-tools";
 import { noteTools } from "./note-tools";
 import { lessonsFor } from "./lessons";
-import { quickAnswer, type About, type Link, type Memory, type Past, type Quick } from "./quick";
+import { quickAnswer, saysYes, type About, type Link, type Memory, type Past, type Quick } from "./quick";
 import { dueTask, LATER, planFollowUp, postpone, waitingFollowUps } from "./reminders";
 import { sayJob } from "./say";
 import { ownState } from "./senses";
 import { postedLately, postedText } from "./headlines";
+import { setUpTools } from "./set-up";
 import { visitTools } from "./visits";
 import { supportTalk } from "./support";
 import { tools, type Source, type Turn } from "./tools";
@@ -30,11 +32,11 @@ export type Answer = { text: string; charts: Chart[]; actions: ActionCard[]; sou
 /** One question being worked on. It is plain data, so a long job can rest and go on in another run. */
 export type Job = {
   threadId: string; staffId: string; question: string; about: string | null; code: boolean; messages: ChatMessage[]; step: number; neurons: number; startedAt: number; found?: { kind: string; id: string }[]; /** How long he waited for a free moment to think, in milliseconds. */ waited: number;
-  /** What the owner wrote lately here, the tool sets in front of Noah, the tools he used, and whether his answer was checked once. */ said: string; sets: string[]; used: string[]; checked: boolean;
+  /** What the owner wrote lately here, the tool sets in front of Noah, the tools he used, and whether his answer was checked once. */ said: string; sets: string[]; used: string[]; checked: boolean; /** The draft he read in the last message and said yes to, when nothing was prepared for it. */ agreed?: string | undefined;
   charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: string[]; pictures?: Drawn[]; person?: { id: string; name: string } | undefined; slack?: { channel: string; thread: string | null; ts?: string | undefined; /** Other messages that this answer covers. */ also?: string[] | undefined } | undefined;
 };
 const DAILY_LIMIT = 1500, STEPS = 9, CODE_STEPS = 26;
-const every = [...tools, ...deskTools, ...actTools, ...newsTools, ...noteTools, ...visitTools, ...drawTools, openTools], toolByName = new Map([...every, ...codeTools].map((entry) => [entry.spec.function.name, entry]));
+const every = [...tools, ...deskTools, ...actTools, ...newsTools, ...noteTools, ...visitTools, ...setUpTools, ...drawTools, openTools], toolByName = new Map([...every, ...codeTools].map((entry) => [entry.spec.function.name, entry]));
 
 export async function staffMember(env: Bindings, userId: string): Promise<AuthenticatedUser | null> {
   const row = firstRow(await database(env).execute<{ id: string; email: string; roles: string[]; university_id: string | null; operator_roles: string[] }>(sql`select u.id,u.email,u.roles::text[] roles,p.university_id,
@@ -61,7 +63,7 @@ const readable = (error: unknown) => (error instanceof AppError ? error.message 
 const label: Record<string, string> = {
   open_link: "Opening the link", take_down: "Taking it down", put_back: "Putting it back", find_groups: "Looking through the groups", check_action: "Checking how it went", remind_me: "Setting the reminder", prepare_email: "Writing the email", set_badge: "Changing the badge", change_reach: "Changing the reach", trending_now: "Looking at what is trending",
   tag_people: "Setting the tag", people_with_tag: "Looking at the tags", my_list: "Opening your list", look_at_picture: "Looking at the picture",
-  business_report: "Reading the numbers", look_up_data: "Looking through the data", find_people: "Finding the person", customer_record: "Opening the record", campus_news: "Searching the news", newsroom: "Opening the newsroom", post_news: "Posting the news", edit_news: "Changing the story", look_for_news: "Reading the news", read_story: "Reading a story", scan_content: "Checking posts", content_to_review: "Checking posts",
+  business_report: "Reading the numbers", look_up_data: "Looking through the data", find_people: "Finding the person", customer_record: "Opening the record", who_is_set_up: "Looking at the accounts", prepare_notice: "Writing the notification", change_news_readers: "Changing who sees it", campus_news: "Searching the news", newsroom: "Opening the newsroom", post_news: "Posting the news", edit_news: "Changing the story", look_for_news: "Reading the news", read_story: "Reading a story", scan_content: "Checking posts", content_to_review: "Checking posts",
   support_inbox: "Opening support", read_support: "Reading the conversation", reply_to_support: "Writing the reply", storage_report: "Measuring storage", system_health: "Checking the system", run_repair: "Running a repair", find_code: "Searching the code", list_code: "Looking through the code", read_code: "Reading the code", prepare_code_fix: "Preparing the repair", teach: "Saving what you taught",
 };
 const note = (db: ReturnType<typeof database>, threadId: string, words: string | null) => db.execute(sql`update app_private.noah_threads set working=${words ? JSON.stringify({ step: words, at: new Date().toISOString() }) : null}::jsonb where id=${threadId}::uuid`).then(() => undefined, () => undefined);
@@ -87,14 +89,16 @@ export async function beginJob(env: Bindings, settings: NoahSettings, staff: Aut
   const [taught, talk, self, posted] = await Promise.all([lessonsFor(env, "NOAH", question, null), options.about ? supportTalk(env, options.about) : null, ownState(env), aboutNews ? postedLately(env).then(({ stories }) => postedText(stories), () => "") : ""]);
   // An answer that failed is not part of the talk. What he asked then still is.
   const history = memory.history.filter((past) => !past.data.failed && !(past.role === "assistant" && STUCK.test(past.content))), did = actsText(memory.acts), said = [...history.filter((past) => past.role === "user").slice(-8).map((past) => past.content), question].join("\n");
+  const last = history.at(-1), agreed = last?.role === "assistant" && !last.data.actions?.length && DRAFT.test(last.content) && Date.now() - Date.parse(last.at) < 6 * 3_600_000 && saysYes(question) ? last.content : undefined;
   return {
+    ...(agreed ? { agreed } : {}),
     said, sets: choose([...history.filter((past) => !STUCK.test(past.content)).slice(-3).map((past) => past.content), question].join("\n"), { about: Boolean(options.about), link: linksIn(question).length > 0 }), used: [], checked: false,
     threadId, staffId: staff.id, question, about: options.about ?? null, code: history.slice(-6).some((past) => past.data.code), step: 0, neurons: 0, startedAt: Date.now(), waited: 0, charts: [], actions: [], sources: [], links: [], pictures: [], ...(options.slack ? { slack: options.slack } : {}),
     messages: [
       { role: "system", content: guide(memory.name, self) + (did ? "\n\n" + did : "") + (posted ? "\n\n" + posted : "") + (taught ? "\n\n" + taught : "") + (talk ? "\n\n" + supportGuide(talk) : "") },
       ...history.map((past, index): ChatMessage => ({ role: past.role, content: (index < history.length - 4 && past.content.length > 700 ? past.content.slice(0, 680) + "… (shortened)" : past.content)
         + (past.data.actions?.length ? "\n[You prepared: " + past.data.actions.map((action) => action.title).join("; ") + ". The list of what you did says how it ended.]" : "") + (past.data.pictures?.length ? "\n[You drew and showed: " + past.data.pictures.map((picture) => picture.words + ", " + picture.url).join("; ") + "]" : "") + (past.data.about?.person ? "\n[This was about " + past.data.about.person.name + ", person ID " + past.data.about.person.id + ".]" : "") })),
-      { role: "user", content: question + (dueTask(question)?.later ? "\n(He sees that message above your answer. Do not repeat it.)" : "") },
+      { role: "user", content: question + (dueTask(question)?.later ? "\n(He sees that message above your answer. Do not repeat it.)" : "") + (agreed ? "\n(He says yes to the draft in your last message. Nothing is prepared for it yet, so call the prepare_ tool now, with exactly those words and those people. It then goes out at once, because he has read it.)" : "") },
     ],
   };
 }
@@ -180,9 +184,9 @@ const HARD = /\b(?:why|plan|strateg|analy[sz]e|compare|investigate|audit|improve
 /** Choosing what to look up needs a little thought, planning and repairing need more, and telling the result needs none. */
 const effortFor = (job: Job): Effort => (job.code || job.question.length > 260 || HARD.test(job.question) ? (job.step > 0 && !job.code ? "medium" : "high") : job.messages.at(-1)?.role === "tool" ? "low" : "medium");
 const DONE_WORDS = /\b(?:i(?:'ve| have)?|has been|have been|was|were|is now|are now)\s+(?:now |just |already |successfully )?(?:sent|posted|published|emailed|taken? (?:it )?down|took (?:it )?down|removed|deleted|banned|suspended|restored|put back|boosted|scheduled|cancelled|created|given|replied|told|notified)\b/i;
-const DID = /^(?:take_down|put_back|reply_to_|post_news|skip_news|edit_news|look_for_news|newsroom|set_badge|change_reach|remind_me|my_reminders|teach|run_repair|cancel_prepared|check_action|prepare_|support_inbox|read_support|open_link|customer_record|look_up_data|work_waiting|content_to_review|find_)/;
+const DID = /^(?:take_down|put_back|reply_to_|post_news|skip_news|edit_news|look_for_news|newsroom|set_badge|change_|remind_me|my_reminders|teach|run_repair|cancel_prepared|check_action|prepare_|support_inbox|read_support|open_link|customer_record|look_up_data|work_waiting|content_to_review|find_)/;
 /** Tools that change something. Looking something up is no deed. */
-const ACTS = /^(?:take_down|put_back|reply_to_|post_news|skip_news|edit_news|look_for_news|set_badge|change_reach|tag_people|my_list|my_reminders|remind_me|teach|run_repair|cancel_prepared|prepare_|draw_picture|work_on_code)/;
+const ACTS = /^(?:take_down|put_back|reply_to_|post_news|skip_news|edit_news|look_for_news|set_badge|change_|tag_people|my_list|my_reminders|remind_me|teach|run_repair|cancel_prepared|prepare_|draw_picture|work_on_code)/;
 /** "Done. I've boosted the post": he says that he did it just now. */
 const CLAIM = /^\W*(?:(?:it(?:'s| is)|all|that(?:'s| is)) )?done\b|\bi(?:'ve| have)?(?: now| just| already| successfully| also)*\s+(?:sent|posted|published|emailed|mailed|replied|notified|informed|taken|took|removed|deleted|hidden|hid|banned|suspended|restored|put|boosted|pushed|promoted|scheduled|cancelled|stopped|created|added|tagged|changed|updated|set|saved|switched|turned|verified|started|launched)\b/i;
 /** Asked about what happened before, he may speak of a deed without doing it again. "Can you boost it?" is an order. */
@@ -191,17 +195,34 @@ const asksPast = (question: string) => /^(?:(?:so|and|but|ok|okay|noah|hey|pleas
 export function emptyClaim(answer: string, job: Pick<Job, "used" | "messages" | "question">) {
   return CLAIM.test(answer.replace(/\*/g, "")) && !job.used.some((name) => ACTS.test(name)) && !(asksPast(job.question) && (job.used.length > 0 || /What you already prepared or did/.test(String(job.messages[0]?.content ?? ""))));
 }
+/** Tools that tell how something ended. What they say may be repeated. */
+const REPORTS = /^(?:check_action|work_waiting|newsroom|support_inbox|read_support|trending_now|show_access|what_we_taught)$/;
+/** "I've prepared the notification", or a draft with "Should I send it?", while nothing waits for his yes. */
+const READY = /\b(?:i(?:'ve| have)?|it(?:'s| is)|(?:the|your|this) (?:[\w-]+ ){0,3}(?:notifications?|notice|e-?mails?|posts?|message|draft|announcement) (?:is|are))\s+(?:now |just |already |all )*(?:prepared|drafted|lined up|queued|ready)\b/i;
+const DRAFT = /(?:^|\n)\W*(?:title|subject|message|body|headline)\W*:/i, OFFER = /\b(?:should|shall|can|may) i (?:go ahead and |now )?(?:send|post|publish)\b|\bwant me to (?:send|post|publish) (?:it|this|them)\b|\bready to (?:send|post|go out)\b/i;
+export function emptyPromise(answer: string, job: Pick<Job, "used" | "messages"> & { about?: string | null }) {
+  const plain = answer.replace(/[*_]/g, "").replace(/’/g, "'");
+  // An answer to a student needs no card, and stories wait in the newsroom.
+  return !job.about && !job.used.some((name) => /^(?:prepare_|newsroom$|look_for_news$|reply_to_)/.test(name)) && !/WAITING for him to press Confirm[^\n]*\(in this chat\)/.test(String(job.messages[0]?.content ?? "")) && (READY.test(plain) && /\b(?:notif|notice|e-?mail|post|message|announce)/i.test(plain) || OFFER.test(plain) && DRAFT.test(plain));
+}
+/** The same words for the same people as in the draft he read. Anything else waits for another yes. */
+export function sameDraft(card: Pick<ActionCard, "preview">, draft: string) {
+  const flat = (words: string) => " " + words.normalize("NFKC").toLowerCase().replace(/[^\p{L}\d]+/gu, " ").trim() + " ", shown = flat(draft), line = (label: string) => card.preview.lines.find((entry) => entry.label === label)?.value ?? "", body = card.preview.body ?? "";
+  const people = card.preview.people ?? [], readers = people.length ? people.every((person) => shown.includes(flat(person.name))) : /^everyone at all schools$/i.test(line("To")) ? /\b(?:everyone|everybody|all (?:the )?(?:users|students|schools|universities))\b/.test(shown) : Boolean(line("To")) && shown.includes(flat(line("To").replace(/^everyone at /i, "")));
+  return body.length > 3 && similar(body, draft) >= 0.9 && shown.includes(flat(line("Title") || line("Subject") || card.preview.lines[0]?.label || "\u0000")) && readers;
+}
 const NOTHING_DONE = "I have not done that yet. Nothing was changed. Write the order once more in one line, with the link or the name in it, and I do it at once.";
 /** What does not add up in an answer, in words for Noah. Null when it is fine. */
-export function doubts(answer: string, job: Pick<Job, "used" | "messages" | "question">): string | null {
+export function doubts(answer: string, job: Pick<Job, "used" | "messages" | "question"> & { about?: string | null }): string | null {
   if (emptyClaim(answer, job)) return "Check yourself before he reads this: your answer says that you did it, but you used no tool that does it, so nothing happened. If he ordered it, or said yes to your offer, use the tool now and then tell him the result. If no tool can do it, say so. Then give only the final answer.";
+  if (emptyPromise(answer, job)) return "Check yourself before he reads this: you say that something is ready or ask whether to send it, but nothing is prepared, so his “send it” would do nothing. Call prepare_notice, prepare_email or prepare_news_post now, with exactly these words and these people, and then say that it is ready. If you need something from him first, ask only that. Then give only the final answer.";
   if (DONE_WORDS.test(answer) && !job.used.some((name) => DID.test(name)) && !/What you already prepared or did/.test(String(job.messages[0]?.content ?? ""))) return "Check yourself before he reads this: your answer says something was done, but you used no tool that does it. If he asked for it, use the tool now. If not, correct the answer. Then give only the final answer.";
   const known = job.messages.map((message) => String(message.content ?? "")).join("\n").replace(/(?<=\d)[,\u202f\u00a0](?=\d)/g, ""), digits = [...new Set(answer.replace(/(?<=\d)[,\u202f\u00a0](?=\d)/g, "").match(/(?<![\w.:/-])\d{2,}(?:\.\d+)?(?![\w:/-])/g) ?? [])];
   const loose = digits.filter((value) => !known.includes(value) && !/^(?:19|20)\d\d$/.test(value));
   return loose.length ? "Check yourself before he reads this: these numbers are in no tool result: " + loose.slice(0, 8).join(", ") + ". If you calculated them, do the calculation again from the tool's numbers. If they are guesses, look them up or leave them out. Then give only the final answer." : null;
 }
 /** Tools that ask ten or more other services at once. A Worker of the free plan may ask fifty in one run. */
-const HEAVY = new Set(["campus_news", "scan_content", "prepare_email", "prepare_headlines_email", "storage_report", "system_health", "business_report", "look_at_picture", "make_picture", "customer_record", "post_news", "read_story"]);
+const HEAVY = new Set(["campus_news", "scan_content", "prepare_email", "prepare_headlines_email", "storage_report", "system_health", "business_report", "look_at_picture", "make_picture", "customer_record", "post_news", "change_news_readers", "read_story"]);
 /** Works on a job for a few steps. Returns the answer, or null when there is more to do. Throws NoThought when no model is free; the job can go on later. */
 export async function advance(env: Bindings, settings: NoahSettings, staff: AuthenticatedUser, job: Job, options: { steps: number; timeout: number; /** True where a job can go on in another run. */ split?: boolean }): Promise<Answer | null> {
   const db = database(env), deadline = Date.now() + options.timeout, turn = turnFor(env, staff, job);
@@ -216,7 +237,10 @@ export async function advance(env: Bindings, settings: NoahSettings, staff: Auth
       // One look at his own answer: a deed no tool did, or a number no tool gave, goes back to him once.
       const doubt = last || job.checked ? null : doubts(reply.content, job);
       // Told once that nothing happened, he may not say it again. The owner gets the truth instead.
-      if (!doubt) { text = !job.used.length && emptyClaim(reply.content, job) ? NOTHING_DONE : reply.content; finished = true; break; }
+      if (!doubt) {
+        text = emptyClaim(reply.content, job) && !job.used.some((name) => REPORTS.test(name)) ? NOTHING_DONE : reply.content + (emptyPromise(reply.content, job) && DRAFT.test(reply.content) ? "\n(So far this is only a draft. Write “send it” and it goes out with these words.)" : "");
+        finished = true; break;
+      }
       job.checked = true;
       job.messages.push({ role: "assistant", content: reply.content }, { role: "user", name: "check", content: "(An automatic check, not a message from him.) " + doubt });
       continue;
@@ -228,6 +252,13 @@ export async function advance(env: Bindings, settings: NoahSettings, staff: Auth
       if (call.broken) return { error: "The details of this call were not valid JSON, so nothing happened. Call the tool again with short, complete details." };
       return runTool(turn, call.name, JSON.parse(call.arguments));
     }));
+    // He read these very words and said yes, so they go out now and not after a second yes.
+    if (job.agreed) for (const [index, call] of reply.calls.entries()) {
+      const made = results[index] as { prepared?: boolean; id?: string } | undefined, at = made?.prepared && /^prepare_(?:notice|email|news_post)$/.test(call.name) ? turn.actions.findIndex((card) => card.id.startsWith(made.id ?? "-")) : -1;
+      if (at < 0 || !sameDraft(turn.actions[at]!, job.agreed)) continue;
+      const done = await confirmAction(env, staff, turn.actions[at]!.id).catch(() => null);
+      if (done) { turn.actions[at] = done; results[index] = { sent: done.status === "DONE", result: done.result, tellTheOwner: "He had read it and said yes, so it was sent just now. Tell him the result in one sentence. There is nothing left to confirm." }; }
+    }
     reply.calls.forEach((call, index) => job.messages.push({ role: "tool", tool_call_id: call.id, name: call.name, content: JSON.stringify(results[index] ?? { error: "Too many lookups at once. Ask again for this one." }).slice(0, turn.code ? 27_000 : 12_000) }));
     keep();
     // One run may ask only so many other services. After a big look round he goes on in a fresh one.

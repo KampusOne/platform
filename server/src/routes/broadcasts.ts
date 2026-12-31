@@ -10,13 +10,14 @@ import { AppError } from '../lib/errors';
 import { deliverQueuedBroadcasts, audienceForCampaign, composeBroadcastPayload, emailProviderStatus, emailUniversityMembership, escapeEmailHtml, firstName, freezeEmailContent, nameMark, reconcileEmailEvents, requireBroadcastProvider, verifyResendSignature, type Campaign, type EmailContent, type EmailBindings } from '../services/broadcast-delivery';
 import { emailStyles, webAddress } from '../lib/email-styles';
 import { emailTemplates } from '../lib/email-templates';
+import { peopleGroup } from '../lib/people-group';
 import type { Variables } from '../types';
 
 type EmailEnvironment={Bindings:EmailBindings;Variables:Variables};
 type Ctx=Context<EmailEnvironment>;
 export const broadcastRoutes=new Hono<EmailEnvironment>();
 export const emailPreferencesRoutes=new Hono<EmailEnvironment>();
-const segmentSchema=z.object({role:z.enum(['ALL','STUDENT','AGENT','VENDOR','TUTOR','RIDER','BUYER','STAFF']).default('ALL'),userIds:z.array(z.string().uuid()).max(500).default([]),facultyId:z.string().uuid().optional(),departmentId:z.string().uuid().optional(),agentStatus:z.enum(['ACTIVE','PAUSED','SUSPENDED']).optional(),follows:z.string().uuid().optional(),thread:z.string().uuid().optional()});
+const segmentSchema=z.object({role:z.enum(['ALL','STUDENT','AGENT','VENDOR','TUTOR','RIDER','BUYER','STAFF']).default('ALL'),userIds:z.array(z.string().uuid()).max(500).default([]),facultyId:z.string().uuid().optional(),departmentId:z.string().uuid().optional(),agentStatus:z.enum(['ACTIVE','PAUSED','SUSPENDED']).optional(),follows:z.string().uuid().optional(),thread:z.string().uuid().optional(),group:peopleGroup.optional()});
 const address=z.string().trim().max(600).refine(value=>webAddress(value)!==null,'Use an address that starts with https.');
 const designSchema=z.object({style:z.enum(emailStyles),banner:address.optional(),bannerAlt:z.string().trim().max(200).optional(),heading:z.string().trim().max(160).optional(),button:z.object({label:z.string().trim().min(2).max(40),url:address}).strict().optional()}).strict();
 const draftSchema=z.object({personaId:z.string().uuid(),kind:z.enum(['OPERATIONAL','MARKETING']),subject:z.string().trim().min(3).max(160).refine(s=>!/[\r\n]/.test(s)),body:z.string().trim().min(5).max(20000),segment:segmentSchema,design:designSchema.optional()});
