@@ -18,18 +18,20 @@ import { pickAttachment, uploadAttachment } from "@/src/lib/uploads";
 import { useAuth } from "@/src/auth/auth-context";
 
 type Read = { code: string; title: string; units: number | null; grade: string | null };
-type Term = { session: string | null; semester: number | null; level: number | null; courses: Read[] };
+type Term = { session: string | null; semester: number | null; level: number | null; courses: Read[]; /** Courses that stand twice in the same table, because they were taken again. */ repeated?: boolean };
 type Average = { units: number; points: number; average: number | null };
 export type ScanReply = {
   row: number | null; courses: Course[]; terms?: Term[];
   averages?: { terms: Average[]; total: Average; missing: { code: string; needs: string }[] };
+  /** What the result means, and what to compare with the page. Both are worked out on the server. */
+  insight?: string[]; checks?: string[];
 };
-type Found = { row: number | null; terms: Term[]; averages: NonNullable<ScanReply["averages"]> };
+type Found = { row: number | null; terms: Term[]; averages: NonNullable<ScanReply["averages"]>; insight: string[]; checks: string[] };
 // A page with several semesters is read once. The others wait here until this account signs out or scans again.
 let lastScan: { revision: number; found: Found } | null = null;
 const names = ["", "First semester", "Second semester", "Third semester"];
 const termTitle = (term: Term, index: number) =>
-  [term.session, names[term.semester ?? 0], term.level ? term.level + " level" : ""].filter(Boolean).join(", ") || "Part " + (index + 1);
+  ([term.session, names[term.semester ?? 0], term.level ? term.level + " level" : ""].filter(Boolean).join(", ") || "Part " + (index + 1)) + (term.repeated ? ", taken again" : "");
 const editable = (term: Term): Course[] => term.courses.filter((course) => course.units !== 0).slice(0, 40).map((course) => ({
   course_code: course.code, title: course.title.length > 1 ? course.title : course.code, units: course.units, grade: course.grade,
 }) as Course);
@@ -70,7 +72,7 @@ export function ResultScan({
   close: () => void;
   semester: Semester;
   scale: GradingScale;
-  onRead: (courses: Course[], row: number | null) => void;
+  onRead: (courses: Course[], row: number | null, note?: string) => void;
 }) {
   const { theme, styles } = useGradeStyles();
   const [asset, setAsset] = useState<Picker.ImagePickerAsset | null>(null);
@@ -178,10 +180,10 @@ export function ResultScan({
   /** One semester goes straight into the draft. With several, the owner says which one belongs here. */
   function take(result: ScanReply) {
     if ((result.terms?.length ?? 0) < 2 || !result.averages) {
-      onRead(result.courses, result.row);
+      onRead(result.courses, result.row, result.checks?.join(" "));
       return;
     }
-    const next = { row: result.row, terms: result.terms!, averages: result.averages };
+    const next = { row: result.row, terms: result.terms!, averages: result.averages, insight: result.insight ?? [], checks: result.checks ?? [] };
     lastScan = { revision: session, found: next };
     setFound(next);
   }
@@ -243,11 +245,17 @@ export function ResultScan({
               </Pressable>
             );
           })}
-          {found.averages.missing.length > 0 && (
-            <Text style={styles.meta}>
-              Not counted yet: {found.averages.missing.slice(0, 6).map((item) => item.code + " (" + item.needs + ")").join(", ")}
-              {found.averages.missing.length > 6 ? " and more" : ""}. You can fill these in after choosing.
-            </Text>
+          {found.checks.length > 0 && (
+            <View accessibilityRole="alert" style={{ gap: 6, padding: 14, borderRadius: 16, backgroundColor: theme.surfaceMuted }}>
+              <Text style={styles.label}>Compare with your result</Text>
+              {found.checks.map((line) => <Text key={line} style={styles.meta}>{line}</Text>)}
+            </View>
+          )}
+          {found.insight.length > 0 && (
+            <View style={{ gap: 8 }}>
+              <Text style={styles.label}>What it means</Text>
+              {found.insight.map((line) => <Text key={line} style={styles.meta}>{line}</Text>)}
+            </View>
           )}
           <Action label="Scan another page" onPress={() => { lastScan = null; setFound(null); setAsset(null); }} />
         </View>

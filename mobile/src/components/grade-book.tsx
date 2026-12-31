@@ -30,6 +30,7 @@ import {
   type Plan,
   type Semester,
 } from "@/src/lib/grade-record";
+import { standing } from "@/src/lib/degree-class";
 import { courseCodeIdentity } from "@/src/lib/grade-import";
 import { KeyboardModal, KeyboardScrollView } from "./keyboard-viewport";
 import { useReducedMotionPreference } from "./product-ui";
@@ -247,6 +248,8 @@ export function Summary({
   trend = [],
   progress,
   preview,
+  lastUnits,
+  moves = [],
 }: {
   title: string;
   total: GradeTotal;
@@ -256,11 +259,15 @@ export function Summary({
   trend?: (number | null)[];
   progress?: number;
   preview?: GradeTotal;
+  /** The units of the latest semester, for what the next one can change. */
+  lastUnits?: number;
+  /** What weighs most in this average, in finished sentences. */
+  moves?: string[];
 }) {
   const { styles, theme, isDark } = useGradeStyles();
   const maximum = scale ? Math.max(0, ...Object.values(scale)) : 0;
   const ratio = maximum > 0 && total.gpa !== null ? Math.min(total.gpa / maximum, 1) : 0;
-  const message = compliment(total.gpa, maximum);
+  const place = main ? standing(total, scale, lastUnits) : null, message = place?.name ?? compliment(total.gpa, maximum);
   const number = (
     <Reveal key={String(total.gpa)}>
       <Text
@@ -317,6 +324,7 @@ export function Summary({
           <Text style={styles.meta}>{maximum > 0 ? "out of " + maximum.toFixed(2) : "Weighted GPA"}</Text>
         </View>
         {!!message && <Text style={styles.note}>{message}</Text>}
+        {!!place && <Text style={[styles.body, { textAlign: "center" }]}>{place.next}</Text>}
         <Text style={[styles.meta, { textAlign: "center" }]}>{detail}</Text>
         <View style={[styles.row, { alignSelf: "stretch", paddingTop: 14 }]}>
           {[
@@ -354,6 +362,15 @@ export function Summary({
             </View>
           )}
         </View>
+        {moves.length > 0 && (
+          <View style={{ alignSelf: "stretch", gap: 6, paddingTop: 16 }}>
+            <Text style={styles.label}>What moves it</Text>
+            {moves.map((line) => (
+              <Text key={line} style={styles.meta}>{line}</Text>
+            ))}
+            {!!place && <Text style={styles.meta}>By the limits most schools use. Your handbook goes first.</Text>}
+          </View>
+        )}
       </LinearGradient>
     );
   return (

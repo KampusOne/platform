@@ -19,6 +19,7 @@ import {
   Summary,
   useGradeStyles,
 } from "@/src/components/grade-book";
+import { whatMoves } from "@/src/lib/degree-class";
 import { ResultScan } from "@/src/components/result-scan";
 import { useToast } from "@/src/components/toast";
 import { useOwnedDraftRestore } from "@/src/lib/use-owned-draft-restore";
@@ -453,6 +454,8 @@ function GpaRecord({ owner, level }: { owner: string; level: string }) {
               .map((term) => termTotal(term).gpa)}
             total={historyTotal}
             scale={scale}
+            {...(terms[0] ? { lastUnits: termTotal(terms[0]).units } : {})}
+            moves={whatMoves(terms, historyTotal, scale)}
             detail={
               terms.length
                 ? terms.length +
@@ -601,7 +604,7 @@ function GpaRecord({ owner, level }: { owner: string; level: string }) {
             setMenu(null);
             setScanTerm(null);
           }}
-          onRead={(incoming, serial) => {
+          onRead={(incoming, serial, note) => {
             const saved = match(scanTerm);
             const merged = appendCourses(draft?.courses ?? (saved ? termCourses(saved) : []), incoming, 40);
             setMenu(null);
@@ -615,6 +618,7 @@ function GpaRecord({ owner, level }: { owner: string; level: string }) {
               [
                 serial ? "Row " + serial + "." : "",
                 merged.notice,
+                note ?? "",
                 merged.added ? "Tap a course to check its grade and units before saving." : "",
               ]
                 .filter(Boolean)

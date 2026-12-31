@@ -29,3 +29,15 @@ describe("a lesson before it is spoken", () => {
     expect(words).toContain("... However");
   });
 });
+describe("a formula before it is spoken", () => {
+  it("says Greek letters, small signs and fractions", () => {
+    expect(spokenWords("Φ equals Φₘₐₓ sin (ω t), so ℛ = l ⁄ (μ · A).")).toBe("phi equals phi max sin (omega t), so R equals l divided by (mu times A).");
+    expect(spokenWords("X_L = 2πf and v₀ is 10⁻³ or 1/r²")).toBe("X L equals 2 pi f and v nought is 10 to the power of minus 3 or 1 divided by r squared");
+    expect(spokenWords("$F = \\frac{a}{b} \\times \\sqrt{c}$")).toBe("F equals a divided by b times the square root of c");
+  });
+  it("says units behind a number, and leaves grades, ages and money alone", () => {
+    expect(spokenWords("10 kΩ, 2 MΩ, 100 mH, 10 pF, 47 μF, 159 kHz, 12 V and 1 Wb")).toBe("10 kilohms, 2 megohms, 100 millihenries, 10 picofarads, 47 microfarads, 159 kilohertz, 12 volts and 1 weber");
+    for (const words of ["He has 5 A grades and 3 C grades.", "In 2024 A student in his 20s passed.", "Room 3 C at 5 A.M.", "Say yes and/or no, w/o"]) expect(spokenWords(words)).toBe(words.replace("w/o", "without"));
+    expect(spokenWords("₦2m or 5m naira")).toBe("2 million naira or 5m naira");
+  });
+});

@@ -53,7 +53,12 @@ const hedged = <T>(ask: () => Promise<T>, patience: number) => new Promise<T>((d
   const start = () => {
     if (asked === 2) return;
     asked++; open++;
-    ask().then((answer) => { clearTimeout(late); done(answer); }, (error: unknown) => { open--; if (asked < 2) start(); else if (!open) fail(error); });
+    ask().then((answer) => { clearTimeout(late); done(answer); }, (error: unknown) => {
+      open--;
+      // An allowance that is used up is still used up a moment later.
+      if (/\b4006\b|free allocation/.test(error instanceof Error ? error.message : "")) { asked = 2; clearTimeout(late); }
+      if (asked < 2) start(); else if (!open) fail(error);
+    });
   }, late = setTimeout(start, patience);
   start();
 });
@@ -175,7 +180,8 @@ async function compare(env: Bindings, whole: Promise<string | null>, page: AIMed
   if (!all(sheet).length) return { sheet, unclear: {} };
   // A strip that failed says nothing about the lines on it.
   if (parts.some((part) => part === null)) joined.doubts = joined.doubts.filter((doubt) => doubt.lonely !== "page");
-  const doubts = await lookCloser(env, { page, strips, parts }, sheet, settleByTotals(joined), deadline);
+  // When no strip could be read, the page is all there is, and the spare reader may look at it again.
+  const doubts = await lookCloser(env, parts.some(Boolean) ? { page, strips, parts } : { page, strips: [], parts: [] }, sheet, settleByTotals(joined), deadline);
   sheet.terms = sheet.terms.filter((term) => term.courses.length);
   const held = new Set(all(sheet)), unsure = [...new Set(doubts.filter((doubt) => held.has(doubt.course)).map((doubt) => doubt.course.code))], short = shortBlocks(sheet).map(({ term, read, said }) => ({ term, read, said }));
   return { sheet, unclear: { ...(unsure.length ? { unsure } : {}), ...(short.length ? { short } : {}), ...(sheet.holes.length ? { holes: sheet.holes } : {}) } satisfies Unclear };
