@@ -10,7 +10,7 @@ import { useCampus } from "./campus-ui";
 const side = 54,
   radius = side / 2;
 const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max - side));
-export function StudyFloat() {
+export function StudyFloat({calculator=false}:{calculator?:boolean}) {
   const { clay, t } = useCampus();
   const [bounds, measure] = useState({ width: 0, height: 0 });
   const [dragging, drag] = useState(false),
@@ -24,13 +24,13 @@ export function StudyFloat() {
     start = useRef({ x: 0, y: 0 }),
     locked = useRef(false);
   useEffect(() => {
-    last.current = { x: clamp(width - side - 18, width), y: clamp(height * 0.7, height) };
+    last.current = { x: clamp(width - side - 18, width), y: clamp(height * 0.7 - (calculator ? side + 12 : 0), height) };
     position.setValue(last.current);
     drag(false);
     capture(false);
     locked.current = false;
     scale.setValue(1);
-  }, [width, height, position, scale]);
+  }, [width, height, position, scale, calculator]);
   const responder = useMemo(() => {
     const reset = (revert: boolean) => {
       drag(false);
@@ -121,18 +121,18 @@ export function StudyFloat() {
         >
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Open Kira privately"
+            accessibilityLabel={calculator?"Open scientific calculator":"Open Kira privately"}
             accessibilityHint="Drag to the cross to hide for this session"
-            accessibilityActions={[{ name: "dismiss", label: "Hide Kira" }]}
+            accessibilityActions={[{ name: "dismiss", label: calculator?"Hide calculator":"Hide Kira" }]}
             onAccessibilityAction={(e) => {
               if (e.nativeEvent.actionName === "dismiss") hide(true);
             }}
-            onPress={() => router.push("/ai")}
+            onPress={() => router.push(calculator?"/calculator":"/ai")}
             style={{
               width: side,
               height: side,
               borderRadius: radius,
-              backgroundColor: clay,
+              backgroundColor: calculator?t.text:clay,
               alignItems: "center",
               justifyContent: "center",
               elevation: 5,
@@ -142,7 +142,7 @@ export function StudyFloat() {
               shadowOffset: { width: 0, height: 4 },
             }}
           >
-            <KiraMark size={29} color={t.canvas} />
+            {calculator?<Ionicons name="calculator-outline" size={26} color={t.canvas}/>:<KiraMark size={29} color={t.canvas} />}
           </Pressable>
         </Animated.View>
       )}

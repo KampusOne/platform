@@ -18,3 +18,20 @@ export function checkoutServerFieldErrors(details?: Record<string, unknown>): Ch
   }
   return errors;
 }
+
+export type CollectionMethod = 'STORE' | 'RIDER' | 'POINT';
+
+export function availableCollectionMethods(
+  product: { pickup_enabled?: boolean | null; pickup_location?: string | null; pickup_locations?: readonly string[] | null } | undefined,
+  riderReady: boolean,
+) {
+  const store = product?.pickup_enabled ? product.pickup_location?.trim() || '' : '';
+  const points = product?.pickup_enabled
+    ? [...new Set((product.pickup_locations ?? []).map(point => point.trim()).filter(point => point.length >= 2 && point !== store))]
+    : [];
+  const methods: CollectionMethod[] = [];
+  if (store.length >= 2) methods.push('STORE');
+  if (riderReady) methods.push('RIDER');
+  if (points.length) methods.push('POINT');
+  return { methods, store, points };
+}

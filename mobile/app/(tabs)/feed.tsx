@@ -139,6 +139,7 @@ export default function FeedScreen() {
   const following = selected === "Following";
   const accounts = useRef(new Set<string>());
   const filteredByServer = useRef(false);
+  const completedScope = useRef("");
   const requests = useRef<AbortController | null>(null);
   const path = useMemo(() => `/v1/student/feed?limit=${selected==="Following"?40:20}&q=${encodeURIComponent(search)}${selected === "All" && !search ? "&order=ranked" : ""}${selected === "All" || selected==="Following" ? "" : `&category=${selected.toUpperCase()}`}${selected === "Opportunity" && opportunityType ? `&opportunityType=${opportunityType}` : ""}`, [search, selected, opportunityType]);
   const scope = JSON.stringify([user?.id,user?.universityId,selected,path]);
@@ -152,6 +153,7 @@ export default function FeedScreen() {
     const newScope = loadedScope.current !== scope;
     const cached = !following && !refresh ? peekApiCache<FeedPage>(path, { allowStale: true }) : undefined;
     if (newScope) {
+      completedScope.current = "";
       loadedScope.current = scope;
       setPosts(safePosts(cached).filter((post) => !wasPostDeleted(post.id)));
       setCursor(cached?.nextCursor ?? null);
@@ -173,6 +175,7 @@ export default function FeedScreen() {
         }
       } else response=following?{posts:[]}:await read<FeedPage>(path);
       if (version === loadVersion.current) {
+        completedScope.current = scope;
         const incoming = safePosts(response).filter((post) => !wasPostDeleted(post.id));
         // Returning from a conversation refreshes visible data without discarding loaded pages.
         setPosts((current) => newScope || refresh || following
@@ -186,14 +189,25 @@ export default function FeedScreen() {
   useFocusEffect(useCallback(() => {
     feedFocused.current = true;
     setVideoPlayback(appActive.current ? visibleVideoId.current : null);
-    void load();
+    // Tab switches preserve both the page cursor and the exact card under the
+    // reader's finger. A failed or aborted first load still retries on return.
+    if (completedScope.current !== scope) void load();
+    else {
+      const controller = new AbortController();
+      requests.current = controller;
+      paging.current = false;
+      setLoadingMore(false);
+      setRefreshing(false);
+      setPosts(items => items.some(post=>wasPostDeleted(post.id))
+        ? items.filter(post=>!wasPostDeleted(post.id)) : items);
+    }
     return () => {
       feedFocused.current = false;
       requests.current?.abort();
       loadVersion.current++;
       setVideoPlayback(null);
     };
-  }, [load, setVideoPlayback]));
+  }, [load, scope, setVideoPlayback]));
   async function loadMore() {
     if (!cursor || paging.current || loading || refreshing) return;
     paging.current = true; setLoadingMore(true); setPageError("");

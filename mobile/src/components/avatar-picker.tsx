@@ -1,10 +1,13 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Image, Modal, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import { useAppearance } from "@/src/lib/appearance";
 import { useReducedMotionPreference } from "./visual-system";
+import { useAuth } from "@/src/auth/auth-context";
+import { useToast } from "./toast";
+import { campusPortraits, uploadCampusPortrait } from "@/src/lib/campus-portraits";
 import { portraits } from "@/src/lib/student-portraits";
 import { studentAvatarId } from "@/src/lib/student-avatars";
 import { selectionAsync } from "@/src/lib/haptics";
@@ -49,7 +52,8 @@ export function AvatarPicker({
   onClose,
   onSelect,
   onUpload,
-  busy = false,
+  onPortrait,
+  busy: externalBusy = false,
 }: {
   visible: boolean;
   name: string;
@@ -57,6 +61,7 @@ export function AvatarPicker({
   onClose: () => void;
   onSelect: (id: number) => void;
   onUpload?: () => void;
+  onPortrait?: (url: string) => void;
   busy?: boolean;
 }) {
   const { theme } = useAppearance(),
@@ -64,7 +69,35 @@ export function AvatarPicker({
   const { width } = useWindowDimensions();
   const [filter, setFilter] = useState({ gender: "", tone: "", personality: "" });
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [selected, setSelected] = useState(1);
+  const [selected, setSelected] = useState<string | number>(1);
+  const [uploading,setUploading] = useState(false);
+  const saving = useRef(false);
+  const busy = externalBusy || uploading;
+  const {reloadProfile} = useAuth();
+  const toast = useToast();
+  const choices = onPortrait ? [...portraits, ...campusPortraits] : portraits;
+  async function confirmSelection() {
+    if (busy || saving.current) return;
+    if (typeof selected === "number") {
+      if (portraits.some(item => item.id === selected)) onSelect(selected);
+      return;
+    }
+    if (!onPortrait) return;
+    saving.current = true;
+    setUploading(true);
+    try {
+      const url = await uploadCampusPortrait(selected);
+      onPortrait(url);
+      onClose();
+      await reloadProfile();
+      toast("Photo updated", "success");
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "Could not upload this portrait.", "error");
+    } finally {
+      saving.current = false;
+      setUploading(false);
+    }
+  }
   useEffect(() => {
     if (visible) {
       setFiltersOpen(false);
@@ -72,12 +105,12 @@ export function AvatarPicker({
       setFilter({ gender: "", tone: "", personality: "" });
     }
   }, [visible, name, imageUrl]);
-  const shown = [...portraits].reverse().filter((item) =>
+  const shown = [...choices].reverse().filter((item) =>
     categories.every((key) => !filter[key] || item[key] === filter[key]),
   );
   const size = Math.floor((Math.min(width, 530) - 64) / 4);
   const text = { fontFamily: theme.font.semibold, color: theme.text, fontSize: 14 };
-  const current = portraits[selected - 1]!;
+  const current = choices.find(item => item.id === selected) ?? portraits[0];
   if (!visible) return null;
   return (
     <Modal
@@ -153,12 +186,13 @@ export function AvatarPicker({
                     return (
                       <Pressable
                         key={value}
+                        disabled={busy}
                         accessibilityRole="checkbox"
                         accessibilityState={{ checked: chosen }}
                         onPress={() => {
                           setFilter((prev) => ({ ...prev, [key]: chosen ? "" : value }));
                           if (key === "gender" && !chosen && current.gender !== value) {
-                            const matching = portraits.find(item => item.gender === value
+                            const matching = choices.find(item => item.gender === value
                               && (!filter.tone || item.tone === filter.tone)
                               && (!filter.personality || item.personality === filter.personality));
                             setSelected(matching?.id ?? studentAvatarId(null, name, value));
@@ -184,7 +218,7 @@ export function AvatarPicker({
                 </View>
               </View>
             ))}
-            {shown.length < portraits.length && (
+            {shown.length < choices.length && (
               <Pressable accessibilityRole="button" onPress={() => setFilter({ gender: "", tone: "", personality: "" })}
                 style={{ minHeight: 44, justifyContent: "center" }}>
                 <Text style={{ ...text, color: theme.accentText }}>Clear filters · {shown.length} shown</Text>
@@ -236,7 +270,7 @@ export function AvatarPicker({
           <Pressable
             accessibilityRole="button"
             disabled={busy}
-            onPress={() => onSelect(selected)}
+            onPress={() => void confirmSelection()}
             style={{
               minHeight: 49,
               marginTop: 8,

@@ -205,7 +205,7 @@ export default function Guidelines() {
                   marginTop: 12,
                 }}
               >
-                Published {new Date(g.published_at).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" })}
+                Published {new Date(g.published_at).toLocaleDateString()}
               </Text>
             ) : null}
             {g.source_url && /^https:\/\//.test(g.source_url) ? (

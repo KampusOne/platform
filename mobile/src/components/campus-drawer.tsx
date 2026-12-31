@@ -1,6 +1,6 @@
-import {api} from "@/src/lib/api";
-import {readCache,writeCache} from "@/src/lib/device-cache";
-import {currentPlan,type SubscriptionAccess} from "@/src/lib/plan-cards";
+import { api } from "@/src/lib/api";
+import { currentPlan, plans, recentPlan, rememberPlan, type SubscriptionAccess } from "@/src/lib/plan-cards";
+import { getDeviceCacheRevision, readCache } from "@/src/lib/device-cache";
 import { KiraMark } from "@/src/components/kira-mark";
 import { ProfileAvatar } from "./profile-avatar";
 import { useAuth } from "@/src/auth/auth-context";
@@ -8,7 +8,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { CourseRepShortcut } from "./agent-shortcuts";
 import { Ionicons } from "@expo/vector-icons";
 import { router, type Href } from "expo-router";
-import { useEffect, useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   Easing,
@@ -41,34 +41,47 @@ const links = [
   ["Padi", "bed-outline", "/padi"],
   ["Events", "ticket-outline", "/events"],
   ["Campus guidelines", "reader-outline", "/guidelines"],
-  ["Settings", "settings-outline", "/settings", "ACCOUNT"],
+  ["Analytics", "bar-chart-outline", "/my-analytics", "ACCOUNT"],
+  ["Subscription", "ribbon-outline", "/ai-subscription"],
+  ["Settings", "settings-outline", "/settings"],
   ["Help and support", "help-circle-outline", "/support"],
-  ["Replay introduction", "play-circle-outline", { pathname: "/(auth)/intro", params: { replay: "1" } }],
+  ["Replay app tour", "play-circle-outline", "/(tabs)"],
 ] as const;
 
 export function CampusDrawer({ color, reduced, courseRep }: { color: string; reduced: boolean; courseRep: boolean }) {
-  const { profile,user } = useAuth();
+  const { profile, user } = useAuth();
   const { theme, isDark } = useAppearance();
   const insets = useSafeAreaInsets();
   const width = Math.min(344, useWindowDimensions().width * 0.83);
   const [visible, setVisible] = useState(false);
-  const [badge,showBadge]=useState<{id:string;label:string}>();
-  useEffect(()=>{
-    let active=true;
-    if(!user?.id)return;
-    const key="kira-plans."+user.id+".badge";
-    const show=(label:string)=>{if(active)showBadge({id:user.id,label})};
-    let fresh=false;
-    void readCache<string>(key).then(label=>{if(!fresh&&label)show(label)}).catch(()=>undefined);
-    if(visible)void api<{subscription:SubscriptionAccess}>("/v1/ai/status",{timeoutMs:8000}).then(view=>{
-      if(!active||!view.subscription)return;
-      const plan=currentPlan(view.subscription,Date.now());
-      const label=plan==="pro"?"Pro":plan==="standard"?"Standard":"";
-      fresh=true;show(label);
-      void writeCache(key,label,300000).catch(()=>undefined);
-    }).catch(()=>undefined);
-    return ()=>{active=false};
-  },[visible,user?.id]);
+  const revision = getDeviceCacheRevision();
+  const checked = useRef({ revision:-1, at:0, owner:"", campus:null as string|null });
+  const [plan, setPlan] = useState<{ owner:string; campus:string|null; revision:number; access: SubscriptionAccess }>();
+  // Read only the label. Checkout and billing always use fresh server state.
+  useEffect(() => {
+    if (!visible || !user) return;
+    if (checked.current.owner===user.id && checked.current.campus===user.universityId && checked.current.revision === revision && Date.now() - checked.current.at < 20_000) return;
+    const owner = user.id, campus=user.universityId;
+    const ctl = new AbortController();
+    let fresh = false;
+    type Snapshot = {subscription: SubscriptionAccess};
+    void readCache<Snapshot>("kira-plans." + owner).then(saved => {
+      if (saved?.subscription && !fresh && !ctl.signal.aborted) setPlan({ owner,campus,revision, access: saved.subscription });
+    }).catch(() => {});
+    void api<Snapshot>("/v1/ai/subscription", { signal:ctl.signal, cache:"no-store", timeoutMs:7000 }).then(result => {
+      if (ctl.signal.aborted) return;
+      fresh = true;
+      checked.current = { owner,campus,revision, at: Date.now() };
+      rememberPlan(owner,user.universityId,result.subscription);
+      setPlan({ owner,campus,revision, access: result.subscription });
+    }).catch(() => {});
+    return () => ctl.abort();
+  }, [visible, user?.id,user?.universityId, revision]);
+  const tier = user ? recentPlan(user.id,user.universityId) ??
+    (plan?.owner===user.id && plan.campus===user.universityId && plan.revision===revision ? currentPlan(plan.access,Date.now()) : undefined) : undefined;
+  const subscribed = tier && tier !== "free";
+  const badge=plans.find(p=>p.id===tier);
+  const badgeTone = tier==="premium" ? ["#F6E6FE","#66377D"] : tier==="pro" ? ["#FCE7D8","#8A351B"] : ["#DDF2EA","#1C5647"];
   const progress = useRef(new Animated.Value(0)).current;
   const closing = useRef(false);
 
@@ -179,9 +192,14 @@ export function CampusDrawer({ color, reduced, courseRep }: { color: string; red
                     >
                       {profile?.display_name || "Student"}
                     </Text>
-                    <Text style={{ fontFamily: theme.font.body, color: theme.textMuted, fontSize: 12 }}>
-                      View profile{badge?.id===user?.id&&badge?.label?"  ·  "+badge.label:""}
-                    </Text>
+                    <View style={{ flexDirection:"row",alignItems:"center",gap:7,flexWrap:"wrap" }}>
+                      <Text style={{ fontFamily: theme.font.body, color: theme.textMuted, fontSize: 12 }}>
+                        View profile
+                      </Text>
+                      {subscribed && badge && <View style={{borderRadius:14,paddingHorizontal:8,paddingVertical:2,backgroundColor:badgeTone[0]}}>
+                        <Text style={{fontFamily:theme.font.bold,fontSize:11,color:badgeTone[1]}}>{badge.name}</Text>
+                      </View>}
+                    </View>
                   </View>
                 </Pressable>
                 <Pressable
@@ -254,7 +272,10 @@ export function CampusDrawer({ color, reduced, courseRep }: { color: string; red
                   <Pressable
                     key={label}
                     accessibilityRole="button"
-                    onPress={() => close(href)}
+                    onPress={() => {
+                      if (label === "Subscription") checked.current.at = 0;
+                      close(label==="Replay app tour"?{pathname:"/(tabs)",params:{tour:String(Date.now())}}:href);
+                    }}
                     style={({ pressed }) => [
                       styles.item,
                       { backgroundColor: pressed ? theme.surfaceTint : "transparent" },
@@ -262,7 +283,7 @@ export function CampusDrawer({ color, reduced, courseRep }: { color: string; red
                   >
                     <Ionicons name={icon} color={theme.accentText} size={21} />
                     <Text style={{ color: theme.text, fontFamily: theme.font.medium, fontSize: 14, flex: 1 }}>
-                      {label}
+                      {label === "Subscription" && subscribed ? "Manage subscription" : label}
                     </Text>
                   </Pressable>
                 </View>

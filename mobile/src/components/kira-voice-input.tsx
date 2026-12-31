@@ -10,7 +10,19 @@ import { joinSpeech, liveSpeechAvailable, recordsAlongside, restLiveSpeech, star
 import { createNativeMediaLifetime } from '@/src/lib/native-media-lifetime';
 import { nativeKiraVoiceBody, MAX_KIRA_VOICE_BYTES } from '@/src/lib/kira-voice-upload';
 
-const WAVE_BARS = 30;
+const WAVE_BARS = 43;
+function discardVoice(uri: string | undefined) {
+  if (!uri) return;
+  try {
+    if (Platform.OS === "web") {
+      if (uri.startsWith("blob:")) URL.revokeObjectURL(uri);
+    } else if (uri.startsWith("file://")) {
+      const file = new File(uri);
+      if (file.exists) file.delete();
+    }
+  } catch { /* An OS cache eviction may have removed it first. */ }
+}
+
 const VOICE_RECORDING_OPTIONS = {
   ...RecordingPresets.HIGH_QUALITY,
   numberOfChannels: 1,
@@ -230,7 +242,7 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
     live.current?.speech?.cancel();live.current=null;kept.current="";latestSpeech.current="";elapsed.current=0;listen(false);showInterim("");
     const session=recorder.current;
     try{if(session&&session.lifetime.isActive())await session.value.stop();await setAudioModeAsync({allowsRecording:false});}catch{}
-    finally{if(session&&session.lifetime.isActive())releaseRecording(session);durationRef.current=0;if(alive.current){setState(current=>({...current,isRecording:false,durationMillis:0}));setUri(undefined);setSavedDuration(0);setMeters(Array(WAVE_BARS).fill(-60));setError('');}id.current=randomUUID();locked.current=false;}
+    finally{discardVoice(session?.value.uri??uri);if(session&&session.lifetime.isActive())releaseRecording(session);durationRef.current=0;if(alive.current){setState(current=>({...current,isRecording:false,durationMillis:0}));setUri(undefined);setSavedDuration(0);setMeters(Array(WAVE_BARS).fill(-60));setError('');}id.current=randomUUID();locked.current=false;}
   }
   function clearRecording(){
     if(!alive.current)return;
@@ -267,7 +279,9 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
         else form.append('file',{uri:recordingUri,name:'Kira-voice.m4a',type:contentType} as unknown as Blob);
         result=await api<{text:string}>(path,{method:'POST',body:form,timeoutMs});
       }
-      const transcript=typeof result?.text==='string'?result.text.trim():'';
+      // A recognition service can echo its own instructions after a pause.
+      const transcript=typeof result?.text==='string'?result.text
+        .replace(/(?:Transcribe a university student['’]s speech faithfully\.\s*)?Preserve names, course codes, numbers,(?: formulas,)? Nigerian and other accents, hesitations,? and (?:non-standard English instead of correcting the speaker|code-switching instead of rewriting or summarising)\.?/gi,"").trim():'';
       if(!transcript)throw new Error('No speech was detected. Try recording again.');
       return transcript;
     }catch(e){
@@ -290,7 +304,7 @@ export function KiraVoiceInput({disabled,enabled,maxRecordingMs,sendDisabled,sen
     const transcript=await transcribe(saved);
     if(!transcript||!alive.current)return;
     const words=joinSpeech(kept.current,transcript);
-    clearRecording();elapsed.current=0;
+    discardVoice(saved);clearRecording();elapsed.current=0;
     await deliver(words,intent);
   }
 

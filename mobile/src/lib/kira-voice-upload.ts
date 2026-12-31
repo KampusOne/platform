@@ -11,3 +11,19 @@ export async function nativeKiraVoiceBody(file:NativeRecordingFile):Promise<Arra
   if(body.byteLength>MAX_KIRA_VOICE_BYTES)throw new Error('Record a shorter voice message.');
   return body;
 }
+
+// Android can append complete AAC frames while MediaRecorder is still running.
+// A partial final frame belongs to the next read. Never advance past it.
+export function aacWindow(bytes: Uint8Array) {
+  let offset = 0, samples = 0, rate = 0;
+  while (offset + 7 <= bytes.length) {
+    if (bytes[offset] !== 255 || (bytes[offset + 1]! & 246) !== 240) break;
+    const hz = [96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350][(bytes[offset+2]!>>2)&15];
+    const length = ((bytes[offset+3]! & 3) << 11) | (bytes[offset+4]! << 3) | (bytes[offset+5]! >> 5);
+    if (!hz || (rate && rate !== hz) || length < 8 || offset+length > bytes.length) break;
+    rate = hz;
+    samples += 1024 * ((bytes[offset+6]! & 3) + 1);
+    offset += length;
+  }
+  return {length:offset, durationMs:rate ? Math.round(1000*samples/rate) : 0};
+}

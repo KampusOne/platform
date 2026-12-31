@@ -1,6 +1,6 @@
 import { Platform } from "react-native";
 import { sharedLink } from "./shared-links";
-import { shareItem } from "./share-content";
+import { copySharedLink, shareItem } from "./share-content";
 import { clearApiCache } from "@/src/lib/api";
 
 export type FeedPostData = {
@@ -82,7 +82,11 @@ export function clearPendingPostLink(): void {
 // A false result opens a selectable-link dialog instead of claiming a copy succeeded.
 export async function copyPostLink(id: string): Promise<boolean> {
   const url = postUrl(id);
-  if (Platform.OS !== "web" || typeof document === "undefined") return false;
+  if (Platform.OS !== "web") {
+    try { return await copySharedLink(url); }
+    catch { return false; }
+  }
+  if (typeof document === "undefined") return false;
   try {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(url);

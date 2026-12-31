@@ -1,8 +1,8 @@
 import {StoryCaption} from "./story-caption";
-import { orderedStories, viewedSegments } from "@/src/lib/story-tray";
+import { orderedStories, viewedSegments, storyAudioFields } from "@/src/lib/story-tray";
 import { useReplayUri } from "@/src/lib/media-replay";
 import { openingMedia, openingStory, prepareStory, warmStory } from "@/src/lib/story-session";
-import { StoryStylePicker, textFaces, type Soundtrack, type StorySong } from "./story-style";
+import { StoryStylePicker, textFaces, type Soundtrack } from "./story-style";
 import { originalStyle, storyCanvas, storyFontSize, type Presentation } from "@/src/lib/story-appearance";
 import { queuePublication } from "@/src/lib/publishing";
 import { requestPhotoEdit } from "@/src/lib/photo-edit-session";
@@ -149,7 +149,7 @@ function StoryStrip({ userId, disabled, refresher }: StripProps) {
           setStories([]);
           setOpened("");
         }
-        setLoadError(storyError(caught));
+        setLoadError(caught instanceof ApiError && caught.status>0 && caught.status<500 ? storyError(caught) : "Stories offline · Tap to refresh");
         setStatus("error");
       }
     }
@@ -367,6 +367,7 @@ function StoryStrip({ userId, disabled, refresher }: StripProps) {
           <StoryViewer
             key={current.id}
             story={current}
+            clockOffset={offset}
             jump={direction=>{const person=groups[groups.indexOf(group)+direction]; if(person)open(person);}}
             shown={viewerShown}
             mine={current.author_id === userId}
@@ -425,7 +426,6 @@ function StoryComposer({
   const [body, setBody] = useState(initial);
   const [presentation, setPresentation] = useState<Presentation>(kind==="MILESTONE"?{...originalStyle,background:"lagoon",face:"script",size:"large"}:initial?{...originalStyle,background:"orchid",size:"small"}:originalStyle);
   const [track, setTrack] = useState<Soundtrack | null>(null);
-  const [song, setSong] = useState<StorySong | null>(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -549,23 +549,25 @@ function StoryComposer({
           check();
           const data = {
             id, kind, body:body.trim(), mediaId, video:file?.video || undefined,
+            ...storyAudioFields(track),
           };
           const palette = ["paper","mint","sky","apricot"].includes(presentation.background) ? presentation.background : undefined;
           const post = (payload:object) => api("/v1/stories",{method:"POST",signal,body:JSON.stringify(payload)});
           try {
-            await post({...data,palette,soundtrack:track ?? undefined,presentation,...(song?{songId:song.id,songStartMs:song.startMs??0}:{})});
+            await post({...data,palette,presentation});
           } catch (error) {
             // Older servers validate a strict body. Never silently strip a
             // custom design or soundtrack, or retry a possibly committed post.
             if (!(error instanceof ApiError && error.status===400 && error.code==="BAD_REQUEST" &&
                 (error.details?.fields || error.message.includes("missing or invalid")))) throw error;
             check();
-            if (song) throw Error("Songs need the updated story service. Your story hasn't been posted.");
+            if (track && typeof track !== "string")
+              throw Error("The server couldn’t save this song and caption together. Your story is still in the queue.");
             const classic = file ? !body.trim() || (presentation.position==="bottom" && presentation.plate &&
               presentation.size==="small" && presentation.face==="bold" && presentation.ink==="auto")
               : presentation.position==="middle" && !presentation.plate && presentation.size==="medium" &&
                 presentation.face==="bold" && presentation.ink==="auto";
-            if (!palette || !classic) throw Error("This story design needs the updated story service. Retry after the update.");
+            if (!palette || !classic || presentation.x != null || presentation.y != null || presentation.zoom != null) throw Error("This story design needs the updated story service. Retry after the update.");
             try {
               await post({...data,palette:palette==="paper"?undefined:palette});
             } catch (legacyError) {
@@ -630,7 +632,7 @@ function StoryComposer({
             <View style={{flex:1}}/>
             <Text style={{fontSize:12,color:theme.textMuted}}>Drag text · Pinch to resize</Text>
           </View>
-          <StoryStylePicker value={presentation} track={track} song={song} disabled={!!busy} onChange={setPresentation} onTrack={setTrack} onSong={setSong}/>
+          <StoryStylePicker value={presentation} track={track} disabled={!!busy} onChange={setPresentation} onTrack={setTrack}/>
           {error ? <Text accessibilityRole="alert" style={[styles.detail,{color:theme.error}]}>{error}</Text> :
             null}
         </SafeAreaView>

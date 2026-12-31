@@ -86,6 +86,7 @@ function fixture() {
     },
     "@/src/lib/browser-speech":{browserSpeaks:()=>false},
     "./browser-voice":{BrowserVoice:"BrowserVoice"},
+    "./visual-system": { useReducedMotionPreference: () => true },
     "./audiobook-player": { AudiobookPlayer: "Player" },
     "./kira-design": { Wave: "Wave", KButton: "Button", useInk: () => ({ t: { font: {} } }) },
     "@/src/lib/kira-audio": audio,

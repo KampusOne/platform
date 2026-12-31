@@ -1,7 +1,7 @@
 import {updateSetupNotices} from "@/src/lib/setup-notices";
 import {voiceSupported} from "@/src/lib/voice-native";
 import {readingConversation} from "@/src/lib/open-conversation";
-import { isAlarmCategory, notificationData, notificationPath } from "@/src/lib/notification-routing";
+import { isAlarmCategory, notificationData, notificationParent, notificationPath } from "@/src/lib/notification-routing";
 import {useToast} from './toast';
 import { liveReads } from "@/src/lib/live-updates";
 import {markConversationRead} from '@/src/lib/message-read';
@@ -97,12 +97,18 @@ export function NotificationBootstrap() {
   const { state, user, profile } = useAuth();
   useEffect(()=>{if(state==="anonymous")updateSetupNotices(null);},[state]);
   const setup=useRef<()=>void>(()=>{});
+  const setupAccount=useRef("");
+  setupAccount.current=JSON.stringify([state,user?.id,profile?.university_id]);
   setup.current=()=>{
     if(!profile||!user?.id||Platform.OS==="web")return;
-    if(!profile.university_id){updateSetupNotices(user.id,true,false);return;}
-    void api<{entries:unknown[]}>("/v1/student/timetable",{timeoutMs:12000}).then(data=>{
-      if(Array.isArray(data.entries))updateSetupNotices(user.id,false,data.entries.length===0);
-    }).catch(()=>undefined);
+    const owner=user.id, schoolMissing=!profile.university_id;
+    const current=setupAccount.current;
+    void api<{entries:unknown[]}>("/v1/student/timetable",{timeoutMs:12000,cache:"no-store"}).then(data=>{
+      if(current===setupAccount.current && Array.isArray(data.entries))
+        updateSetupNotices(owner,schoolMissing,data.entries.length===0);
+    }).catch(()=>{
+      if(current===setupAccount.current)updateSetupNotices(owner,schoolMissing,null);
+    });
   };
   useEffect(()=>{
     if(state!=="authenticated"||!profile)return;
@@ -220,8 +226,8 @@ export function NotificationBootstrap() {
 
         if (!path) return;
         if (typeof data.notificationId === "string" && !threadIdFromPath(path)) void markPushRead(data).catch(()=>undefined);
-        if (threadIdFromPath(path)) router.push("/messages");
-        if (path.startsWith("/notice?")) router.push("/notifications");
+        const parent = notificationParent(path);
+        if (parent) router.navigate(parent);
         router.push(path as Href);
       } catch (error) {
         console.warn(

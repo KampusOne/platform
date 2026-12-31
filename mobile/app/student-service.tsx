@@ -562,7 +562,7 @@ export default function StudentService() {
                         Verified purchase · {review.item_name}
                       </Text>
                       <Text style={{ ...muted, fontSize: 11 }}>
-                        {new Date(review.created_at).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" })}
+                        {new Date(review.created_at).toLocaleDateString()}
                       </Text>
                     </View>
                   ))}

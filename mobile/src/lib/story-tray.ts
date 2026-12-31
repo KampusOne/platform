@@ -33,3 +33,21 @@ export function orderedStories<T extends {author_id:string; seen:boolean; create
 export function viewedSegments<T extends {id:string;seen:boolean}>(rows:readonly T[], seen:ReadonlySet<string>) {
   return rows.map(row => row.seen || !seen.has(row.id) ? row : {...row,seen:true});
 }
+
+/** A tap stays with this author. Only a deliberate horizontal swipe changes author. */
+export function authorStep(dx: number, dy: number): 1 | -1 | 0 {
+  return Math.abs(dx)>44 && Math.abs(dx)>1.4*Math.abs(dy) ? (dx>0?1:-1) : 0;
+}
+
+/** Signed audio URLs are playback-only. Post only the ID from the catalogue used. */
+export function storyAudioFields(track: "dawn"|"walk"|"drift"|{id:string;startMs?:number;legacy?:boolean}|null) {
+  if (!track) return {};
+  if (typeof track==="string") return {soundtrack:track};
+  if (track.legacy) return {musicId:track.id};
+  return {songId:track.id, ...(track.startMs ? {songStartMs:track.startMs} : {})};
+}
+
+/** A pending, blocked or unknown conversation must still go through the server’s contact check. */
+export function knownReplyThread(rows: readonly {id:string;user_id?:string;status:string}[] | undefined, author: string) {
+  return rows?.find(row => row.user_id===author && row.status==="ACCEPTED");
+}

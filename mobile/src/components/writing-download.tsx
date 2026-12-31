@@ -11,7 +11,7 @@ import { validPaymentReference } from "@/src/lib/payment-flow";
 import { Action, Hint, row, useCampus } from "./campus-ui";
 import { ToolButton } from "./toolkit";
 
-type ReportGrant = { access: boolean; price: number; available: boolean };
+type ReportGrant = { claimRequired?:boolean;remaining?:number; access: boolean; price: number; available: boolean };
 type ReportAccess = ReportGrant & { hash: string };
 type Checkout = { reference: string; url: string };
 type Props = {
@@ -85,6 +85,11 @@ export function WritingDownload({ text, busy, run, save }: Props) {
       if (revision !== getDeviceCacheRevision()) return;
       setGrant(next);
       if (next.access) {
+        if(next.claimRequired){
+          const result=await api<{granted:boolean}>("/v1/writing-review/report/claim",{method:"POST",body:JSON.stringify({hash})});
+          if(revision!==getDeviceCacheRevision()||!result.granted)return;
+          setGrant({...next,claimRequired:false});
+        }
         await save();
         return;
       }
@@ -111,7 +116,7 @@ export function WritingDownload({ text, busy, run, save }: Props) {
     <Text style={sub}>Save this review with highlighted passages and suggested edits.</Text>
     {error ? <Hint retry={() => retry(n => n + 1)}>Couldn’t verify PDF access. Your review is still available here.</Hint>
       : !grant ? <ToolButton label="Save PDF" disabled onPress={proceed} />
-      : grant.access ? <ToolButton label="Download PDF report" disabled={busy} onPress={proceed} />
+      : grant.access ? <ToolButton label={grant.claimRequired?"Download report · "+grant.remaining+" left this month":"Download PDF report"} disabled={busy} onPress={proceed} />
       : !grant.available ? <Text style={sub}>PDF checkout is currently unavailable.</Text>
       : <>
         <Text style={copy}>₦{grant.price.toLocaleString("en-NG")} for this version. Included with Pro.</Text>

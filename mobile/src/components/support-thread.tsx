@@ -170,7 +170,7 @@ export function SupportThread({ id, initial, onBack }: { id: string; initial: Su
   const turns = ticket ? ticketTurns(ticket) : [];
   const small = { color: muted, fontFamily: t.font.medium, fontSize: 12, lineHeight: 18 };
   const agent = turns.find(turn => turn.author === "support");
-  const system = turns.some(turn => turn.author === "system");
+  const latestAgent = [...turns].reverse().find(turn => turn.author === "support");
   return (
     <View style={{ flex: 1 }}>
       <View style={{ ...row, paddingHorizontal: 8, paddingVertical: 10, borderBottomWidth: 1, borderColor: line }}>
@@ -181,7 +181,12 @@ export function SupportThread({ id, initial, onBack }: { id: string; initial: Su
         </View>
         <IconKey icon="refresh" label="Refresh conversation" onPress={() => void refresh()} disabled={busy} />
       </View>
-      <LinearGradient colors={[paper, soft]} style={{ flex: 1 }}>
+      <LinearGradient colors={d ? ["#321E18",paper,soft] : ["#FFEDDF",paper,"#FFF6EF"]} start={{x:1,y:0}} end={{x:0,y:1}} style={{ flex: 1 }}>
+        {!!latestAgent && ticket?.status !== "RESOLVED" && !legacy &&
+          <View accessibilityLiveRegion="polite" style={{...row,paddingHorizontal:18,paddingVertical:13}}>
+            <Ionicons name="headset-outline" size={19} color={clay}/>
+            <Text style={{ ...small, color:ink,flex:1 }}>Connected with <Text style={{fontFamily:t.font.semibold}}>{latestAgent.authorName}</Text></Text>
+          </View>}
         {!!readError && <View style={{ ...row, backgroundColor: pale, paddingHorizontal: 16 }}>
           <Text accessibilityRole="alert" style={{ ...small, flex: 1 }}>{readError}</Text>
           <Pressable accessibilityRole="button" onPress={() => void refresh()} style={{ paddingVertical: 14 }}><Text style={{ ...small, color: clay }}>Retry</Text></Pressable>
@@ -199,9 +204,9 @@ export function SupportThread({ id, initial, onBack }: { id: string; initial: Su
               else setUnseen(true);
               arrived.current = true;
             }}>
-            {turns.map(turn => (
+            {turns.map((turn, index) => (
               <View key={turn.id} style={{ gap: 12 }}>
-                {!!agent && !system && agent.id === turn.id &&
+                {!!agent && agent.id === turn.id && turns[index - 1]?.author !== "system" &&
                   <Text style={{ ...small, textAlign: "center", paddingVertical: 6 }}>{agent.authorName} joined the conversation</Text>}
                 <Bubble turn={turn} />
               </View>

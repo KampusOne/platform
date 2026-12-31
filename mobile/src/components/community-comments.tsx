@@ -1,3 +1,4 @@
+import { ReplyCard } from "./chat-cards";
 import { BlurTargetView } from "expo-blur";
 import { ReactionPeople } from "./reaction-people";
 import { useEffect, useCallback, useMemo, useRef, useState } from "react";
@@ -16,7 +17,8 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { randomUUID } from "expo-crypto";
 import { Ionicons } from "@expo/vector-icons";
-import { router } from "expo-router";
+import { ChatProfile } from "./chat-profile";
+import {ChatName} from "@/src/lib/chat-nicknames";
 import { api, ApiError, currentApiUrl } from "@/src/lib/api";
 import { groupAction } from "@/src/lib/group-thread";
 import { pickAndUpload, type UploadedFile } from "@/src/lib/uploads";
@@ -83,6 +85,7 @@ export function CommunityComments({
   const [held, hold] = useState<{ id: string; pageY: number }>();
   const [editing, edit] = useState<Comment>();
   const [height, resize] = useState(44);
+  const [person,view]=useState<{id:string;name:string;imageUrl?:string|null|undefined}>();
   const selected = held && comments?.find((comment) => comment.id === held.id);
   const [sending, preview] = useState<Comment>();
   const input = useRef<TextInput>(null),
@@ -171,7 +174,7 @@ export function CommunityComments({
       ...(parent ? { parent_id: parent.id, parent_name: parent.display_name, parent_body: parent.body } : {}),
     };
     preview(optimistic);
-    list.current?.scrollToOffset({ offset: 0, animated: false });
+    requestAnimationFrame(()=>list.current?.scrollToEnd({animated:false}));
     try {
       const r = await groupAction<{ id: string }>(path, "", {
         body: optimistic.body,
@@ -193,8 +196,8 @@ export function CommunityComments({
     }
   }
   const rows = useMemo(() => {
-    const visible = comments?.slice().reverse() || [];
-    if (sending) visible.unshift(sending);
+    const visible = comments?.slice() || [];
+    if (sending) visible.push(sending);
     return visible;
   }, [comments, sending]);
   return (
@@ -228,10 +231,13 @@ export function CommunityComments({
             </Text>
           </View>
           <View style={{ ...row, paddingHorizontal: 18, paddingVertical: 12, backgroundColor: pale }}>
-            <ProfileAvatar name={post.display_name} imageUrl={post.avatar} size={33} />
+            <Pressable accessibilityRole="button" accessibilityLabel={"View "+post.display_name}
+              onPress={()=>view({id:post.author,name:post.display_name,imageUrl:post.avatar})}>
+              <ProfileAvatar name={post.display_name} imageUrl={post.avatar} size={33}/>
+            </Pressable>
             <View style={{ flex: 1 }}>
               <Text style={{ ...label, color: clay }} numberOfLines={1}>
-                {post.display_name}
+                <ChatName peer={post.author} fallback={post.display_name}/>
               </Text>
               <Text style={copy} numberOfLines={2}>
                 {post.body || post.original_name || "Announcement"}
@@ -240,9 +246,8 @@ export function CommunityComments({
           </View>
           <FlatList
             ref={list}
-            inverted
             data={rows}
-            maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 60 }}
+            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
             keyExtractor={(c) => c.id}
             keyboardShouldPersistTaps="handled"
             ListEmptyComponent={
@@ -252,7 +257,7 @@ export function CommunityComments({
                 <Text style={{ ...sub, textAlign: "center", padding: 24 }}>Be the first to comment.</Text>
               )
             }
-            ListFooterComponent={
+            ListHeaderComponent={
               more ? (
                 <Action variant="link" text="Earlier comments" onPress={() => void load(comments?.[0]?.id)} />
               ) : null
@@ -281,17 +286,14 @@ export function CommunityComments({
                   <Pressable
                     accessibilityRole="link"
                     accessibilityLabel={"View " + c.display_name}
-                    onPress={() => {
-                      onClose();
-                      router.push({ pathname: "/student-profile", params: { id: c.author_user_id } });
-                    }}
+                    onPress={()=>view({id:c.author_user_id,name:c.display_name,imageUrl:c.avatar_url})}
                   >
                     <ProfileAvatar name={c.display_name} imageUrl={c.avatar_url} size={31} />
                   </Pressable>
                   <View style={{ flex: 1, gap: 5 }}>
                     <View style={{ ...row, gap: 7 }}>
                       <Text style={{ ...label, flexShrink: 1 }} numberOfLines={1}>
-                        {c.display_name}
+                        <ChatName peer={c.author_user_id} fallback={c.display_name}/>
                       </Text>
                       {c.edited_at && <Text style={sub}>Edited</Text>}
                       <RelativeTime value={c.created_at} style={{ ...sub, fontSize: 11 }} />
@@ -320,7 +322,7 @@ export function CommunityComments({
                     )}
                     {!!c.body && (
                       <View style={{ gap: 5 }}>
-                        <StudyAnswer value={c.body} compact />
+                        <StudyAnswer selectable={false} value={c.body} compact />
                         <LinkPreview text={c.body} mine={false} />
                       </View>
                     )}
@@ -423,34 +425,13 @@ export function CommunityComments({
             <View
               style={{
                 padding: 10,
-                borderTopColor: line,
-                borderTopWidth: 1,
                 gap: 6,
-                backgroundColor: t.surface,
+                backgroundColor: "transparent",
               }}
             >
-              {parent && (
-                <View style={{ ...row, paddingLeft: 10, backgroundColor: pale, borderRadius: 11 }}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ ...sub, color: clay }} numberOfLines={1}>
-                      Replying to {parent.display_name}
-                    </Text>
-                    <Text style={sub} numberOfLines={1}>
-                      {parent.body || "Photo"}
-                    </Text>
-                  </View>
-                  <Action
-                    icon="close"
-                    hint="Cancel reply"
-                    variant="link"
-                    disabled={busy}
-                    onPress={() => {
-                      changed();
-                      reply(undefined);
-                    }}
-                  />
-                </View>
-              )}
+              {parent && <ReplyCard author={"Replying to " + parent.display_name} body={parent.body}
+                mediaId={parent.media_id} mime="image/jpeg" publicFile disabled={busy}
+                clear={() => { changed(); reply(undefined); }} />}
               {photo && (
                 <View style={row}>
                   <Image source={{ uri: photo.url }} style={{ width: 58, height: 58, borderRadius: 10 }} />
@@ -516,6 +497,7 @@ export function CommunityComments({
             </View>
           )}
           </BlurTargetView>
+          {person&&<ChatProfile {...person} key={person.id} close={()=>view(undefined)} depart={onClose}/>}
           {reactors && <ReactionPeople key={reactors} path={path+"/"+reactors+"/reactions"} close={()=>people(undefined)}/>}
           {selected && held && (
             <GroupMessageActions

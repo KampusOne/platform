@@ -27,6 +27,7 @@ type Detail = {
     delivery_location: string | null;
     delivery_landmark: string | null;
     delivery_note: string | null;
+    vendor_note?: string | null;
   };
   items: {
     product_id: string;
@@ -293,7 +294,7 @@ export default function VendorOrders() {
               {detail.order.recipient_name || detail.order.delivery_location ? (
                 <View style={{padding:17,borderRadius:18,borderWidth:1,borderColor:theme.border,backgroundColor:theme.surface,marginTop:16,gap:6}}>
                   <Text style={{ ...text, fontFamily: theme.font.semibold }}>
-                    Delivery details
+                    {detail.order.fulfilment_mode==="PICKUP"?"Pickup details":"Delivery details"}
                   </Text>
                   {detail.order.recipient_name ? (
                     <Text style={text}>{detail.order.recipient_name}</Text>
@@ -306,6 +307,10 @@ export default function VendorOrders() {
                       {detail.order.delivery_landmark}
                     </Text>
                   ) : null}
+                  {!!detail.order.vendor_note && <View style={{gap:4,paddingVertical:8}}>
+                    <Text style={text}>Note for the store</Text>
+                    <Text style={text}>{detail.order.vendor_note}</Text>
+                  </View>}
                   {detail.order.delivery_note ? (
                     <Text style={text}>{detail.order.delivery_note}</Text>
                   ) : null}

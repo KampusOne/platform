@@ -3,7 +3,7 @@ import { Text, View, Pressable } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import { randomUUID } from "expo-crypto";
 import { Ionicons } from "@expo/vector-icons";
-import { api } from "@/src/lib/api";
+import { api, ApiError } from "@/src/lib/api";
 import { useAuth } from "@/src/auth/auth-context";
 import {
   campus,
@@ -59,11 +59,13 @@ const selectedBank = (w?: Workspace) =>
     ? w.account
     : null;
 
-export function OrganizerPayout({ collection }: { collection: string }) {
+export function OrganizerPayout({ collection, legacy }: { collection: string; legacy?: React.ReactNode }) {
+  const [useLegacy, showLegacy] = useState(false);
   const { user } = useAuth();
   const { card, label, sub, clay, title, t } = useCampus();
   const { busy, run, status } = useAction();
   const [expanded, toggle] = useState(false);
+  const [paused, pause] = useState("");
   const [problem, failed] = useState("");
   const [balance, receive] = useState<Balance>();
   const [profiles, set] = useState<Workspace[]>([]);
@@ -81,14 +83,23 @@ export function OrganizerPayout({ collection }: { collection: string }) {
       failed("");
       receive(undefined);
       void Promise.all([
-        campus<Balance>(base + "/withdrawals"),
+        api<Balance>("/v1/campus/" + base + "/withdrawals", {cache:"no-store"}).catch(async (e) => {
+          // Compatibility with .66. Probe only reads. Never retry a transfer against another API.
+          if (legacy && e instanceof ApiError && e.status === 404) {
+            const previous = await api<{week?:unknown}>("/v1/campus/" + base + "/balance",{cache:"no-store"}).catch(()=>null);
+            if (current && Array.isArray(previous?.week)) showLegacy(true);
+          }
+          throw e;
+        }),
         api<{ profiles: Workspace[] }>("/v1/payout-setup", {
           cache: "no-store",
         }),
+        api<{withdrawalsEnabled?:boolean; withdrawalUnavailableReason?:string|null}>("/v1/agents/earnings", {cache:"no-store"}).catch(()=>null),
       ])
-        .then(([b, r]) => {
+        .then(([b, r, earnings]) => {
           if (!current) return;
           receive(b);
+          pause(earnings?.withdrawalsEnabled===false ? earnings.withdrawalUnavailableReason || "Withdrawals are paused. You can still manage your bank details." : "");
           set(r.profiles);
           select(
             (old) =>
@@ -132,7 +143,8 @@ export function OrganizerPayout({ collection }: { collection: string }) {
   }
   async function withdraw() {
     if (!quote || !bank) return;
-    if (Date.parse(quote.expiresAt) <= Date.now()) {
+    if (!(Date.parse(quote.expiresAt) > Date.now()) || quote.accountLast4!==bank.account_last4 ||
+        quote.bankName!==bank.bank_name || quote.amountKobo!==kobo(amount)) {
       review(undefined);
       throw Error("The fee quote expired. Review a new quote.");
     }
@@ -154,6 +166,7 @@ export function OrganizerPayout({ collection }: { collection: string }) {
     review(undefined);
     reload((n) => n + 1);
   }
+  if(useLegacy && legacy) return <>{legacy}</>;
   return (
     <View style={{ ...card, gap: 14 }}>
       <Pressable
@@ -204,6 +217,7 @@ export function OrganizerPayout({ collection }: { collection: string }) {
                 />
               </View>
               {!!notice && <Hint>{notice}</Hint>}
+              {!!paused && <Hint>{paused}</Hint>}
               {!profile ? (
                 <>
                   <Hint>
@@ -238,7 +252,7 @@ export function OrganizerPayout({ collection }: { collection: string }) {
                         accessibilityRole="radio"
                         accessibilityState={{ checked: selected === w.id }}
                         disabled={busy}
-                        onPress={() => select(w.id)}
+                        onPress={() => {review(undefined);select(w.id);}}
                         style={{ ...row, gap: 10, minHeight: 46 }}
                       >
                         <Ionicons
@@ -277,7 +291,7 @@ export function OrganizerPayout({ collection }: { collection: string }) {
                       }
                     />
                   )}
-                  {bank &&
+                  {bank && !paused &&
                     balance.availableKobo > 0 &&
                     (!quote ? (
                       <>

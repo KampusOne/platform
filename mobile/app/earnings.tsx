@@ -84,7 +84,7 @@ function AccountEarnings() {
   const [data, setData] = useState<Earnings | null>(null);
   const {profileId} = useLocalSearchParams<{profileId?:string}>();
   const [selected, setSelected] = useState(profileId ?? "");
-  type Destination = {id:string;account:{bank_name:string;account_last4:string;status:string}|null;selected_id?:string|null};
+  type Destination = {id:string;account:{id:string;bank_name:string;account_last4:string;status:string}|null;selected_id?:string|null};
   const [destinations,setDestinations]=useState<Destination[]|null>(null);
   const [bankError,setBankError]=useState("");
   useFocusEffect(useCallback(()=>{
@@ -107,16 +107,20 @@ function AccountEarnings() {
     caps.profiles.find((p) => p.id === selected) ?? caps.profiles[0];
   const destination=destinations?.find(d=>d.id===profile?.id);
   const account=destination?.account;
-  const canWithdraw=account?.status==="APPROVED" && destination?.selected_id!==null;
+  const canWithdraw=account?.status==="APPROVED" && !!destination?.selected_id && destination.selected_id===account.id;
   const balance =
     profile?.agent_type === "VENDOR"
       ? data?.store
       : profile?.agent_type === "TUTOR"
         ? data?.tutorials
         : data?.deliveries;
-  const minimumWithdrawalKobo = Math.max(150_000, Number(data?.withdrawalMinimums?.find(m=>m.agent_type===profile?.agent_type)?.minimum_withdrawal_kobo ?? 0));
+  const policy = data?.withdrawalMinimums?.find(m=>m.agent_type===profile?.agent_type);
+  const minimumWithdrawalKobo = Math.max(150_000, Number(policy?.minimum_withdrawal_kobo ?? 0));
+  const paused = data && (!data.withdrawalsEnabled || (Array.isArray(data.withdrawalMinimums) && !policy));
+  const withdrawalReason = !paused ? "" : data?.withdrawalUnavailableReason ||
+    "Withdrawals are paused for this profile. Your earnings are saved and you can still manage your bank account.";
   const load = useCallback(async () => {
-    const next = await api<Earnings>("/v1/agents/earnings");
+    const next = await api<Earnings>("/v1/agents/earnings", {cache:"no-store"});
     setData(next);
     setLoadError("");
     if (next.riderCommissionCheckout?.reference)
@@ -208,7 +212,9 @@ function AccountEarnings() {
     }
   }
   async function reviewWithdrawal() {
-    if (!profile || !canWithdraw) return;
+    if (!profile || !canWithdraw || busy || !data?.withdrawalsEnabled || paused) return;
+    const amountKobo = Math.round(Number(amount) * 100);
+    if (!Number.isSafeInteger(amountKobo) || amountKobo < minimumWithdrawalKobo || amountKobo > Number(balance?.available_kobo ?? 0)) return;
     setBusy(true);
     try {
       const r = await api<{
@@ -217,10 +223,10 @@ function AccountEarnings() {
         method: "POST",
         body: JSON.stringify({
           agentProfileId: profile.id,
-          amountKobo: Math.round(Number(amount) * 100),
+          amountKobo,
         }),
       });
-      if(r.quote.accountLast4!==account?.account_last4 || r.quote.bankName!==account?.bank_name)
+      if(r.quote.amountKobo!==amountKobo || r.quote.accountLast4!==account?.account_last4 || r.quote.bankName!==account?.bank_name)
         throw Error("The withdrawal bank changed. Check your saved accounts before continuing.");
       setFee({ ...r.quote, requestId: Crypto.randomUUID() });
       setAcceptedFee(false);
@@ -232,7 +238,13 @@ function AccountEarnings() {
     }
   }
   async function withdraw() {
-    if (!profile || !fee || !acceptedFee || busy) return;
+    if (!profile || !fee || !acceptedFee || busy || !canWithdraw || !data?.withdrawalsEnabled || paused) return;
+    if (!(Date.parse(fee.expiresAt)>Date.now()) || fee.accountLast4!==account?.account_last4 ||
+        fee.bankName!==account?.bank_name || Math.round(Number(amount) * 100)!==fee.amountKobo) {
+      setConfirm(false);setFee(null);setAcceptedFee(false);
+      toast("Review a fresh withdrawal quote before continuing.", "info");
+      return;
+    }
     setBusy(true);
     try {
       await api("/v1/agents/payouts", {
@@ -248,8 +260,10 @@ function AccountEarnings() {
       });
       setConfirm(false);
       setAmount("");
-      await load();
+      setFee(null);
+      setAcceptedFee(false);
       toast("Withdrawal requested. Track it in your history.", "success");
+      await load().catch(() => setLoadError("Withdrawal received. Refresh your history to check its status."));
     } catch (e) {
       toast(
         e instanceof Error ? e.message : "Could not request payout",
@@ -279,6 +293,7 @@ function AccountEarnings() {
             accessibilityRole="tab"
             accessibilityState={{ selected: profile?.id === p.id }}
             key={p.id}
+            disabled={busy}
             onPress={() => {
               setSelected(p.id);
               setConfirm(false);
@@ -404,7 +419,9 @@ function AccountEarnings() {
         <ToolField
           label="Withdrawal amount (₦)"
           value={amount}
+          editable={!busy}
           onChangeText={(v) => {
+            if (!/^\d{0,8}(\.\d{0,2})?$/.test(v)) return;
             setAmount(v);
             setConfirm(false);
             setFee(null);
@@ -416,7 +433,8 @@ function AccountEarnings() {
         >
           {data ? `Minimum withdrawal · ${minimumWithdrawalKobo == null ? 'Not set yet' : money(minimumWithdrawalKobo)}` : 'Minimum withdrawal · —'}
         </Text>
-        {confirm ? (
+        {!!withdrawalReason && <Text accessibilityRole="alert" style={{color:theme.textMuted,fontSize:13,lineHeight:19,marginBottom:12}}>{withdrawalReason}</Text>}
+        {confirm && !paused ? (
           <>
             <Text style={{ color: theme.text, marginVertical: 12 }}>
               Withdrawal · {money(fee?.walletDebitKobo)}
@@ -443,7 +461,7 @@ function AccountEarnings() {
             disabled={
               busy ||
               !profile ||
-              !canWithdraw || !data?.withdrawalsEnabled ||
+              !canWithdraw || !data?.withdrawalsEnabled || !!paused ||
               minimumWithdrawalKobo == null ||
               Number(amount) * 100 < Number(minimumWithdrawalKobo) ||
               !Number.isFinite(Number(amount)) ||

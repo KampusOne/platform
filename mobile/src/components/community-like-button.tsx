@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore, useEffect } from 'react';
 import { Pressable, Text } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { LikeHeart, likeRed } from "./like-heart";
 import { useFocusEffect } from 'expo-router';
 import { useAuth } from '@/src/auth/auth-context';
 import { useAppearance } from '@/src/lib/appearance';
@@ -42,5 +42,5 @@ export function CommunityLikeButton({ groupId, postId, liked, count, onError }: 
     const saved = useSyncExternalStore(subscribe, snapshot, () => initialLikeState), state = saved === initialLikeState ? { ...saved, liked, count, ready: true, loading: false } : saved;
     useEffect(() => store.seed({ id: postId, liked, like_count: count }), [store, postId, liked, count]);
     useFocusEffect(useCallback(() => { store.loadIfMissing(postId); }, [store, postId]));
-    return <Pressable accessibilityRole="button" accessibilityLabel={state.liked ? 'Unlike update' : 'Like update'} accessibilityState={{ selected: state.liked, busy: state.pending }} disabled={!user || state.pending || !state.ready} onPress={() => { store.seed({ id: postId, liked, like_count: count }); void store.toggle(postId).catch(error => onError(error.message)); }} style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 }}><Ionicons name={state.liked ? 'heart' : 'heart-outline'} size={20} color={state.liked ? theme.deepBrand : theme.textMuted}/><Text style={{ fontFamily: theme.font.semibold, fontSize: 12, color: state.liked ? theme.deepBrand : theme.textMuted }}>{state.count || 'Like'}</Text></Pressable>;
+    return <Pressable accessibilityRole="button" accessibilityLabel={state.liked ? 'Unlike update' : 'Like update'} accessibilityState={{ selected: state.liked, busy: state.pending }} disabled={!user || state.pending || !state.ready} onPress={() => { store.seed({ id: postId, liked, like_count: count }); void store.toggle(postId).catch(error => onError(error.message)); }} style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 }}><LikeHeart active={state.liked} size={20} idle={theme.textMuted} /><Text style={{ fontFamily: theme.font.semibold, fontSize: 12, color: state.liked ? likeRed : theme.textMuted }}>{state.count || 'Like'}</Text></Pressable>;
 }

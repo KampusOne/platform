@@ -128,6 +128,8 @@ export function TutorialPlayer({
   const [providerControls, setProviderControls] = useState(false);
   const idle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const full = mode !== "inline";
+  const [locked, lock] = useState(false);
+  useEffect(()=>{if(mode!=="landscape" || state.status==="error") lock(false);},[mode,state.status]);
   const landscape = mode === "landscape";
   const { playing, duration, status } = state;
   useEffect(() => {
@@ -223,11 +225,12 @@ export function TutorialPlayer({
     useCallback(() => {
       if (!full) return;
       const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+        if(locked) { lock(false); setVisible(true); return true; }
         setMode("inline");
         return true;
       });
       return () => subscription.remove();
-    }, [full, setMode]),
+    }, [full, locked, setMode]),
   );
   useFocusEffect(
     useCallback(
@@ -306,6 +309,7 @@ export function TutorialPlayer({
     <View style={{ flex: 1, backgroundColor: "#060606", overflow: "hidden" }}>
       <Stack.Screen
         options={{
+          gestureEnabled: !locked,
           orientation: landscape ? "landscape" : "portrait",
           statusBarHidden: full,
           navigationBarHidden: full,
@@ -313,10 +317,16 @@ export function TutorialPlayer({
       />
       {/* Native video and WebView children can become Android touch targets.
           Only hand input to the WebView when it owns the transport. */}
-      <View collapsable={false} pointerEvents={status === "provider" || providerControls ? "auto" : "none"} style={StyleSheet.absoluteFill}>
+      <View collapsable={false} pointerEvents={locked ? "none" : status === "provider" || providerControls ? "auto" : "none"} style={StyleSheet.absoluteFill}>
         {!renewing && !failed && <LessonSurface key={fileUrl + (alternate ? ":alternate" : ":native")} alternate={alternate} url={fileUrl} kind={kind} label={label} transport={transport} report={report} />}
       </View>
-      {failed ? (
+      {locked && !failed ? (
+        <View style={[StyleSheet.absoluteFill,{justifyContent:"center",alignItems:"flex-start",paddingHorizontal:26}]} onStartShouldSetResponder={()=>true}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Unlock player" hitSlop={10} onPress={()=>{lock(false);wake();}} style={[styles.skip,{backgroundColor:"#211713AA"}]}>
+            <Ionicons name="lock-closed" size={21} color="#FFE6D7"/>
+          </Pressable>
+        </View>
+      ) : failed ? (
         <View style={[styles.center, { gap: 12, padding: 18, backgroundColor: "#110F0DDE" }]}>
           <Text accessibilityRole="alert" style={styles.text}>
             The lesson couldn’t play. Check your connection.
@@ -381,7 +391,7 @@ export function TutorialPlayer({
                   width: 54,
                   height: 54,
                   borderRadius: 27,
-                  backgroundColor: "#101010BD",
+                  backgroundColor: "#A73F21E8",
                   alignItems: "center",
                   justifyContent: "center",
                 }}
@@ -395,6 +405,7 @@ export function TutorialPlayer({
             <>
               <View pointerEvents="box-none" style={[styles.row, { zIndex: 2, top: full ? 25 : 0 }]}>
                 {full && icon("chevron-down", "Exit full screen", () => setMode("inline"))}
+                {full && icon("lock-open-outline", "Lock in landscape", () => {setQualityMenu(false); setMode("landscape");lock(true);})}
                 <Text
                   numberOfLines={1}
                   pointerEvents="none"

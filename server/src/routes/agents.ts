@@ -1513,6 +1513,13 @@ agentRoutes.get("/orders/:id", async (context) => {
     );
   }
   const user = currentUser(context);
+  // Phase 3 storefronts predate priced quotes. A SQL CASE alone still forces
+  // Postgres to resolve the missing relation before the paid-order filter.
+  const vendorNote = await inclusiveStoreReady(context.env)
+    ? sql`(select q.request_payload->>'vendorNote' from app_private.store_checkout_quotes q
+        where q.id=orders.id and q.buyer_user_id=orders.buyer_user_id
+        and q.university_id=orders.university_id and q.vendor_profile_id=profiles.id)`
+    : sql`null::text`;
   const result = await database(context.env).execute<{
     id: string;
     status: string;
@@ -1523,6 +1530,7 @@ agentRoutes.get("/orders/:id", async (context) => {
       case when orders.status in (
         'PAID', 'ACCEPTED', 'READY', 'IN_DELIVERY', 'DELIVERED', 'REFUNDED', 'DISPUTED'
       ) then orders.delivery_note else null end as delivery_note,
+      ${vendorNote} as vendor_note,
       orders.pricing_formula_version,
       orders.created_at, orders.updated_at, zones.name as zone_name,
       snapshots.recipient_name, snapshots.recipient_phone_e164,

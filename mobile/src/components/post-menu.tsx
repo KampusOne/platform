@@ -2,7 +2,7 @@ import { router } from "expo-router";
 import { InlineLoading } from "@/src/components/skeleton";
 import { Ionicons } from "@expo/vector-icons";
 import { useRef, useState } from "react";
-import {  Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import {  Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api, ApiError } from "@/src/lib/api";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
@@ -41,6 +41,10 @@ export function PostMenu({ post, onBookmark, onShare, onDeleted, onFeedback }: P
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [reporting, setReporting] = useState(false);
+  const [reason, setReason] = useState("");
+  const [details, setDetails] = useState("");
+  const [sending, setSending] = useState(false);
   const [deleting, setDeleting] = useState(false);
   // This flag comes from the authenticated feed response; DELETE is still authorized by the API.
   const canDelete = post.can_delete === true;
@@ -49,10 +53,11 @@ export function PostMenu({ post, onBookmark, onShare, onDeleted, onFeedback }: P
   const afterDismiss = useRef<(() => void) | null>(null);
 
   function close() {
-    if (deleting) return;
+    if (deleting || sending) return;
     setOpen(false);
     setConfirm(false);
     setCopyMode(false);
+    setReporting(false);
     setError("");
   }
 
@@ -85,6 +90,28 @@ export function PostMenu({ post, onBookmark, onShare, onDeleted, onFeedback }: P
       }
     } catch {
       setError("The post link could not be copied. Please try again.");
+    }
+  }
+
+  async function report() {
+    if (sending || !reason) return;
+    setSending(true);
+    setError("");
+    try {
+      const result = await api<{status:string}>(`/v1/student/feed/${post.id}/report`, {
+        method:"POST", timeoutMs:12000,
+        body:JSON.stringify({reason:[reason, details.trim()].filter(Boolean).join(" · ")}),
+      });
+      if (result.status!=="reported") throw Error("Unconfirmed report");
+      setReason("");
+      setDetails("");
+      setReporting(false);
+      setOpen(false);
+      onFeedback("Report sent for review.");
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : "We couldn’t confirm your report. Your details are still here. Try again.");
+    } finally {
+      setSending(false);
     }
   }
 
@@ -130,8 +157,35 @@ export function PostMenu({ post, onBookmark, onShare, onDeleted, onFeedback }: P
           <Pressable accessibilityRole="button" accessibilityLabel="Close post options" disabled={deleting} onPress={close} style={StyleSheet.absoluteFill} />
           <View accessibilityViewIsModal style={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom) }]}>
             <ScrollView keyboardShouldPersistTaps="handled">
-              <Text accessibilityRole="header" style={styles.title}>{copyMode ? "Copy post link" : confirm ? "Delete this post?" : "Post options"}</Text>
-              {copyMode ? (
+              <Text accessibilityRole="header" style={styles.title}>{reporting ? "Report post" : copyMode ? "Copy post link" : confirm ? "Delete this post?" : "Post options"}</Text>
+              {reporting ? (
+                <View style={{gap:12}}>
+                  <Text style={styles.body}>What should the team look into?</Text>
+                  <View style={{flexDirection:"row",flexWrap:"wrap",gap:8}}>
+                    {["Spam or scams","Harassment","Hateful content","False information","Privacy","Something else"].map(option=>(
+                      <Pressable key={option} accessibilityRole="radio" accessibilityState={{checked:reason===option}}
+                        disabled={sending} onPress={()=>setReason(option)}
+                        style={{minHeight:42,justifyContent:"center",borderRadius:12,paddingHorizontal:12,
+                          backgroundColor:reason===option?theme.deepBrand:theme.surfaceMuted}}>
+                        <Text style={[styles.label,{color:reason===option?"#FFFFFF":theme.text,fontSize:14}]}>{option}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <TextInput accessibilityLabel="Report details" placeholder="Add details (optional)" placeholderTextColor={theme.textMuted}
+                    editable={!sending} selectionColor="#70ADFF" multiline maxLength={900} value={details} onChangeText={setDetails}
+                    style={[styles.label,{backgroundColor:theme.surfaceSoft,borderRadius:14,padding:13,minHeight:88,maxHeight:154,textAlignVertical:"top"}]}/>
+                  <View style={{flexDirection:"row",gap:12,alignItems:"center"}}>
+                    <Pressable accessibilityRole="button" disabled={sending} onPress={close} style={styles.row}>
+                      <Text style={styles.label}>Cancel</Text>
+                    </Pressable>
+                    <Pressable accessibilityRole="button" accessibilityState={{busy:sending,disabled:sending||!reason}}
+                      disabled={sending||!reason} onPress={()=>void report()}
+                      style={{flex:1,minHeight:48,borderRadius:15,alignItems:"center",justifyContent:"center",backgroundColor:theme.deepBrand,opacity:reason?1:.5}}>
+                      <Text style={[styles.label,{color:"white"}]}>{sending?"Sending…":"Send report"}</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : copyMode ? (
                 <>
                   <Text style={styles.body}>Press and hold the link, or select it, then choose Copy.</Text>
                   <Text selectable style={styles.link}>{postUrl(post.id)}</Text>
@@ -153,7 +207,8 @@ export function PostMenu({ post, onBookmark, onShare, onDeleted, onFeedback }: P
                   {row("share-social-outline", "Share post", share)}
                   {row("link-outline", "Copy link", () => void copy())}
                   {row(post.bookmarked ? "bookmark" : "bookmark-outline", post.bookmarked ? "Unsave post" : "Save post", () => { close(); onBookmark(post); })}
-                  {canDelete && post.review_enabled ? row("shield-checkmark-outline", "Feed decisions", () => { close(); router.push("/feed-appeals"); }) : null}
+                  {!canDelete && row("flag-outline", "Report post", () => { setError(""); setReporting(true); })}
+                  {canDelete && post.review_enabled ? row("shield-checkmark-outline", "Post reviews", () => { close(); router.push("/feed-appeals"); }) : null}
                   {canDelete ? row("trash-outline", "Delete post", () => { setError(""); setConfirm(true); }, true) : null}
                   {row("close-outline", "Cancel", close)}
                 </>

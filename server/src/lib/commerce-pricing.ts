@@ -94,7 +94,7 @@ export async function inclusiveListings<T extends { price_kobo?: unknown }>(
   };
 }
 export const storeQuoteSchema = storeOrderSchema.and(
-  z.object({ requestId: z.string().uuid(),discountCode:z.string().trim().toUpperCase().max(32).optional() }),
+  z.object({ requestId: z.string().uuid() }),
 );
 export function publicQuotePricing(p: unknown) {
   const v = p as ReturnType<typeof checkoutPrice> & {couponScope?:string;couponKobo?:number};
@@ -237,7 +237,7 @@ export async function prepareStoreQuote(
     throw new AppError(409, "CONFLICT", "Choose products from one shop per order.");
   if(data.fulfilmentMode==='PICKUP') {
     if(!vendor.pickup_enabled)throw new AppError(409,'CONFLICT','This store is not accepting pickup orders.');
-    if(data.pickupPointName&&![vendor.pickup_location,...(vendor.pickup_locations??[])].includes(data.pickupPointName))
+    if(data.pickupPointName&&![vendor.pickup_location,...(vendor.pickup_locations??[])].some(point=>point?.trim()===data.pickupPointName))
       throw new AppError(422,'BAD_REQUEST','Choose one of this vendor’s pickup locations.');
   }
   const items = data.items.map((item) => {

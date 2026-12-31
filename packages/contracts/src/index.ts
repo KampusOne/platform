@@ -547,6 +547,7 @@ export const storeOrderSchema = z
     deliveryZoneId: z.string().uuid().nullable().optional(),
     deliveryPaymentMethod: z.enum(["IN_APP", "CASH"]).default("IN_APP"),
     quoteId: z.string().uuid().optional(),
+    discountCode: z.string().trim().toUpperCase().max(32).optional(),
     pickupPointName:z.string().trim().min(2).max(300).nullable().optional(),
     recipientName: z.string().trim().min(2, recipientNameError).max(120, 'Keep the recipient name within 120 characters.'),
     recipientPhoneE164: z
@@ -559,6 +560,7 @@ export const storeOrderSchema = z
     deliveryPlaceId: z.string().uuid().nullable().optional(),
     deliveryLatitude: z.number().min(-90).max(90).nullable().optional(),
     deliveryLongitude: z.number().min(-180).max(180).nullable().optional(),
+    vendorNote: z.string().trim().max(500).nullable().optional(),
     deliveryNote: z.string().trim().max(500).nullable().optional(),
     items: z
       .array(

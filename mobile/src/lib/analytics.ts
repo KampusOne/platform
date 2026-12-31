@@ -46,11 +46,11 @@ const FAST_FLUSH_DELAY_MS = 250;
 const RETRY_DELAY_MS = 30_000;
 const SESSION_TIMEOUT_MS = 30 * 60_000;
 
-const configuredApiUrl =
-  process.env.EXPO_PUBLIC_KAMPUSONE_API_URL ??
-  process.env.EXPO_PUBLIC_API_URL ??
-  (Constants.expoConfig?.extra?.apiUrl as string | undefined);
-
+const configuredApiUrl = Constants.expoConfig?.extra?.staging === true
+  ? (Constants.expoConfig?.extra?.apiUrl as string)
+  : (process.env.EXPO_PUBLIC_KAMPUSONE_API_URL ??
+     process.env.EXPO_PUBLIC_API_URL ??
+     (Constants.expoConfig?.extra?.apiUrl as string | undefined));
 const analyticsApiUrl =
   Platform.OS === "web" &&
   typeof window !== "undefined" &&

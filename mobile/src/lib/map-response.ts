@@ -9,6 +9,7 @@ export type CampusRouteResponse = {
   notice: string | null;
   instructions: string[];
   alternatives?: CampusRouteResponse[];
+  voteKey?:string;
 };
 /** Do not turn a partial response into a route or pass arbitrary objects to Text. */
 function readSingleRoute(value: unknown): CampusRouteResponse {
@@ -20,6 +21,7 @@ function readSingleRoute(value: unknown): CampusRouteResponse {
       !data.geometry.coordinates.every(validMapCoordinate))
     throw new Error('These directions could not be read. Try again, or choose another mapped entrance.');
   return {
+    ...(typeof data.voteKey==='string'&&/^[0-9a-f]{64}$/.test(data.voteKey)?{voteKey:data.voteKey}:{}),
     distanceMetres: data.distanceMetres!, durationSeconds: data.durationSeconds!, geometry: data.geometry,
     notice: typeof data.notice === 'string' ? data.notice.slice(0,1000) : null,
     instructions: Array.isArray(data.instructions) ? data.instructions.filter((line): line is string => typeof line === 'string').slice(0,100) : [],

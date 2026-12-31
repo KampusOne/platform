@@ -71,6 +71,22 @@ function spokenTime(value: string) {
     );
 }
 
+// Dictation often inserts dots, a space in p.m. or a second "wake me up" clause.
+// Normalize the request only. Never derive permission from an assistant response.
+export function alarmSpeech(input: string) {
+  return input.trim().replace(/[.!?]+$/, "").replace(/\s+/g," ")
+    .replace(/\b(?:tmr|tmrw|tomorow|tommorow)\b/gi,"tomorrow")
+    .replace(/\b([ap])\.?\s*m\.?(?=\s|$)/gi,"$1m")
+    .replace(/^(?:abeg|please|kira)[ ,]+(?=(?:abeg|please|kira|can|could|would|wake|set|send|create|remind|add)\b)/i,"")
+    .replace(/\s+and wake me(?: up)? to (read|study|revise|[a-z][\w ’'-]{1,44})$/i,
+      (_, activity:string) => " for " + (({read:"reading",study:"studying",revise:"revision"} as Record<string,string>)[activity.toLowerCase()] ?? activity))
+    .replace(/\bwake me(?: up)?\b/i,"set an alarm")
+    .replace(/\b(?:i want|i need) to be reminded\b/i,"remind me")
+    .replace(/\b(?:when it(?:['’]s| is|s)(?: like)?|around) (?=\d)/i,"at ")
+    .replace(/\b(?:at |by |for )?noon\b/i,"at 12 pm")
+    .replace(/(?:\s+)(?:to (?:read|study))$/i,(v)=>v.toLowerCase().endsWith("read")?" for reading":" for studying");
+}
+
 const dayPart = /\b(?:for |by |on )?(?:in the |at |this |of )?(?:(?:early|late) )?(morning|afternoon|evening|night)\b|\b(?:for |by |on )?(tonight|to-night|2night|tonite)\b/gi;
 const bareClock =
   /\b(\d{1,2})(?::([0-5]\d))?(?: ?o['’]?clock)?(?![:\d])(?!\s*(?:am|pm|a\.m|p\.m|minutes?|mins?|hours?|hrs?|days?|weeks?|level|%))\b/gi;

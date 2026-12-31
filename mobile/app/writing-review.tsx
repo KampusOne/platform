@@ -37,7 +37,7 @@ function WritingWorkspace() {
   const [skipped, setSkipped] = useState(0);
   const [scanned, setScanned] = useState(0);
   const [checkedText, setCheckedText] = useState(false);
-  const [preview, setPreview] = useState(false);
+  const [privatePdf,setPrivatePdf]=useState(false);
   const reader = useRef<AbortController | null>(null);
   const localPdf = deviceOcrAvailable();
   const source = useRef<{ text: string; pages: SourcePage[] }>({ text: "", pages: [] });
@@ -116,10 +116,11 @@ function WritingWorkspace() {
         if (comparison) {
           setReference(file);
           setComparePage(0);
-          setPreview(Boolean(file.skipped || file.scanned));
+
           return;
         }
         source.current = { text: file.text, pages: file.pages };
+        setPrivatePdf(pdf);
         edit(file.text);
         setUndo("");
         setSkipped(file.skipped);
@@ -239,19 +240,19 @@ function WritingWorkspace() {
         </Reveal>
         <View style={[card, { borderColor: focus ? clay : line }]}>
           {name ? <Text numberOfLines={1} style={[label, { color: clay }]}>{name}</Text> : null}
-          <TextInput multiline editable={!busy} value={text} onChangeText={edit} maxLength={maxReviewLength}
+          {privatePdf?<Text style={sub}>Your PDF is attached. Only findings and short supporting excerpts will appear in the review.</Text>:<TextInput multiline editable={!busy} value={text} onChangeText={edit} maxLength={maxReviewLength}
             onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} textAlignVertical="top"
             accessibilityLabel="Project text" placeholder="Paste your draft here…"
-            placeholderTextColor={muted} style={[copy, { minHeight: 104, maxHeight: 224 }]} />
+            placeholderTextColor={muted} style={[copy, { minHeight: 104, maxHeight: 224 }]} />}
           <View style={[row, { justifyContent: "space-between", borderTopWidth: 1, borderTopColor: line, paddingTop: 9 }]}>
             <Text style={[sub, { flex: 1 }]}>{text.length.toLocaleString()} / {maxReviewLength.toLocaleString()} characters</Text>
             {text ? <Action text="Clear" variant="link" disabled={busy} onPress={() => {
-              setUndo(text); edit(""); source.current = { text: "", pages: [] }; setName(""); setSkipped(0); setScanned(0);
+              setUndo(privatePdf?"":text); setPrivatePdf(false); edit(""); source.current = { text: "", pages: [] }; setName(""); setSkipped(0); setScanned(0);
             }} /> : null}
           </View>
         </View>
         {skipped > 0 && <Hint>Partial draft · {skipped} {skipped === 1 ? "page was" : "pages were"} unreadable and excluded.</Hint>}
-        {scanned > 0 && <Hint>Check {scanned} short or scanned {scanned === 1 ? "page" : "pages"}. Correct any recognition mistakes above.</Hint>}
+        {scanned > 0 && <Hint>Check {scanned} short or scanned {scanned === 1 ? "page" : "pages"}. Use a clearer copy if anything is missing.</Hint>}
         <View style={[card, {gap:12, padding:16}]}>
           <Pressable accessibilityRole="button" accessibilityState={{expanded:compare}} disabled={busy} style={[row,{minHeight:44}]} onPress={() => setCompare(value => !value)}>
             <Ionicons name="git-compare-outline" color={clay} size={21}/>
@@ -271,10 +272,6 @@ function WritingWorkspace() {
             {reference && <>
               {!!reference.skipped && <Text style={sub}>Partial source · {reference.skipped} unreadable {reference.skipped === 1 ? "page" : "pages"} omitted.</Text>}
               {!!reference.scanned && <Text style={sub}>Check the scan against your source before comparing.</Text>}
-              <Action variant="link" text={preview ? "Hide source text" : "Show source text"} onPress={() => setPreview(value => !value)} />
-              {preview && <ScrollView nestedScrollEnabled style={{ maxHeight: 200 }}>
-                <Text selectable style={copy}>{reference.text}</Text>
-              </ScrollView>}
             </>}
             <Pressable accessibilityRole="switch" accessibilityState={{checked:strict}} disabled={busy} style={[row,{minHeight:44}]} onPress={()=>setStrict(value=>!value)}>
               <Ionicons name={strict?"toggle":"toggle-outline"} color={clay} size={28}/>
@@ -285,7 +282,7 @@ function WritingWorkspace() {
         {needsCheck && <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: checkedText }}
           disabled={busy} onPress={() => setCheckedText(value => !value)} style={[row, { minHeight: 48 }]}>
           <Ionicons name={checkedText ? "checkbox" : "square-outline"} size={22} color={clay} />
-          <Text style={[label, { flex: 1 }]}>I checked the extracted text{skipped || (compare && reference?.skipped) ? " and any missing pages" : ""}</Text>
+          <Text style={[label, { flex: 1 }]}>I understand the limits of this scan{skipped || (compare && reference?.skipped) ? " and any missing pages" : ""}</Text>
         </Pressable>}
         {optIn}
         {!busy && progress}
@@ -319,7 +316,7 @@ function WritingWorkspace() {
                 <View key={m.start} style={{gap:5,paddingTop:10,borderTopColor:line,borderTopWidth:1}}>
                   <Text style={label}>Match {comparePage * 3 + index + 1} · {m.count} words</Text>
                   <Text style={sub}>Draft character {m.start + 1} · Source character {m.sourceStart + 1}</Text>
-                  <Text selectable style={copy}>{text.slice(m.start,Math.min(m.end,m.start+200))}{m.end-m.start>200?"…":""}</Text>
+                  <Text selectable={!privatePdf} style={copy}>{text.slice(m.start,Math.min(m.end,m.start+200))}{m.end-m.start>200?"…":""}</Text>
                 </View>
               ))}
               {showMatches && overlap.matches.length > 3 && <View style={[row,{justifyContent:"space-between",flexWrap:"wrap"}]}>
@@ -389,7 +386,7 @@ function WritingWorkspace() {
           const end = item.start + item.excerpt.length;
           return <View key={item.start + item.area + index} style={{ gap: 9, paddingBottom: 18, borderBottomWidth: 1, borderBottomColor: line }}>
             <Text style={[sub, { color: clay, fontFamily: t.font.semibold }]}>{item.area}{item.sourcePage ? "  ·  Page " + item.sourcePage : ""}  ·  Paragraph {item.paragraph}</Text>
-            <Text selectable style={[copy, { lineHeight: 24 }]}>
+            <Text selectable={!privatePdf} style={[copy, { lineHeight: 24 }]}>
               {item.start > 54 ? "…" : ""}{text.slice(Math.max(0, item.start - 54), item.start)}
               <Text style={{ color: "#3B2611", backgroundColor: highlight[item.area], fontFamily: t.font.semibold }}>{item.excerpt}</Text>
               {text.slice(end, end + 54)}{text.length > end + 54 ? "…" : ""}

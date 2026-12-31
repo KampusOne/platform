@@ -17,6 +17,7 @@ export type MapPayload={
   route:unknown;
   routeKey?:string;
   preserveZoom?:boolean;
+  proximity?:boolean;
   overviewRequest?:number;
   origin?:MapCoordinate|null;
   originIsLive?:boolean;

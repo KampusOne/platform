@@ -1,3 +1,4 @@
+import { usePostBookmark } from "@/src/components/post-bookmark";
 import { ProfileRail, useProfileRail } from "@/src/components/profile-rail";
 import { PublicProfileHeader, PublicProfileSkeleton } from "@/src/components/public-profile";
 import { ProfileActions } from "@/src/components/profile-actions";
@@ -71,6 +72,7 @@ function normalizePersonResponse(value: unknown): PersonResponse | null {
   };
 }
 export default function StudentProfile(){
+  const saveBookmark = usePostBookmark();
   const {id}=useLocalSearchParams<{id?:string}>();const {user}=useAuth();const {theme}=useAppearance();const toast=useToast();
   const target=validPostId(id)?id:"";const scope=`${user?.id}:${target}`;const current=useRef(scope);current.current=scope;
   const [messaging,setMessaging]=useState(false);
@@ -119,7 +121,7 @@ export default function StudentProfile(){
   const rail = useProfileRail(scope);
   async function toggleFollow(){if(!person||data?.isOwner||followLock.current)return;followLock.current=true;setFollowing(true);try{const result=await api<{followed:boolean;follower_count:number}>(`/v1/people/${target}/follow`,{method:"PUT",body:JSON.stringify({follow:!person.followed})});if(mounted.current&&current.current===scope){setData(old=>old?{...old,profile:{...old.profile,...result}}:old);}}catch(e){if(current.current===scope)toast(e instanceof Error?e.message:"Follow could not be updated.","error");}finally{followLock.current=false;if(mounted.current&&current.current===scope)setFollowing(false);}}
   async function next(){if(!cursor||moreLock.current||loading)return;const request=version.current;moreLock.current=true;setMore(true);try{const page=await api<Page>(feedPath(cursor));if(mounted.current&&current.current===scope&&request===version.current){const incoming=safeProfilePage(page);setPosts(old=>mergeById(old,incoming));setCursor(typeof page?.nextCursor==="string"?page.nextCursor:null);}}catch(e){if(current.current===scope)toast(e instanceof Error?e.message:"Could not load more posts.","error");}finally{moreLock.current=false;if(mounted.current)setMore(false);}}
-  async function bookmark(post:FeedPostData){try{await api(`/v1/student/feed/${post.id}/bookmark`,{method:post.bookmarked?"DELETE":"PUT"});if(current.current===scope)setPosts(rows=>rows.map(p=>p.id===post.id?{...p,bookmarked:!post.bookmarked}:p));}catch(e){toast(e instanceof Error?e.message:"Could not update saved posts.","error");}}
+  async function bookmark(post:FeedPostData){try{await saveBookmark(post.id, !post.bookmarked);if(current.current===scope)setPosts(rows=>rows.map(p=>p.id===post.id?{...p,bookmarked:!post.bookmarked}:p));}catch(e){toast(e instanceof Error?e.message:"Could not update saved posts.","error");}}
   async function share(post:FeedPostData){try{const result=await sharePostLink(post);if(current.current!==scope)return;if(result==="manual")setManualLink(postUrl(post.id));else if(result==="copied")toast("Post link copied","success");}catch{toast("The post link could not be shared.","error");}}
   async function message(){if(messaging)return;setMessaging(true);try{const result=await api<{thread:{id:string}}>("/v1/messages/threads",{method:"POST",body:JSON.stringify({userId:target})});const threadId=result?.thread?.id;if(typeof threadId!=="string"||!threadId)throw new Error("The conversation could not be opened.");router.push({pathname:"/conversation",params:{id:threadId}});}catch(error){toast(error instanceof Error?error.message:"Could not open messages.","error");}finally{setMessaging(false);}}
   const label={fontFamily:theme.font.body,color:theme.text,fontSize:14};

@@ -1,10 +1,11 @@
-import {useCallback,useRef,useState} from 'react';
+import {useCallback,useEffect,useRef,useState} from 'react';
 import {AppState,BackHandler,Platform,Pressable,Text,View} from 'react-native';
 import * as Network from 'expo-network';
 import {Ionicons} from '@expo/vector-icons';
 import {router,useFocusEffect,useLocalSearchParams} from 'expo-router';
 import { CheckoutSteps, ReceiptCard, ReceiptRow, ReceiptSeal } from '@/src/components/payment-ui';
 import { sharePaymentReceipt } from '@/src/lib/share-content';
+import {useToast} from "@/src/components/toast";
 import {ToolButton,ToolPage} from '@/src/components/toolkit';
 import {InlineLoading,ScreenSkeleton} from '@/src/components/skeleton';
 import {useAppearance} from '@/src/lib/appearance';
@@ -15,7 +16,7 @@ import {dismissPayment} from '@/src/lib/hosted-payment';
 import {confirmedPurchaseMaterial,paymentContinuation,validPaymentReference} from '@/src/lib/payment-flow';
 import {getDeviceCacheRevision} from '@/src/lib/device-cache';
 
-type Payment={provider_reference:string;status:string;resource_type:string;resource_id:string;amount_kobo?:number;title?:string;completed_at?:string|null;order_status?:string|null};
+type Payment={provider_reference:string;status:string;resource_type:string;resource_id:string;material_id?:string;amount_kobo?:number;title?:string;completed_at?:string|null;order_status?:string|null};
 const money=(value:number)=>new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN'}).format(value/100);
 export default function PaymentReturn() {
   const {reference:raw,trxref}=useLocalSearchParams<{reference?:string;trxref?:string}>();
@@ -37,6 +38,8 @@ function OwnedPaymentReturn({reference}:{reference:string}) {
   const {theme}=useAppearance(),{user,state,sessionRestoreError,retrySessionRestore}=useAuth();
   const [payment,setPayment]=useState<Payment|null>(null),[error,setError]=useState(''),[checking,setChecking]=useState(false),[exhausted,setExhausted]=useState(false),[online,setOnline]=useState(true),[cycle,setCycle]=useState(0);
   const continuing=useRef(false);
+  const toast=useToast(),{closed}=useLocalSearchParams<{closed?:string}>();
+  const exitOnce=useRef(false);
   useFocusEffect(useCallback(()=>{
     // The cached account can arrive before its secure session on a cold launch.
     // Do not start owned payment requests until that session is authenticated.
@@ -53,8 +56,19 @@ function OwnedPaymentReturn({reference}:{reference:string}) {
         if(!alive||controller.signal.aborted||revision!==getDeviceCacheRevision())return;
         if(!result.payment||result.payment.provider_reference!==reference)throw new Error('This receipt could not be read. Your saved payment reference is kept.');
         setPayment(result.payment);
-        done=['SUCCEEDED','FAILED','REQUIRES_REVIEW'].includes(result.payment.status);
-        if(done)invalidateApiReads(['/v1/student/purchases','/v1/student/orders','/v1/tutor-commerce/purchases','/v1/student/tutorial-resources','/v1/agents','/v1/admin']);
+        done=['SUCCEEDED','FAILED','CANCELLED','EXPIRED','REQUIRES_REVIEW'].includes(result.payment.status);
+        if(!done && closed==="1" && !exitOnce.current){
+          // One owned check on close. The durable server reconciler can still accept a delayed receipt.
+          done=true; exitOnce.current=true;
+          try {
+            await dismissPayment(user.id,reference);
+            if(alive && revision===getDeviceCacheRevision()){
+              toast("Checkout closed. Check Purchases before paying again.","info");
+              if(router.canGoBack()) router.back(); else router.replace("/(tabs)/purchases");
+            }
+          } catch { exitOnce.current=false;done=false; }
+        }
+        if(done)invalidateApiReads(['/v1/ai/status','/v1/ai/subscription','/v1/tutor-commerce','/v1/student/learning','/v1/student/purchases','/v1/student/orders','/v1/agents','/v1/admin']);
         if (result.payment.status === 'SUCCEEDED' && result.payment.resource_type === 'STORE_ORDER') {
           // A cart sync error must not trigger another payment verification or
           // make a verified receipt look like a failed charge.
@@ -82,22 +96,37 @@ function OwnedPaymentReturn({reference}:{reference:string}) {
     void Network.getNetworkStateAsync().then(network).catch(()=>undefined);
     setExhausted(false);void check();
     return()=>{alive=false;clear();controller?.abort();app.remove();net.remove();};
-  },[reference,user,state,cycle]));
+  },[reference,user,state,cycle,closed,toast]));
   const valid = validPaymentReference(reference);
   const authenticated = state === "authenticated" && !!user;
   const owned = authenticated && valid && payment?.provider_reference === reference;
   const success = owned && payment?.status === "SUCCEEDED";
   const review = owned && payment?.status === "REQUIRES_REVIEW";
-  const failed = owned && payment?.status === "FAILED";
+  const cancelled = owned && payment?.status === "CANCELLED";
+  const expired = owned && payment?.status === "EXPIRED";
+  const failed = cancelled || expired || (owned && payment?.status === "FAILED");
+  useEffect(()=>{
+    if(!cancelled || !user || exitOnce.current) return;
+    const revision=getDeviceCacheRevision();
+    let active = true;
+    void dismissPayment(user.id,reference).then(()=>{
+      if(!active || revision!==getDeviceCacheRevision() || exitOnce.current) return;
+      exitOnce.current=true;
+      toast("Payment cancelled","info");
+      if(router.canGoBack()) router.back(); else router.replace("/(tabs)/purchases");
+    }).catch(()=>{if(active)setError("Open Purchases to check your receipt.");});
+    return ()=>{active=false;};
+  },[cancelled,user,reference,toast]);
   const leave=useCallback(async(destination: 'home'|'purchase'='home')=> {
     if(continuing.current||state==='loading')return;continuing.current=true;
     try {
       if(state==='authenticated'&&user) {
-        if(destination==='purchase'&&success&&payment?.resource_type==='TUTORIAL_PURCHASE') {
-          // Payment resource_id identifies a purchase, not the material. Fetch the
-          // owner's current purchase record; never trust callback query parameters.
-          const revision=getDeviceCacheRevision();
-          const result=await api<{purchases:{id:string;status:string;resource_id:string;can_access_resource:boolean}[]}>("/v1/tutor-commerce/purchases?purchaseId="+encodeURIComponent(payment.resource_id),{cache:"no-store"});
+        const revision=getDeviceCacheRevision();
+        // Older and newer Workers return a purchase identifier, not always a material ID.
+        // Resolve via verified ownership and never accept a material from callback params.
+        if(destination==='purchase' && success && payment?.resource_type==='TUTORIAL_PURCHASE' && !payment.material_id) {
+          const result=await api<{purchases:{id:string;status:string;resource_id:string;can_access_resource:boolean}[]}>(
+            "/v1/tutor-commerce/purchases?purchaseId="+encodeURIComponent(payment.resource_id),{cache:"no-store"});
           if(revision!==getDeviceCacheRevision())return;
           const material=confirmedPurchaseMaterial(payment.resource_id,result.purchases);
           await dismissPayment(user.id,reference);
@@ -106,6 +135,7 @@ function OwnedPaymentReturn({reference}:{reference:string}) {
           return;
         }
         await dismissPayment(user.id,reference);
+        if(revision!==getDeviceCacheRevision())return;
         router.replace(destination==='purchase'?(success&&payment?paymentContinuation(payment):'/(tabs)/purchases'):'/(tabs)');
       } else router.replace('/');
     }
@@ -126,12 +156,13 @@ function OwnedPaymentReturn({reference}:{reference:string}) {
     : payment?.resource_type === "RIDER_COMMISSION" ? "Rider commission" : "");
   const heading = !valid ? "Incomplete payment link" : state === "loading" ? "Restoring your session…"
     : !authenticated ? "Confirm your account" : success ? "Payment successful"
-    : review ? "Payment under review" : failed ? "Payment not completed"
+    : review ? "Payment under review" : cancelled ? "Payment cancelled" : expired ? "Checkout expired" : failed ? "Payment failed"
     : !online ? "You’re offline" : exhausted || error ? "Waiting for confirmation" : "Confirming your payment";
   const body = !valid ? "Open Purchases to check your saved order."
     : state === "loading" ? "We’ll check your receipt once your account is restored."
     : !authenticated ? "Sign in with the account you used for this payment."
-    : success ? payment?.resource_type === "TUTORIAL_PURCHASE" ? "Your payment is confirmed. Continue to your material or find it in your learning library." : "Your payment is confirmed. Your receipt has been saved."
+    : success && payment?.resource_type === "TUTORIAL_PURCHASE" ? "Your payment is confirmed. Continue to your material or find it in your learning library."
+    : success ? "Your payment is confirmed. Your receipt has been saved."
     : review ? "Your payment needs a review before fulfilment. Follow its status in Purchases."
     : failed ? "Open your saved purchase to review the payment before trying again."
     : !online ? "Confirmation resumes when you reconnect. Your payment reference is saved."
@@ -157,7 +188,7 @@ function OwnedPaymentReturn({reference}:{reference:string}) {
     <ToolPage title={success ? "Receipt" : "Payment status"} onBack={() => void leave()}>
       {valid && !success && <CheckoutSteps step={3} />}
       <ReceiptCard heading={<>
-        {checking && verifying && online ? <InlineLoading size="large" color={theme.accentText} /> :
+        {verifying && online && !error && !exhausted ? <InlineLoading size="large" color={theme.accentText} /> :
           <ReceiptSeal tone={tone} icon={success ? "checkmark" : !valid || failed ? "close"
             : !authenticated ? "lock-closed-outline" : !online ? "cloud-offline-outline" : "time-outline"} />}
         <Text accessibilityLiveRegion="polite" style={{
@@ -207,7 +238,7 @@ function OwnedPaymentReturn({reference}:{reference:string}) {
           <ToolButton label={action} onPress={() => void leave("purchase")} />
           <ToolButton secondary label="Continue to Home" onPress={() => void leave()} />
         </> : authenticated ? <>
-          {valid && <ToolButton label={checking ? "Checking receipt…" : "Check payment again"}
+          {valid && !failed && !review && (exhausted||!!error) && <ToolButton label="Check payment again"
             disabled={checking || !online} onPress={() => setCycle(value => value + 1)} />}
           <ToolButton secondary={valid} label="View my purchases" onPress={() => void leave("purchase")} />
         </> : null}

@@ -47,7 +47,7 @@ import { RetryIconButton } from '@/src/components/retry-icon-button';
 
 import { useReducedMotionPreference } from "@/src/components/visual-system";
 import { ApiError, api, peekApiCache } from "@/src/lib/api";
-import { checkoutRecipientErrors, checkoutServerFieldErrors, normalizeNigerianPhone, type CheckoutFieldErrors } from '@/src/lib/store-checkout-validation';
+import { availableCollectionMethods, type CollectionMethod, checkoutRecipientErrors, checkoutServerFieldErrors, normalizeNigerianPhone, type CheckoutFieldErrors } from '@/src/lib/store-checkout-validation';
 import { useToast } from "@/src/components/toast";
 import { theme } from "@/src/theme";
 
@@ -84,6 +84,7 @@ export type Product = Vendor & {
   rider_pickup_ready?: boolean;
   self_delivery_enabled?: boolean;
   pickup_location?: string;
+  pickup_instructions?: string | null;
   pickup_locations?:string[];
   is_demo?: boolean;
 };
@@ -201,15 +202,12 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   const [riderDeliveryKobo, setRiderDeliveryKobo] = useState<number | null>(null);
   const [riderRange, setRiderRange] = useState<{ fromKobo: number; toKobo: number } | null>(null);
   const [riderDeliveryEnabled, setRiderDeliveryEnabled] = useState(false);
-  const [fulfilmentMode, setFulfilmentMode] = useState<
-    "RIDER" | "PICKUP" | "VENDOR_DELIVERY"
-  >("RIDER");
+  const [method, setMethod] = useState<CollectionMethod>("STORE");
   const [deliveryPlace, setDeliveryPlace] = useState<string | null>(null);
   const [recipientName, setRecipientName] = useState("");
   const [recipientPhone, setRecipientPhone] = useState("");
   const [deliveryLocation, setDeliveryLocation] = useState("");
-  const [pickupHandoff, setPickupHandoff] = useState<"STORE" | "AGREED">("STORE");
-  const [meetingPoint, setMeetingPoint] = useState("");
+  const [vendorNote, setVendorNote] = useState("");
   const sharedCart = useMarketplaceCart(user?.id ?? "");
   const cart = sharedCart.items, setCart = sharedCart.update, cartReady = sharedCart.ready;
   const [query, setQuery] = useState("");
@@ -414,34 +412,21 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   const cartConflict = multiVendor || cartTooLarge || (!immediateProduct && unresolvedCart);
   const showShopCart = !!shop && cartReady && cartCount > 0 && vendorProduct?.vendor_profile_id === shop.vendor_profile_id;
   const riderReady = riderDeliveryEnabled && cartItems.length > 0;
-  const fulfilmentModes = (
-    ["RIDER", "PICKUP"] as const
-  ).filter((mode) =>
-    mode === "RIDER"
-      ? riderReady
-      : mode === "PICKUP"
-        ? vendorProduct?.pickup_enabled
-        : vendorProduct?.self_delivery_enabled,
-  );
-  const effectiveMode = fulfilmentModes.includes(fulfilmentMode as "RIDER"|"PICKUP")
-    ? fulfilmentMode
-    : fulfilmentModes[0];
-  const agreedPickup = effectiveMode === "PICKUP" && pickupHandoff === "AGREED";
-  const orderNote = [
-    agreedPickup ? `Agreed pickup meeting point: ${meetingPoint.trim()}` : "",
-    deliveryNote.trim(),
-  ].filter(Boolean).join("\n");
+  const {methods, store, points} = availableCollectionMethods(vendorProduct, riderReady);
+  const activeMethod = methods.includes(method) ? method : methods[0];
+  const effectiveMode = activeMethod === "RIDER" ? "RIDER" : activeMethod ? "PICKUP" : undefined;
+  const pickupPoint = activeMethod === "POINT"
+    ? (points.includes(singlePickup) ? singlePickup : points[0])
+    : activeMethod === "STORE" ? store : null;
   const cartAvailable = cartItems.every(item => item.quantity > 0 && item.quantity <= Number(item.product.stock_quantity));
   const checkoutReady =
     !cartConflict && cartAvailable && !!effectiveMode && (effectiveMode !== "RIDER" || deliveryLocation.trim().length >= 5) &&
-    (!agreedPickup || meetingPoint.trim().length >= 5) && orderNote.length <= 500;
-  const checkoutBlockedLabel = cartConflict ? "Review your cart before checkout" : !cartAvailable ? "Update the unavailable items in your cart" : !effectiveMode ? "This seller has no delivery or pickup option yet" : orderNote.length > 500
-    ? "Shorten your handoff note to continue"
-    : agreedPickup && meetingPoint.trim().length < 5
-      ? "Enter the agreed pickup point"
-      : effectiveMode === 'RIDER' ? "Enter your delivery address" : "Check your order details";
+    (effectiveMode === "RIDER" || !!pickupPoint);
+  const checkoutBlockedLabel = cartConflict ? "Review your cart before checkout" : !cartAvailable ? "Update the unavailable items in your cart" : !effectiveMode ? "This seller has no delivery or pickup option yet"
+    : effectiveMode === 'RIDER' ? "Enter your delivery address" : "Check your order details";
   const orderPayload = JSON.stringify({
-    pickupPointName:effectiveMode==='PICKUP'?(singlePickup||vendorProduct?.pickup_location):null,
+    pickupPointName: pickupPoint,
+    vendorNote: vendorNote.trim() || null,
     vendorProfileId: cartItems[0]?.product.vendor_profile_id,
     ...(discountCode?{discountCode}:{}),
     fulfilmentMode: effectiveMode,
@@ -451,7 +436,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
     deliveryPaymentMethod: "IN_APP",
     deliveryZoneId: effectiveMode === "RIDER" ? selectedZone?.id : null,
     deliveryPlaceId: effectiveMode === "PICKUP" ? null : deliveryPlace,
-    deliveryNote: orderNote || null,
+    deliveryNote: effectiveMode === "RIDER" ? deliveryNote.trim() || null : null,
     items: cartItems.map(({ product, quantity }) => ({
       productId: product.id,
       quantity,
@@ -507,8 +492,8 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
       return;
     }
     if (!activeVendor || replace) {
-      setPickupHandoff("STORE");
-      setMeetingPoint("");
+      setSinglePickup("");
+      setVendorNote("");
     }
     setCart((current) => replace ? { [product.id]: 1 } : ({
       ...current,
@@ -618,8 +603,8 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
       quoteRequest.current = { payload: "", id: "" };
       setCartOpen(false);
       setDeliveryNote("");
-      setPickupHandoff("STORE");
-      setMeetingPoint("");
+      setSinglePickup("");
+      setVendorNote("");
       setSelectedZoneId("");
       setNotice(
         `Order #${order.id.slice(0, 8)} was created. You can always resume it from Purchases.`,
@@ -657,20 +642,6 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   function clearCheckoutField(field: string) {
     setCheckoutFields(current => ({ ...current, [field]: '' }));
     setCheckoutError('');
-  }
-
-  async function contactVendor(){
-    if(!vendorProduct||busy)return;
-    const revision=getDeviceCacheRevision();setBusy(true);setCheckoutError('');
-    try{
-      const userId=vendorProduct.vendor_user_id??(await api<{service:{user_id:string}}>('/v1/people/services/'+encodeURIComponent(vendorProduct.vendor_profile_id))).service.user_id;
-      if(revision!==getDeviceCacheRevision())return;
-      const result=await api<{thread:{id:string}}>('/v1/messages/threads',{method:'POST',body:JSON.stringify({userId})});
-      if(revision!==getDeviceCacheRevision())return;
-      if(!result.thread?.id)throw new Error('The vendor conversation could not open.');
-      router.push({pathname:'/conversation',params:{id:result.thread.id}});
-    }catch(error){if(revision===getDeviceCacheRevision())setCheckoutError(error instanceof Error?error.message:'The vendor conversation could not open.');}
-    finally{if(revision===getDeviceCacheRevision())setBusy(false);}
   }
 
   useEffect(() => {
@@ -754,56 +725,33 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                     </View>
                   ) : null}
 
-                  <Text style={styles.checkoutHeading}>Delivery method</Text>
-                  <View accessibilityRole="radiogroup" style={{flexDirection:"row",gap:10}}>
-                    {fulfilmentModes.map(mode => {
-                      const selected = effectiveMode === mode;
-                      return <Pressable key={mode} accessibilityRole="radio" accessibilityState={{selected, disabled:busy}}
-                        disabled={busy} onPress={()=>{setFulfilmentMode(mode);setCheckoutError("");}}
-                        style={({pressed})=>[styles.method,selected && styles.zoneSelected,pressed&&styles.pressed]}>
-                        <View style={{flexDirection:"row",justifyContent:"space-between",alignItems:"center"}}>
-                          <Ionicons name={mode==="RIDER"?"bicycle-outline":"storefront-outline"} size={22} color={selected?theme.brandPressed:theme.textMuted}/>
-                          <Ionicons name={selected?"radio-button-on":"radio-button-off"} size={18} color={selected?theme.brandPressed:theme.textMuted}/>
+                  <Text style={styles.checkoutHeading}>How will you get your order?</Text>
+                  <View accessibilityRole="radiogroup" style={{gap:8}}>
+                    {methods.map(choice => {
+                      const selected = activeMethod === choice;
+                      const rider = choice === "RIDER";
+                      return <Pressable key={choice} accessibilityRole="radio" accessibilityState={{selected, disabled:busy}}
+                        disabled={busy} onPress={()=>{setMethod(choice); setCheckoutError("");}}
+                        style={({pressed})=>[styles.zone, selected && styles.zoneSelected, pressed && styles.pressed]}>
+                        <Ionicons name={rider?"bicycle-outline":choice==="POINT"?"location-outline":"storefront-outline"} size={23} color={selected?theme.brandPressed:theme.textMuted}/>
+                        <View style={styles.zoneCopy}>
+                          <Text style={styles.zoneName}>{rider?"Rider delivery":choice==="POINT"?"Vendor pickup point":"Store pickup"}</Text>
+                          <Text style={styles.pickupHelp}>{rider
+                            ? riderRange ? naira(riderRange.fromKobo) + " to " + naira(riderRange.toKobo) : riderDeliveryKobo == null ? "Review for price" : naira(riderDeliveryKobo) + " flat rate"
+                            : "Free · " + (choice==="POINT" ? (points.length===1?points[0]:points.length+" locations") : store)}</Text>
                         </View>
-                        <Text style={styles.zoneName}>{mode==="RIDER"?"Rider delivery":"Store pickup"}</Text>
-                        <Text style={styles.totalLabel}>{mode==="RIDER"
-                          ? riderRange ? naira(riderRange.fromKobo) + " to " + naira(riderRange.toKobo) : riderDeliveryKobo == null ? "Review for price" : naira(riderDeliveryKobo) + " flat rate"
-                          : "Free"}</Text>
+                        <Ionicons name={selected?"radio-button-on":"radio-button-off"} size={20} color={selected?theme.brandPressed:theme.textMuted}/>
                       </Pressable>;
                     })}
                   </View>
-                  {!multiVendor&&effectiveMode==='PICKUP'&&(vendorProduct?.pickup_locations?.length??0)>1?<View style={{gap:8,marginVertical:14}}><Text style={styles.sectionLabel}>Vendor pickup point</Text>{vendorProduct!.pickup_locations!.map(point=><Pressable key={point} accessibilityRole="radio" accessibilityState={{selected:(singlePickup||vendorProduct?.pickup_location)===point}} onPress={()=>setSinglePickup(point)} style={[styles.zone,(singlePickup||vendorProduct?.pickup_location)===point&&styles.zoneSelected]}><Text style={styles.zoneName}>{point}</Text></Pressable>)}</View>:null}
-                  {!fulfilmentModes.length && vendorProduct ? <Pressable accessibilityRole="button" accessibilityLabel="Contact vendor about pickup" disabled={busy} onPress={()=>void contactVendor()} style={styles.vendorContact}><Ionicons name="chatbubble-outline" size={16} color={theme.brandPressed}/><Text style={styles.vendorContactText}>Contact vendor</Text><Ionicons name="chevron-forward" size={14} color={theme.brandPressed}/></Pressable>:null}
-                  {(effectiveMode === "PICKUP" || effectiveMode === "RIDER") && vendorProduct ? (
-                    <View style={styles.pickupDetails}>
-                      <View style={styles.pickupHeading}>
-                        <Ionicons name="storefront-outline" size={19} color={theme.brandPressed} />
-                        <Text style={styles.zoneName}>Pickup from {vendorProduct.vendor_name}</Text>
-                      </View>
-                      <Text selectable style={styles.pickupAddress}>
-                        {(effectiveMode === "PICKUP" && singlePickup) || vendorProduct.pickup_location?.trim() || "Ask the vendor to confirm the pickup address."}
-                      </Text>
-                      <Pressable disabled={busy} accessibilityRole="button" onPress={()=>void contactVendor()} style={styles.vendorContact}>
-                        <Ionicons name="chatbubble-outline" size={16} color={theme.brandPressed} />
-                        <Text style={styles.vendorContactText}>Contact vendor</Text>
-                        <Ionicons name="chevron-forward" size={14} color={theme.brandPressed} />
-                      </Pressable>
-                    </View>
-                  ) : null}
-                  {effectiveMode === "PICKUP" ? (
-                    <>
-                      <Text style={styles.sectionLabel}>Where will you collect?</Text>
-                      <View accessibilityRole="radiogroup" style={styles.zoneList}>
-                        {(["STORE", "AGREED"] as const).map(point=>(
-                          <Pressable key={point} accessibilityRole="radio" accessibilityState={{selected:pickupHandoff===point,disabled:busy}} disabled={busy} onPress={()=>setPickupHandoff(point)} style={[styles.zone,pickupHandoff===point&&styles.zoneSelected]}>
-                            <View style={styles.zoneCopy}><Text style={styles.zoneName}>{point==="STORE"?"At the vendor’s store":"At an agreed meeting point"}</Text><Text style={styles.zoneFee}>{point==="STORE"?"Use the pickup address above":"Confirm the place with the vendor first"}</Text></View>
-                            <Ionicons name={pickupHandoff===point?"radio-button-on":"radio-button-off"} size={22} color={pickupHandoff===point?theme.brandPressed:theme.textSubtle}/>
-                          </Pressable>
-                        ))}
-                      </View>
-                      {agreedPickup ? <><Text style={styles.sectionLabel}>Agreed meeting point</Text><TextInput accessibilityLabel="Meeting point agreed with the vendor" editable={!busy} value={meetingPoint} onChangeText={setMeetingPoint} maxLength={160} placeholder="Building, entrance or clear landmark" placeholderTextColor={theme.textSubtle} style={styles.noteInput}/><Text style={styles.pickupHelp}>This point is saved in your pickup instructions. Select it only after the vendor confirms.</Text></> : null}
-                    </>
-                  ) : null}
+                  {activeMethod==="POINT" && points.length>1 && <View accessibilityRole="radiogroup" accessibilityLabel="Pickup locations" style={{gap:6,marginTop:12}}>
+                    {points.map(point=><Pressable key={point} accessibilityRole="radio" accessibilityState={{selected:pickupPoint===point,disabled:busy}}
+                      disabled={busy} onPress={()=>setSinglePickup(point)} style={[styles.zone,pickupPoint===point&&styles.zoneSelected]}>
+                      <Ionicons name={pickupPoint===point?"checkmark-circle":"ellipse-outline"} size={20} color={theme.brandPressed}/>
+                      <Text style={[styles.zoneName,{flex:1}]}>{point}</Text>
+                    </Pressable>)}
+                  </View>}
+                  {effectiveMode==="PICKUP" && !!vendorProduct?.pickup_instructions && <Text style={styles.pickupHelp}>{vendorProduct.pickup_instructions}</Text>}
                   <Text style={styles.sectionLabel}>Recipient name</Text>
                   <TextInput
                     accessibilityLabel="Recipient name"
@@ -829,7 +777,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                     style={[styles.noteInput, checkoutFields.recipientPhoneE164 && styles.inputError]}
                   />
                   {checkoutFields.recipientPhoneE164 ? <Text accessibilityRole="alert" style={styles.checkoutErrorText}>{checkoutFields.recipientPhoneE164}</Text> : null}
-                  {effectiveMode !== "PICKUP" ? (
+                  {effectiveMode === "RIDER" ? (
                     <>
                       <Text style={styles.sectionLabel}>Delivery address</Text>
                       <TextInput
@@ -854,28 +802,17 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                       />
                     </>
                   ) : null}
-                  <Text style={styles.sectionLabel}>
-                    {effectiveMode === "PICKUP" ? "Pickup note" : "Delivery note"}{" "}
-                    <Text style={styles.optional}>(optional)</Text>
-                  </Text>
-                  <TextInput
-                    accessibilityLabel={effectiveMode === "PICKUP" ? "Pickup note, optional" : "Delivery note, optional"}
-                    editable={!busy}
-                    maxLength={agreedPickup ? 300 : 500}
-                    multiline
-                    onBlur={() => setNoteFocused(false)}
-                    onChangeText={setDeliveryNote}
-                    onFocus={() => setNoteFocused(true)}
-                    placeholder={effectiveMode === "PICKUP" ? "When you will arrive or a handoff instruction" : "Hostel, landmark, or handoff instruction"}
-                    placeholderTextColor={theme.textSubtle}
-                    style={[
-                      styles.noteInput,
-                      noteFocused && styles.inputFocused,
-                    ]}
-                    value={deliveryNote}
-                  />
-                  {orderNote.length > 500 ? <Text accessibilityRole="alert" style={styles.checkoutErrorText}>Keep the meeting point and note within 500 characters.</Text> : null}
-
+                  <Text style={styles.sectionLabel}>Vendor note <Text style={styles.optional}>(optional)</Text></Text>
+                  <TextInput accessibilityLabel="Vendor note, optional" value={vendorNote} onChangeText={setVendorNote}
+                    editable={!busy} multiline maxLength={500} placeholder="Anything the store should know?"
+                    placeholderTextColor={theme.textSubtle} style={styles.noteInput}/>
+                  {effectiveMode === "RIDER" && <>
+                    <Text style={styles.sectionLabel}>Delivery note <Text style={styles.optional}>(optional)</Text></Text>
+                    <TextInput accessibilityLabel="Delivery note, optional" value={deliveryNote} onChangeText={setDeliveryNote}
+                      editable={!busy} multiline maxLength={500} placeholder="Gate, entrance or directions for the rider"
+                      onBlur={()=>setNoteFocused(false)} onFocus={()=>setNoteFocused(true)}
+                      placeholderTextColor={theme.textSubtle} style={[styles.noteInput,noteFocused && styles.inputFocused]}/>
+                  </>}
                   <View style={{marginTop:12}}><DiscountCodeField scope="STORE" disabled={busy} onApply={setDiscountCode}/></View>
                   <View style={styles.totals}>
                     <View style={styles.totalRow}>
@@ -2212,7 +2149,6 @@ const createStyles = (theme: Theme) =>
     cartContent: { paddingBottom: 16, paddingTop: 16 },
     checkoutBrand: { flexDirection:"row",alignItems:"center",gap:8,paddingVertical:8 },
     checkoutHeading: { color:theme.text,fontFamily:theme.font.displayStrong,fontSize:18,marginTop:20,marginBottom:12 },
-    method: { backgroundColor:theme.surface, borderWidth:1, borderColor:theme.border, padding:13, gap:7, flex:1, borderRadius:16 },
     checkoutFooter: { paddingHorizontal: 16, paddingVertical: 12, borderTopWidth: 1, borderTopColor: theme.border, backgroundColor: theme.surface, gap: 8 },
     cartItem: {
       alignItems: "center",
@@ -2311,12 +2247,7 @@ const createStyles = (theme: Theme) =>
       marginTop: 15,
     },
     optional: { color: theme.textMuted, fontFamily: theme.font.body },
-    pickupDetails: { backgroundColor: theme.surface, borderRadius: 14, paddingHorizontal: 14, paddingTop:12, gap: 4, marginTop: 12 },
-    pickupHeading: { flexDirection: "row", alignItems: "center", gap: 8 },
-    pickupAddress: { color: theme.text, fontFamily: theme.font.medium, fontSize: 14, lineHeight: 21 },
     pickupHelp: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 12.5, lineHeight: 19, marginTop: 6 },
-    vendorContact: { flexDirection: "row", gap: 6, alignItems: "center", alignSelf: "flex-start", minHeight: 44 },
-    vendorContactText: { color: theme.brandPressed, fontFamily: theme.font.semibold, fontSize: 13 },
     pricingNotice: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 12, lineHeight: 18, marginTop: 10 },
     zoneList: { gap: 8 },
     zone: {
@@ -2334,7 +2265,7 @@ const createStyles = (theme: Theme) =>
       backgroundColor: theme.surfaceTint,
       borderColor: theme.brandPressed,
     },
-    zoneCopy: { flex: 1, paddingRight: 12 },
+    zoneCopy: { flex: 1, paddingHorizontal: 12 },
     zoneName: {
       color: theme.text,
       fontFamily: theme.font.semibold,

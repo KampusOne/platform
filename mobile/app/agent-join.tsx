@@ -54,7 +54,7 @@ export default function Join() {
   const selected = role === "TUTOR" || role === "RIDER" ? role : "VENDOR";
   return (
     <Form
-      key={[user?.id, selected, verify].join(".")}
+      key={[user?.id, user?.universityId, selected, verify].join(".")}
       role={selected}
       verify={verify === "1" || selected === "RIDER"}
     />
@@ -78,6 +78,7 @@ function Form({ role, verify: requestedVerification }: { role: CreatorRole; veri
     campus: profile?.university_name ?? "",
   });
   const [accepted, consent] = useState(false);
+  const [legacy, setLegacy] = useState(false);
   const lock = useRef(false),
     request = useRef(randomUUID());
   const v = (key: string) => values[key] ?? "";
@@ -110,19 +111,20 @@ function Form({ role, verify: requestedVerification }: { role: CreatorRole; veri
   useEffect(() => {
     const controller = new AbortController();
     error("");
-    void creatorState(role, controller.signal,true)
+    void creatorState(role, controller.signal, true, profile?.university_id)
       .then((r) => {
         if (controller.signal.aborted) return;
+        setLegacy(r.legacy === true);
         set(r.state);
         if (r.state?.name)
           update((old) => ({ ...old, displayName: r.state!.name, phone:r.state!.phone??old.phone??"", statement:r.state!.statement??old.statement??"" }));
       })
-      .catch(() => {
+      .catch((e) => {
         if (!controller.signal.aborted)
-          error("Could not check your profile. Reconnect and try again.");
+          error(e instanceof Error && e.message ? e.message : "We couldn’t check your profile. Your details are still here.");
       });
     return () => controller.abort();
-  }, [role, reload]);
+  }, [role, reload, profile?.university_id]);
   function field(
     key: string,
     label: string,
@@ -205,7 +207,16 @@ function Form({ role, verify: requestedVerification }: { role: CreatorRole; veri
       throw Error(
         "Use YYYY-MM-DD for your date of birth. You must be at least 16.",
       );
+    if (legacy) {
+      const latest = await creatorState(role, new AbortController().signal, true, profile.university_id);
+      if (latest.legacy) throw Error("New profiles and identity checks are paused for your campus. Your details are still on this screen.");
+      setLegacy(false);
+      set(latest.state);
+      if (latest.state) return;
+    }
     if (verify && step === 0) {
+      const readiness = await api<{privateIdentityReady:boolean}>("/v1/applications/requirements", {cache:"no-store"});
+      if (!readiness.privateIdentityReady) throw Error("Secure identity checks are paused. You can return here to continue.");
       go(1);
       return;
     }
@@ -305,7 +316,6 @@ function Form({ role, verify: requestedVerification }: { role: CreatorRole; veri
       method: "POST",
       body: JSON.stringify(payload),
     });
-    update({});
     set({
       ...info,
       name: v("displayName"),
@@ -325,9 +335,9 @@ function Form({ role, verify: requestedVerification }: { role: CreatorRole; veri
     ? "Under review"
     : info?.status && info.status!=="ACTIVE"
       ? "Paused"
-      : info?.verified
+      : info?.verified || info?.application === "APPROVED"
         ? "Verified"
-        : null;
+        : !verify && info?.id ? "Profile ready" : null;
   return (
     <ToolPage
       title={
@@ -371,9 +381,9 @@ function Form({ role, verify: requestedVerification }: { role: CreatorRole; veri
                 : info?.name}
             </Text>
             <ToolButton
-              label="Done"
+              label={pending || !info?.id ? "Done" : "Open dashboard"}
               onPress={() =>
-                router.canGoBack()
+                !pending && info?.id ? router.replace({pathname:"/agent", params:{role}}) : router.canGoBack()
                   ? router.back()
                   : router.replace("/(tabs)/profile")
               }
@@ -382,6 +392,7 @@ function Form({ role, verify: requestedVerification }: { role: CreatorRole; veri
         ) : (
           <>
             {info?.note ? <Text style={caption}>{info.note}</Text> : null}
+            {legacy && <Text style={caption}>New profiles and identity checks are paused for your campus. You can review your details here and check again before continuing.</Text>}
             {step === 0 ? (
               <>
                 <View
@@ -422,7 +433,7 @@ function Form({ role, verify: requestedVerification }: { role: CreatorRole; veri
                       {seller ? "products" : "materials or sessions"} before
                       verification. Your personal photo stays separate.
                     </Text>
-                    {upload("avatar", "profile photo (optional)")}
+                    {!legacy && upload("avatar", "profile photo (optional)")}
                   </>
                 )}
                 {field("displayName", label)}
@@ -582,6 +593,7 @@ function Form({ role, verify: requestedVerification }: { role: CreatorRole; veri
               label={
                 busy
                   ? "Please wait…"
+                  : legacy ? "Check availability"
                   : !verify
                     ? "Get started"
                     : step

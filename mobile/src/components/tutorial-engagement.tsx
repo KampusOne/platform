@@ -64,7 +64,7 @@ export function TutorialEngagement({resourceId,title,engagement}:{resourceId:str
    {expanded&&c.mine?<Pressable accessibilityRole="button" accessibilityLabel="Delete your comment" disabled={busy} onPress={()=>void action("/comments/"+c.id,"DELETE")}><Ionicons name="trash-outline" size={18} color={theme.textMuted}/></Pressable>:null}
  </View>;
  return <View style={{gap:11}}>
-   {summary?<Text style={muted}>{summary.views.toLocaleString()} views · {summary.likes.toLocaleString()} likes</Text>:null}
+   {summary?<Text style={muted}>{summary.views.toLocaleString()} {summary.views===1?"view":"views"} · {summary.likes.toLocaleString()} {summary.likes===1?"like":"likes"}</Text>:null}
    <View style={{flexDirection:"row",flexWrap:"wrap",gap:8}}>
      {summary?button(summary.liked?"Liked":"Like",summary.liked?"thumbs-up":"thumbs-up-outline",()=>void action("/like","PUT",{liked:!summary.liked}),busy,summary.liked):null}
      {button("Share","share-outline",()=>void share())}

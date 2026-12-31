@@ -171,6 +171,7 @@ export default function EditProfile() {
             imageUrl={photo}
             onClose={() => setAvatars(false)}
             onSelect={(id) => void upload("avatar", id)}
+            onPortrait={setPhoto}
             onUpload={() => void upload("avatar")}
             busy={busy}
           />

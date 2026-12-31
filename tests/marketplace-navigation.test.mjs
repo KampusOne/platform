@@ -8,7 +8,7 @@ import { hookRenderer, virtualClock } from './helpers/hook-renderer.mjs';
 class ApiError extends Error {constructor(status,code,message,details){super(message);Object.assign(this,{status,code,details});}}
 const owner='11111111-1111-4111-8111-111111111111',vendor='22222222-2222-4222-8222-222222222222',id='33333333-3333-4333-8333-333333333333';
 function load(relative,mocks,globals={}){const exports={};runInNewContext(ts.transpileModule(readFileSync(new URL('../mobile/'+relative,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{exports,module:{exports},require:name=>{if(name in mocks)return mocks[name];throw Error('Missing '+name);},Date,Error,Number,Math,setTimeout,clearTimeout,...globals});return exports;}
-function fixture({width=393,initialCart={},params={},fillRecipient=true,riderEnabled=false,pickupReady=true,catalogueSize=1}={}){
+function fixture({width=393,initialCart={},params={},fillRecipient=true,riderEnabled=false,pickupReady=true,catalogueSize=1,pickupPoints=[],riderDeliveryRange}={}){
  const host=hookRenderer(),time=virtualClock(),routes=[],requests=[],saves=[],alerts=[];let tree,checkout=false,stored=initialCart,failSaves=false,quoteError=null;
  const react={...host.react,useSyncExternalStore:(_subscribe,snapshot)=>snapshot()};
  const jsx={jsx:(type,props,key)=>({type,props,key}),jsxs:(type,props,key)=>({type,props,key}),Fragment:'Fragment'};
@@ -19,13 +19,14 @@ function fixture({width=393,initialCart={},params={},fillRecipient=true,riderEna
  const checkoutValidation=load('src/lib/store-checkout-validation.ts',{'../../../packages/contracts/src/commerce-input':commerceInput});
  const cart=load('src/lib/marketplace-cart.ts',{'react':react,'./device-cache':device},globals);
  const product={id,vendor_profile_id:vendor,name:'Campus wireless headphones with a long full product name',description:'All details',category:'Phones & accessories',price_kobo:1000000,stock_quantity:5,image_url:null,vendor_name:'Campus Audio',pickup_enabled:true,pickup_location:'Store counter',rider_pickup_ready:pickupReady};
+ product.pickup_locations=pickupPoints;
  const catalogue=Array.from({length:catalogueSize},(_,n)=>({...product,id:n===0?id:`40000000-0000-4000-8000-${String(n).padStart(12,'0')}`,name:n===0?product.name:`Campus item ${n+1}`,category:n%2?'Books':product.category}));
  const catalogueReads=[];
- const readCatalogue=async(path,apply)=>{catalogueReads.push(path);const url=new URL(path,'https://fixture.invalid'),page=Number(url.searchParams.get('page')??1),term=url.searchParams.get('q'),category=url.searchParams.get('category'),ids=(url.searchParams.get('includeIds')??'').split(',');const matching=catalogue.filter(p=>(!term||p.name.toLowerCase().includes(term))&&(!category||p.category===category));apply({brands:[{id:vendor,display_name:product.vendor_name,agent_type:"VENDOR",verified:true}],products:matching.slice((page-1)*24,page*24),includedProducts:catalogue.filter(p=>ids.includes(p.id)),categories:[...new Set(catalogue.map(p=>p.category))],pagination:{page,pageSize:24,total:matching.length,totalPages:Math.max(1,Math.ceil(matching.length/24))},deliveryZones:riderEnabled?[{id:vendor,name:'Ugbowo',base_fee_kobo:0}]:[],checkoutEnabled:true,riderDeliveryEnabled:riderEnabled,riderDeliveryKobo:100000,catalogueMode:'LIVE'});};
+ const readCatalogue=async(path,apply)=>{catalogueReads.push(path);const url=new URL(path,'https://fixture.invalid'),page=Number(url.searchParams.get('page')??1),term=url.searchParams.get('q'),category=url.searchParams.get('category'),ids=(url.searchParams.get('includeIds')??'').split(',');const matching=catalogue.filter(p=>(!term||p.name.toLowerCase().includes(term))&&(!category||p.category===category));apply({brands:[{id:vendor,display_name:product.vendor_name,agent_type:"VENDOR",verified:true}],products:matching.slice((page-1)*24,page*24),includedProducts:catalogue.filter(p=>ids.includes(p.id)),categories:[...new Set(catalogue.map(p=>p.category))],pagination:{page,pageSize:24,total:matching.length,totalPages:Math.max(1,Math.ceil(matching.length/24))},deliveryZones:riderEnabled?[{id:vendor,name:'Ugbowo',base_fee_kobo:0}]:[],checkoutEnabled:true,riderDeliveryEnabled:riderEnabled,riderDeliveryKobo:riderDeliveryRange?null:100000,riderDeliveryRange,catalogueMode:'LIVE'});};
  const api=async(path,options)=>{if(path.endsWith('/pickup-hubs'))return{hubs:[]};requests.push({path,body:JSON.parse(options?.body??'{}')});if(path.endsWith('order-quotes')&&quoteError)throw quoteError;if(path.endsWith('order-quotes'))return{quote:{id:randomUUID(),expiresAt:new Date(Date.now()+60000).toISOString(),pricing:{listedItemsKobo:1000000,discountKobo:0,fareKobo:0,cashDueKobo:0,payableKobo:1000000,totalKobo:1000000},fare:null}};if(path.endsWith('/orders'))return{id:randomUUID(),totalKobo:1000000};return{};};
  const router={push:path=>routes.push(path),replace:path=>routes.push(path),back:()=>routes.push('back'),setParams:()=>{}};
  const modules={
-  '@/src/components/creator-access': {WorkspaceButton:'WorkspaceButton'},
+  '@/src/components/creator-access':{WorkspaceButton:'WorkspaceButton'},
   '@/src/components/ongoing-orders-button': {OngoingOrdersButton:"OngoingOrdersButton"},
   'react':react,'react/jsx-runtime':jsx,
   "@/src/components/responsive-input":{ResponsiveInput:"TextInput"},
@@ -132,6 +133,7 @@ function businessFixture(options={}){
  const theme={font:{body:'Inter',medium:'InterMedium',semibold:'InterSemibold',display:'Lato',displayStrong:'LatoBold'}};
  const jsx={jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props}),Fragment:'Fragment'};
  const modules={react:host.react,'react/jsx-runtime':jsx,'react-native':{View:'View',Text:'Text',Pressable:'Pressable',Image:'Image',ScrollView:'ScrollView',RefreshControl:'RefreshControl'},'react-native-safe-area-context':{SafeAreaView:'SafeAreaView'},
+  '@/src/components/creator-access':{WorkspaceButton:'WorkspaceButton'},
   'expo-router':{router:{push:path=>routes.push(path)},useFocusEffect:fn=>host.react.useEffect(fn,[fn]),useLocalSearchParams:()=>({id:vendor})},'@expo/vector-icons':{Ionicons:'Ionicons'},
   '@/src/lib/appearance':{useAppearance:()=>({theme})},'@/src/auth/auth-context':{useAuth:()=>({user:{id:owner}})},'@/src/lib/api':{api:async()=>screen==='brands'?{brands:Array.from({length:options.brandCount??1},(_,i)=>i?{...shop,id:'brand'+i}:shop)}:business,peekApiCache:()=>business},
   '@/src/lib/feed-posts':{validPostId:()=>true},'@/src/lib/share-content':{shareItem:async()=>{}},'@/src/components/toast':{useToast:()=>()=>{}},
@@ -180,22 +182,66 @@ test('brand tiles and business profiles show a badge only for explicitly verifie
  }
 });
 
+function radioFor(f,label){
+ const line=f.all().find(({node})=>node.type==='Text'&&node.props.children===label);
+ const radio=line?.parents.find(node=>node.props?.accessibilityRole==='radio');
+ assert.ok(radio,'Missing checkout radio for '+label);
+ return radio.props;
+}
+async function chooseMethod(f,label){
+ const radio=radioFor(f,label);
+ assert.equal(radio.disabled,false);
+ radio.onPress();await f.settle();
+ assert.equal(radioFor(f,label).accessibilityState.selected,true);
+}
 test('rider checkout accepts the customer address without mandatory map or zone selection',async()=>{
  const f=fixture({initialCart:{[id]:1},riderEnabled:true,pickupReady:false});await f.settle();f.openCheckout();await f.settle();
  assert.equal(f.by('Rider delivery unavailable'),undefined);
+ assert.equal(radioFor(f,'Store pickup').accessibilityState.selected,true);
+ assert.equal(f.by('Delivery address'),undefined);
+ await chooseMethod(f,'Rider delivery');
+ f.by('Vendor note, optional').props.onChangeText('Check the cable');
+ f.by('Delivery note, optional').props.onChangeText('Call before arrival');
  f.by('Delivery address').props.onChangeText('Hall 2, room B12, main entrance');await f.settle();
  f.by('Review route and checkout total').props.onPress();await f.settle();
  assert.equal(f.requests[0].body.fulfilmentMode,'RIDER');assert.equal(f.requests[0].body.deliveryPaymentMethod,'IN_APP');
+ assert.equal(f.requests[0].body.vendorNote,'Check the cable');
+ assert.equal(f.requests[0].body.deliveryNote,'Call before arrival');
+ assert.equal(f.requests[0].body.pickupPointName,null);
  assert.equal(f.requests[0].body.deliveryLocation,'Hall 2, room B12, main entrance');assert.equal(f.requests[0].body.deliveryPlaceId,null);assert.equal(f.requests[0].body.deliveryZoneId??null,null);
+});
+
+test('switching to a named pickup point clears rider details from the quote and preserves the vendor note',async()=>{
+ const f=fixture({initialCart:{[id]:1},riderEnabled:true,pickupPoints:['Store counter','Main library','North gate','North gate']});
+ await f.settle();f.openCheckout();await f.settle();
+ await chooseMethod(f,'Rider delivery');
+ f.by('Delivery address').props.onChangeText('Hall 2, room B12');
+ f.by('Delivery note, optional').props.onChangeText('Meet on the left');
+ f.by('Vendor note, optional').props.onChangeText('Please wrap');
+ await f.settle();
+ await chooseMethod(f,'Vendor pickup point');
+ await chooseMethod(f,'North gate');
+ assert.equal(f.by('Delivery note, optional'),undefined);
+ assert.equal(f.by('Delivery address'),undefined);
+ f.by('Review route and checkout total').props.onPress();await f.settle();
+ assert.equal(f.requests.length,1);
+ const payload=f.requests[0].body;
+ assert.equal(payload.fulfilmentMode,'PICKUP');
+ assert.equal(payload.pickupPointName,'North gate');
+ assert.equal(payload.vendorNote,'Please wrap');
+ for(const key of ['deliveryLocation','deliveryNote','deliveryPlaceId','deliveryZoneId'])assert.equal(payload[key],null,key);
 });
 
 test('rider checkout preserves the chosen mode and shows a missing seller address error',async()=>{
  const f=fixture({initialCart:{[id]:1},riderEnabled:true});await f.settle();f.openCheckout();await f.settle();
+ await chooseMethod(f,'Rider delivery');
  assert.equal(f.all().some(({node})=>String(node.props?.children??'').includes('Cash at delivery')),false);
  const place=f.all().find(({node})=>node.type==='CampusPlaceChoice').node;
  place.props.onChange(owner);place.props.onSelect({id:owner,name:'Main library entrance',delivery_zone_id:vendor});await f.settle();
  f.setQuoteError(new ApiError(409,'CONFLICT','Rider pickup is unavailable.',{reason:'PICKUP_POINT_UNAVAILABLE'}));
  f.by('Review route and checkout total').props.onPress();await f.settle();
+ assert.equal(radioFor(f,'Rider delivery').accessibilityState.selected,true);
+ assert.equal(f.requests[0].body.deliveryPlaceId,owner);
  assert.equal(f.requests[0].body.fulfilmentMode,'RIDER');assert.equal(f.requests[0].body.deliveryPaymentMethod,'IN_APP');assert.ok(f.all().some(({node})=>node.props?.children==='Rider pickup is unavailable.'));
  f.setQuoteError(null);f.by('Review route and checkout total').props.onPress();await f.settle();
  assert.equal(f.requests.at(-1).body.fulfilmentMode,'RIDER');
@@ -249,10 +295,14 @@ test('the top three featured brands receive gold, silver and bronze in server or
 });
 test('checkout displays a single flat rider fare for multiple items without requiring a selected zone',async()=>{
  const f=fixture({initialCart:{[id]:3},riderEnabled:true});await f.settle();f.openCheckout();await f.settle();
+ assert.equal(f.all().some(({node})=>node.type==='Text'&&/31,000/.test(String(node.props.children))),false);
+ await chooseMethod(f,'Rider delivery');
  const labels=f.all().filter(({node})=>node.type==='Text').map(({node})=>String(node.props.children));
  assert.ok(labels.some(label=>/1,000 flat rate/.test(label)));
  assert.ok(labels.some(label=>/31,000/.test(label)));
  assert.equal(labels.some(label=>/Select a zone|service fee/i.test(label)),false);
+ await chooseMethod(f,'Store pickup');
+ assert.equal(f.all().some(({node})=>node.type==='Text'&&/31,000/.test(String(node.props.children))),false);
  assert.equal(f.requests.length,0);
 });
 
@@ -267,4 +317,14 @@ test("the first store response paints ranked brands and shops without a second r
   assert.equal(f.catalogueReads[0],"/v1/student/store?page=1&view=shops");
   await f.openShop();
   assert.equal(f.all().some(({node})=>node.type==="PopularShops"),false);
+});
+
+test('a distance-based rider estimate appears without replacing store pickup or creating a charge',async()=>{
+ const f=fixture({initialCart:{[id]:1},riderEnabled:true,riderDeliveryRange:{fromKobo:50000,toKobo:500000}});
+ await f.settle();f.openCheckout();await f.settle();
+ assert.equal(radioFor(f,"Store pickup").accessibilityState.selected,true);
+ const labels=f.all().filter(({node})=>node.type==="Text").map(({node})=>String(node.props.children));
+ assert.ok(labels.some(label=>/500.*to.*5,000/.test(label)));
+ assert.ok(!labels.some(label=>label.includes("flat rate")));
+ assert.equal(f.requests.length,0);
 });

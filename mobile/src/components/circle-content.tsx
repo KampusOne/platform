@@ -33,6 +33,7 @@ import { SelectionMark, type BulkSelectionState } from "./bulk-selection";
 
 export type CirclePost = {
   removed?: boolean;
+  by_admin?: boolean;
   event?: "joined" | "reacted";
   emoji?: string | null;
   id: string;

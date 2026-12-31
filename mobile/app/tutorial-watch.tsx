@@ -69,6 +69,13 @@ export default function TutorialWatch() {
       {playback ? (
         <TutorialPlayer
           key={id}
+          refreshFile={async signal => {
+            const access = await api<{url:string}>(`/v1/media/${id}/access`, {
+              method: "POST", cache: "no-store", timeoutMs: 8000, signal
+            });
+            if(!/^https:\/\//i.test(access.url)) throw Error("Open this lesson again.");
+            return access.url;
+          }}
           mode={mode}
           setMode={setMode}
           onRetry={() => setRetry((n) => n + 1)}

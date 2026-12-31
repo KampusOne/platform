@@ -1,3 +1,4 @@
+import { ScreenSkeleton } from "@/src/components/skeleton";
 import { canReadPhoto, extractTimetable } from "@/src/lib/timetable-photo";
 import { reviewSchedule } from "@/src/lib/study-scan";
 import { refreshScreenRead } from "@/src/lib/screen-read";
@@ -34,12 +35,12 @@ function ExamTimetableForm({onViewClasses}:{onViewClasses?:()=>void}){
  const[schedule,setSchedule]=useState<Schedule|null>(null),[papers,setPapers]=useState<Paper[]>([]),[text,setText]=useState(''),[notes,setNotes]=useState(''),[file,setFile]=useState<StagedAttachment>();
  const[busy,setBusy]=useState(false),[editing,setEditing]=useState(false),[error,setError]=useState(''),[warnings,setWarnings]=useState<string[]>([]),[expanded,setExpanded]=useState<number|null>(null);
  const {stage,setStage,failureStage}=useImportProgress();const [uploadFraction,setUploadFraction]=useState(0);
- const[scheduleLoading,setScheduleLoading]=useState(false),[scheduleError,setScheduleError]=useState('');
+ const[scheduleLoading,setScheduleLoading]=useState(true),[scheduleError,setScheduleError]=useState('');
  const controller=useRef<AbortController|null>(null);
  const request=useRef(randomUUID()),saveId=useRef(randomUUID()),lock=useRef(false),generation=useRef(0);
  const scheduleRequest=useRef(0);
  const body={fontFamily:theme.font.body,color:theme.text,lineHeight:22,fontSize:14};
- const loadSchedule=useCallback(async()=>{const turn=++scheduleRequest.current;setScheduleLoading(true);setScheduleError('');try{await refreshScreenRead<Schedule>('/v1/exams',r=>{if(turn===scheduleRequest.current)setSchedule(r);});}catch(e){if(turn===scheduleRequest.current)setScheduleError(e instanceof Error?e.message:'Your saved exams could not load.');}finally{if(turn===scheduleRequest.current)setScheduleLoading(false);}},[]);
+ const loadSchedule=useCallback(async()=>{const turn=++scheduleRequest.current;setScheduleLoading(true);setScheduleError('');try{await refreshScreenRead<Schedule>('/v1/exams',r=>{if(turn===scheduleRequest.current)setSchedule(r);},()=>{if(turn===scheduleRequest.current)setSchedule(null);});}catch(e){if(turn===scheduleRequest.current)setScheduleError(e instanceof Error?e.message:'Your saved exams could not load.');}finally{if(turn===scheduleRequest.current)setScheduleLoading(false);}},[]);
  useFocusEffect(useCallback(()=>{generation.current++;lock.current=false;setBusy(false);void loadSchedule();
   return()=>{generation.current++;scheduleRequest.current++;controller.current?.abort();};},[user?.id,loadSchedule]));
  const draftKey='exam-draft.'+user?.id;
@@ -106,13 +107,14 @@ function ExamTimetableForm({onViewClasses}:{onViewClasses?:()=>void}){
   }catch(e){if(version===generation.current){setStage('failed');setError(e instanceof Error?e.message:'Check the paper dates and hours. Your draft is kept.');}}finally{if(version===generation.current){lock.current=false;setBusy(false);}}}
  async function closeEditor(){if(lock.current||!restored.ready)return;const version=generation.current;lock.current=true;setBusy(true);try{await persist();if(version===generation.current)setEditing(false);}catch{/* The visible draft warning keeps the editor open. */}finally{if(version===generation.current){lock.current=false;setBusy(false);}}}
  function edit(index:number,field:keyof Paper,value:string){setPapers(rows=>rows.map((p,i)=>i===index?{...p,[field]:value}:p));saveId.current=randomUUID();}
- return <ToolPage status={stage?<ImportProgress failureStage={failureStage} stage={stage} uploadFraction={uploadFraction} fileReceived={Boolean(file?.mediaId)} filename={file?.name} fileType={file?.type} error={stage==="failed"?error:undefined} subject="exam timetable" {...(busy && stage !== "saving" && stage !== "selecting" ? {onCancel:()=>controller.current?.abort()} : {})}/>:null} syncPath="/v1/exams" title="Exam timetable" refreshing={scheduleLoading} onRefresh={()=>void loadSchedule()}>
-  <DraftRecovery error={restored.error} loading={restored.loading} onRetry={restored.retry}/>
+ return <ToolPage status={stage?<ImportProgress failureStage={failureStage} stage={stage} uploadFraction={uploadFraction} fileReceived={Boolean(file?.mediaId)} filename={file?.name} fileType={file?.type} error={stage==="failed"?error:undefined} subject="exam timetable" {...(busy && stage !== "saving" && stage !== "selecting" ? {onCancel:()=>controller.current?.abort()} : {})}/>:null} syncPath="/v1/exams" title="Exam timetable" refreshing={scheduleLoading && !!schedule} onRefresh={()=>void loadSchedule()}>
+  {restored.error && <DraftRecovery error={restored.error} loading={false} onRetry={restored.retry}/>}
   {draftSave.warning?<Text accessibilityRole="alert" style={{...body,color:theme.error,marginBottom:12}}>{draftSave.warning}</Text>:null}
-  {!editing&&scheduleLoading&&!schedule?<Text style={{...body,color:theme.textMuted,marginBottom:12}}>Loading your saved exams…</Text>:null}
   {!editing&&scheduleError?<View style={{padding:16,gap:8,borderRadius:16,backgroundColor:theme.surfaceMuted,marginBottom:16}}><Text accessibilityRole="alert" style={{...body,color:theme.error}}>Your saved exams could not load. {scheduleError}</Text><ToolButton secondary label="Retry saved exams" disabled={scheduleLoading} onPress={()=>void loadSchedule()}/></View>:null}
-  {!editing ? <>
-    {!scheduleLoading && !scheduleError && !schedule?.exams.length && (
+  {restored.loading || (!editing && !schedule && scheduleLoading)
+    ? <ScreenSkeleton variant="dashboard"/>
+    : !editing ? <>
+    {!scheduleError && !schedule?.exams.length && (
       <View style={{alignItems:'center',paddingHorizontal:16,paddingTop:35,paddingBottom:28,gap:12}}>
         <View style={{width:105,height:102,justifyContent:'center',alignItems:'center',marginBottom:11}}>
           <View style={{position:'absolute',width:86,height:88,borderRadius:23,backgroundColor:theme.surfaceTint,transform:[{rotate:'-14deg'}]}}/>
@@ -137,7 +139,16 @@ function ExamTimetableForm({onViewClasses}:{onViewClasses?:()=>void}){
       </Text>
       <Text style={{...body,color:theme.textMuted}}>Your exam schedule replaces classes during the exam period.</Text>
     </View>}
-    <ToolButton label={schedule?.exams.length?'Replace exam timetable':'Upload exam timetable'} disabled={!restored.ready||busy} onPress={()=>{draftSave.begin();setStage(null);setError('');setEditing(true);}}/>
+    <View style={{marginHorizontal:schedule?.exams.length?0:12,gap:10}}>
+      <ToolButton label={schedule?.exams.length?'Replace exam timetable':'Upload exam timetable'} disabled={!restored.ready||busy} onPress={()=>{draftSave.begin();setStage(null);setError('');setEditing(true);}}/>
+      {!schedule?.exams.length && !papers.length && !file && !text.trim() && !notes.trim() && <Pressable accessibilityRole="button" disabled={!restored.ready||busy}
+        onPress={()=>{draftSave.begin();changed();setStage(null);setPapers([{...empty}]);setExpanded(0);setEditing(true);}}
+        style={({pressed})=>({flexDirection:"row",minHeight:52,borderWidth:1,borderColor:theme.border,
+          backgroundColor:theme.surface,borderRadius:15,alignItems:"center",justifyContent:"center",gap:8,opacity:pressed||busy?.65:1})}>
+        <Ionicons name="create-outline" size={19} color={theme.accentText}/>
+        <Text style={{...body,fontFamily:theme.font.semibold}}>Add a paper by hand</Text>
+      </Pressable>}
+    </View>
     {schedule?.exams.map((paper,index)=>{
       const first=index===0||schedule.exams[index-1]?.date!==paper.date;
       const date=new Date(paper.date+"T12:00:00Z");
@@ -160,8 +171,12 @@ function ExamTimetableForm({onViewClasses}:{onViewClasses?:()=>void}){
         </View>
       </View>;
     })}
-    <View style={{marginTop:14}}><ToolButton secondary label="View class timetable" onPress={()=>onViewClasses?onViewClasses():router.push('/timetable')}/></View>
-    <View style={{flexDirection:'row',alignItems:'flex-start',gap:10,marginTop:24,padding:16,borderRadius:18,backgroundColor:theme.surfaceTint}}>
+    <Pressable accessibilityRole="button" onPress={()=>onViewClasses?onViewClasses():router.push({pathname:"/timetable",params:{view:"classes"}})}
+      style={({pressed})=>({minHeight:46,alignSelf:"center",marginTop:12,flexDirection:"row",gap:7,alignItems:"center",opacity:pressed?.6:1})}>
+      <Text style={{...body,color:theme.accentText,fontFamily:theme.font.semibold}}>View class timetable</Text>
+      <Ionicons name="arrow-forward" size={15} color={theme.accentText}/>
+    </Pressable>
+    <View style={{flexDirection:'row',alignItems:'flex-start',gap:10,marginTop:24,paddingVertical:16,paddingHorizontal:8,borderTopWidth:1,borderTopColor:theme.border}}>
       <Ionicons name="alarm-outline" size={20} color={theme.accentText}/>
       <Text style={{...body,flex:1,fontSize:13,lineHeight:20}}>
         Reminders start 2 hours before your first paper each day, then at 1 hour, 30 minutes and 15 minutes.

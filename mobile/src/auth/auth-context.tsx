@@ -140,7 +140,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         void readCache<Profile>(`profile.${session.user.id}`)
           .then((savedProfile) => {
             if (
-              !savedProfile ||
+              !savedProfile?.onboarding_completed_at ||
               savedProfile.id !== session.user.id ||
               generation !== sessionVersion.current ||
               sessionUserId.current !== session.user.id ||

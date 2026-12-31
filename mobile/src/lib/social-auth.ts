@@ -1,4 +1,5 @@
 import { Platform } from "react-native";
+import Constants from "expo-constants";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
@@ -6,6 +7,10 @@ import { api, authApi, type Session } from "./api";
 const key = "k1.oauth.pkce";
 export type SocialProvider = "google" | "apple";
 export function socialConfiguration() {
+  // The live OAuth application and callback are registered to the student build.
+  if (Constants.expoConfig?.extra?.staging === true) {
+    return Promise.resolve({ url: "", providers: [] as SocialProvider[] });
+  }
   return api<{ url: string; providers: SocialProvider[] }>(
     "/v1/auth/social/config",
     {},

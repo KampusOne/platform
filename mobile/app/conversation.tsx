@@ -1272,6 +1272,7 @@ function ConversationThread({id, scope}: {id: string; scope: string}) {
     // Consume this exact intent synchronously. A second tap on the same render
     // sees an empty channel, and a late receipt cannot clear a newer draft.
     draftChannel.value = { ...draftChannel.value, text: "", reply: null };
+    if (Platform.OS !== "web") inputRef.current?.clear();
     setDraft("");
     setReplyingTo(null);
     setOutgoing(current => [...current, message]);
@@ -2000,7 +2001,7 @@ function ConversationThread({id, scope}: {id: string; scope: string}) {
                     scrollEnabled={!!draft && composerHeight >= 132}
                     onContentSizeChange={({ nativeEvent }) => resizeComposer(inputHeight(nativeEvent.contentSize.height))}
                     maxLength={5000}
-                    selectionColor={theme.brand}
+                    selectionColor="#70ADFF"
                     style={[styles.composerInput, { height: draft ? composerHeight : 44 }]}
                   />
                 ) : null}

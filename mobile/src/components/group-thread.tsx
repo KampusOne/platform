@@ -29,7 +29,7 @@ import { SkeletonBlock } from "./skeleton";
 import { useToast } from "@/src/components/toast";
 import { MessageDelete } from "./message-delete";
 import { getDeviceCacheRevision } from "@/src/lib/device-cache";
-import { groupPreviewId, removedText } from "@/src/lib/inbox-projection";
+import { groupPreviewId, removedText, adminRemovedText, removedLabel } from "@/src/lib/inbox-projection";
 import { inboxPreview } from "@/src/lib/inbox-session";
 import { useBulkSelection } from "@/src/components/bulk-selection";
 import { HeaderMenu } from "@/src/components/header-menu";
@@ -265,14 +265,14 @@ export function Thread({
           const id = groupPreviewId(g.id,g.kind,legacy);
           const key = "delete:" + last.id;
           const prior = [...posts].reverse().find(p => !ids.includes(p.id));
-          inboxPreview.stage(id,key,scope.current === "everyone" ? removedText : prior?.body || "",
+          inboxPreview.stage(id,key,scope.current === "everyone" ? (last.author!==user?.id?adminRemovedText:removedText) : prior?.body || "",
             scope.current === "everyone" ? last.created_at : prior?.created_at ?? "");
           inboxPreview.settle(id,key);
         }
         set((current) =>
           current ? { ...current, posts: scope.current === "me" ? current.posts.filter((p) => !batch.includes(p.id)) :
               current.posts.map((p) => batch.includes(p.id) ?
-                {id:p.id,created_at:p.created_at,author:p.author,display_name:"",removed:true,body:p.author!==user?.id?"This message was deleted by an admin":removedText} :
+                {id:p.id,created_at:p.created_at,author:p.author,display_name:"",removed:true,body:p.author!==user?.id?adminRemovedText:removedText} :
                 p.reply_to && batch.includes(p.reply_to) ? withoutReplyMedia(p) : p) } : current,
         );
         if (reply && batch.includes(reply.id)) quote(undefined);
@@ -789,7 +789,7 @@ export function Thread({
                             alignSelf:g.kind==="info"?"stretch":item.author===user?.id?"flex-end":"flex-start",
                             backgroundColor:t.surface,paddingHorizontal:14,paddingVertical:11,borderRadius:18}}>
                             <Ionicons name="ban-outline" color={t.textMuted} size={15}/>
-                            <Text style={{fontStyle:"italic",fontSize:14,color:t.textMuted,flexShrink:1}}>{item.body==="This message was deleted by an admin"?item.body:removedText}</Text>
+                            <Text style={{fontStyle:"italic",fontSize:14,color:t.textMuted,flexShrink:1}}>{removedLabel(item)}</Text>
                             <Text style={{...sub,fontSize:11}}>{new Date(item.created_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</Text>
                           </View>
                         </View>

@@ -1,6 +1,7 @@
+import { SkeletonBlock } from "@/src/components/skeleton";
 import { KiraMark } from "@/src/components/kira-mark";
 import { useReducedMotionPreference } from "@/src/components/visual-system";
-import { planCards, planTotal, currentPlan, currentAndHigherPlans, checkoutTier, type PlanId } from "@/src/lib/plan-cards";
+import { planCards, plans, notebookLimits, recentPlan, rememberPlan, planDetails, planTotal, currentPlan, currentAndHigherPlans, checkoutTier, type PlanId } from "@/src/lib/plan-cards";
 import { Tabs, Action, Hint, row } from "@/src/components/campus-ui";
 import { LinearGradient } from "expo-linear-gradient";
 import { openHostedPayment } from "@/src/lib/hosted-payment";
@@ -83,7 +84,31 @@ type Benefits = {
   askMessagesPerWindow: number | null;
 };
 
+type TokenUsage={weeklyLimit:number;weeklyRemaining:number;dailyLimit:number;dailyRemaining:number;lifetimeUsed?:number;trackingStarted?:string};
+function TokenMeter({data,plan}:{data:TokenUsage;plan:string}){
+  const {theme}=useAppearance();
+  const percent=Math.min(100,Math.max(0,Math.round(100*(1-data.weeklyRemaining/Math.max(1,data.weeklyLimit)))));
+  const small={fontFamily:theme.font.body,color:"#FFE3D6",fontSize:13};
+  return <View style={{padding:20,borderRadius:24,gap:12,backgroundColor:"#6B2D1D"}}>
+    <View style={{flexDirection:"row",justifyContent:"space-between",alignItems:"center"}}>
+      <Text style={{...small,fontFamily:theme.font.bold}}>{plan} · This week</Text>
+      <Text style={small}>{percent}% used</Text>
+    </View>
+    <Text style={{color:"white",fontSize:27,fontFamily:theme.font.displayStrong}}>{data.weeklyRemaining.toLocaleString()} <Text style={{...small,fontSize:15}}>of {data.weeklyLimit.toLocaleString()} tokens left</Text></Text>
+    <View accessibilityRole="progressbar" accessibilityValue={{min:0,max:100,now:percent}} style={{height:7,backgroundColor:"#FFFFFF33",borderRadius:9}}>
+      <View style={{width:(percent+"%") as `${number}%`,backgroundColor:"#FFBA82",height:7,borderRadius:9}}/>
+    </View>
+    <Text style={small}>Daily chat  ·  {data.dailyRemaining.toLocaleString()} of {data.dailyLimit.toLocaleString()} tokens left</Text>
+    {data.lifetimeUsed!=null&&<Text style={small}>Lifetime usage  ·  {data.lifetimeUsed.toLocaleString()} tokens{data.trackingStarted?" since "+new Date(data.trackingStarted).toLocaleDateString("en-NG"):""}</Text>}
+    <Text style={small}>Weekly tokens renew on Monday at midnight in Lagos.</Text>
+  </View>
+}
 type StatusResponse = {
+  credits?:TokenUsage;
+  planBenefits?:Partial<Record<PlanId,{lines:string[]}>>;
+  weeklyTokens?:Record<PlanId,number>;
+  voiceEnabled?:boolean;
+  lessonJobs?:boolean;
   tier: Tier;
   imports?: { limit: number; used: number; remaining: number };
   subscription: Plan;
@@ -324,6 +349,7 @@ function PlayPlanAccess() {
             {error}
           </Text>
         ) : null}
+        {status?.credits&&<TokenMeter data={status.credits} plan={plan?.name??"Kira"}/>}
         {status && <ManagePlan plan={status.subscription} plans={status.plans} live={!loading && !error} reload={load}/>}
         <ToolButton label="Open Kira" onPress={() => router.push("/ai")} />
         {error ? (
@@ -350,6 +376,7 @@ function AccountSubscription() {
   const [termMonths,setTermMonths]=useState<1|12>(1);
   const { width, fontScale, height } = useWindowDimensions();
   const compact = height < 660;
+  const [details,setDetails]=useState<StatusResponse>();
   const [plan, setPlan] = useState<Plan>(() => planSeed());
   const [saved, setSaved] = useState<unknown>();
   const [planSource, setPlanSource] = useState<"seed" | "cache" | "server">("seed");
@@ -399,6 +426,7 @@ function AccountSubscription() {
   const applySubscription = useCallback(
     (subscription: Plan, tier?: Tier, source: "cache" | "server" = "server") => {
       if (!alive.current) return;
+      if(source==="server" && user)rememberPlan(user.id,user.universityId,subscription);
       setPlan({ ...subscription, currentTier: subscription.currentTier ?? tier ?? "standard" });
       planSourceRef.current = source;
       setPlanSource(source);
@@ -413,7 +441,7 @@ function AccountSubscription() {
         setCheckoutScreen(true);
       }
     },
-    [],
+    [user?.id,user?.universityId],
   );
 
   const load = useCallback(
@@ -428,7 +456,9 @@ function AccountSubscription() {
           if (!cached || !alive.current || turn !== request.current || planSourceRef.current === "server")
             return;
           if (cached.plans) setSaved(cached.plans);
-          applySubscription(cached.subscription, cached.tier, "cache");
+          const label = currentPlan(cached.subscription,Date.now());
+          const hint=recentPlan(user.id,user.universityId);
+          if(label!=="free" && (!hint || hint===label)) applySubscription(cached.subscription, cached.tier, "cache");
         });
       }
 
@@ -451,6 +481,7 @@ function AccountSubscription() {
         const result = await api<StatusResponse>("/v1/ai/status", { cache: "reload", timeoutMs: 8000 });
         if (!alive.current || turn !== request.current) return true;
         fullPlanApplied = true;
+        setDetails(result);
         if (result.plans) setSaved(result.plans);
         applySubscription(result.subscription, result.tier, "server");
         if (user?.id) void writeKiraCache(user.id, result);
@@ -511,8 +542,15 @@ function AccountSubscription() {
     checkout?.discount_amount_kobo ?? quote?.discountAmountKobo ?? selected?.discountAmountKobo ?? 0;
   const couponPercent = checkout?.coupon_discount_percent ?? quote?.couponDiscountPercent ?? 0;
   const quoteValid = Boolean(quote && (quote.termMonths??1) === termMonths && quote.tier === selectedTier && Date.parse(quote.expiresAt) > now);
-  const checkoutEnabled =
-    planSource === "server" && !!selected?.active && !!selected.available && selected.checkoutEnabled;
+  // A saved reference can always be checked. New checkouts require an eligible,
+  // fresh price for this tier and term. Never reuse an expired or mismatched quote.
+  const purchaseAllowed = !!checkoutTier(selectedTier, termMonths===12, planSource==="server", false, selected);
+  const checkoutEnabled = checkout
+    ? planSource==="server" && !!selected?.active && !!selected.available && selected.checkoutEnabled &&
+      ["CREATED","INITIALIZED"].includes(checkout.status) && Date.parse(checkout.expires_at)>now
+    : purchaseAllowed;
+  const payable = checkoutEnabled && Number.isSafeInteger(amount) && Number(amount)>=10_000 &&
+    Number(amount)<=100_000_000 && (!!checkout || quoteValid);
 
   async function run(work: () => Promise<void>) {
     if (lock.current) return;
@@ -559,7 +597,7 @@ function AccountSubscription() {
     const entry = plan.catalog?.[tier];
     const shown = months===12 ? entry?.yearlyAmountKobo : entry?.amountKobo;
     const listed = months===12 ? shown : entry?.listedAmountKobo;
-    if (!shown || next.listedAmountKobo !== listed || next.amountKobo > shown ||
+    if (!shown || next.listedAmountKobo !== listed || next.amountKobo < 10_000 || next.amountKobo > shown ||
         (next.amountKobo !== shown && (!discountCode.trim() || !next.couponDiscountPercent || months===12)))
       throw Error("The available price has changed. Please refresh the plans.");
     setQuote(next);
@@ -595,25 +633,28 @@ function AccountSubscription() {
   async function check() {
     if (!plan.checkout) return;
     await run(async () => {
-      const result = await api<{ payment: { status: string } }>(
-        "/v1/payments/status/" + encodeURIComponent(plan.checkout!.reference),
+      const reference = plan.checkout!.reference;
+      const result = await api<{ payment: { status: string; provider_reference: string; resource_type: string } }>(
+        "/v1/payments/status/" + encodeURIComponent(reference),
         { cache: "no-store", timeoutMs: 8000 },
       );
       if (!alive.current) return;
-      setNotice(
-        result.payment.status === "SUCCEEDED"
-          ? `Payment confirmed. Kira ${selectedName} is active.`
-          : result.payment.status === "REQUIRES_REVIEW"
-            ? "Payment received and awaiting verification."
-            : "Payment is still awaiting confirmation.",
-      );
+      if (result.payment?.provider_reference!==reference || result.payment.resource_type!=="KIRA_SUBSCRIPTION")
+        throw Error("We couldn’t match this payment to your subscription. Check the saved reference.");
+      const confirmed=result.payment.status==="SUCCEEDED";
+      const ended=["CANCELLED","FAILED","EXPIRED"].includes(result.payment.status);
+      setNotice(confirmed ? "Payment confirmed. Your receipt is saved."
+        : ended ? "This checkout has ended. Check your receipt before making another payment."
+        : result.payment.status === "REQUIRES_REVIEW" ? "This payment needs review. Please do not pay again."
+        : "Payment is still awaiting confirmation.");
       await load();
-      if (result.payment.status==="SUCCEEDED") { setQuote(null);setCheckoutScreen(false);choose(undefined); }
+      if (confirmed || ended) { setQuote(null);setCheckoutScreen(false);choose(undefined); }
     });
   }
 
   async function pay() {
-    if (!checkoutEnabled || amount === undefined || (!checkout && !quoteValid)) return;
+    if (!payable || amount === undefined || (checkout && !(Date.parse(checkout.expires_at)>Date.now())) ||
+        (!checkout && (!quote || !(Date.parse(quote.expiresAt)>Date.now())))) return;
     await run(async () => {
       const result = await api<{
         authorizationUrl: string;
@@ -632,7 +673,7 @@ function AccountSubscription() {
         }),
       });
       if (!alive.current) return;
-      if (result.amountKobo !== amount)
+      if (result.amountKobo !== amount || (checkout && result.reference!==checkout.reference))
         throw new Error("Your checkout total changed. Reopen checkout and try again.");
       opening.current = true;
       if (!user) throw new Error("Sign in before checkout.");
@@ -842,22 +883,13 @@ function AccountSubscription() {
             />
           ) : null}
 
-          <ToolButton
-            label={
-              busy
-                ? "Please wait…"
-                : plan.checkout
-                  ? `Continue payment · ${money(amount)}`
-                  : `Pay ${money(amount)}`
-            }
-            disabled={
-              busy ||
-              !checkoutEnabled ||
-              (!checkout && !quoteValid) ||
-              plan.checkout?.status === "REQUIRES_REVIEW"
-            }
+          {payable ? <ToolButton
+            label={busy ? "Please wait…" : plan.checkout ? `Continue payment · ${money(amount)}` : `Pay ${money(amount)}`}
+            disabled={busy}
             onPress={() => void pay()}
-          />
+          /> : checkout ? (
+            <Text style={muted}>{checkout.status==="REQUIRES_REVIEW" ? "This payment needs review. Please do not pay again." : "Check this saved payment before starting a new one."}</Text>
+          ) : null}
 
           {plan.checkout ? (
             <View style={{ gap: 9 }}>
@@ -882,9 +914,36 @@ function AccountSubscription() {
     );
   }
 
-  const current = planSource === "seed" ? null : currentPlan(plan, now);
-  const visible = currentAndHigherPlans(current, saved);
+  const hint=user ? recentPlan(user.id,user.universityId) : undefined;
+  const warmLabel=hint && hint!=="free" ? hint : null;
+  const current = planSource === "seed" ? warmLabel : currentPlan(plan, now);
+  if(!current) return (
+    <ToolPage title="My subscription" refreshing={refreshing} onRefresh={()=>void load(true)}>
+      {error ? <View style={{gap:16}}>
+        <Text accessibilityRole="alert" style={{color:theme.text,fontFamily:theme.font.body}}>{error}</Text>
+        <RetryIconButton label="Refresh plan" busy={loading} onPress={()=>void load()}/>
+      </View> : <View accessibilityLabel="Checking your subscription" accessibilityState={{busy:true}} style={{gap:14}}>
+        {[46,198,56,56].map((height,i)=><SkeletonBlock key={i} height={height} radius={18}/>)}
+      </View>}
+    </ToolPage>
+  );
+  const visible = currentAndHigherPlans(current, saved).filter(card => card.id===current || (card.id!=="premium" && card.id!=="squad"));
   const p = visible.find(item=>item.id===chosen) ?? visible[0]!;
+  const verified=planSource==="server"?details:undefined;
+  const copy=verified?.planBenefits?.[p.id]?.lines;
+  const weekly=verified?.weeklyTokens?.[p.id];
+  const limits=planDetails(p.id,verified).filter(line=>!weekly||!line.includes("study generations"));
+  const benefits=[...new Set([
+    (Number.isFinite(notebookLimits[p.id])?notebookLimits[p.id]:"Unlimited")+" notebooks on this device",
+    ...(verified?.lessonJobs?["Up to 180 minutes of audio per notebook, subject to your Kira allowance"]:[]),
+    ...(weekly?[weekly.toLocaleString()+" tokens every week",(weekly/5).toLocaleString()+" daily chat tokens from your weekly balance",
+      ...(p.id==="pro"?["10 original plagiarism reports each month"]:[]),
+      ...(verified?.lessonJobs?["Private lessons and podcasts at 250 tokens per minute"]:[]),
+      "Flashcards and summaries at 200 tokens each","Studio reports at 150 tokens each"]:[]),
+    ...limits,...(copy?.length?copy:[]),...p.features.filter(x=>!weekly||!x.startsWith("Study allowance"))
+  ])];
+  const availablePlans=visible.filter(item=>item.id==="pro"||item.id==="standard").filter(item=>
+    checkoutTier(item.id,annual,planSource==="server",!!checkout,plan.catalog?.[item.id as Tier]));
   const tier = checkoutTier(
     p.id,
     annual,
@@ -893,7 +952,8 @@ function AccountSubscription() {
     p.id === "standard" || p.id === "pro" ? plan.catalog?.[p.id] : null,
   );
   const priceEntry = p.id==="standard" || p.id==="pro" ? plan.catalog?.[p.id] : null;
-  const freeStandard = p.id==="standard" && !!priceEntry?.planId && priceEntry.listedAmountKobo===0 && planSource!=="seed";
+  const freeStandard = p.id==="standard" && !!priceEntry?.planId && priceEntry.active && priceEntry.available &&
+    priceEntry.listedAmountKobo===0 && priceEntry.amountKobo===0 && planSource!=="seed";
   const unpublished = p.id==="squad" || p.id==="premium";
   const missingPrice = p.id==="standard" && !freeStandard && priceEntry?.listedAmountKobo!==p.price*100;
   const paidCard = p.id==="standard" || p.id==="pro";
@@ -906,9 +966,9 @@ function AccountSubscription() {
     accent = hero ? "#ffceaf" : theme.accentText;
   const period = annual ? "year" : "month";
   const caption =
-    freeStandard ? "Included with your account" : p.price === 0 ? "Free forever" : p.id === "squad" ? "per student, per " + period : "per " + period;
+    freeStandard ? "No payment required" : p.price === 0 ? "Free forever" : p.id === "squad" ? "per student, per " + period : "per " + period;
   const status = planSource==="seed" && !error ? "Checking your current plan…" :
-    freeStandard ? "Standard access is included" :
+    freeStandard ? "Your campus currently includes Standard study access. Paid benefits require an active subscription." :
     on ? plan.complimentary ? "Current plan · Complimentary" : plan.cancelAtExpiry ? "Ends at expiry" : "Current plan" :
     unpublished ? "This plan is not available to buy." :
     missingPrice ? "Standard checkout is unavailable at your campus." :
@@ -916,8 +976,9 @@ function AccountSubscription() {
     plan.currentPeriodEnd && Date.parse(plan.currentPeriodEnd)>now+7*86400000 ? "Purchases open in the final seven days of your current period." :
     annual ? "Yearly billing is unavailable for this plan." : loading ? "" : "Checkout unavailable";
   return (
-    <ToolPage title="KampusOne plans" refreshing={refreshing} onRefresh={() => void load(true)}>
+    <ToolPage title={current==="free"?"KampusOne plans":"Manage subscription"} refreshing={refreshing} onRefresh={() => void load(true)}>
       <View style={{ gap: compact ? 9 : 15 }}>
+        {verified?.credits&&<TokenMeter data={verified.credits} plan={plans.find(x=>x.id===current)?.name??"Kira"}/>}
         <View
           accessibilityRole="tablist"
           style={{ ...row, gap: 3, justifyContent: "space-between", flexWrap: "wrap" }}
@@ -999,7 +1060,9 @@ function AccountSubscription() {
               </Text>
             )}
           </View>
-          <Tabs options={["Monthly", "Yearly"]} value={annual ? 1 : 0} choose={i=>{if(!busy && !!i!==annual){animateChange();billYearly(!!i);}}} />
+          {paidCard && !freeStandard && !missingPrice && (!!priceEntry?.yearlyAmountKobo || annual) && (
+            <Tabs options={["Monthly", "Yearly"]} value={annual ? 1 : 0} choose={i=>{if(!busy && !!i!==annual){animateChange();billYearly(!!i);}}} />
+          )}
           <View accessibilityLiveRegion="polite" style={{ gap: 2 }}>
             <Text
               style={{
@@ -1010,7 +1073,8 @@ function AccountSubscription() {
                 fontVariant: ["tabular-nums"],
               }}
             >
-              {displayedPrice===undefined ? loading?"…":"Unavailable" : money(displayedPrice)}
+              {freeStandard ? "Included" : p.id==="free" ? "Free" :
+                displayedPrice===undefined || displayedPrice<=0 ? loading ? "Checking price" : on ? "Active" : "Pricing paused" : money(displayedPrice)}
             </Text>
             <Text style={{ ...text, color: accent, fontSize: 14, fontFamily: theme.font.medium }}>
               {displayedPrice!==undefined ? caption : ""}
@@ -1023,7 +1087,7 @@ function AccountSubscription() {
           </View>
           <View style={{ height: 1, backgroundColor: hero ? "#ffffff36" : theme.border }} />
           <View style={{ gap: compact ? 6 : 11 }}>
-            {(freeStandard && !saved ? ["Ask Kira","Standard study tools","Academic imports"] : p.features).map((v) => (
+            {(freeStandard && !on ? ["Ask Kira","Standard study tools","Academic imports"] : benefits).map((v) => (
               <View style={{ ...row, alignItems: "flex-start", gap: 8 }} key={v}>
                 <Ionicons name="checkmark" color={accent} size={17} />
                 <Text style={{ ...text, fontSize: 13, lineHeight: 19, flex: 1, color: tone }}>{v}</Text>
@@ -1071,8 +1135,13 @@ function AccountSubscription() {
           )}
         </LinearGradient>
         </Animated.View>
+        {!tier&&(!missingPrice || p.id==="pro")&&!!availablePlans.length&&<View style={{gap:8}}>
+          <Text style={{...muted,fontFamily:theme.font.medium}}>Available upgrades</Text>
+          {availablePlans.map(item=><Action key={item.id} text={"Review "+item.name+" and pricing"} icon="arrow-forward" variant="soft"
+            onPress={()=>{animateChange();choose(item.id);}}/>)}
+        </View>}
         {notice && <Text accessibilityLiveRegion="polite" style={muted}>{notice}</Text>}
-        {current && <ManagePlan plan={plan} plans={saved} live={planSource==="server" && !busy} reload={load}/>}
+        {planSource!=="seed" && <ManagePlan plan={plan} plans={saved} live={planSource==="server" && !busy} reload={load}/>}
       </View>
     </ToolPage>
   );

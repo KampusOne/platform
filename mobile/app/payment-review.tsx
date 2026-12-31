@@ -1,7 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import {
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -9,10 +8,13 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 
+import { CheckoutSteps, PaymentProblem, ReceiptCard, ReceiptRow, ReceiptSkeleton } from "@/src/components/payment-ui";
+import { getDeviceCacheRevision } from "@/src/lib/device-cache";
+import { useOffline } from "@/src/lib/network-state";
 import { ToolPage } from "@/src/components/toolkit";
 import { useAuth } from "@/src/auth/auth-context";
 import { openHostedPayment } from "@/src/lib/hosted-payment";
-import { api,ApiError } from "@/src/lib/api";
+import { api, ApiError } from "@/src/lib/api";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 
 type Summary = {
@@ -49,53 +51,83 @@ export default function PaymentReview() {
     id: string;
     type: string;
   }>();
-  const { user } = useAuth();
+  const { user, state } = useAuth();
+  if (state === "loading") return <ToolPage title="Checkout"><ReceiptSkeleton /></ToolPage>;
+  if (state !== "authenticated" || !user) {
+    return <ToolPage title="Checkout"><PaymentProblem title="Sign in required"
+      message="Sign in and open your saved purchase to continue." /></ToolPage>;
+  }
+  // Never carry a summary or request key to a different account or item.
+  return <Review key={[user.id, type, id].join(":")} id={id} type={type}
+    owner={user.id} email={user.email} />;
+}
+
+function Review({ id, type, owner, email }: {
+  id: string; type: string; owner: string; email?: string | null | undefined;
+}) {
   const { theme, styles } = useThemeStyles(createStyles);
   const [purchase, setPurchase] = useState<Summary | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [checkoutEnabled, setCheckoutEnabled] = useState(false);
+  const offline = useOffline();
   const paymentRequest = useRef("");
+  const saving = useRef(false);
+  const generation = useRef(0);
 
   const load = useCallback(async () => {
+    const current = ++generation.current;
+    setCheckoutEnabled(false);
+    setError("");
     if (!id || !type) {
       setError("This checkout link is incomplete.");
       return;
     }
+    setChecking(true);
     try {
-      const result = await api<{
-        payment: Summary;
-        checkoutEnabled: boolean;
-      }>(
+      const result = await api<{ payment: Summary; checkoutEnabled: boolean }>(
         `/v1/payments/summary?resourceType=${encodeURIComponent(type)}&resourceId=${encodeURIComponent(id)}`,
         { cache: "no-store" },
       );
-      setPurchase(result.payment);
-      setCheckoutEnabled(result.checkoutEnabled);
-      setError("");
+      if (generation.current !== current) return;
+      const item = result.payment;
+      if (item?.id !== id || typeof item.status !== "string" ||
+        ![item.amount_kobo, item.base_kobo, item.delivery_fee_kobo, item.buyer_fee_kobo,
+          item.cash_due_kobo ?? 0, item.discount_kobo ?? 0].every(n =>
+          n != null && String(n).trim() !== "" && Number.isSafeInteger(Number(n)) && Number(n) >= 0)) {
+        throw Error("We couldn’t confirm the total. Refresh your order before paying.");
+      }
+      setPurchase(item);
+      setCheckoutEnabled(result.checkoutEnabled === true);
     } catch (caught) {
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "This purchase could not be loaded.",
-      );
+      if (generation.current !== current) return;
+      setError(caught instanceof Error ? caught.message : "This purchase could not be loaded.");
+    } finally {
+      if (generation.current === current) setChecking(false);
     }
   }, [id, type]);
 
-  useFocusEffect(
-    useCallback(() => {
-      void load();
-    }, [load]),
-  );
+  useFocusEffect(useCallback(() => {
+    void load();
+    return () => { generation.current++; };
+  }, [load]));
+
+  const waiting = purchase?.status === "PENDING_PAYMENT";
+  const payable = waiting && Number(purchase?.amount_kobo) > 0;
+  const canPay = payable && checkoutEnabled && !busy && !checking && !offline;
 
   async function pay() {
-    if (!purchase || busy || !checkoutEnabled) return;
+    if (!purchase || !canPay || saving.current) return;
+    saving.current = true;
+    const current = generation.current;
+    const revision = getDeviceCacheRevision();
+    const active = () => current === generation.current && revision === getDeviceCacheRevision();
     setBusy(true);
     setError("");
-    if (!paymentRequest.current)
-      paymentRequest.current = `review-${purchase.id}-${Date.now()}`;
+    if (!paymentRequest.current) paymentRequest.current = `review-${purchase.id}-${Date.now()}`;
     try {
-      const result = await api<{ authorizationUrl: string;reference:string }>(
+      const result = await api<{ authorizationUrl: string; reference: string }>(
         "/v1/payments/initialize",
         {
           method: "POST",
@@ -106,612 +138,148 @@ export default function PaymentReview() {
           }),
         },
       );
-      if(!user)throw new Error('Sign in before opening checkout.');
-      await openHostedPayment(user.id,result);
+      if (active()) await openHostedPayment(owner, result);
     } catch (caught) {
-      if(caught instanceof ApiError&&caught.details&&typeof caught.details.reference==='string')router.replace({pathname:'/payment-return',params:{reference:caught.details.reference}});
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "Secure checkout could not open.",
-      );
+      if (!active()) return;
+      if (caught instanceof ApiError && typeof caught.details?.reference === "string") {
+        router.replace({ pathname: "/payment-return", params: { reference: caught.details.reference } });
+        return;
+      }
+      setError(caught instanceof Error ? caught.message : "Secure checkout could not open.");
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
 
-  const deliveryDistance =
-    purchase?.fee_snapshot?.delivery?.distanceMetres ??
-    purchase?.distance_metres ??
-    null;
-  const complete = purchase
-    ? !["PENDING_PAYMENT", "CREATED", "INITIALIZED"].includes(purchase.status)
-    : false;
+  const deliveryDistance = purchase?.fee_snapshot?.delivery?.distanceMetres ?? purchase?.distance_metres;
+  const store = type === "STORE_ORDER";
+  const unavailable = payable && !checkoutEnabled && !checking;
+  const footer = payable && purchase ? (
+    <View style={styles.footer}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ disabled: !canPay, busy: busy || checking }}
+        disabled={!canPay}
+        onPress={() => void pay()}
+        style={({ pressed }) => [styles.pay, !canPay && styles.inactive, pressed && styles.pressed]}
+      >
+        <Ionicons name="lock-closed-outline" size={18} color={canPay ? "#fff" : theme.textMuted} />
+        <Text style={[styles.payLabel, !canPay && styles.inactiveLabel]}>
+          {busy ? "Opening checkout…" : checking ? "Checking total…" : offline ? "Reconnect to pay" :
+            unavailable ? "Checkout unavailable" : `Pay ${money(purchase.amount_kobo)}`}
+        </Text>
+        {canPay && <Ionicons name="arrow-forward" size={18} color="#fff" />}
+      </Pressable>
+      <Text style={styles.note}>You’ll confirm payment with the provider.</Text>
+    </View>
+  ) : null;
 
   return (
-    <ToolPage title="Checkout">
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.content}
-      >
-        {!purchase && !error ? (
-          <View style={styles.loadingCard}>
-            <View style={styles.loadingIcon}>
-              <Ionicons
-                name="receipt-outline"
-                size={24}
-                color={theme.deepBrand}
-              />
+    <ToolPage title="Checkout" footer={footer}>
+      {(!purchase || waiting) && <CheckoutSteps step={1} />}
+      {!purchase ? error ? (
+        <PaymentProblem title="Checkout unavailable" message={error} onRetry={() => void load()} />
+      ) : <ReceiptSkeleton /> : (
+        <>
+          <ReceiptCard heading={<>
+            <View style={styles.merchant}>
+              <Ionicons name={store ? "storefront-outline" : "school-outline"} size={18} color={theme.accentText} />
+              <Text style={styles.title}>{purchase.title}</Text>
             </View>
-            <Text style={styles.loadingTitle}>Preparing your checkout</Text>
-            <Text style={styles.loadingText}>
-              Confirming the latest order total and payment status.
+            <Text style={styles.label}>{payable ? "Due now" : "Order amount"}</Text>
+            <Text style={styles.amount} numberOfLines={1} adjustsFontSizeToFit>
+              {money(purchase.amount_kobo)}
             </Text>
-          </View>
-        ) : null}
-
-        {purchase ? (
-          <>
-            <View style={styles.hero}>
-              <View style={styles.heroIcon}>
-                <Ionicons
-                  name={complete ? "checkmark" : "bag-handle-outline"}
-                  size={24}
-                  color="#FFFFFF"
-                />
-              </View>
-              <View style={styles.heroCopy}>
-                <Text style={styles.eyebrow}>
-                  {complete ? "PAYMENT STATUS" : "READY TO PAY"}
+            {!waiting && <Text style={styles.status}>{purchase.status.replaceAll("_", " ").toLowerCase()}</Text>}
+          </>}>
+            <ReceiptRow label={store ? "Items" : "Tutorial"} value={money(purchase.base_kobo)} />
+            {Number(purchase.discount_kobo) > 0 &&
+              <ReceiptRow label="Savings" value={"−" + money(Number(purchase.discount_kobo))} saving />}
+            {store && <ReceiptRow label="Delivery" value={Number(purchase.delivery_fee_kobo) > 0
+              ? money(purchase.delivery_fee_kobo) : "Free"} />}
+            {!store && Number(purchase.buyer_fee_kobo) > 0 &&
+              <ReceiptRow label="Service fee" value={money(purchase.buyer_fee_kobo)} />}
+            {Number(deliveryDistance) > 0 && (
+              <View style={styles.distance}>
+                <Ionicons name="navigate-outline" size={15} color={theme.textMuted} />
+                <Text style={styles.label}>
+                  {(Number(deliveryDistance) / 1000).toFixed(2)} km estimate
+                  {purchase.campus_zone_estimate ? " · campus zone" : ""}
                 </Text>
-                <Text style={styles.heroTitle}>{purchase.title}</Text>
-                <Text style={styles.heroSubtitle}>
-                  {complete
-                    ? purchase.status.replaceAll("_", " ")
-                    : "Review the total, then continue to secure payment."}
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Order summary</Text>
-
-              <View style={styles.row}>
-                <Text style={styles.rowLabel}>Items</Text>
-                <Text style={styles.rowValue}>
-                  {money(purchase.base_kobo)}
-                </Text>
-              </View>
-
-              {Number(purchase.discount_kobo) > 0 ? (
-                <View style={styles.row}>
-                  <Text style={styles.rowLabel}>Savings</Text>
-                  <Text style={[styles.rowValue, styles.savings]}>
-                    −{money(Number(purchase.discount_kobo))}
-                  </Text>
-                </View>
-              ) : null}
-
-              <View style={styles.row}>
-                <Text style={styles.rowLabel}>Delivery</Text>
-                <Text style={styles.rowValue}>
-                  {Number(purchase.delivery_fee_kobo) > 0
-                    ? money(purchase.delivery_fee_kobo)
-                    : "Free"}
-                </Text>
-              </View>
-
-              {type !== "STORE_ORDER" && Number(purchase.buyer_fee_kobo) > 0 ? (
-                <View style={styles.row}>
-                  <Text style={styles.rowLabel}>Service fee</Text>
-                  <Text style={styles.rowValue}>
-                    {money(purchase.buyer_fee_kobo)}
-                  </Text>
-                </View>
-              ) : null}
-
-              {Number(deliveryDistance) > 0 ? (
-                <View style={styles.routeLine}>
-                  <Ionicons
-                    name="navigate-outline"
-                    size={17}
-                    color={theme.deepBrand}
-                  />
-                  <Text style={styles.routeText}>
-                    {(Number(deliveryDistance) / 1000).toFixed(2)} km delivery
-                    estimate
-                    {purchase.campus_zone_estimate ? " · campus zone" : ""}
-                  </Text>
-                </View>
-              ) : null}
-
-              {Number(purchase.cash_due_kobo) > 0 ? (
-                <View style={styles.cashNotice}>
-                  <Ionicons
-                    name="cash-outline"
-                    size={19}
-                    color={theme.statusAttention}
-                  />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.cashTitle}>
-                      Cash due at delivery
-                    </Text>
-                    <Text style={styles.cashText}>
-                      Pay {money(Number(purchase.cash_due_kobo))} directly to
-                      the rider when your order arrives.
-                    </Text>
-                  </View>
-                </View>
-              ) : null}
-
-              <View style={styles.totalDivider} />
-              <View style={styles.totalRow}>
-                <View>
-                  <Text style={styles.totalLabel}>Pay now</Text>
-                  <Text style={styles.totalHint}>Secure BACHS checkout</Text>
-                </View>
-                <Text style={styles.totalValue}>
-                  {money(purchase.amount_kobo)}
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.accountCard}>
-              <View style={styles.accountIcon}>
-                <Ionicons
-                  name="person-outline"
-                  size={19}
-                  color={theme.deepBrand}
-                />
-              </View>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.accountLabel}>Payment receipt account</Text>
-                <Text numberOfLines={1} style={styles.accountValue}>
-                  {user?.email ?? "Your KampusOne account"}
-                </Text>
-              </View>
-            </View>
-
-            {error ? (
-              <View accessibilityRole="alert" style={styles.errorCard}>
-                <Ionicons
-                  name="alert-circle-outline"
-                  size={19}
-                  color={theme.error}
-                />
-                <Text style={styles.errorText}>{error}</Text>
-              </View>
-            ) : null}
-
-            {purchase.status === "PENDING_PAYMENT" && !checkoutEnabled ? (
-              <View accessibilityRole="alert" style={styles.errorCard}>
-                <Ionicons name="information-circle-outline" size={19} color={theme.error}/>
-                <View style={{flex:1,gap:8}}>
-                  <Text style={styles.errorText}>Secure checkout is unavailable for this order right now. Your order is saved. No payment has been charged by this screen.</Text>
-                  <Pressable accessibilityRole="button" onPress={() => void load()}
-                    style={{minHeight:40,justifyContent:"center"}}>
-                    <Text style={{color:theme.deepBrand,fontFamily:theme.font.semibold}}>Check payment availability again</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : null}
-            {purchase.status === "PENDING_PAYMENT" ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{
-                  disabled: busy || !checkoutEnabled,
-                  busy,
-                }}
-                disabled={busy || !checkoutEnabled}
-                onPress={() => void pay()}
-                style={({ pressed }) => [
-                  styles.payButton,
-                  (!checkoutEnabled || busy) && styles.payButtonDisabled,
-                  pressed && checkoutEnabled && !busy && styles.pressed,
-                ]}
-              >
-                <View style={styles.payButtonIcon}>
-                  <Ionicons
-                    name="lock-closed"
-                    size={16}
-                    color="#FFFFFF"
-                  />
-                </View>
-                <Text style={styles.payButtonText}>
-                  {busy
-                    ? "Opening secure checkout…"
-                    : checkoutEnabled
-                      ? `Pay ${money(purchase.amount_kobo)}`
-                      : "Secure checkout unavailable"}
-                </Text>
-                {checkoutEnabled && !busy ? (
-                  <Ionicons
-                    name="arrow-forward"
-                    size={19}
-                    color="#FFFFFF"
-                  />
-                ) : null}
-              </Pressable>
-            ) : (
-              <View style={styles.statusCard}>
-                <Ionicons
-                  name="checkmark-circle"
-                  size={22}
-                  color={theme.success}
-                />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.statusTitle}>
-                    {purchase.status.replaceAll("_", " ")}
-                  </Text>
-                  <Text style={styles.statusText}>
-                    Your order remains available in Purchases.
-                  </Text>
-                </View>
               </View>
             )}
+            {Number(purchase.cash_due_kobo) > 0 &&
+              <ReceiptRow label="Cash due at delivery" value={money(Number(purchase.cash_due_kobo))} />}
+            <View style={styles.rule} />
+            <ReceiptRow emphasis label={payable ? "Pay online" : "Online amount"} value={money(purchase.amount_kobo)} />
+          </ReceiptCard>
 
-            <View style={styles.securityLine}>
-              <Ionicons
-                name="shield-checkmark-outline"
-                size={18}
-                color={theme.textMuted}
-              />
-              <Text style={styles.securityText}>
-                Payment opens in BACHS. Return here to confirm your receipt and track your order.
+          {payable && Number(purchase.cash_due_kobo) > 0 && (
+            <View style={styles.notice}>
+              <Ionicons name="cash-outline" size={21} color={theme.statusAttention} />
+              <Text style={styles.noticeText}>
+                Keep {money(Number(purchase.cash_due_kobo))} in cash for the rider. This part is separate from your online payment.
               </Text>
             </View>
-          </>
-        ) : null}
-
-        {error && !purchase ? (
-          <View accessibilityRole="alert" style={styles.loadingCard}>
-            <View style={[styles.loadingIcon, styles.loadingIconError]}>
-              <Ionicons
-                name="alert-circle-outline"
-                size={24}
-                color={theme.error}
-              />
+          )}
+          <View style={styles.account}>
+            <Ionicons name="mail-outline" size={21} color={theme.textMuted} />
+            <View style={styles.accountCopy}>
+              <Text style={styles.label}>Receipt account</Text>
+              <Text numberOfLines={1} ellipsizeMode="middle" style={styles.accountName}>{email || "Your KampusOne account"}</Text>
             </View>
-            <Text style={styles.loadingTitle}>Checkout unavailable</Text>
-            <Text style={styles.loadingText}>{error}</Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => void load()}
-              style={styles.retryButton}
-            >
-              <Text style={styles.retryText}>Try again</Text>
-            </Pressable>
           </View>
-        ) : null}
-
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.push("/(tabs)/purchases")}
-          style={styles.purchases}
-        >
-          <Ionicons
-            name="receipt-outline"
-            size={18}
-            color={theme.deepBrand}
-          />
-          <Text style={styles.purchasesText}>View my purchases</Text>
-          <Ionicons
-            name="chevron-forward"
-            size={17}
-            color={theme.deepBrand}
-          />
-        </Pressable>
-      </ScrollView>
+          {(error || offline || unavailable) && (
+            <View accessibilityRole="alert" style={styles.notice}>
+              <Ionicons name="alert-circle-outline" size={21} color={theme.error} />
+              <View style={{ flex: 1, gap: 6 }}>
+                <Text style={styles.noticeText}>
+                  {offline ? "You’re offline. Reconnect to check your saved order." : error ||
+                    "Secure checkout is unavailable for this order right now. Your order is saved."}
+                </Text>
+                {!offline && !checking && !busy && (
+                  <Pressable accessibilityRole="button" onPress={() => void load()} style={styles.retry}>
+                    <Text style={styles.link}>Check payment availability again</Text>
+                  </Pressable>
+                )}
+              </View>
+            </View>
+          )}
+        </>
+      )}
+      <Pressable accessibilityRole="button" onPress={() => router.push("/(tabs)/purchases")}
+        style={({ pressed }) => [styles.purchases, pressed && styles.pressed]}>
+        <Ionicons name="receipt-outline" size={18} color={theme.accentText} />
+        <Text style={styles.link}>View my purchases</Text>
+        <Ionicons name="chevron-forward" size={16} color={theme.accentText} />
+      </Pressable>
     </ToolPage>
   );
 }
 
-const createStyles = (theme: Theme) =>
-  StyleSheet.create({
-    content: { gap: 15, paddingBottom: 42, paddingTop: 5 },
-    hero: {
-      borderRadius: 24,
-      backgroundColor: theme.surfaceSoft,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.border,
-      padding: 18,
-      flexDirection: "row",
-      gap: 13,
-      alignItems: "center",
-    },
-    heroIcon: {
-      width: 48,
-      height: 48,
-      borderRadius: 16,
-      backgroundColor: theme.deepBrand,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    heroCopy: { flex: 1, minWidth: 0 },
-    eyebrow: {
-      color: theme.deepBrand,
-      fontFamily: theme.font.bold,
-      fontSize: 9.5,
-      letterSpacing: 0.85,
-    },
-    heroTitle: {
-      color: theme.text,
-      fontFamily: theme.font.display,
-      fontSize: 22,
-      lineHeight: 28,
-      marginTop: 3,
-    },
-    heroSubtitle: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 12,
-      lineHeight: 18,
-      marginTop: 2,
-    },
-    card: {
-      borderRadius: 21,
-      backgroundColor: theme.surface,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.border,
-      padding: 17,
-    },
-    cardTitle: {
-      color: theme.text,
-      fontFamily: theme.font.semibold,
-      fontSize: 15,
-      marginBottom: 7,
-    },
-    row: {
-      minHeight: 38,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      gap: 14,
-    },
-    rowLabel: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 13,
-    },
-    rowValue: {
-      color: theme.text,
-      fontFamily: theme.font.medium,
-      fontSize: 13,
-      fontVariant: ["tabular-nums"],
-    },
-    savings: { color: theme.success, fontFamily: theme.font.semibold },
-    routeLine: {
-      marginTop: 5,
-      borderRadius: 13,
-      backgroundColor: theme.surfaceMuted,
-      paddingHorizontal: 11,
-      minHeight: 42,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-    },
-    routeText: {
-      flex: 1,
-      color: theme.textMuted,
-      fontFamily: theme.font.medium,
-      fontSize: 11.5,
-    },
-    cashNotice: {
-      marginTop: 10,
-      borderRadius: 14,
-      padding: 12,
-      backgroundColor: theme.surfaceMuted,
-      flexDirection: "row",
-      alignItems: "flex-start",
-      gap: 9,
-    },
-    cashTitle: {
-      color: theme.text,
-      fontFamily: theme.font.semibold,
-      fontSize: 12,
-    },
-    cashText: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 11.5,
-      lineHeight: 17,
-      marginTop: 2,
-    },
-    totalDivider: {
-      height: StyleSheet.hairlineWidth,
-      backgroundColor: theme.border,
-      marginVertical: 11,
-    },
-    totalRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      gap: 12,
-    },
-    totalLabel: {
-      color: theme.text,
-      fontFamily: theme.font.semibold,
-      fontSize: 14,
-    },
-    totalHint: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 10.5,
-      marginTop: 2,
-    },
-    totalValue: {
-      color: theme.deepBrand,
-      fontFamily: theme.font.display,
-      fontSize: 24,
-      fontVariant: ["tabular-nums"],
-    },
-    accountCard: {
-      borderRadius: 17,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
-      padding: 12,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
-    },
-    accountIcon: {
-      width: 39,
-      height: 39,
-      borderRadius: 13,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: theme.surfaceMuted,
-    },
-    accountLabel: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 10.5,
-    },
-    accountValue: {
-      color: theme.text,
-      fontFamily: theme.font.medium,
-      fontSize: 12.5,
-      marginTop: 2,
-    },
-    payButton: {
-      minHeight: 56,
-      borderRadius: 17,
-      paddingHorizontal: 15,
-      backgroundColor: theme.deepBrand,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 9,
-      ...theme.shadow,
-    },
-    payButtonDisabled: {
-      backgroundColor: theme.textSubtle,
-      opacity: 0.62,
-    },
-    payButtonIcon: {
-      width: 26,
-      height: 26,
-      borderRadius: 13,
-      backgroundColor: "rgba(255,255,255,.13)",
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    payButtonText: {
-      flex: 1,
-      color: "#FFFFFF",
-      fontFamily: theme.font.semibold,
-      fontSize: 14,
-      textAlign: "center",
-    },
-    securityLine: {
-      flexDirection: "row",
-      alignItems: "flex-start",
-      gap: 7,
-      paddingHorizontal: 7,
-    },
-    securityText: {
-      flex: 1,
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 10.5,
-      lineHeight: 16,
-    },
-    statusCard: {
-      minHeight: 66,
-      borderRadius: 17,
-      backgroundColor: theme.surfaceMuted,
-      padding: 13,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
-    },
-    statusTitle: {
-      color: theme.text,
-      fontFamily: theme.font.semibold,
-      fontSize: 13,
-      textTransform: "capitalize",
-    },
-    statusText: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 11,
-      marginTop: 2,
-    },
-    errorCard: {
-      borderRadius: 14,
-      backgroundColor: theme.surfaceMuted,
-      padding: 12,
-      flexDirection: "row",
-      alignItems: "flex-start",
-      gap: 8,
-    },
-    errorText: {
-      flex: 1,
-      color: theme.error,
-      fontFamily: theme.font.medium,
-      fontSize: 12,
-      lineHeight: 17,
-    },
-    purchases: {
-      minHeight: 48,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 7,
-    },
-    purchasesText: {
-      color: theme.deepBrand,
-      fontFamily: theme.font.semibold,
-      fontSize: 12.5,
-    },
-    loadingCard: {
-      minHeight: 230,
-      borderRadius: 21,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
-      padding: 24,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    loadingIcon: {
-      width: 54,
-      height: 54,
-      borderRadius: 18,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: theme.surfaceMuted,
-      marginBottom: 12,
-    },
-    loadingIconError: { backgroundColor: theme.surfaceSoft },
-    loadingTitle: {
-      color: theme.text,
-      fontFamily: theme.font.semibold,
-      fontSize: 16,
-      textAlign: "center",
-    },
-    loadingText: {
-      color: theme.textMuted,
-      fontFamily: theme.font.body,
-      fontSize: 12.5,
-      lineHeight: 19,
-      textAlign: "center",
-      marginTop: 5,
-    },
-    retryButton: {
-      minHeight: 43,
-      marginTop: 14,
-      paddingHorizontal: 18,
-      borderRadius: 13,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: theme.deepBrand,
-    },
-    retryText: {
-      color: "#FFFFFF",
-      fontFamily: theme.font.semibold,
-      fontSize: 12,
-    },
-    pressed: { opacity: 0.82, transform: [{ scale: 0.985 }] },
-  });
+const createStyles = (t: Theme) => StyleSheet.create({
+  merchant: { flexDirection: "row", gap: 8, alignItems: "center", justifyContent: "center", marginBottom: 7 },
+  title: { flexShrink: 1, fontFamily: t.font.display, fontSize: 18, textAlign: "center", color: t.text },
+  label: { color: t.textMuted, fontFamily: t.font.medium, fontSize: 12, flexShrink: 1 },
+  amount: { fontFamily: t.font.displayStrong, fontVariant: ["tabular-nums"], fontSize: 40, color: t.text, textAlign: "center" },
+  status: { color: t.accentText, fontSize: 14, fontFamily: t.font.bold, textTransform: "capitalize" },
+  distance: { flexDirection: "row", gap: 6, marginBottom: 5, alignItems: "center" },
+  rule: { height: 1, backgroundColor: t.border, marginVertical: 10 },
+  account: { alignItems: "center", flexDirection: "row", gap: 13, paddingHorizontal: 10, paddingVertical: 18 },
+  accountCopy: { flex: 1, minWidth: 0, gap: 3 },
+  accountName: { color: t.text, fontFamily: t.font.semibold, fontSize: 14 },
+  notice: { backgroundColor: t.surfaceMuted, borderRadius: 15, padding: 14, gap: 12, flexDirection: "row", marginTop: 12 },
+  noticeText: { color: t.text, fontFamily: t.font.body, fontSize: 13, lineHeight: 20, flexShrink: 1 },
+  retry: { minHeight: 44, justifyContent: "center" },
+  purchases: { minHeight: 50, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 6, marginTop: 4 },
+  link: { color: t.accentText, fontFamily: t.font.semibold, fontSize: 13, flexShrink: 1 },
+  footer: { gap: 9, paddingBottom: 2 },
+  pay: { backgroundColor: t.deepBrand, minHeight: 55, borderRadius: 17, alignItems: "center",
+    justifyContent: "center", paddingHorizontal: 16, paddingVertical: 12, gap: 10, flexDirection: "row" },
+  payLabel: { fontFamily: t.font.bold, fontSize: 16, color: "#fff", textAlign: "center", flexShrink: 1 },
+  inactive: { backgroundColor: t.surfaceMuted },
+  inactiveLabel: { color: t.textMuted },
+  note: { fontFamily: t.font.body, fontSize: 11, color: t.textMuted, textAlign: "center" },
+  pressed: { opacity: 0.8 },
+});

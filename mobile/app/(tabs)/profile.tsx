@@ -1,3 +1,4 @@
+import { usePostBookmark } from "@/src/components/post-bookmark";
 import { UploadActivity } from "@/src/components/upload-activity";
 import { ProfileRefresh } from "@/src/components/profile-rail";
 import { ProfileRail, useProfileRail } from "@/src/components/profile-rail";
@@ -183,6 +184,7 @@ export default function ProfileScreen() {
 }
 
 function MyProfile() {
+  const saveBookmark = usePostBookmark();
   const { theme, styles } = useThemeStyles(createStyles);
 
   const { user, profile: sessionProfile, reloadProfile } = useAuth();
@@ -479,9 +481,7 @@ function MyProfile() {
       current.map((item) => item.id === post.id ? { ...item, bookmarked: next } : item),
     );
     try {
-      await api(`/v1/student/feed/${post.id}/bookmark`, {
-        method: next ? "PUT" : "DELETE",
-      });
+      await saveBookmark(post.id, next);
     } catch (caught) {
       setTimeline((current) =>
         current.map((item) => item.id === post.id ? { ...item, bookmarked: !next } : item),
@@ -544,7 +544,7 @@ function MyProfile() {
       <ProfileRail collapsed={rail.collapsed} name={name} cover={profile?.cover_image_url}
         caption={profile?.username ? "@" + profile.username : "Profile"}
         onShare={user?.id ? () => void shareItem("profile", user.id, name).catch(() => toast("Sharing could not open.", "error")) : undefined}
-        settings={() => router.push("/settings")} />
+        menu={<UploadActivity />} settings={() => router.push("/settings")} />
       <ScrollView onScroll={rail.onScroll} scrollEventThrottle={24} showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} colors={[theme.deepBrand]} tintColor={theme.accentText} onRefresh={() => {
           setRefreshing(true);
@@ -604,7 +604,6 @@ function MyProfile() {
             <Text style={{ color: theme.text, fontFamily: theme.font.semibold, fontSize: 13 }}>Edit profile</Text>
           </Pressable>
           <Text style={styles.username}>@{profile?.username ?? "student"}</Text>
-          <UploadActivity />
           {profile?.biography ? <Text style={styles.bio}>{profile.biography}</Text> : null}
           <View accessibilityLabel="Profile social counts" style={styles.socialCounts}>
             <Pressable
@@ -944,6 +943,7 @@ function MyProfile() {
       <PostLinkDialog id={copyId} onClose={() => setCopyId(null)} />
 
       <AvatarPicker visible={avatarPicker} name={name} imageUrl={profile?.profile_image_url} busy={uploading}
+        onPortrait={url=>setProfile(p=>p?{...p,profile_image_url:url}:p)}
         onClose={()=>setAvatarPicker(false)} onSelect={id=>void uploadPhoto(id)} onUpload={()=>void uploadPhoto()}/>
       <ImageViewer
         uri={viewPhoto?.uri ?? null}
@@ -1236,6 +1236,7 @@ const createStyles = (theme: Theme) =>
       marginTop: 10,
     },
     socialCounts: {
+      flexWrap: "wrap",
       alignItems: "center",
       flexDirection: "row",
       gap: 18,

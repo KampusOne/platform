@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { useAuth } from "@/src/auth/auth-context";
-import { InlineLoading } from "@/src/components/skeleton";
+import { ScreenSkeleton } from "@/src/components/skeleton";
 import { ToolPage, ToolButton } from "@/src/components/toolkit";
 import { useToast } from "@/src/components/toast";
 import { days, timetablePalette } from "@/src/components/week-strip";
@@ -162,7 +162,7 @@ export default function EditTimetable() {
             <ToolButton label="Retry" onPress={() => setRetry((v) => v + 1)} />
           </>
         ) : (
-          <InlineLoading color={theme.brand} />
+          <ScreenSkeleton variant="timetable" />
         )
       ) : (
         <View style={s.body}>

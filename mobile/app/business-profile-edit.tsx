@@ -1,3 +1,4 @@
+import { LinearGradient } from "expo-linear-gradient";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
@@ -24,9 +25,10 @@ export default function BusinessProfileEdit(){
   return <OwnedBusinessProfileEdit key={`${user?cacheScopeForUser(user):'signed-out'}:${id??''}`} id={id} />;
 }
 function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
-  const {user}=useAuth(),{theme}=useAppearance(),toast=useToast();
+  const {user}=useAuth(),{theme,isDark}=useAppearance(),toast=useToast();
   const [profile,setProfile]=useState<BusinessProfile>();
   const [fields,setFields]=useState<BusinessFields>();
+  const [checking,setChecking]=useState(true);
   const [editable,setEditable]=useState(false),[error,setError]=useState('');
   const [busy,setBusy]=useState(false),[retry,setRetry]=useState(0),[confirmed,setConfirmed]=useState(false);
   const [conflict,setConflict]=useState<BusinessProfile|null>(null);
@@ -46,13 +48,13 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   useEffect(()=>{
     if(!restored.ready)return;
-    let active=true;const controller=new AbortController(),owner=getDeviceCacheRevision();setEditable(false);setError('');
-    if(!validPostId(id)){setError('This business profile link is not valid.');return;}
+    let active=true;const controller=new AbortController(),owner=getDeviceCacheRevision();setEditable(false);setError('');setChecking(true);
+    if(!validPostId(id)){setChecking(false);setError('This business profile link is not valid.');return;}
     void api<{profile:BusinessProfile;editable:boolean}>(`/v1/agents/public-profile/${id}`,{cache:'no-store',signal:controller.signal}).then(result=>{
       if(!active||owner!==getDeviceCacheRevision())return;
       setProfile(result.profile);setEditable(result.editable&&Boolean(result.profile.revision));
       if(!latest.current){const values=businessFields(result.profile);base.current=values;revision.current=result.profile.revision;latest.current=values;setFields(values);}
-    }).catch(caught=>{if(active&&owner===getDeviceCacheRevision())setError(caught instanceof Error?caught.message:'Your business profile could not load.');});
+    }).catch(caught=>{if(active&&owner===getDeviceCacheRevision())setError(caught instanceof Error?caught.message:'Your business profile could not load.');}).finally(()=>{if(active&&owner===getDeviceCacheRevision())setChecking(false);});
     return()=>{active=false;controller.abort();};
   },[id,retry,restored.ready]);
   const activeFor=(owner:number)=>mounted.current&&owner===getDeviceCacheRevision();
@@ -121,9 +123,26 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
     fontSize: 13,
     lineHeight: 20,
   };
+  const heading = {fontFamily:theme.font.displayStrong,fontSize:20,color:theme.text};
+  const row = {flexDirection:"row" as const,alignItems:"center" as const,gap:10};
+  const line = {borderColor:theme.border,borderWidth:1,borderRadius:19,backgroundColor:theme.surface};
+  const cover = photos.cover?.uri ?? (fields?.coverMediaId ? currentApiUrl()+"/v1/media/"+fields.coverMediaId : profile?.coverImageUrl);
+  const avatar = photos.avatar?.uri ?? (fields?.avatarMediaId ? currentApiUrl()+"/v1/media/"+fields.avatarMediaId : profile?.profileImageUrl);
+  const allowPhotos = !busy && editable && restored.ready && !confirmed;
+  const canWrite = restored.ready && !busy && !confirmed;
+  const unsaved = !!fields && !!base.current && (!sameBusinessFields(fields,base.current) || !!photos.avatar || !!photos.cover);
+  const [contactOpen,toggleContact]=useState<boolean|null>(null);
+  const [preview,showPreview]=useState(false);
+  const contactCount = [fields?.phone,fields?.whatsapp,fields?.pickupLocation].filter(value=>value?.trim()).length;
+  const showContact=contactOpen??(contactCount>0);
   return (
-    <ToolPage title="Business profile">
-      <DraftRecovery loading={restored.loading} error={restored.error} onRetry={restored.retry} />
+    <ToolPage title="Business profile" action={fields && <Pressable accessibilityRole="button"
+      accessibilityLabel={preview?"Edit details":"Preview business profile"} onPress={()=>showPreview(!preview)}
+      style={{...row,minHeight:44,paddingHorizontal:9}}>
+      <Ionicons name={preview?"create-outline":"eye-outline"} color={theme.accentText} size={21}/>
+      <Text style={{...text,color:theme.accentText,fontFamily:theme.font.semibold}}>{preview?"Edit":"Preview"}</Text>
+    </Pressable>}>
+      <DraftRecovery loading={false} error={restored.error} onRetry={restored.retry} />
       {saver.warning?<Text accessibilityRole="alert" style={text}>{saver.warning}</Text>:null}
       {!fields ? (
         error ? (
@@ -137,12 +156,12 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
               onPress={() => setRetry((value) => value + 1)}
             />
           </>
-        ) : (
-          <ScreenSkeleton />
+        ) : restored.error ? null : (
+          <ScreenSkeleton variant="profile" />
         )
       ) : (
         <>
-          {!editable ? (
+          {!editable && !checking ? (
             <Text
               accessibilityRole="alert"
               style={{ ...text, marginBottom: 18 }}
@@ -151,77 +170,56 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
               the profile to check access again.
             </Text>
           ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Choose business cover photo"
-            disabled={busy || !editable || !restored.ready || confirmed}
-            onPress={() => void choose("cover")}
-            style={{ marginBottom: -22, borderRadius:22, overflow:"hidden" }}
-          >
-            {photos.cover?.uri || (fields.coverMediaId?`${currentApiUrl()}/v1/media/${fields.coverMediaId}`:profile?.coverImageUrl) ? (
-              <MediaImage
-                uri={photos.cover?.uri ?? (fields.coverMediaId?`${currentApiUrl()}/v1/media/${fields.coverMediaId}`:profile?.coverImageUrl)!}
-                accessibilityLabel="Business cover preview"
-                style={{ width: "100%", height: 128, borderRadius: 22 }}
-                resizeMode="cover"
-              />
-            ) : (
-              <View
-                style={{
-                  height: 128,
-                  backgroundColor: theme.sand,
-                  borderRadius: 12,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Ionicons
-                  name="image-outline"
-                  color={theme.deepBrand}
-                  size={35}
-                />
+          <View style={{...line,borderRadius:24,overflow:"hidden",marginBottom:24}}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Choose business cover photo"
+              disabled={!allowPhotos||preview} onPress={()=>void choose("cover")}>
+              {cover ? <MediaImage uri={cover} accessibilityLabel="Business cover preview" resizeMode="cover"
+                style={{width:"100%",height:118}}/> :
+                <LinearGradient colors={isDark?["#42261C","#5C3629","#291C19"]:["#F8DBBE","#F6B798","#D67B5C"]}
+                  start={{x:0,y:.4}} end={{x:1,y:1}} style={{height:118,overflow:"hidden"}}>
+                  {[0,1,2,3,4].map(i=><View key={i} style={{position:"absolute",height:264,width:264,
+                    top:-70,right:14+i*35,borderRadius:132,borderWidth:1.5,borderColor:"#FFFFFF50"}}/>)}
+                </LinearGradient>}
+              {!preview && <View style={{...row,position:"absolute",top:11,right:11,gap:6,borderRadius:13,
+                backgroundColor:theme.surface,paddingHorizontal:12,paddingVertical:9}}>
+                <Ionicons name="camera-outline" size={16} color={theme.text}/>
+                <Text style={{...text,color:theme.text,fontFamily:theme.font.semibold,fontSize:12}}>{cover?"Edit cover":"Add cover"}</Text>
+              </View>}
+            </Pressable>
+            <View style={{paddingHorizontal:17,paddingBottom:18,gap:12}}>
+              <View style={{...row,marginTop:-31,alignItems:"flex-end"}}>
+                <Pressable accessibilityRole="button" accessibilityLabel="Choose business profile photo"
+                  disabled={!allowPhotos||preview} onPress={()=>void choose("avatar")}
+                  style={{padding:4,borderRadius:48,backgroundColor:theme.surface}}>
+                  <ProfileAvatar name={fields.displayName} imageUrl={avatar??null} size={76}/>
+                  {!preview && <View style={{position:"absolute",right:0,bottom:0,padding:6,borderRadius:16,backgroundColor:theme.deepBrand}}>
+                    <Ionicons name="camera" size={16} color="#FFF"/>
+                  </View>}
+                </Pressable>
+                <View style={{flex:1,paddingBottom:3,paddingTop:38,gap:2}}>
+                  <Text numberOfLines={2} style={{...heading,fontSize:18}}>{fields.displayName.trim()||"Your business"}</Text>
+                  <Text style={text}>{preview?"Public preview":unsaved?"Unsaved changes":profile?.agentType==="VENDOR"?"Shop profile":"Service profile"}</Text>
+                </View>
               </View>
-            )}
-            <View style={{position:"absolute",top:10,right:10,flexDirection:"row",gap:6,alignItems:"center",paddingHorizontal:12,paddingVertical:9,borderRadius:14,backgroundColor:theme.surface}}>
-              <Ionicons name="camera-outline" size={16} color={theme.text}/>
-              <Text style={{fontFamily:theme.font.semibold,fontSize:12,color:theme.text}}>Edit cover</Text>
+              {!!fields.biography.trim() && <Text style={{...text,color:theme.text}} numberOfLines={preview?undefined:2}>{fields.biography}</Text>}
+              {chosen.length>0 && <View style={{...row,flexWrap:"wrap",gap:6}}>
+                {chosen.map(c=><Text key={c} style={{...text,fontSize:12,paddingVertical:4,paddingHorizontal:10,
+                  color:theme.accentText,backgroundColor:theme.surfaceTint,borderRadius:8}}>{c}</Text>)}
+              </View>}
+              {preview && ([["call-outline",fields.phone],["logo-whatsapp",fields.whatsapp],["location-outline",fields.pickupLocation]] as const)
+                .map(([icon,value])=>value.trim() ? <View key={icon} style={row}>
+                  <Ionicons name={icon} size={18} color={theme.accentText}/><Text style={{...text,flex:1,color:theme.text}}>{value}</Text>
+                </View> : null)}
             </View>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Choose business profile photo"
-            disabled={busy || !editable || !restored.ready || confirmed}
-            onPress={() => void choose("avatar")}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 14,
-              marginHorizontal:12,marginBottom:24,
-            }}
-          >
-            <View style={{padding:4,borderRadius:44,backgroundColor:theme.canvas}}>
-            <ProfileAvatar
-              name={fields.displayName}
-              imageUrl={photos.avatar?.uri ?? (fields.avatarMediaId?`${currentApiUrl()}/v1/media/${fields.avatarMediaId}`:profile?.profileImageUrl??null)}
-              size={70}
-            />
-            <View style={{position:"absolute",right:0,bottom:1,borderRadius:14,backgroundColor:theme.surfaceTint,padding:6}}>
-              <Ionicons name="camera-outline" size={16} color={theme.accentText}/>
-            </View>
-            </View>
-            <View style={{flex:1,paddingTop:20,gap:4}}>
-              <Text numberOfLines={2} style={{fontFamily:theme.font.displayStrong,fontSize:19,color:theme.text}}>{fields.displayName || "Your business"}</Text>
-              <Text style={{fontFamily:theme.font.semibold,color:theme.accentText,fontSize:12}}>Change business photo</Text>
-            </View>
-          </Pressable>
-          <View style={{borderRadius:19,padding:16,paddingBottom:0,marginBottom:20,borderWidth:1,borderColor:theme.border,backgroundColor:theme.surface}}>
-          <Text accessibilityRole="header" style={{fontFamily:theme.font.displayStrong,fontSize:19,color:theme.text,marginBottom:16}}>Public details</Text>
+          </View>
+          {!preview && <>
+          <Text accessibilityRole="header" style={{...heading,marginBottom:16}}>About your business</Text>
           <ToolField
             label="Business name"
             value={fields.displayName}
             onChangeText={(value) => update("displayName", value)}
             maxLength={120}
-            editable={restored.ready && !busy && !confirmed}
+            editable={canWrite}
           />
           <ToolField
             label="Business bio"
@@ -229,15 +227,15 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
             onChangeText={(value) => update("biography", value)}
             multiline
             maxLength={2000}
-            editable={restored.ready && !busy && !confirmed}
+            editable={canWrite}
             placeholder="Tell people what you offer"
           />
-          </View>
+          <Text style={{...text,textAlign:"right",marginTop:-13,marginBottom:17,fontSize:11}}>{fields.biography.length.toLocaleString()} / 2,000</Text>
           {profile?.agentType==="VENDOR" ? <View style={{gap:10,marginBottom:20}}>
             <Text style={{color:theme.text,fontFamily:theme.font.semibold}}>Shop categories</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="Choose approved categories" disabled={busy||confirmed||!editable}
               accessibilityState={{expanded:showCategories}} onPress={()=>setShowCategories(open=>!open)}
-              style={{padding:14,gap:12,borderColor:theme.border,borderWidth:1,borderRadius:12,flexDirection:'row',alignItems:'center'}}>
+              style={{...row,...line,padding:15,borderRadius:13}}>
               <Text style={{...text,flex:1,color:theme.text}}>{chosen.join(' · ')||'Choose up to eight categories'}</Text>
               <Ionicons color={theme.accentText} name={showCategories?'chevron-up':'chevron-down'} size={18}/>
             </Pressable>
@@ -260,29 +258,46 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
             value={fields.categories}
             onChangeText={value=>update("categories",value)}
             maxLength={408}
-            editable={restored.ready && !busy && !confirmed}
+            editable={canWrite}
             placeholder="Restaurant, Food, Drinks"
           />
           <Text style={{ ...text, marginTop: -10, marginBottom: 20 }}>
             Separate up to eight categories with commas.
           </Text>
           </> : null}
+          <View style={{...line,paddingHorizontal:16,marginBottom:20}}>
+          <Pressable accessibilityRole="button" accessibilityState={{expanded:showContact}} onPress={()=>toggleContact(!showContact)}
+            style={{...row,paddingVertical:16}}>
+            <Ionicons name="call-outline" size={21} color={theme.accentText}/>
+            <View style={{flex:1,gap:3}}>
+              <Text style={{...heading,fontSize:17}}>Contact & location</Text>
+              <Text style={text}>{contactCount ? contactCount+" public "+(contactCount===1?"detail":"details") : "Optional · Add ways to reach you"}</Text>
+            </View>
+            <Ionicons name={showContact?"chevron-up":"chevron-down"} size={19} color={theme.textMuted}/>
+          </Pressable>
+          {showContact && <>
+          <Text style={{...text,marginBottom:14}}>Customers can see the details you enter here. Your verification documents stay private.</Text>
           <ToolField
             label="Public phone number (optional)"
             value={fields.phone ?? ""}
             onChangeText={(value) => update("phone", value)}
             keyboardType="phone-pad"
             maxLength={20}
-            editable={restored.ready && !busy && !confirmed}
+            editable={canWrite}
             placeholder="08012345678"
           />
+          {!!fields.phone.trim() && fields.phone!==fields.whatsapp && <Pressable accessibilityRole="button"
+            disabled={!canWrite} style={{...row,minHeight:44,marginTop:-10}} onPress={()=>update("whatsapp",fields.phone)}>
+            <Ionicons name="copy-outline" color={theme.accentText} size={16}/>
+            <Text style={{...text,color:theme.accentText}}>Use the same number for WhatsApp</Text>
+          </Pressable>}
           <ToolField
             label="Public WhatsApp number (optional)"
             value={fields.whatsapp ?? ""}
             onChangeText={(value) => update("whatsapp", value)}
             keyboardType="phone-pad"
             maxLength={20}
-            editable={restored.ready && !busy && !confirmed}
+            editable={canWrite}
             placeholder="08012345678"
           />
           <ToolField
@@ -291,13 +306,12 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
             onChangeText={(value) => update("pickupLocation", value)}
             maxLength={500}
             multiline
-            editable={restored.ready && !busy && !confirmed}
+            editable={canWrite}
             placeholder="Where customers can find you"
           />
-          <Text style={{ ...text, marginBottom: 16 }}>
-            These contact details are public. Your verification documents stay
-            private.
-          </Text>
+          </>}
+          </View>
+          </>}
           {missingPhotos.length?<Text accessibilityRole="alert" style={text}>Choose the pending {missingPhotos.join(" and ")} photo again. Browser photo previews are kept while the tab stays open.</Text>:null}
           {conflict?<View style={{gap:10,marginBottom:16}}><Text style={text}>Online profile: {conflict.displayName}. Your edits are kept below.</Text><ToolButton secondary label="Use online profile" disabled={busy} onPress={()=>void useOnline()} /><ToolButton label="Save my edits" disabled={busy||!editable} onPress={()=>void save(true)} /></View>:null}
           {error ? (
@@ -308,7 +322,7 @@ function OwnedBusinessProfileEdit({id}:{id:string|undefined}) {
               {error}
             </Text>
           ) : null}
-          {!editable?<ToolButton secondary label="Refresh profile" disabled={busy} onPress={()=>setRetry(value=>value+1)} />:null}
+          {!editable&&!checking?<ToolButton secondary label="Refresh profile" disabled={busy} onPress={()=>setRetry(value=>value+1)} />:null}
           {confirmed?<ToolButton label="Retry finishing" disabled={busy} onPress={()=>{if(working.current)return;const owner=getDeviceCacheRevision();working.current=true;setBusy(true);void finish(owner).finally(()=>{if(activeFor(owner)){working.current=false;setBusy(false);}});}} />:<ToolButton
             label={busy ? "Saving…" : "Save business profile"}
             disabled={busy || !editable || !restored.ready || Boolean(conflict)}

@@ -1,5 +1,5 @@
 import { InlineLoading } from "@/src/components/skeleton";
-import { Ionicons } from "@expo/vector-icons";
+import { LikeHeart, likeRed } from "./like-heart";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {  Pressable, StyleSheet, Text } from "react-native";
@@ -65,7 +65,7 @@ export function CommentLikeButton({ commentId, authorName, refreshToken = 0, dis
     accessibilityState={{ selected: state.liked, busy, disabled: unavailable }}
     disabled={unavailable} onPress={() => { void press(); }}
     style={({ pressed }) => [styles.action, pressed && styles.pressed, disabled && styles.disabled]}>
-    <Ionicons name={state.liked ? "heart" : "heart-outline"} color={state.liked ? theme.brandPressed : theme.textMuted} size={17} />
+    <LikeHeart active={state.liked} size={17} idle={theme.textMuted} />
     {state.loading ? <InlineLoading color={theme.textMuted} size={12} />
       : <Text style={[styles.count, state.liked && styles.active]}>{state.ready ? state.count.toLocaleString("en-NG") : "Retry"}</Text>}
   </Pressable>;
@@ -74,5 +74,5 @@ export function CommentLikeButton({ commentId, authorName, refreshToken = 0, dis
 const createStyles = (theme: Theme) => StyleSheet.create({
   action: { flexDirection: "row", alignItems: "center", gap: 5, minWidth: 44, minHeight: 44, alignSelf: "flex-start" },
   count: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 11 },
-  active: { color: theme.brandPressed }, pressed: { opacity: 0.72 }, disabled: { opacity: 0.5 },
+  active: { color: likeRed }, pressed: { opacity: 0.72 }, disabled: { opacity: 0.5 },
 });

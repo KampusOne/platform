@@ -1,9 +1,17 @@
+import { useAuth } from "@/src/auth/auth-context";
+import { inboxPreview, peekDirect } from "@/src/lib/inbox-session";
+import { liveReads } from "@/src/lib/live-updates";
+import { useToast } from "./toast";
+import { authorStep, knownReplyThread, storyAge } from "@/src/lib/story-tray";
+import {StoryCelebration} from "./story-celebration";
+import {router} from "expo-router";
+import { LikeHeart } from "./like-heart";
 import {StoryCaption} from "./story-caption";
 import { randomUUID } from "expo-crypto";
 import { useReplayUri } from "@/src/lib/media-replay";
 import { FAST_VIDEO_BUFFER_OPTIONS } from "@/src/lib/video-source";
 import { loadStory, storyReplyPayload, firstStorySource, storyReady, peekStory, expiresLocally, type Activity, type StoryDetail as Detail } from "@/src/lib/story-session";
-import { StoryMusic, textFaces } from "./story-style";
+import { StoryMusic, textFaces, trackTitle } from "./story-style";
 import { storyCanvas, storyFontSize } from "@/src/lib/story-appearance";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -94,7 +102,7 @@ export function StoryViewer({
   mine,
   index,
   count,
-  go, jump,
+  clockOffset=0, go, jump,
   deleted,
   markSeen,
 }: {
@@ -103,11 +111,14 @@ export function StoryViewer({
   mine: boolean;
   index: number;
   count: number;
+  clockOffset?:number;
   jump:(dir: 1 | -1)=>void;
   go: (i: number) => void;
   deleted: () => void;
   markSeen: (liked?: boolean) => void;
 }) {
+  const {user}=useAuth();
+  const toast=useToast();
   const revision = useRef(getDeviceCacheRevision()).current;
   const url = "/v1/stories/" + story.id;
   const [detail, setDetail] = useState<Detail | null>(() => peekStory<Detail>(url));
@@ -240,13 +251,14 @@ export function StoryViewer({
     };
   }, [mine, activityPath, activityRequest, revision]);
 
+  const track = detail?.song ?? detail?.music ?? detail?.soundtrack;
   const ready = storyReady({ shown, verified, detail, expires, source, decodedUri, textLaidOut, error });
   const paused = down || !!sheet || !!error || typing || sending || !!reply;
   const move=useRef(jump); move.current=jump;
   const swipe=useRef(PanResponder.create({
     onMoveShouldSetPanResponderCapture:(_,g)=>Math.abs(g.dx)>12 && Math.abs(g.dx)>1.4*Math.abs(g.dy),
     onPanResponderGrant:()=>setDown(true), onPanResponderTerminate:()=>setDown(false),
-    onPanResponderRelease:(_,g)=>{setDown(false);if(Math.abs(g.dx)>44)move.current(g.dx>0?1:-1);}
+    onPanResponderRelease:(_,g)=>{setDown(false);const step=authorStep(g.dx,g.dy);if(step)move.current(step);}
   })).current;
   async function sendReply() {
     const body = reply.trim();
@@ -255,28 +267,39 @@ export function StoryViewer({
     setSending(true); setReply(""); Keyboard.dismiss();
     setSent(false);
     setNotice("");
+    let threadId: string | undefined;
     try {
       if (intent.current.body !== body) intent.current = { body, id: randomUUID() };
-      const opened = await api<{ thread: { id: string; status: string } }>("/v1/messages/threads", {
-        method: "POST", body: JSON.stringify({ userId: story.author_id }),
-      });
-      if (!active.current || revision !== getDeviceCacheRevision()) return;
-      if (opened.thread.status !== "ACCEPTED") throw new Error("Accept this chat in Messages before replying.");
+      const inbox = user ? peekDirect<{threads:{id:string;user_id?:string;status:string}[]}>(user.id+"."+user.universityId) : undefined;
+      const thread = knownReplyThread(inbox?.threads,story.author_id) ??
+        (await api<{thread:{id:string;status:string}}>("/v1/messages/threads", {
+          method: "POST", body: JSON.stringify({ userId: story.author_id }),
+        })).thread;
+      // Switching stories after tapping Send must not cancel the submitted reply.
+      // A change of account, however, always cancels the pending operation.
+      if (revision !== getDeviceCacheRevision()) return;
+      if (thread.status !== "ACCEPTED") throw new Error("Accept this chat in Messages before replying.");
       if (expires <= Date.now()) throw Error("This story has expired.");
-      const receipt = await api<{message:{id:string}}>("/v1/messages/threads/" + opened.thread.id + "/messages", {
+      threadId=thread.id;
+      inboxPreview.stage(threadId,intent.current.id,body,new Date().toISOString());
+      const receipt = await api<{message:{id:string}}>("/v1/messages/threads/" + threadId + "/messages", {
         method: "POST",
         body: JSON.stringify(storyReplyPayload(detail,story.id,intent.current)),
       });
+      if (revision !== getDeviceCacheRevision()) return;
       if (receipt.message?.id !== intent.current.id) throw Error("Couldn’t confirm your reply. Tap send to retry.");
-      if (!active.current || revision !== getDeviceCacheRevision()) return;
+      inboxPreview.settle(threadId,intent.current.id);
+      liveReads.event(["/v1/messages/inbox","/v1/messages/threads/"+threadId]);
       intent.current = { body: "", id: "" };
-      setReply("");
-      setTyping(false);
-      setSent(true);
-      Keyboard.dismiss();
+      if (active.current) setSent(true);
     } catch (error) {
-      if(active.current)setReply(body);
-      if (active.current) setNotice(error instanceof Error ? error.message : "Couldn't send this reply. Try again.");
+      if (revision !== getDeviceCacheRevision()) return;
+      if (threadId) inboxPreview.settle(threadId,intent.current.id,true);
+      if (!active.current) toast("Couldn’t confirm your story reply. Check Messages.", "error",()=>router.push("/messages"));
+      else {
+        setReply(draft => draft || body);
+        setNotice(error instanceof Error ? error.message : "Couldn't send this reply. Try again.");
+      }
     } finally {
       lock.current = false;
       if (active.current) setSending(false);
@@ -289,14 +312,13 @@ export function StoryViewer({
     return () => clearTimeout(timer);
   }, [detail, decoded, error]);
   useEffect(() => {
-    if (mine || marked.current || !ready) return;
+    if (marked.current || !ready) return;
     // A fast skip before the first painted frame is not a view.
     const frame = requestAnimationFrame(() => {
       if (!active.current || marked.current || Date.now() >= expires || getDeviceCacheRevision() !== revision) return;
       marked.current = true;
-      void api(url + "/view", { method: "PUT", body: "{}" })
-        .then(() => { if (getDeviceCacheRevision() === revision) markSeen(); })
-        .catch(() => { marked.current = false; });
+      // DirectStories records this once and retries a failed receipt on refresh.
+      markSeen();
     });
     return () => cancelAnimationFrame(frame);
   }, [mine, ready, url, revision, markSeen, expires]);
@@ -305,7 +327,7 @@ export function StoryViewer({
     if (!ready || paused || story.duration_ms) return;
     const animation = Animated.timing(progress, {
       toValue: 1,
-      duration: Math.max(0, (detail?.song ? songMs : stillMs) - elapsed.current),
+      duration: Math.max(0, (track ? songMs : stillMs) - elapsed.current),
       easing: Easing.linear,
       useNativeDriver: false,
     });
@@ -317,7 +339,7 @@ export function StoryViewer({
       animation.stop();
       elapsed.current += Math.max(0, Date.now() - start);
     };
-  }, [ready, paused, story.duration_ms, progress, detail?.song]);
+  }, [ready, paused, story.duration_ms, progress, track]);
 
   const onReady = useCallback(() => { if (source) setDecodedUri(source); }, [source]);
   async function toggleLike() {
@@ -352,11 +374,12 @@ export function StoryViewer({
   }
 
   const hasMedia = story.photo || !!media;
-  const { background, dark, ink, secondary, style, text, plate, position } =
+  const { background, dark, ink, secondary, style, text, plate } =
     storyCanvas(detail?.presentation,detail?.palette,hasMedia);
   const panel = dark ? "#211C1A" : "#FFFFFF";
   const tint = dark ? "#FFFFFF1C" : "#4023180A";
   const videoMs = story.duration_ms;
+  const sharedPost=detail?.body.match(/https:\/\/kampusone\.app\/s\/post\/([0-9a-f-]{36})(?:\s|$)/i);
   const milestone = story.kind === "MILESTONE";
   const fontSize = storyFontSize(style,detail?.body.length ?? 0,width,height);
   return (
@@ -364,7 +387,8 @@ export function StoryViewer({
       colors={background} start={{x:0,y:0}} end={{x:1,y:1}}
       style={s.full}
     >
-      {(detail?.song || detail?.soundtrack) && <StoryMusic song={detail.song} track={detail.soundtrack} paused={paused || !ready} />}
+      {milestone && !hasMedia && <StoryCelebration/>}
+      {track && <StoryMusic track={track} paused={paused || !ready} />}
       {media && !error && (
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           {!videoMs && image && <Image source={{uri:image}} blurRadius={22} resizeMode="cover" style={[StyleSheet.absoluteFill,{opacity:.55}]}/>}
@@ -373,7 +397,7 @@ export function StoryViewer({
               key={media}
               uri={media}
               paused={paused || !shown || !detail}
-              muted={!!detail?.song || !!detail?.soundtrack}
+              muted={!!track}
               started={onReady}
               failed={failed}
               ended={() => next.current()}
@@ -425,11 +449,11 @@ export function StoryViewer({
             </Text>
             <Text numberOfLines={1} style={[s.sub, { color: secondary }]}>
               {milestone ? "Milestone · " : ""}
-              {new Date(story.created_at).toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit" })}
+              {storyAge(story.created_at,Date.now()+clockOffset)}
             </Text>
-            {detail?.song ? (
+            {track ? (
               <Text numberOfLines={1} style={[s.sub, { color: secondary }]}>
-                ♫ {detail.song.title} · {detail.song.artist}
+                ♫ {trackTitle(track)} · {typeof track === "string" ? "KampusOne" : track.artist}
               </Text>
             ) : null}
           </View>
@@ -465,7 +489,7 @@ export function StoryViewer({
                     paddingHorizontal:12, paddingVertical:7, borderRadius:12, maxWidth:"100%", maxHeight:"100%" },
                 ]}
               >
-                {detail.body}
+                {sharedPost?detail.body.replace(sharedPost[0],"").trim()||"Campus post":detail.body}
               </Text>
             </StoryCaption>
           )}
@@ -484,6 +508,10 @@ export function StoryViewer({
               />
             ))}
           </View>
+          {sharedPost && !error && <Pressable accessibilityRole="link" onPress={()=>{go(-1); router.push({pathname:"/post",params:{id:sharedPost[1]!}});}}
+            style={{position:"absolute",bottom:"15%",alignSelf:"center",borderRadius:30,paddingHorizontal:20,paddingVertical:14,backgroundColor:"#fff",flexDirection:"row",alignItems:"center",gap:8}}>
+            <Ionicons name="newspaper-outline" size={18} color="#5E3226"/><Text style={{color:"#5E3226",fontWeight:"700"}}>Open post</Text>
+          </Pressable>}
           {!!error && (
             <Pressable
               accessibilityRole="button"
@@ -536,7 +564,7 @@ export function StoryViewer({
               <TextInput accessibilityLabel="Reply to story" editable={ready && !sending} multiline maxLength={1000}
                 value={reply} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}
                 onChangeText={value => { setReply(value); setSent(false); setNotice(""); }}
-                placeholder={sent ? "Sent to Messages" : "Reply to story…"} placeholderTextColor={secondary}
+                selectionColor="#70ADFF" placeholder={sending ? "Sending…" : sent ? "Sent to Messages" : "Reply to story…"} placeholderTextColor={secondary}
                 style={{ flex: 1, minHeight: 46, maxHeight: 112, paddingVertical: 11, fontFamily: theme.font.body, fontSize: 15, color: ink }} />
               {!!reply.trim() && <Pressable accessibilityRole="button" accessibilityLabel="Send private reply" disabled={sending || !ready}
                 style={[s.icon, { opacity: sending ? 0.4 : 1 }]} onPress={() => void sendReply()}>
@@ -550,7 +578,7 @@ export function StoryViewer({
               onPress={() => void toggleLike()}
               style={s.icon}
             >
-              <Ionicons name={liked ? "heart" : "heart-outline"} size={29} color={liked ? "#DA4B3A" : ink} />
+              <LikeHeart active={Boolean(liked)} size={29} idle={ink} />
             </Pressable>
             </>
           )}

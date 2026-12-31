@@ -34,7 +34,7 @@ export async function loadPlanner(owner: string, level: string) {
     throw new Error("Your session changed. Reopen Grade planner.");
   if (!Array.isArray(remote.courses)) throw new Error("We couldn’t read this plan. Try again.");
   const previous = restorePlans(local, remote.courses, defaultSemester(level));
-  const scale = remote.gradingScale && Object.keys(remote.gradingScale).length ? remote.gradingScale : null;
+  const scale = remote.gradingScale && Object.keys(remote.gradingScale).length ? {...remote.gradingScale, ABS:0} : null;
   if (history === null) return { book: { ...previous, sessionRevision }, scale };
   // Legacy rows have no semester. Keep them available for explicit, reviewed
   // import and never upload any device archive just because history was read.

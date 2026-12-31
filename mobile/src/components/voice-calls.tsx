@@ -154,10 +154,14 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
       }
     }
     let unsubscribe: (() => void) | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
     let resolving = false,
       lastAttempt = 0;
-    async function checkPilot() {
-      if (!current || active || resolving || Date.now() - lastAttempt < 60_000) return;
+    async function checkPilot(retry = false) {
+      if (!current || active || resolving || (!retry && Date.now() - lastAttempt < 60_000)) return;
+      clearTimeout(retryTimer);
+      if (!retry) failures = 0;
       lastAttempt = Date.now();
       resolving = true;
       try {
@@ -178,7 +182,13 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
         setPilot({ engine, groups: !!policy.groups, speakers: native.speakers, send });
         void reconcile();
       } catch {
-        /* Older Workers do not expose the pilot. Keep their chat experience intact. */
+        // A network handoff during launch should not hide calls until restart.
+        // Never override a successful "disabled" response or a denied account.
+        const delay = [3000, 9000, 24000][failures++];
+        if (current && delay) retryTimer = setTimeout(() => {
+          if (AppState.currentState === "active") void checkPilot(true);
+          else lastAttempt = 0;
+        }, delay);
       } finally {
         resolving = false;
       }
@@ -197,6 +207,7 @@ export function VoiceCalls({ children }: { children: ReactNode }) {
     void checkPilot();
     return () => {
       current = false;
+      clearTimeout(retryTimer);
       clearInterval(looking);
       focus.remove();
       restored?.remove();
@@ -243,6 +254,8 @@ export function VoiceCallAction({ kind, threadId, imageUrl }: {
       if (!controller || !threadId || (kind === "group" && !controller.groups)) return;
       let focused = true,
         loading = false;
+      let retry: ReturnType<typeof setTimeout> | undefined;
+      let failures = 0;
       async function peek() {
         if (!focused || loading || AppState.currentState !== "active") return;
         loading = true;
@@ -253,15 +266,23 @@ export function VoiceCallAction({ kind, threadId, imageUrl }: {
             setOngoing(out.room);
           }
         } catch {
-          /* Keep the previous banner until a successful refresh. */
+          if (focused && kind === "direct" && failures < 3) {
+            clearTimeout(retry);
+            retry = setTimeout(() => void peek(), 3000 * ++failures);
+          }
         } finally {
           loading = false;
         }
       }
       void peek();
+      const focus = AppState.addEventListener("change", value => {
+        if (value === "active") { failures = 0; clearTimeout(retry); void peek(); }
+      });
       const timer = kind === "group" ? setInterval(() => void peek(), 10000) : undefined;
       return () => {
         focused = false;
+        clearTimeout(retry);
+        focus.remove();
         if (timer) clearInterval(timer);
       };
     }, [kind, threadId, controller]),

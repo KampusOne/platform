@@ -3,6 +3,9 @@ package app.kampusone.ocr;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
+import android.graphics.Rect;
+import com.google.mlkit.vision.text.Text;
+import java.util.ArrayList;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.util.Base64;
@@ -112,7 +115,73 @@ public final class KampusOcrModule extends ReactContextBaseJavaModule {
 
   @ReactMethod public void cancel(String token) { pending.remove(token); }
 
-  @ReactMethod public void read(String token, String input, Promise result) {
+  // A grade sheet is often returned column-by-column by ML Kit. Keep prose
+  // extraction unchanged and reconstruct rows only when explicitly requested.
+  static String orderedRows(Text document) {
+    ArrayList<Text.Line> cells=new ArrayList<>();
+    for(Text.TextBlock block:document.getTextBlocks())for(Text.Line line:block.getLines()) {
+      if(line.getBoundingBox()==null || cells.size()>=1000)return document.getText();
+      cells.add(line);
+    }
+    cells.sort((a,b)->Integer.compare(a.getBoundingBox().centerY(),b.getBoundingBox().centerY()));
+    StringBuilder out=new StringBuilder();
+    int start=0;
+    while(start<cells.size()){
+      Rect first=cells.get(start).getBoundingBox();
+      int end=start+1;
+      while(end<cells.size()){
+        Rect rect=cells.get(end).getBoundingBox();
+        if(rect.centerY()-first.centerY()>Math.min(first.height(),rect.height())*.5)break;
+        end++;
+      }
+      cells.subList(start,end).sort((a,b)->Integer.compare(a.getBoundingBox().left,b.getBoundingBox().left));
+      if(start!=0)out.append('\n');
+      for(int i=start;i<end;i++){
+        if(i!=start)out.append('\t');
+        out.append(cells.get(i).getText().replace('\t',' ').trim());
+      }
+      start=end;
+    }
+    return out.toString();
+  }
+
+  // Class broadsheets often print headings bottom-to-top. Re-read the same
+  // bitmap rotated clockwise, retaining the x position of the original column.
+  // Never return names, student IDs or full lines from this pass.
+  private static String classCells(Text page, Text rotated, String serial) {
+    org.json.JSONArray headings = new org.json.JSONArray();
+    org.json.JSONArray marks = new org.json.JSONArray();
+    org.json.JSONArray numbers = new org.json.JSONArray();
+    for (Text.TextBlock block : rotated.getTextBlocks()) for (Text.Line line : block.getLines()) {
+      Rect rect = line.getBoundingBox();
+      String value = line.getText().trim().replaceAll("\\s+", "");
+      if (rect == null || !value.matches("(?i)[a-z]{2,8}[-_]?\\d{2,4}[a-z]?(?:\\(\\d{1,2}(?:\\.\\d+)?\\))?")) continue;
+      if (headings.length() >= 40) return null;
+      headings.put(new org.json.JSONArray().put(rect.centerY()).put(value));
+    }
+    if (headings.length() < 2) return null;
+    for (Text.TextBlock block : page.getTextBlocks()) for (Text.Line line : block.getLines())
+      for (Text.Element cell : line.getElements()) {
+        Rect r = cell.getBoundingBox();
+        if (r == null || r.height() < 1) continue;
+        String value = cell.getText().trim();
+        if (value.matches("\\d{1,6}\\.?") && Integer.parseInt(value.replace(".", "")) == Integer.parseInt(serial)) {
+          numbers.put(new org.json.JSONArray().put(r.centerX()).put(r.centerY()).put(r.height()));
+        } else if (value.matches("(?i)[a-f][+-]?|abs")) {
+          marks.put(new org.json.JSONArray().put(r.centerX()).put(r.centerY()).put(r.height()).put(value));
+        }
+        if (marks.length() > 1800 || numbers.length() > 32) return null;
+      }
+    return new org.json.JSONArray().put(headings).put(numbers).put(marks).toString();
+  }
+
+  @ReactMethod public void read(String token, String input, Promise result) { readPage(token,input,false,null,result); }
+  @ReactMethod public void readRows(String token, String input, Promise result) { readPage(token,input,true,null,result); }
+  @ReactMethod public void readClassRows(String token, String input, String serial, Promise result) {
+    if (serial == null || !serial.matches("[1-9]\\d{0,5}")) { result.resolve(null); return; }
+    readPage(token,input,true,serial,result);
+  }
+  private void readPage(String token, String input, boolean rows, String serial, Promise result) {
     if (stopped || !pending.add(token)) { result.resolve(null); return; }
     try {
       worker.execute(() -> {
@@ -123,9 +192,15 @@ public final class KampusOcrModule extends ReactContextBaseJavaModule {
             if (!stopped && pending.contains(token)) {
               if (recognizer == null)
                 recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-              String words = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)),
-                  18L, TimeUnit.SECONDS).getText().trim();
+              Text document = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)),
+                  18L, TimeUnit.SECONDS);
+              String words = (rows ? orderedRows(document) : document.getText()).trim();
               if (!words.isEmpty() && words.length() <= 45000) text = words;
+              if (serial != null && pending.contains(token) && !stopped) {
+                Text rotated = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 90)), 12L, TimeUnit.SECONDS);
+                String layout = classCells(document, rotated, serial);
+                if (layout != null) text = layout;
+              }
             }
             // Do not recycle a bitmap while an asynchronous task is still using it.
             bitmap.recycle();

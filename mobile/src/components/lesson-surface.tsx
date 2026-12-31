@@ -70,7 +70,7 @@ function FileSurface({ url, label, transport, report }: SurfaceProps) {
         }, 1150);
       },
       rate: (rate) => {
-        player.playbackRate = rate;
+        player.preservesPitch = true; player.playbackRate = rate;
       },
     };
     const events = [
@@ -150,7 +150,7 @@ const attach = `(function(){
      });
      if(command==='pause')video.pause();
      if(command==='seek')video.currentTime=value;
-     if(command==='rate')video.playbackRate=value;
+     if(command==='rate'){video.preservesPitch = true; video.playbackRate =value;}
    };
    (window.lessonPending||[]).forEach(x=>window.handleLesson(x[0],x[1]));
    window.lessonPending=[];

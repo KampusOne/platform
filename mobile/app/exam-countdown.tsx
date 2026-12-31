@@ -173,9 +173,8 @@ export default function ExamCountdown() {
             >
               Exam period
             </Text>
-            <View style={{...row,backgroundColor:theme.surfaceTint,paddingHorizontal:12,paddingVertical:8,borderRadius:12}}>
-              <Ionicons name="calendar-outline" size={17} color={theme.accentText}/>
-              <Text style={{ color: theme.text, flexShrink:1, fontFamily: theme.font.semibold, fontSize:14, lineHeight: 22 }}>
+            <View style={{...row,paddingHorizontal:4,paddingVertical:3}}>
+              <Text style={{ color: theme.accentText, textAlign:"center", flexShrink:1, fontFamily: theme.font.calligraphy, fontSize:23, lineHeight:30 }}>
                 {formatExamDate(period.startsOn)} – {formatExamDate(period.endsOn)}
               </Text>
             </View>

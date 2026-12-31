@@ -1,6 +1,6 @@
 import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
 import { KeyboardModal as Modal } from '@/src/components/keyboard-viewport';
-import { InlineLoading } from "@/src/components/skeleton";
+import { InlineLoading, ListSkeleton } from "@/src/components/skeleton";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
@@ -543,36 +543,9 @@ function SectionEmpty({ kind }: { kind: "booking" | "order" }) {
 }
 
 function LoadingPurchases() {
-  const { theme, styles } = useThemeStyles(createStyles);
-
-  return (
-    <View
-      accessibilityLabel="Loading bookings and orders"
-      accessibilityRole="progressbar"
-      style={styles.loadingState}
-    >
-      <View style={styles.loadingLead}>
-        <InlineLoading color={theme.brandPressed} />
-        <Text style={styles.loadingText}>Loading bookings and orders…</Text>
-      </View>
-      {[0, 1].map((item) => (
-        <View
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          key={item}
-          style={styles.skeletonRecord}
-        >
-          <View style={styles.skeletonIcon} />
-          <View style={styles.skeletonCopy}>
-            <View style={styles.skeletonLabel} />
-            <View style={styles.skeletonTitle} />
-            <View style={styles.skeletonMeta} />
-          </View>
-          <View style={styles.skeletonAmount} />
-        </View>
-      ))}
-    </View>
-  );
+  return <View accessibilityLabel="Loading bookings and orders" accessibilityState={{busy:true}}>
+    <ListSkeleton count={5}/>
+  </View>;
 }
 
 export default function PurchasesScreen() {
@@ -1894,63 +1867,6 @@ const createStyles = (theme: Theme) =>
       fontFamily: theme.font.body,
       fontSize: 11.5,
       marginTop: 3,
-    },
-    loadingState: { paddingTop: 18 },
-    loadingLead: {
-      alignItems: "center",
-      flexDirection: "row",
-      gap: 9,
-      marginBottom: 17,
-      paddingHorizontal: 3,
-    },
-    loadingText: {
-      color: theme.textMuted,
-      fontFamily: theme.font.medium,
-      fontSize: 12.5,
-    },
-    skeletonRecord: {
-      alignItems: "center",
-      backgroundColor: theme.surfaceRaised,
-      borderColor: theme.border,
-      borderRadius: 18,
-      borderWidth: 1,
-      flexDirection: "row",
-      marginBottom: 10,
-      padding: 16,
-    },
-    skeletonIcon: {
-      backgroundColor: theme.sand,
-      borderRadius: 13,
-      height: 44,
-      opacity: 0.65,
-      width: 44,
-    },
-    skeletonCopy: { flex: 1, gap: 7, marginLeft: 11 },
-    skeletonLabel: {
-      backgroundColor: theme.sand,
-      borderRadius: 3,
-      height: 7,
-      opacity: 0.7,
-      width: 54,
-    },
-    skeletonTitle: {
-      backgroundColor: theme.surfaceMuted,
-      borderRadius: 4,
-      height: 12,
-      width: "72%",
-    },
-    skeletonMeta: {
-      backgroundColor: theme.surfaceMuted,
-      borderRadius: 3,
-      height: 8,
-      width: "45%",
-    },
-    skeletonAmount: {
-      backgroundColor: theme.sand,
-      borderRadius: 4,
-      height: 12,
-      opacity: 0.75,
-      width: 58,
     },
     errorState: { alignItems: "center", paddingHorizontal: 22, paddingTop: 58 },
     errorIcon: {

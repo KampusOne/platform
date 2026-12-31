@@ -1,5 +1,6 @@
 import {ChatName} from "@/src/lib/chat-nicknames";
 import { UploadActivity } from "@/src/components/upload-activity";
+import { inboxReceipt } from "@/src/lib/inbox-projection";
 import { inboxPreview, peekDirect, rememberDirect, invalidateDirect } from "@/src/lib/inbox-session";
 import { rememberHeader, threadMuted, rememberThreadMute } from "@/src/lib/conversation-warmth";
 import { useLiveRefresh } from "@/src/lib/live-updates";
@@ -46,6 +47,13 @@ type Thread = {
   status: string;
 };
 type Inbox = { threads: Thread[]; nextCursor: string | null;unreadCount?:number };
+function OutgoingReceipt({item,me,muted}:{item:Thread;me:string|undefined;muted:string}) {
+  const state = inboxReceipt(item,me,inboxPreview.current(item.id));
+  if (!state) return null;
+  return <Ionicons accessibilityLabel={state==="read"?"Read":state==="sent"?"Sent":"Sending"}
+    name={state==="pending"?"time-outline":state==="read"?"checkmark-done":"checkmark"}
+    color={state==="read"?"#2185EC":muted} size={16}/>;
+}
 function normalizeThreads(value: unknown): Thread[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
@@ -261,7 +269,7 @@ function ScopedMessages() {
               <Pressable accessible={false} onPress={()=>searchEditor.current?.focus()} style={styles.searchBar}>
                 <Ionicons name="search-outline" size={18} color="#fff" />
                 <TextInput ref={searchEditor} accessibilityLabel="Search messages" placeholder="Search chats" placeholderTextColor="#FFEBDD"
-                  value={query} onChangeText={setQuery} selectionColor="#FFD6B8"
+                  value={query} onChangeText={setQuery} selectionColor="#70ADFF"
                   style={styles.searchInput} returnKeyType="search" />
                 {query ? <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setQuery("")} style={styles.clearSearch}>
                   <Ionicons name="close-circle" size={18} color="#fff" />
@@ -393,7 +401,7 @@ function ScopedMessages() {
                   </View>
                   <View style={styles.threadBottomLine}>
                     <Text numberOfLines={1} style={[styles.preview, item.unread_count > 0 && styles.previewUnread, item.last_message?.endsWith("This message was deleted") && {fontStyle:"italic",color:theme.textMuted}]}>
-                      {drafts[item.id] && (!inboxPreview.current(item.id) || (!drafts[item.id]!.sending && Date.parse(drafts[item.id]!.updatedAt) > Date.parse(item.updated_at))) ? <><Text style={{ color: theme.accentText, fontFamily: theme.font.semibold }}>Draft: </Text>{drafts[item.id]!.preview}</> : <>{(inboxPreview.current(item.id) || (item.last_sender_id && item.last_sender_id===user?.id)) && <Ionicons name={inboxPreview.current(item.id) || !item.last_read_at?"checkmark":"checkmark-done"} color={inboxPreview.current(item.id) || !item.last_read_at?theme.textMuted:"#2185EC"} size={16}/>} {item.last_message || (item.status === "REQUESTED" ? "Message request" : "Start a conversation")}</>}
+                      {drafts[item.id] && (!inboxPreview.current(item.id) || (!drafts[item.id]!.sending && Date.parse(drafts[item.id]!.updatedAt) > Date.parse(item.updated_at))) ? <><Text style={{ color: theme.accentText, fontFamily: theme.font.semibold }}>Draft: </Text>{drafts[item.id]!.preview}</> : <><OutgoingReceipt item={item} me={user?.id} muted={theme.textMuted}/> {item.last_message || (item.status === "REQUESTED" ? "Message request" : "Start a conversation")}</>}
                     </Text>
                     {item.unread_count > 0 ? (
                       <View accessibilityLabel={`${item.unread_count} unread messages`} style={styles.unreadBadge}>

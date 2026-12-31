@@ -14,7 +14,7 @@ import { groupBase, tagAtCursor, insertTag, mentionsKira } from "@/src/lib/group
 import { groupAction, getMembers, type Member } from "@/src/lib/group-thread";
 import { ProfileAvatar } from "./profile-avatar";
 import { useToast } from "./toast";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, View, Text, TextInput, Image, Pressable, Keyboard, ScrollView, Platform } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { randomUUID } from "expo-crypto";
@@ -103,6 +103,23 @@ export function CircleComposer({
       inboxPreview.stage(inboxId, requestId, summary, post.created_at);
     } else inboxPreview.settle(inboxId, requestId, !post);
     if (live.current) updateThread(post, requestId);
+  }
+  // When a mention is present RN renders styled children. Clear after that tree
+  // has committed, so a late native selection event cannot restore the old span.
+  const clearOnCommit=useRef(false);
+  useLayoutEffect(()=>{
+    if (!clearOnCommit.current) return;
+    clearOnCommit.current=false;
+    if (!text && Platform.OS!=="web") input.current?.clear();
+  },[text]);
+  function consumeText() {
+    typed.current="";
+    clearOnCommit.current=true;
+    if (Platform.OS!=="web") input.current?.clear();
+    setText("");
+    setTags([]);
+    move(0);
+    resize(44);
   }
   function type(next:string) {
     setTags(previous => adjustTags(text,next,previous));
@@ -279,10 +296,7 @@ export function CircleComposer({
     show(false);
     onTyping("");
     if (!file && !form) {
-      typed.current = "";
-      type("");
-      move(0);
-      resize(44);
+      consumeText();
       priority(false);
       place("");
       if (!insideThread) clear();
@@ -333,8 +347,7 @@ export function CircleComposer({
       if (kira && postId && live.current) void answerInGroup(postId);
       priority(false);
       place("");
-      type("");
-      move(0);
+      consumeText();
       mark(null);
       setOptions(["", ""]);
       explain("");
@@ -539,6 +552,7 @@ export function CircleComposer({
           {!recording && (
             <TextInput
               ref={input}
+              selectionColor="#70ADFF"
               editable={!busy}
               {...(Platform.OS === "web" || !tags.length ? {value:text} : {
                 children: <Text style={{fontFamily:t.font.body,color:t.text}}>{mentionSpans(text,tags).map((part,index) =>

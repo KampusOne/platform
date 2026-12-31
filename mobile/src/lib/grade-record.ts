@@ -84,9 +84,9 @@ export function courseIssue(course: Course, scale: GradingScale, complete: boole
   )
     return "Enter course units above 0 and up to 30.";
   if (complete && !course.grade) return "Choose a grade.";
-  if (course.grade && (course.grade.length > 3 || (scale && typeof scale[course.grade] !== "number")))
+  if (course.grade && course.grade!=="ABS" && (course.grade.length > 3 || (scale && typeof scale[course.grade] !== "number")))
     return "Choose a grade from your school’s scale.";
-  if (!scale && course.grade && (complete || course.gradePoint != null) && !validPoint(course.gradePoint))
+  if (!scale && course.grade && course.grade!=="ABS" && (complete || course.gradePoint != null) && !validPoint(course.gradePoint))
     return "Enter the grade point from 0 to 7.";
   return "";
 }
@@ -123,7 +123,7 @@ export function gradeRows(courses: Course[], scale: GradingScale) {
     if (
       issue ||
       counts.get(courseCodeIdentity(course.course_code)) !== 1 ||
-      !validPoint(course.gradePoint)
+      !(course.grade==="ABS" || validPoint(course.gradePoint))
     ) {
       warnings.push(course.course_code + " · " + (issue || "Check for duplicate course codes."));
       continue;
@@ -133,7 +133,7 @@ export function gradeRows(courses: Course[], scale: GradingScale) {
       courseTitle: course.title,
       units: Number(course.units),
       grade: course.grade!,
-      gradePoint: course.gradePoint,
+      gradePoint: course.grade==="ABS"?0:course.gradePoint!,
     });
   }
   return { rows, warnings };

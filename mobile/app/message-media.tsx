@@ -4,20 +4,15 @@ import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "
 import { Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { VideoView, useVideoPlayer } from "expo-video";
+import { MessageVideoPlayer } from "@/src/components/message-video-player";
 import { SkeletonBlock } from "@/src/components/skeleton";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
-import { attachmentUri, downloadPrivateFile } from "@/src/lib/private-media-download";
+import { attachmentUri, attachmentPlaybackUri, downloadPrivateFile } from "@/src/lib/private-media-download";
 import { forgetPrivateMedia, warmMediaUri } from "@/src/lib/private-media-cache";
 import { onDeviceCacheReset } from "@/src/lib/device-cache";
 
-function VideoMedia({ uri }: { uri: string }) {
-  const player = useVideoPlayer(uri, instance => instance.play());
-  return <VideoView player={player} nativeControls contentFit="contain" style={StyleSheet.absoluteFill} />;
-}
-
 export default function MessageMediaScreen() {
-  const { mediaId, mediaIds, type, name } = useLocalSearchParams<{ mediaId: string; mediaIds?: string; type?: string; name?: string }>();
+  const { mediaId, mediaIds, type, name, bytes } = useLocalSearchParams<{ mediaId: string; mediaIds?: string; type?: string; name?: string; bytes?:string }>();
   const { theme, styles } = useThemeStyles(createStyles);
   const ids = useMemo(() => (mediaIds || mediaId || "").split(",").filter(id => /^[a-f0-9-]{36}$/i.test(id)).slice(0, 20), [mediaIds, mediaId]);
   const [index, setIndex] = useState(Math.max(0, ids.indexOf(mediaId)));
@@ -38,7 +33,7 @@ export default function MessageMediaScreen() {
     let live = true;
     setNotice("");
     setResult({ id, uri: warmMediaUri(id), error: "" });
-    void attachmentUri(id, mime).then(local => {
+    void attachmentPlaybackUri(id, mime, Number(bytes)).then(local => {
       if (!live) return;
       setResult({ id, uri: local, error: "" });
       const next = ids[index + 1];
@@ -47,7 +42,7 @@ export default function MessageMediaScreen() {
       if (live) setResult({ id, uri: "", error: "Can’t open this attachment. Check your connection and try again." });
     });
     return () => { live = false; };
-  }, [id, ids, index, mime, video, attempt]);
+  }, [id, ids, index, mime, video, bytes, attempt]);
   async function exportItem(save: boolean) {
     if (!uri || busy) return;
     setBusy(true);
@@ -77,7 +72,7 @@ export default function MessageMediaScreen() {
           <Text style={{color:"#fff",fontFamily:theme.font.bold}}>Try again</Text>
         </Pressable>
       </View> : !uri ? <View style={{width:"94%"}}><SkeletonBlock height={360} radius={20} /></View>
-      : video ? <VideoMedia uri={uri} /> : mime === "image/gif" ? <GifImage uri={uri} label={name || "GIF"} />
+      : video ? <MessageVideoPlayer key={uri} uri={uri} autoPlay onError={() => setResult({id, uri:"", error:"This video couldn’t play. Tap to reload it."})} /> : mime === "image/gif" ? <GifImage uri={uri} label={name || "GIF"} />
       : <ScrollView style={StyleSheet.absoluteFill} contentContainerStyle={{flexGrow:1}} maximumZoomScale={4} minimumZoomScale={1} centerContent>
           <Image source={{uri}} accessibilityLabel={name || "Message picture"} fadeDuration={0} resizeMode="contain" style={{flex:1,width:"100%"}}
             onError={() => setResult({ id, uri: "", error: "This picture couldn’t be displayed." })}/>

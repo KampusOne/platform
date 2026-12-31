@@ -58,7 +58,8 @@ function screen({state='authenticated',receipt=null,restoreError='',purchases=[]
   const auth={state,user:{id:'buyer-id'},sessionRestoreError:restoreError,retrySessionRestore:async()=>events.push('restore')};
   const jsx=(type,props)=>({type,props});
   const mocks={
-    react:{useCallback:fn=>fn,useRef:value=>({current:value}),useState:value=>[stateIndex++===0?receipt:value,()=>{}]},
+    '@/src/components/toast':{useToast:()=>message=>events.push({message})},
+    react:{useEffect:cb=>cb(),useCallback:fn=>fn,useRef:value=>({current:value}),useState:value=>[stateIndex++===0?receipt:value,()=>{}]},
     'react/jsx-runtime':{jsx,jsxs:jsx,Fragment:'Fragment'},
     'react-native':{Platform:{OS:'android'},AppState:{currentState:'active',addEventListener:()=>({remove(){}})},BackHandler:{addEventListener:(_,handler)=>{back.push(handler);return{remove(){}};}},Pressable:'Pressable',ScrollView:'ScrollView',Text:'Text',View:'View'},
     'expo-network':{addNetworkStateListener:()=>({remove(){}}),getNetworkStateAsync:async()=>({isConnected:true})},
@@ -67,7 +68,7 @@ function screen({state='authenticated',receipt=null,restoreError='',purchases=[]
     '@/src/components/toolkit':{ToolPage:'ToolPage',ToolButton:'ToolButton'},
     '@/src/components/skeleton':{InlineLoading:'Loading',ScreenSkeleton:'ScreenSkeleton'},
     '@/src/components/payment-ui':{CheckoutSteps:'CheckoutSteps',ReceiptCard:'ReceiptCard',ReceiptRow:'ReceiptRow',ReceiptSeal:'ReceiptSeal'},
-    '@/src/lib/share-content':{sharePaymentReceipt:async()=>{}},
+    '@/src/lib/share-content':{sharePaymentReceipt:async value=>events.push({share:value.status})},
     '@/src/lib/appearance':{useAppearance:()=>({theme:{font:{display:'Lato',body:'Inter',semibold:'Inter'}}})},
     '@/src/auth/auth-context':{useAuth:()=>auth},
     '@/src/lib/api':{api:async(path)=>{events.push({request:path});return path.startsWith('/v1/tutor-commerce/purchases?')?{purchases}:{payment:receipt};},invalidateApiReads(){}},
@@ -127,4 +128,34 @@ test('tutorial receipt continues only to the exact active purchased material, ot
  s.nodes.find(n=>n.type==='ToolButton'&&n.props.label==='Continue learning').props.onPress();await settle();
  assert.ok(s.events.some(e=>e.request==='/v1/tutor-commerce/purchases?purchaseId='+purchaseId));
  const target=s.events.find(e=>e.replace)?.replace;assert.equal(JSON.stringify(target),JSON.stringify(can_access_resource?{pathname:'/learning-viewer',params:{id:materialId}}:'/saved-learning'));s.close();}
+});
+
+test('receipt actions require the matching owner session, a confirmed amount and successful verification', async () => {
+  for (const options of [
+    {receipt:verified, state:"anonymous"}, {receipt:verified, state:"loading"},
+    {receipt:{...verified,provider_reference:"different"}}, {receipt:{...verified,amount_kobo:undefined}},
+    ...["REQUIRES_REVIEW","FAILED","INITIALIZED"].map(status=>({receipt:{...verified,status}})),
+  ]) {
+    const s=screen(options);
+    assert.ok(!s.nodes.some(node=>node.props?.accessibilityLabel==="Share receipt"));
+    await settle();
+    s.close();
+  }
+  const s=screen({receipt:verified});
+  s.nodes.find(node=>node.props?.accessibilityLabel==="Share receipt").props.onPress();
+  await settle();
+  assert.equal(s.events.find(event=>event.share)?.share,"SUCCEEDED");
+  s.close();
+});
+
+
+test('confirmed subscription receipts return to the account plan without creating a second checkout',async()=>{
+ const callbackReference="K1-B-AI-12345678";
+ const receipt={provider_reference:callbackReference,status:"SUCCEEDED",resource_type:"KIRA_SUBSCRIPTION",resource_id:"checkout"};
+ const s=screen({receipt,callbackReference});await settle();
+ s.nodes.find(n=>n.props?.label==="View subscription").props.onPress();await settle();
+ assert.equal(s.events.find(e=>e.replace)?.replace,"/ai-subscription");
+ assert.equal(s.events.find(e=>e.dismiss)?.dismiss.ref,callbackReference);
+ assert.equal(s.events.some(e=>e.request?.includes("subscription-checkout")),false);
+ s.close();
 });

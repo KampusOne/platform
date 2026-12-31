@@ -338,6 +338,18 @@ describe("the release dashboard",()=>{
     expect(sent.json).toMatchObject({people:1,phones:0});
     expect(await rows("select id from app_private.notification_outbox where dedupe_key like $1",["notice:"+content.requestId+":%"])).toHaveLength(0);
     const notice=(await rows<{id:string}>("select id from public.in_app_notifications where dedupe_key like $1",["notice:"+content.requestId+":%"]))[0]!;
+    const mobile={label:"Test",platform:"android",nativeToken:"private-fixture-234567890"};
+    for(const buildVersion of ["0.3.66","0.3.67+calls"]){
+      const registration=await call("POST","/v1/notifications/devices",{...mobile,buildVersion});
+      expect(registration.status).toBe(200);
+      if(buildVersion==="0.3.66"){
+        const legacy=await call("GET","/v1/notifications/inbox");
+        const received=legacy.json.notifications.find((item:{id:string})=>item.id===notice.id);
+        expect(received.path).toContain("/profile-settings?section=school");
+        expect(received.path).not.toContain("noticeImage");
+        expect(received).not.toHaveProperty("notice_version");
+      }
+    }
     const inbox=await call("GET","/v1/notifications/inbox");
     expect(inbox.json.notifications).toContainEqual(expect.objectContaining({id:notice.id,path:"/notice?id="+notice.id}));
     const detail=await call("GET","/v1/notifications/inbox/"+notice.id);

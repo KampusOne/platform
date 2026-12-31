@@ -289,5 +289,11 @@ studentGroupRoutes.post('/:id/delete',async c=>{
  notices as (delete from public.in_app_notifications n using permitted p where n.institution_id=p.institution_id and n.dedupe_key in ('community-post:'||p.id||':'||n.user_id,'community-urgent:'||p.id||':'||n.user_id,'study-tag:'||p.id||':'||n.user_id))
  delete from public.student_group_posts p using permitted x where p.id=x.id returning p.id`);
  if(!changed.rows.length)throw new AppError(403,'FORBIDDEN','Only the sender or an admin can delete for everyone.');
+ if(d.scope==='everyone') {
+   const removed=changed.rows.map(row=>row.id);
+   await database(c.env).execute(sql`update app_private.removed_group_posts set by_admin=true
+     where group_id=${group.id}::uuid and institution_id=${u.universityId}::uuid
+       and id=any(${'{'+removed.join(',')+'}'}::uuid[]) and author_user_id<>${u.id}::uuid`);
+ }
  return c.json({deleted:changed.rows.length});
 });

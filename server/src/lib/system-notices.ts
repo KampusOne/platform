@@ -27,7 +27,7 @@ export function opening(screen:Screen,button?:string){
 }
 
 // Keep the action in the original address for old readers. The inbox and push
-// expose only the private detail route. No image or private text in the link.
+// use the private detail route for clients that know how to open it.
 export function noticeAddress(path:string,look:NoticeLook){
   if(look.template && look.template!=="announcement")path=parameter(path,"noticeTemplate",look.template);
   if(look.imageId)path=parameter(path,"noticeImage",look.imageId);
@@ -48,4 +48,19 @@ export function readNoticeAddress(path:string|null,origin:string){
     button:match?(label||"Open"):null,
     imageUrl:image.success?origin.replace(/\/$/,"")+"/v1/media/"+image.data:null,
   };
+}
+
+// Only version 0.3.67 and later understand the full-page notice. Legacy
+// sessions keep the action they can open, including any custom button label.
+export function noticeDestination(id:string, path:string|null, version:string|null|undefined){
+  const tag=/^(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:[+][\w.-]+)?$/.exec(version??"");
+  if(tag && (Number(tag[1])>0 || Number(tag[2])>3 || (Number(tag[2])===3 && Number(tag[3])>=67)))return "/notice?id="+id;
+  if(!path)return null;
+  const [screen,query]=path.split("?");
+  if(!query)return path;
+  const keys=new URLSearchParams(query);
+  keys.delete("noticeImage");
+  keys.delete("noticeTemplate");
+  const params=keys.toString();
+  return (screen||"/notifications")+(params?"?"+params:"");
 }

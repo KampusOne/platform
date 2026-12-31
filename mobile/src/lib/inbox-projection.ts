@@ -23,6 +23,22 @@ type Change = {
 };
 
 export const removedText = "This message was deleted";
+export const adminRemovedText = "This message was deleted by an admin";
+
+export function removedLabel(row: { by_admin?: boolean; body: string }) {
+  return row.by_admin === true || row.body === adminRemovedText ? adminRemovedText : removedText;
+}
+
+/** A new local preview must never inherit a previous message’s read receipt. */
+export function inboxReceipt(row: { last_sender_id?: string|null; last_read_at?: string|null },
+  me: string|undefined, preview?: { settled?: number; intent: string }) {
+  if (preview) {
+    if (preview.intent.startsWith("delete:")) return null;
+    return preview.settled ? "sent" : "pending";
+  }
+  if (!me || row.last_sender_id!==me) return null;
+  return row.last_read_at ? "read" : "sent";
+}
 export const groupPreviewId = (id: string, kind: "chat" | "study" | "info", legacy?: boolean) =>
   "group:" + (legacy ? kind === "info" ? "COMMUNITY" : "STUDY_GROUP" : kind) + ":" + id;
 

@@ -10,7 +10,8 @@ const stubs=vi.hoisted(()=>({execute:vi.fn(),user:{id:'11111111-1111-4111-8111-1
 vi.mock('../middleware/auth',()=>({requireAuth:async(_c:unknown,next:()=>Promise<void>)=>next(),currentUser:()=>stubs.user}));
 vi.mock('../lib/database',()=>({database:()=>({execute:stubs.execute}),firstRow:(r:{rows:unknown[]})=>r.rows[0],sqlClient:vi.fn()}));
 vi.mock('../lib/fulfilment',async original=>({...await original<typeof import('../lib/fulfilment')>(),fulfilmentSchemaReady:async()=>false}));
-vi.mock('../lib/commerce-pricing',async original=>({...await original<typeof import('../lib/commerce-pricing')>(),inclusiveStoreReady:async()=>false}));
+vi.mock('../lib/commerce-pricing',async original=>({...await original<typeof import('../lib/commerce-pricing')>(),inclusiveStoreReady:vi.fn(async()=>false)}));
+import { inclusiveStoreReady } from '../lib/commerce-pricing';
 vi.mock('../lib/tutorial-pricing',async original=>({...await original<typeof import('../lib/tutorial-pricing')>(),pricedTutorialReady:async()=>false}));
 vi.mock('../lib/rider-finance',async original=>({...await original<typeof import('../lib/rider-finance')>(),riderFinanceSummary:async()=>null}));
 vi.mock('../lib/payouts',async original=>({...await original<typeof import('../lib/payouts')>(),ledgerPayoutsReady:async()=>false,payoutFeeComponentsReady:async()=>false,payoutAvailability:async()=>({enabled:false,reason:'disabled'})}));
@@ -27,7 +28,7 @@ beforeAll(async()=>{
   await db.exec(`
     create schema app_private;create table app_private.order_vendor_allocations(order_id uuid,vendor_profile_id uuid,vendor_user_id uuid,status text,listed_items_kobo bigint);
     create table agent_profiles(id uuid primary key,user_id uuid,university_id uuid,agent_type text,status text,display_name text,biography text,verified_at timestamptz,suspension_ends_at timestamptz,suspension_reason text,public_details jsonb);
-    create table orders(id uuid primary key,vendor_profile_id uuid,university_id uuid,status text,subtotal_kobo int,delivery_fee_kobo int,total_kobo int,delivery_zone_id uuid,delivery_note text,pricing_formula_version text,earnings_state text,created_at timestamptz default now(),updated_at timestamptz default now());
+    create table orders(id uuid primary key,buyer_user_id uuid,vendor_profile_id uuid,university_id uuid,status text,subtotal_kobo int,delivery_fee_kobo int,total_kobo int,delivery_zone_id uuid,delivery_note text,pricing_formula_version text,earnings_state text,created_at timestamptz default now(),updated_at timestamptz default now());
     create table delivery_zones(id uuid,name text);
     create table vendor_products(id uuid,name text,image_url text,vendor_profile_id uuid);
     create table order_items(id uuid,order_id uuid,product_id uuid,quantity int,unit_price_kobo int,created_at timestamptz);
@@ -43,6 +44,7 @@ beforeAll(async()=>{
   await db.query('insert into agent_profiles(id,user_id,university_id,agent_type,status) values($1,$2,$3,\'VENDOR\',\'ACTIVE\')',[vendor,stubs.user.id,uni]);
   for(const [i,state] of states.entries())await db.query('insert into orders(id,vendor_profile_id,university_id,status,subtotal_kobo,delivery_fee_kobo,total_kobo,earnings_state) values($1,$2,$3,$4,10000,0,10000,\'PENDING\')',[orderId(i),vendor,uni,state]);
   await db.query('insert into orders(id,vendor_profile_id,university_id,status,subtotal_kobo,total_kobo) values($1,$2,$3,\'PAID\',10000,10000)',[orderId(99),vendor,otherUni]);
+  await db.query('update orders set buyer_user_id=$1',[orderId(86)]);
   const rider='55555555-5555-4555-8555-555555555555';
   await db.query('insert into agent_profiles(id,user_id,university_id,agent_type,status) values($1,$2,$3,\'RIDER\',\'ACTIVE\')',[rider,stubs.user.id,uni]);
   await db.query('insert into vendor_storefronts(vendor_profile_id,university_id) values($1,$2)',[vendor,uni]);
@@ -61,8 +63,26 @@ describe('paid agent order visibility at the API boundary',()=>{
     expect(response.status).toBe(404);expect(stubs.execute.mock.calls.map(call=>dialect.sqlToQuery(call[0]).sql).some(sql=>sql.includes('recipient_name'))).toBe(true);
   });
   it('keeps a paid order accessible and blocks the other campus',async()=>{
-    const response=await app.request('/v1/agents/orders/'+orderId(0),{},env);expect(response.status).toBe(200);expect((await response.json() as {order:{status:string}}).order.status).toBe('PAID');
+    const response=await app.request('/v1/agents/orders/'+orderId(0),{},env);expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({order:{status:'PAID',vendor_note:null}});
     expect((await app.request('/v1/agents/orders/'+orderId(99),{},env)).status).toBe(404);
+  });
+  it('shows a priced quote note only for its own paid order, vendor, campus and buyer',async()=>{
+    await db.exec('create table app_private.store_checkout_quotes(id uuid primary key, vendor_profile_id uuid, university_id uuid, buyer_user_id uuid, request_payload jsonb)');
+    for(const i of [0,1,2,3,5,99]) {
+      await db.query('insert into app_private.store_checkout_quotes values ($1,$2,$3,$4,$5)',[
+        orderId(i),i===1?orderId(67):vendor,i===2||i===99?otherUni:uni,i===3?orderId(68):orderId(86),
+        JSON.stringify({vendorNote:'Wrap separately',unrelated:'Do not disclose'}),
+      ]);
+      vi.mocked(inclusiveStoreReady).mockResolvedValueOnce(true);
+      const response=await app.request('/v1/agents/orders/'+orderId(i),{},env);
+      const denied=i===5||i===99;
+      expect(response.status).toBe(denied?404:200);
+      const data=await response.json();
+      expect(JSON.stringify(data)).not.toContain('Do not disclose');
+      if(!denied)expect(data).toMatchObject({order:{vendor_note:i===0?'Wrap separately':null}});
+      else expect(JSON.stringify(data)).not.toContain('Wrap separately');
+    }
   });
   it('excludes unsuccessful orders from dashboard counts and recent activity',async()=>{
     const response=await app.request('/v1/agents/dashboard',{},env);expect(response.status).toBe(200);
@@ -81,8 +101,7 @@ describe('paid agent order visibility at the API boundary',()=>{
 });
 
 it('reports fourteen days of paid sales and distinct daily buyers within this campus',async()=>{
-  await db.exec('alter table orders add column buyer_user_id uuid; alter table app_private.order_vendor_allocations add column seller_net_kobo bigint;');
-  await db.query('update orders set buyer_user_id=$1',[orderId(86)]);
+  await db.exec('alter table app_private.order_vendor_allocations add column seller_net_kobo bigint;');
   const response=await app.request('/v1/agents/analytics',{},env);
   const data=await response.json() as {trend:{customers:number;orders:number;net_kobo:number}[]};
   expect(response.status,JSON.stringify(data)).toBe(200);

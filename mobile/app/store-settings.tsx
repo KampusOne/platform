@@ -12,6 +12,9 @@ import { useAuth } from "@/src/auth/auth-context";
 import { ScreenSkeleton } from "@/src/components/skeleton";
 import { storefrontInput, storefrontHours } from '@/src/lib/storefront-input';
 import { cacheScopeForUser } from '@/src/lib/request-policy';
+import * as Location from 'expo-location';
+type Pin={latitude:number;longitude:number;accuracy:number};
+type LocatedPlace=CampusPlace&Partial<Pick<Pin,'latitude'|'longitude'>>;
 export default function StoreSettings() {
   const { user } = useAuth();
   return <StoreForm key={user ? cacheScopeForUser(user) : 'anonymous'} />;
@@ -21,7 +24,8 @@ function StoreForm() {
   const { theme } = useAppearance();
   const [fulfilmentReady, setFulfilmentReady] = useState(false),
     [pickupEnabled, setPickupEnabled] = useState(true);
-  const [pickupPoints, setPickupPoints] = useState<CampusPlace[]>([]);
+  const [pickupPoints, setPickupPoints] = useState<LocatedPlace[]>([]);
+  const [pickupPin,setPickupPin]=useState<Pin|null>(null);
   const [preparationMinutes, setPreparationMinutes] = useState(60);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [saveError, setSaveError] = useState('');
@@ -47,7 +51,7 @@ function StoreForm() {
     void api<{
       fulfilmentReady: boolean;
       vendorProfileId?: string;
-      pickupPoints: CampusPlace[];
+      pickupPoints: LocatedPlace[];
       storefront: {
         vendor_profile_id: string;
         status: string;
@@ -56,7 +60,7 @@ function StoreForm() {
         contact_phone_e164: string;
         pickup_location: string;
         pickup_locations?:string[];
-        pickup_place_id?: string | null;
+        pickup_place_id?: string | null;pickup_pin?:Pin|null;
         pickup_instructions: string;
         opening_hours: Record<string, unknown>;
         default_preparation_minutes: number;
@@ -75,7 +79,7 @@ function StoreForm() {
           setStoreStatus(s.status);
           setDescription(s.description ?? "");
           setPhone(s.contact_phone_e164 ?? "");
-          setPickup(s.pickup_location ?? "");
+          setPickup(s.pickup_location ?? "");setPickupPin(s.pickup_pin??null);
           setPickupLocations((s.pickup_locations??[]).filter(x=>x!==s.pickup_location).join("\n"));
           setPickupPlace(s.pickup_place_id ?? null);
           setSavedPickupPlace(s.pickup_place_id ?? null);
@@ -91,6 +95,24 @@ function StoreForm() {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; controller.abort(); };
   }, [reload]);
+  async function pinStore(){
+    if(busy)return;
+    setBusy(true);
+    try{
+      if(!(await Location.requestForegroundPermissionsAsync()).granted)throw new Error('Allow location access to set a store pin.');
+      const fix=await Location.getCurrentPositionAsync({accuracy:Location.Accuracy.High});
+      const {latitude,longitude,accuracy}=fix.coords;
+      if(accuracy==null||accuracy>50||Math.abs(Date.now()-fix.timestamp)>45000)throw new Error('Get a clearer GPS signal and try again.');
+      const nearest=pickupPoints.flatMap(p=>p.latitude==null||p.longitude==null?[]:
+        [{p,d:111200*Math.hypot(p.latitude-latitude,(p.longitude-longitude)*Math.cos(latitude*Math.PI/180))}])
+        .sort((a,b)=>a.d-b.d)[0];
+      if(!nearest||nearest.d>199)throw new Error('No mapped campus place within 200 m. Enter your address instead.');
+      setPickupPlace(nearest.p.id);
+      if(!pickup.trim())setPickup('Near '+nearest.p.name);
+      setPickupPin({latitude,longitude,accuracy});
+    }catch(e){toast(e instanceof Error?e.message:'Unable to get your position.','error');}
+    finally{setBusy(false);}
+  }
   async function sharePickupPosition() {
     if (busy || !vendorProfileId || !savedPickupPlace) return;
     setBusy(true);
@@ -112,7 +134,7 @@ function StoreForm() {
     let detailsSaved = false;
     try {
       const saved = await api<{vendor_profile_id:string; status:string}>("/v1/agents/storefront", {
-        method: "PUT", body: JSON.stringify(payload),
+        method: "PUT", body: JSON.stringify({...payload,pickupPin}),
       });
       detailsSaved = true; setStoreStatus(saved.status);
       setVendorProfileId(saved.vendor_profile_id); setSavedPickupPlace(pickupPlace); setPhone(payload.contactPhoneE164);
@@ -173,17 +195,25 @@ function StoreForm() {
       <ToolField
         label="Vendor pickup address"
         value={pickup}
-        onChangeText={setPickup} editable={!busy}
+        onChangeText={value=>{setPickup(value);setPickupPin(null);}} editable={!busy}
       />
       {fieldError('pickup')}
       <ToolField label="Additional buyer pickup locations (one per line)" value={pickupLocations} onChangeText={setPickupLocations} editable={!busy} multiline placeholder="Faculty entrance\nLibrary meeting point"/>
       {fieldError('additionalLocations')}
+      <View style={{gap:7,marginVertical:12,padding:14,backgroundColor:theme.surfaceTint,borderRadius:18}}>
+        <Text style={{fontFamily:theme.font.semibold,color:theme.text}}>Store pin</Text>
+        <Text style={{fontFamily:theme.font.body,color:theme.textMuted}}>{pickupPin?
+          pickupPin.latitude.toFixed(5)+', '+pickupPin.longitude.toFixed(5)+'  ·  ±'+Math.ceil(pickupPin.accuracy)+' m':
+          'Stand at your store entrance. Saving this pin shares it with buyers and riders for pickup.'}</Text>
+        <ToolButton secondary label={pickupPin?'Remove store pin':'Use my current location'} disabled={busy}
+          onPress={()=>{if(pickupPin)setPickupPin(null);else void pinStore();}}/>
+      </View>
       <CampusPlaceChoice
         options={pickupPoints} disabled={busy}
         label="Pickup point on the campus map"
         endpoint="/v1/agents/storefront"
         value={pickupPlace}
-        onChange={setPickupPlace}
+        onChange={value=>{setPickupPlace(value);setPickupPin(null);}}
       />
       <ToolField
         label="Pickup instructions" placeholder="For example, meet at the east entrance."

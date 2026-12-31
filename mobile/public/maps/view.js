@@ -207,13 +207,20 @@ function apply(incoming){
   }
   const route=payload.route?.type==='LineString'&&Array.isArray(payload.route.coordinates)?payload.route:null;
   const coords=route?route.coordinates.filter(validPoint):[];
+  if(payload.proximity!==undefined){
+    map.setLayoutProperty('walking-direction','visibility',payload.proximity?'none':'visible');
+    map.setPaintProperty('route-line','line-dasharray',payload.proximity?[1,2]:null);
+    map.setPaintProperty('route-casing','line-opacity',payload.proximity?0:.95);
+  }
   map.getSource('route').setData(coords.length>=2?collection([{type:'Feature',geometry:{type:'LineString',coordinates:coords},properties:{}}]):empty);
   map.getSource('position').setData(validPoint(payload.location)?collection([point(payload.location,{})]):empty);
   const liveOrigin=coords.length>=2&&payload.originIsLive&&validPoint(payload.origin);
-  const endpointFeatures=coords.length>=2?[point(liveOrigin?payload.origin:coords[0],{role:'origin',label:'A'}),point(coords.at(-1),{role:'destination',label:'B'})]:[];
+  const exactPin=coords.length>=2&&payload.proximity!==undefined&&validPoint(payload.destination);
+  const endpointFeatures=coords.length>=2?[point(liveOrigin?payload.origin:coords[0],{role:'origin',label:'A'}),point(exactPin?payload.destination:coords.at(-1),{role:'destination',label:'B'})]:[];
   map.getSource('endpoints').setData(collection(endpointFeatures));
   const approach=liveOrigin&&pointDistanceMetres(payload.origin,coords[0])>8?collection([{type:'Feature',geometry:{type:'LineString',coordinates:[payload.origin,coords[0]]},properties:{}}]):empty;
-  map.getSource('approach').setData(approach);
+  const finalGap=exactPin&&pointDistanceMetres(coords.at(-1),payload.destination)>8;
+  map.getSource('approach').setData(finalGap?collection([...approach.features,{type:'Feature',geometry:{type:'LineString',coordinates:[coords.at(-1),payload.destination]},properties:{}}]):approach);
   const pins=[];
   if(validPoint(payload.origin)&&!payload.originId&&!payload.originIsLive)pins.push(point(payload.origin,{role:'origin'}));
   if(validPoint(payload.destination)&&!payload.selectedId)pins.push(point(payload.destination,{role:'destination'}));
@@ -248,6 +255,7 @@ function apply(incoming){
   }else if(frameRoute){
     const bounds=coords.reduce((bounds,coordinate)=>bounds.extend(coordinate),new maplibregl.LngLatBounds(coords[0],coords[0]));
     if(liveOrigin)bounds.extend(payload.origin);
+    if(exactPin)bounds.extend(payload.destination);
     // MapLibre adds fit padding to the insets already applied to the camera.
     map.fitBounds(bounds,{padding:16,maxZoom:18,linear:true,pitch:threeD?55:0,duration:duration()});
   }else if(pitchChanged)map.easeTo({pitch:threeD?55:0,duration:duration()});

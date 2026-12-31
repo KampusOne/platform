@@ -1,3 +1,4 @@
+import { OrganiserBalance } from "@/src/components/organiser-balance";
 import { OrganizerPayout } from "@/src/components/organizer-payout";
 import { useEffect, useState, useRef } from "react";
 import { AppState, Platform, View, Text, Pressable, ScrollView, Alert } from "react-native";
@@ -21,6 +22,8 @@ type Form = {
   id: string;
   title: string;
   price: number;
+  service_fee_kobo?: number;
+  total_kobo?: number;
   fields: Question[];
   owner: string;
   event_id?: string;
@@ -28,8 +31,6 @@ type Form = {
   answers?: string[];
   organizer: string;
   closed: boolean;
-  total_kobo?: number;
-  service_fee_kobo?: number;
   receipt_no?: number;
   reference?: string;
   paid?: number;
@@ -38,7 +39,10 @@ type Form = {
 };
 type Check = { status: string; reference?: string };
 type Page = "list" | "editor" | "review" | "form";
-const money = (n: number) => "₦" + n.toLocaleString("en-US");
+const money = (n: number) => "₦" + n.toLocaleString("en-US", {
+  minimumFractionDigits: Number.isInteger(n) ? 0 : 2,
+  maximumFractionDigits: 2,
+});
 const question = (label: string): Question => ({ label, type: "text", options: [] });
 const initial = (): Draft => ({
   title: "",
@@ -81,8 +85,13 @@ function Collection({ link }: { link: string }) {
   const visit = (id: string) => router.push({ pathname: "/contribute", params: { id } });
   const fields = page === "review" ? draft.fields : form?.fields || [];
   const amount = page === "review" ? Number(draft.price) : form?.price || 0;
-  const serviceFee = form?.service_fee_kobo ?? (page==="review" ? amount*5 : 0);
-  const totalKobo = form?.total_kobo ?? (amount * 100 + serviceFee);
+  // New tickets and contributions include the service charge on top.
+  // Use the server's saved quote on retries, including old fee-free sessions.
+  const feeKobo = page === "review" ? amount * 5 : form?.service_fee_kobo ?? 0;
+  const totalKobo = page === "review" ? amount * 105 : form?.total_kobo ?? amount * 100;
+  const quoteValid = Number.isSafeInteger(totalKobo) && totalKobo === amount * 100 + feeKobo &&
+    (feeKobo === amount * 5 || (!form?.event_id && feeKobo === amount) || (feeKobo === 0 && (!!form?.event_id || !!form?.reference)));
+  const canPay = enabled && quoteValid;
   const table = receiptTable(fields, payments);
   async function history(tab: number, offset=0) {
     const r = await campus<{ forms: Form[]; more: boolean }>(
@@ -223,6 +232,7 @@ function Collection({ link }: { link: string }) {
     await openCollectionWindow(user.id,url);
   }
   async function pay(replaceExpired?: string) {
+    if (!canPay) throw Error("Refresh to check the payment total.");
     const values = fields.map((_, i) => (form?.answers ?? answers)[i]?.trim() || "");
     if (values.some((v) => !v)) throw Error("Complete all fields to continue.");
     try {
@@ -390,7 +400,7 @@ function Collection({ link }: { link: string }) {
                 <View style={{ flex: 1 }}>
                   <Text style={label}>{item.title}</Text>
                   <Text style={sub}>
-                    {view ? money(item.price) + (item.receipt_no ? "  ·  No. " + item.receipt_no : "  ·  Pending") : item.paid+" paid  ·  "+money(item.price)+" each"+(item.closed?"  ·  Closed":"")}
+                    {view ? money((item.total_kobo ?? item.price * 100) / 100) + (item.receipt_no ? "  ·  No. " + item.receipt_no : "  ·  Pending") : item.paid+" paid  ·  "+money(item.price)+" each"+(item.closed?"  ·  Closed":"")}
                   </Text>
                   {view===1 && item.paid_at && <Text style={sub}>{new Date(item.paid_at).toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"})}</Text>}
                   {view===0 && !!item.paid && <Text style={{...sub,color:clay}}>{money(item.paid*item.price)} collected</Text>}
@@ -474,7 +484,7 @@ function Collection({ link }: { link: string }) {
               money(payments.length * form.price),
               payments.length + " paid · " + money(form.price) + " each",
             )}
-            <OrganizerPayout collection={form.id} />
+            <OrganizerPayout key={link} collection={form.id} legacy={<OrganiserBalance collection={link} tickets={!!form.event_id}/>}/>
             <View style={{ ...row, flexWrap: "wrap" }}>
               {!form.closed && (
                 <Action
@@ -571,13 +581,28 @@ function Collection({ link }: { link: string }) {
           <>
             {hero(
               page === "review" ? draft.title : form!.title,
-              money(amount),
+              money(totalKobo / 100),
               page === "review" ? "Preview · no payment will be taken" : "Collected by " + form!.organizer,
             )}
-            {serviceFee>0 && <View style={{...card,gap:8}}>
-              <View style={{...row,justifyContent:"space-between"}}><Text style={sub}>Service charge{serviceFee===amount*5?" (5%)":""}</Text><Text style={copy}>{money(serviceFee/100)}</Text></View>
-              <View style={{...row,justifyContent:"space-between"}}><Text style={label}>Total</Text><Text style={label}>{money(totalKobo/100)}</Text></View>
-            </View>}
+            {quoteValid && (
+              <View style={{ ...card, gap: 12, paddingHorizontal: 18 }}>
+                <View style={row}>
+                  <Text style={{ ...sub, flex: 1 }}>{form?.event_id ? "Ticket" : "Contribution"}</Text>
+                  <Text style={copy}>{money(amount)}</Text>
+                </View>
+                <View style={row}>
+                  <Text style={{ ...sub, flex: 1 }}>{feeKobo === amount * 5 ? "Service fee (5%)" : feeKobo ? "Service fee (1%)" : "Service fee"}</Text>
+                  <Text style={copy}>{money(feeKobo / 100)}</Text>
+                </View>
+                <View style={{ ...row, borderTopWidth: 1, borderTopColor: line, paddingTop: 12 }}>
+                  <Text style={{ ...label, flex: 1 }}>{form?.receipt_no ? "Total paid" : "Total to pay"}</Text>
+                  <Text style={{ ...label, color: clay }}>{money(totalKobo / 100)}</Text>
+                </View>
+              </View>
+            )}
+            {!quoteValid && !form?.receipt_no && (
+              <Action text="Refresh payment total" icon="refresh" variant="link" disabled={busy} onPress={() => void run(load)} />
+            )}
             {form?.receipt_no ? (
               <View style={{...card,gap:14}}>
                 <View style={row}><Ionicons name="checkmark-circle" size={26} color={d?"#93d6b0":"#337850"}/>
@@ -591,7 +616,7 @@ function Collection({ link }: { link: string }) {
               <>
                 <Hint>Your details are saved. Resume the same checkout to continue.</Hint>
                 {form.answers.map((value,i)=><View key={i}><Text style={sub}>{fields[i]?.label}</Text><Text selectable style={copy}>{value}</Text></View>)}
-                <Action text={enabled ? "Resume checkout" : "Checkout unavailable"} disabled={busy||!enabled} onPress={()=>void run(pay)}/>
+                <Action text={canPay ? "Resume checkout" : "Checkout unavailable"} disabled={busy||!canPay} onPress={()=>void run(pay)}/>
               </>
             ) : form?.reference ? (
               <>
@@ -603,11 +628,11 @@ function Collection({ link }: { link: string }) {
                       ? "Your checkout is still open. If you already paid, check payment below."
                       : "Your checkout is waiting for confirmation."}</Hint>
                 {form.closed && <Hint>{form.event_id?"Ticket sales have ended.":"This contribution has ended."}</Hint>}
-                {enabled && !form.closed && session === "expired" && (
+                {canPay && !form.closed && session === "expired" && (
                   <Action text="I haven’t paid · Start new checkout" disabled={busy}
                     onPress={() => void run(() => pay(form.reference))} />
                 )}
-                {hasCheckout && enabled && !form.closed && session === "open" && (
+                {hasCheckout && canPay && !form.closed && session === "open" && (
                   <Action
                     text="Resume checkout"
                     disabled={busy}
@@ -643,8 +668,8 @@ function Collection({ link }: { link: string }) {
                       Your responses and name will be shared with the organiser after payment.
                     </Text>
                     <Action
-                      text={enabled ? "Pay " + money(totalKobo/100) : "Checkout unavailable"}
-                      disabled={busy || !enabled}
+                      text={canPay ? "Pay " + money(totalKobo / 100) : "Checkout unavailable"}
+                      disabled={busy || !canPay}
                       onPress={() => void run(pay)}
                     />
                   </>

@@ -47,7 +47,7 @@ export function LessonSurface({ url, kind, label, transport, report }: SurfacePr
         video.currentTime = t;
       },
       rate: (r) => {
-        video.playbackRate = r;
+        video.preservesPitch = true; video.playbackRate = r;
       },
     };
     return () => {

@@ -1,6 +1,8 @@
+import {lessonBookmark} from "@/src/lib/kira-playback";
+import {StudioLesson} from "./studio-lesson";
 import {CourseTimeline} from "./course-timeline";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Animated, NativeModules, Platform, Pressable, Text, View } from "react-native";
+import { Modal, TextInput, KeyboardAvoidingView, ScrollView, Animated, type DimensionValue, Platform, Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { browserSpeaks } from "@/src/lib/browser-speech";
@@ -25,120 +27,132 @@ export function Studio({
   open,
   disabled,
   selected,
-  narrationEnabled,
+  jobs,
+  price,
+  remaining,
+  checking,
+  retry,
 }: {
+  remaining:number;
+  price:number;
+  checking:boolean;
+  retry:()=>void;
   outputs: Output[];
-  create: (k: Kind, plan?: AudioPlan) => void;
-  narrationEnabled: boolean;
+  create: (k: Kind, plan?: AudioPlan, focus?:string) => void;
+  jobs: boolean;
   open: (o: Output) => void;
   disabled: boolean;
   selected: number;
 }) {
-  const { ink, t, d, line, muted, clay } = useInk();
-  const [minutes, setMinutes] = useState<AudioPlan["minutes"]>(2);
+  const { ink, t, d, line, muted, clay,paper,pale } = useInk();
+  const [tool,setTool]=useState<Kind>();
+  const [focus,write]=useState("");
+  const [tags,setTags]=useState<string[]>([]);
+  const [style,selectStyle]=useState("Overview");
+  const approaches:Record<string,string>={
+    "Overview":"Connect the key ideas and finish with a short recap.",
+    "Debate":"Have the two hosts test competing views against evidence. State where they agree and avoid false balance.",
+    "Q&A":"One host asks realistic student questions, the other answers with examples and corrects misunderstandings."
+  };
+  const hints:Record<string,string>={
+    "Step by step":"Build from prerequisites and show the reasoning behind each step.",
+    "Examples":"Include practical worked examples with units or concrete details.",
+    "Exam prep":"Prioritize likely concepts to practise and common mistakes. Do not predict exam questions.",
+    "Analogies":"Compare with a familiar situation and describe where the analogy breaks down.",
+    "Gist":"Explain like a friend telling a memorable story. Keep technical details accurate."
+  };
+  const launch=(kind:Kind)=>{setTags([]);write("");selectStyle("Overview");setTool(kind)};
+  const pill=(name:string,active:boolean,tap:()=>void)=><Pressable key={name} accessibilityRole="button" accessibilityState={{selected:active}} onPress={tap} style={{paddingHorizontal:14,paddingVertical:11,borderRadius:22,backgroundColor:active?clay:pale}}>
+    <Text style={{color:active?"white":ink,fontFamily:t.font.semibold}}>{name}</Text></Pressable>;
+  const submit=()=>{
+    if(!tool)return;
+    const direction=[tool==="audio"&&format==="podcast"?approaches[style]:"",...tags.map(k=>hints[k]),focus.trim()].filter(Boolean).join(" ");
+    setTool(undefined);
+    create(tool,tool==="audio"?{...plan,direction}:undefined,direction);
+  };
   const [format, setFormat] = useState<AudioPlan["format"]>("narration");
-  const supportsPodcast =
-    narrationEnabled || browserSpeaks() || (Platform.OS === "android" && !!NativeModules.KiraStudy?.narratePart);
-  const plan: AudioPlan = { minutes, format: supportsPodcast ? format : "narration", coverage: "sequential" };
+  const [target,setTarget]=useState(2);
+  const max=Math.min(90,2*Math.floor(remaining/2));
+  const minutes=Math.min(target,max);
+  const plan:AudioPlan={minutes,format,coverage:"sequential",partMinutes:2};
+  const cost=price ? (minutes*price).toLocaleString("en-NG")+" tokens" :
+    chapterCount(plan)+(minutes===2?" study generation":" study generations");
   return (
     <View style={{ gap: 15 }}>
       <Text style={{ fontFamily: t.font.displayStrong, fontSize: 27, color: ink, letterSpacing: -0.6 }}>
         Create from your sources
       </Text>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={plan.format === "podcast" ? "Create podcast" : "Create audio lesson"}
-        disabled={disabled}
-        onPress={() => create("audio", plan)}
-        style={({ pressed }) => ({ opacity: pressed ? 0.8 : 1 })}
-      >
-        <LinearGradient
-          colors={["#7b281b", "#ba4b27", "#da7043"]}
-          start={{ x: 0, y: 0.4 }}
-          end={{ x: 1, y: 0 }}
-          style={{
-            borderRadius: 24,
-            flexDirection: "row",
-            alignItems: "center",
-            paddingHorizontal: 20,
-            paddingVertical: 20,
-          }}
-        >
-          <View style={{ flex: 1, gap: 5 }}>
-            <Ionicons name="headset-outline" color="#ffdfc3" size={24} />
-            <Text style={{ fontFamily: t.font.displayStrong, fontSize: 20, color: "#fff", marginTop: 7 }}>
-              {plan.format === "podcast" ? "Create podcast" : "Create audio lesson"}
-            </Text>
-            <Text style={{ fontFamily: t.font.body, fontSize: 13, color: "#fff6ea" }}>
-              {minutes} min target · {chapterCount(plan)} {chapterCount(plan) === 1 ? "chapter" : "chapters"}
-            </Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="Audio Studio" onPress={()=>launch("audio")} disabled={disabled} style={{gap:14,padding:15,borderRadius:22,borderWidth:1,borderColor:line}}>
+        <View style={{ flexDirection:"row", alignItems:"center", gap:12 }}>
+          <LinearGradient colors={["#57241B","#B4492A","#E18A50"]} start={{x:0,y:0}} end={{x:1,y:1}}
+            style={{width:60,height:60,borderRadius:20,alignItems:"center",justifyContent:"center"}}>
+            <Ionicons name={format==="podcast" ? "people-outline" : "headset-outline"} size={29} color="#FFF4E0"/>
+          </LinearGradient>
+          <View style={{flex:1,gap:4}}>
+            <Text style={{color:ink,fontFamily:t.font.displayStrong,fontSize:20}}>Audio Studio</Text>
+            <Text style={{color:muted,fontFamily:t.font.body,fontSize:13}}>Lesson or two-voice podcast</Text>
           </View>
-          <Wave small />
-        </LinearGradient>
+          <Ionicons name="arrow-forward" size={21} color={clay}/>
+        </View>
       </Pressable>
-      <View style={{ gap: 10 }}>
-        <View style={{ flexDirection: "row", gap: 6 }}>
-          {([2, 10, 19, 55] as const).map((value) => (
-            <Pressable
-              key={value}
-              disabled={disabled}
-              onPress={() => setMinutes(value)}
-              accessibilityRole="radio"
-              accessibilityState={{ checked: minutes === value }}
-              style={{
-                flex: 1,
-                alignItems: "center",
-                justifyContent: "center",
-                borderWidth: 1,
-                borderColor: minutes === value ? clay : line,
-                borderRadius: 12,
-                minHeight: 44,
-              }}
-            >
-              <Text
-                style={{ fontFamily: t.font.semibold, fontSize: 13, color: value === minutes ? clay : ink }}
-              >
-                {value} min
-              </Text>
+      <Modal transparent animationType="slide" visible={!!tool} onRequestClose={()=>setTool(undefined)}>
+        <KeyboardAvoidingView behavior={Platform.OS==="ios"?"padding":"height"} style={{flex:1,justifyContent:"flex-end",backgroundColor:"#190D0980"}}>
+          <Pressable accessibilityLabel="Close" style={{flex:1}} onPress={()=>setTool(undefined)}/>
+          <View style={{backgroundColor:paper,borderTopLeftRadius:28,borderTopRightRadius:28,paddingBottom:30,maxHeight:"92%",width:"100%",maxWidth:640,alignSelf:"center"}}>
+            <View style={{flexDirection:"row",alignItems:"center",paddingHorizontal:22,paddingTop:18}}>
+              <View style={{flex:1,gap:4}}>
+                <Text style={{fontFamily:t.font.displayStrong,color:ink,fontSize:23}}>{tool==="audio"?"Audio Studio":tool?labels[tool]:""}</Text>
+                <Text style={{fontFamily:t.font.body,color:muted}}>{selected} {selected===1?"source":"sources"} selected{tool==="audio"?" · "+remaining+" min left":""}</Text>
+              </View>
+              <IconKey label="Close" icon="close" onPress={()=>setTool(undefined)}/>
+            </View>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:22,gap:14}}>
+              {tool==="audio"&&<>
+        {!jobs || max<2 ? <Text style={{color:muted,fontFamily:t.font.body,fontSize:14,lineHeight:20}}>
+          {max<2?"This notebook is full. Finish a recording below or start another notebook.":
+            checking?"Checking audio availability…":"Audio generation is unavailable. Tap refresh to check again. Saved audio stays available below."}
+        </Text> : <>
+        <View style={{flexDirection:"row",gap:8}}>
+          {(["narration","podcast"] as const).map(value => (
+            <Pressable key={value} accessibilityRole="radio" accessibilityState={{checked:value===format}}
+              disabled={disabled} onPress={()=>setFormat(value)}
+              style={{flex:1,gap:4,padding:12,borderWidth:1.5,borderColor:value===format?clay:line,
+                backgroundColor:value===format?(d?"#361D15":"#FFF3EA"):"transparent",borderRadius:16}}>
+              <Ionicons name={value===format?"radio-button-on":"radio-button-off"} size={18} color={value===format?clay:muted}/>
+              <Text style={{color:ink,fontSize:15,fontFamily:t.font.semibold}}>{value==="podcast"?"Podcast":"Lesson"}</Text>
+              <Text style={{color:muted,fontSize:13,fontFamily:t.font.body}}>{value==="podcast"?"Two voices":"One narrator"}</Text>
             </Pressable>
           ))}
         </View>
-        {supportsPodcast && (
-          <View style={{ flexDirection: "row", gap: 10 }}>
-            {(["narration", "podcast"] as const).map((value) => (
-              <Pressable
-                key={value}
-                disabled={disabled}
-                onPress={() => setFormat(value)}
-                accessibilityRole="radio"
-                accessibilityState={{ checked: format === value }}
-                style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 7, minHeight: 44 }}
-              >
-                <Ionicons
-                  name={format === value ? "radio-button-on" : "radio-button-off"}
-                  size={18}
-                  color={format === value ? clay : muted}
-                />
-                <Text style={{ fontFamily: t.font.medium, fontSize: 13, color: ink }}>
-                  {value === "narration" ? "One narrator" : "Podcast"}
-                </Text>
-              </Pressable>
-            ))}
+        <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:6}}>
+          <IconKey icon="remove" label="Two minutes shorter" disabled={disabled||minutes<=2} onPress={()=>setTarget(minutes-2)}/>
+          <View style={{alignItems:"center",flex:1,gap:2}}>
+            <Text style={{fontFamily:t.font.displayStrong,fontSize:19,color:ink}}>{minutes} min</Text>
+            <Text style={{fontFamily:t.font.body,fontSize:12,color:muted}}>{cost}</Text>
           </View>
-        )}
-        <Text style={{ fontFamily: t.font.body, fontSize: 12, color: muted, lineHeight: 18 }}>
-          {narrationEnabled
-            ? "Studio generates speech as you listen. "
-            : Platform.OS === "android"
-              ? plan.format === "podcast"
-                ? "Uses two installed English voices, or a different pitch if only one is available. "
-                : "Uses your Android voice. "
-              : browserSpeaks()
-                ? "Uses this device’s own voice. "
-                : "Creates a script you can read on this device. "}
-          Each chapter uses one Kira request. Length varies with the material.
-        </Text>
-      </View>
+          <IconKey icon="add" label="Two minutes longer" disabled={disabled||minutes>=max} onPress={()=>setTarget(minutes+2)}/>
+        </View>
+        <View accessibilityRole="radiogroup" style={{flexDirection:"row",gap:5,flexWrap:"wrap"}}>
+          {[2,10,30,60,90].filter(n=>n<=max).map(n=>
+            <Pressable key={n} disabled={disabled} onPress={()=>setTarget(n)}
+              accessibilityRole="radio" accessibilityLabel={n+" minutes"} accessibilityState={{checked:n===minutes}}
+              style={{flexGrow:1,minWidth:40,minHeight:42,borderRadius:13,alignItems:"center",justifyContent:"center",
+                backgroundColor:n===minutes?ink:d?"#352A26":"#F5EEE7"}}>
+              <Text style={{fontFamily:t.font.semibold,fontSize:14,color:n===minutes?(d?"#251A17":"#FFF"):ink}}>{n}</Text>
+            </Pressable>)}
+        </View>
+        {format==="podcast"&&<View style={{flexDirection:"row",flexWrap:"wrap",gap:8}}>{Object.keys(approaches).map(k=>pill(k,style===k,()=>selectStyle(k)))}</View>}
+        </>}
+        {!jobs&&!checking&&<KButton label="Check audio availability" onPress={retry}/>}
+        </>}
+        <Text style={{color:ink,fontFamily:t.font.semibold,fontSize:16}}>What should Kira focus on?</Text>
+        <TextInput multiline maxLength={420} placeholder="A chapter, topic or specific question (optional)" placeholderTextColor={muted} value={focus} onChangeText={write} style={{textAlignVertical:"top",borderWidth:1,borderColor:line,borderRadius:16,color:ink,padding:14,minHeight:92,fontFamily:t.font.body,fontSize:16}}/>
+        <View style={{flexDirection:"row",flexWrap:"wrap",gap:8}}>
+          {Object.keys(hints).map(k=>pill(k,tags.includes(k),()=>setTags(prev=>prev.includes(k)?prev.filter(q=>q!==k):[...prev,k])))}
+        </View>
+        {(tool!=="audio"||jobs&&max>=2)&&<KButton disabled={disabled||!selected} onPress={submit} label={!selected?"Select sources first":tool==="audio"?(format==="podcast"?"Create podcast":"Create audio lesson"):tool==="timeline"?labels.timeline:tool?"Create "+labels[tool].toLowerCase():"Create"}/>}
+        </ScrollView></View></KeyboardAvoidingView>
+      </Modal>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
         {(["cards", "summary", "report", "quiz", "timeline"] as const).map((kind, i) => {
           const [icon, description, bg, fg] = tools[kind];
@@ -147,7 +161,7 @@ export function Studio({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={labels[kind]}
-                onPress={() => create(kind)}
+                onPress={() => launch(kind)}
                 disabled={disabled}
                 style={({ pressed }) => ({
                   padding: 16,
@@ -176,7 +190,7 @@ export function Studio({
                 </View>
                 <Text style={{ fontFamily: t.font.bold, fontSize: 16, color: ink }}>{labels[kind]}</Text>
                 <Text style={{ fontFamily: t.font.body, fontSize: 12, color: d ? bg : fg }}>
-                  {description}
+                  {description}{!price ? "" : kind==="cards" || kind==="summary" ? " · 200 tokens" : kind==="report" ? " · 150 tokens" : ""}
                 </Text>
               </Pressable>
             </Reveal>
@@ -389,93 +403,91 @@ function Quiz({ text }: { text: string }) {
     </View>
   );
 }
+function SavedRecording({output,bookId,available}:{
+  output:Output;bookId:string;available:number;
+}){
+  const bookmark=useMemo(()=>lessonBookmark(output.id),[output.id]);
+  const [index,setIndex]=useState<number|undefined>(available===1?0:undefined);
+  const {t,muted}=useInk();
+  useEffect(()=>{
+    if(available<=1)return;
+    let active=true;
+    void bookmark.read().then(state=>{
+      if(active)setIndex(state && state.part>=0 && state.part<available ? state.part : 0);
+    });
+    return ()=>{active=false;};
+  },[available,bookmark]);
+  if(index===undefined)return <Text style={{color:muted,fontFamily:t.font.body}}>Opening recording…</Text>;
+  const chapter=output.chapterKeys?.[index];
+  if(!chapter)return <Text style={{color:muted,fontFamily:t.font.body}}>Couldn’t find this part.</Text>;
+  const move=(next:number)=>{
+    bookmark.save({part:next,seconds:0,speed:1});
+    setIndex(next);
+  };
+  return <StudioLesson key={chapter} bookId={bookId} chapter={chapter} begin={false}
+    title={output.name.replace(/^.+? · /,"")} podcast={output.audioPlan?.format==="podcast"}
+    position={available>1?"Part "+(index+1)+" of "+available:undefined}
+    previous={index>0?()=>move(index-1):undefined}
+    next={index+1<available?()=>move(index+1):undefined}
+    completed={()=>bookmark.save({part:0,seconds:0,speed:1})}
+  />;
+}
+
 export function Creation({
   output: o,
+  busy,
+  bookId,
+  jobs,
   narrationEnabled,
   resume,
 }: {
   output: Output;
+  busy:boolean;
+  bookId:string;
+  jobs?:boolean;
   narrationEnabled: boolean;
   resume: () => void;
 }) {
-  const [play, setPlay] = useState<"studio" | "device" | null>(null);
-  const [transcript, showTranscript] = useState(false);
-  const { t, muted, ink, d, soft, clay, line } = useInk();
+  const { t, muted, ink } = useInk();
   if (o.kind === "cards") return <Deck text={o.text} />;
   if (o.kind === "audio") {
-    const written = o.chapters?.length ?? 0;
     const count = o.audioPlan ? chapterCount(o.audioPlan) : 1;
-    const ownVoice = Platform.OS === "android" || browserSpeaks(),
-      canListen = narrationEnabled || ownVoice;
     const podcast = o.audioPlan?.format === "podcast";
-    return (
-      <View style={{ gap: 14 }}>
-        <Reveal>
-          <LinearGradient colors={d ? ["#3b1c15","#632e20","#924829"] : ["#672617","#a94626","#d27040"]} start={{x:0,y:0}} end={{x:1,y:1}}
-            style={{padding:20,borderRadius:24,overflow:"hidden",gap:9}}>
-            <View style={{flexDirection:"row",alignItems:"center",gap:8}}>
-              <Ionicons name={podcast?"mic-outline":"headset-outline"} color="#ffe0c6" size={18}/>
-              <Text style={{fontFamily:t.font.semibold,color:"#fff0e3",letterSpacing:1.6,fontSize:11}}>KIRA STUDIO</Text>
-            </View>
-            <Text style={{fontFamily:t.font.displayStrong,color:"white",fontSize:28}}>{podcast?"Podcast":"Audio lesson"}</Text>
-            <Wave />
-            <View style={{flexDirection:"row",alignItems:"center",flexWrap:"wrap",gap:10}}>
-              <Text style={{fontFamily:t.font.medium,color:"#fff7f2",fontSize:13}}>
-                {o.audioPlan ? (written<count ? written+" of "+count+" chapters ready" : count+(count===1?" chapter":" chapters")) : "Audio overview"}
-              </Text>
-              {o.audioPlan && <Text style={{color:"#fff0e5",fontFamily:t.font.body,fontSize:13}}>·  {o.audioPlan.minutes} min target</Text>}
-            </View>
-          </LinearGradient>
-        </Reveal>
-        {o.audioPlan && written < count && (
-          <KButton
-            secondary
-            label="Continue writing lesson"
-            onPress={() => {
-              setPlay(null);
-              resume();
-            }}
-          />
-        )}
-        {Boolean(o.text) &&
-          canListen &&
-          (play ? (
-            <Narration
-              lessonId={o.id}
-              text={o.text}
-              chapters={o.chapters}
-              available={play === "studio"}
-              podcast={podcast}
-            />
-          ) : (
-            <View style={{ gap: 8 }}>
-              {narrationEnabled && (
-                <KButton label="Play with Studio voice" icon="play" onPress={() => setPlay("studio")} />
-              )}
-              {ownVoice && (
-                <KButton
-                  label="Play on device"
-                  icon="play"
-                  secondary={narrationEnabled}
-                  onPress={() => setPlay("device")}
-                />
-              )}
-            </View>
-          ))}
-        {Boolean(o.text) && canListen && (
-          <Pressable accessibilityRole="button" accessibilityState={{expanded:transcript}} onPress={()=>showTranscript(!transcript)}
-            style={{backgroundColor:soft,borderColor:line,borderWidth:1,borderRadius:18,padding:16,flexDirection:"row",alignItems:"center",gap:12}}>
-            <Ionicons name="reader-outline" size={21} color={clay}/>
-            <View style={{flex:1,gap:3}}>
-              <Text style={{color:ink,fontFamily:t.font.semibold,fontSize:15}}>{transcript?"Hide transcript":"Read transcript"}</Text>
-              <Text style={{color:muted,fontFamily:t.font.body,fontSize:12}}>{o.text.trim().split(/\s+/).length.toLocaleString()} words</Text>
-            </View>
-            <Ionicons name={transcript?"chevron-up":"chevron-down"} color={muted} size={19}/>
-          </Pressable>
-        )}
-        {Boolean(o.text) && (!canListen || transcript) && <StudyAnswer value={o.text} />}
-      </View>
+    const available=o.readyParts??o.chapters?.length??0;
+    const incomplete=!!o.audioPlan&&available<count;
+    if(o.serverAudio) return <View style={{gap:12}}>
+      {incomplete && <>
+        <LinearGradient colors={podcast?["#163535","#33655F","#648C76"]:["#3A1D18","#85321F","#C05C30"]}
+          start={{x:0,y:0}} end={{x:1,y:1}} style={{borderRadius:24,padding:22,gap:18}}>
+          <View style={{flexDirection:"row",alignItems:"center",gap:9}}>
+            <Ionicons name={podcast?"people-outline":"headset-outline"} size={22} color="#FFE5C9"/>
+            <Text style={{fontFamily:t.font.semibold,color:"#FFF1E3",fontSize:12,letterSpacing:1.8}}>
+              {podcast?"PODCAST":"LESSON"} · {o.audioPlan?.minutes} MIN
+            </Text>
+          </View>
+          <Text numberOfLines={3} style={{fontFamily:t.font.displayStrong,color:"#FFF8EF",fontSize:23}}>
+            {o.name.replace(/^.+? · /,"")}
+          </Text>
+          <Wave small playing={busy}/>
+          <View accessibilityRole="progressbar" accessibilityValue={{min:0,max:count,now:available}}
+            style={{height:5,borderRadius:4,backgroundColor:"#FFFFFF45",overflow:"hidden"}}>
+            <View style={{height:5,borderRadius:4,backgroundColor:"#FFF5E9",width:(available*100/count+"%") as DimensionValue}}/>
+          </View>
+          <Text style={{fontFamily:t.font.medium,color:"#FFF4EA"}}>{busy?"Creating audio":"Recording paused"} · {available}/{count} saved</Text>
+        </LinearGradient>
+        {busy ? <Text style={{color:muted,fontFamily:t.font.body,lineHeight:20}}>
+          Kira saves each completed part. Stop and continue later from Saved work.
+        </Text> : jobs ? <KButton icon="refresh" label="Continue recording" onPress={resume}/> :
+          <Text style={{color:muted,fontFamily:t.font.body}}>Check audio availability in Studio to continue.</Text>}
+      </>}
+      {!busy && available>0 && <SavedRecording output={o} bookId={bookId} available={available}/>}
+    </View>;
+    // Historical lessons contain a private script in the encrypted notebook.
+    // Keep them playable without ever rendering it or creating a new paid job.
+    if(o.text && (narrationEnabled || Platform.OS==="android" || browserSpeaks())) return (
+      <Narration lessonId={o.id} text={o.text} chapters={o.chapters} available={narrationEnabled} podcast={podcast}/>
     );
+    return <Text style={{fontFamily:t.font.body,color:muted}}>Audio is unavailable for this lesson.</Text>;
   }
   if (o.kind==="timeline") return <CourseTimeline key={o.id} id={o.id} text={o.text}/>;
   if (o.kind === "quiz") return <Quiz text={o.text} />;
@@ -552,7 +564,7 @@ function Shelf({
           <Reveal key={o.id} delay={Math.min(i, 4) * 40}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={"Open " + o.name}
+              accessibilityLabel={(audio?"Play ":"Open ") + o.name}
               disabled={disabled}
               onPress={() => open(o)}
               style={({ pressed }) => ({ opacity: pressed ? 0.76 : 1 })}
@@ -610,11 +622,8 @@ function Shelf({
                   >
                     {o.audioPlan
                       ? (o.audioPlan.format === "podcast" ? "PODCAST" : "LESSON") +
-                        " · " +
-                        (o.chapters?.length ?? 0) +
-                        "/" +
-                        chapterCount(o.audioPlan) +
-                        " READY"
+                        " · "+o.audioPlan.minutes+" MIN"+
+                        ((o.readyParts??o.chapters?.length ?? 0) < chapterCount(o.audioPlan) ? " · PAUSED" : "")
                       : labels[o.kind].toUpperCase()}
                   </Text>
                   <Text
@@ -625,7 +634,8 @@ function Shelf({
                   </Text>
                   <Text style={{ fontFamily: t.font.medium, fontSize: 11.5, color: muted }}>
                     {new Date(o.created).toLocaleDateString("en-NG", { day: "numeric", month: "short" })} ·{" "}
-                    {o.refs.length} {o.refs.length === 1 ? "source" : "sources"}
+                    {audio?new Date(o.created).toLocaleTimeString("en-NG",{hour:"2-digit",minute:"2-digit"}) :
+                      o.refs.length+(o.refs.length === 1 ? " source" : " sources")}
                   </Text>
                 </View>
                 <View

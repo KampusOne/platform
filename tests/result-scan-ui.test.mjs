@@ -20,7 +20,7 @@ const code = ts.transpileModule(
 ).outputText;
 const jsx = (type, props) => ({ type, props });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
-function photoSheet({ pdfType = "application/pdf" } = {}) {
+function photoSheet({ pdfType = "application/pdf", localText = "" } = {}) {
   let revision = 1,
     finish;
   const host = hookRenderer(),
@@ -29,6 +29,9 @@ function photoSheet({ pdfType = "application/pdf" } = {}) {
     removed = [];
   const dependencies = {
     react: host.react,
+    "@expo/vector-icons":{Ionicons:"Icon"},
+    "expo-document-picker":{getDocumentAsync:async()=>({canceled:false,assets:[{uri:"local.pdf",name:pdfType==="application/pdf"?"result.pdf":"photo.png",mimeType:pdfType}]})},
+    "@/src/lib/document-read-session":{localPdfLimit:24000000,readLocalDocument:async()=>({text:"MTH 110 | ALGEBRA | 3 | B"})},
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "@/src/components/responsive-input":{ResponsiveInput:"TextInput"},
     "react-native": {
@@ -75,7 +78,7 @@ function photoSheet({ pdfType = "application/pdf" } = {}) {
     "./skeleton": { SkeletonBlock: "SkeletonBlock" },
     "@/src/lib/device-ocr": {
       deviceOcrAvailable: () => true,
-      readDeviceText: async () => "EEE211 Circuits 3 B\nMTH 201 Calculus 2 A",
+      readDeviceText: async () => localText,
     },
     "@/src/lib/study-scan": studyScan,
     "@/src/lib/result-merge":resultMerge,
@@ -86,7 +89,7 @@ function photoSheet({ pdfType = "application/pdf" } = {}) {
     },
     "./product-ui": { useReducedMotionPreference: () => true },
     "@/src/lib/request-deadline": { withRequestDeadline: async (fn) => fn() },
-    "@/src/lib/device-cache": { getDeviceCacheRevision: () => revision },
+    "@/src/lib/device-cache": { getDeviceCacheRevision: () => revision, onDeviceCacheReset: () => () => {} },
     "@/src/lib/grade-record": { termLabel: () => "2026/2027" },
     "@/src/lib/api": {
       api: (path, { body, signal }) => {
@@ -151,7 +154,8 @@ test("class list requires a serial before sending, ignores duplicate taps and re
   assert.equal(sheet.calls[0].path, "/v1/learning/grade-plans/scan");
   assert.equal(sheet.calls[0].input.row, 64);
   assert.equal(sheet.calls[0].input.consent, true);
-  assert.deepEqual(sheet.removed, ["temporary.jpg"]);
+  // The local grid crop and the separate resized image for the online reader are both temporary.
+  assert.deepEqual(sheet.removed, ["temporary.jpg","temporary.jpg"]);
   sheet.finish(64);
   await settle();
   assert.equal(sheet.draft[0].row, 64);
@@ -239,4 +243,15 @@ test("a PDF is read by rule from its text, and a photo is not taken for a PDF", 
   await settle();
   assert.equal(photo.calls.length, 0);
   assert.match(photo.text(), /Choose a PDF here/);
+});
+
+test("a clear local photo goes to the editable draft without a server charge",async()=>{
+  const sheet=photoSheet({localText:"EEE211 Circuits 3 B\nMTH 201 Calculus 2 A"});
+  sheet.find("Gallery").onPress();
+  await settle();
+  sheet.find("Calculate CGPA").onPress();
+  await settle();
+  assert.equal(sheet.calls.length,0);
+  assert.equal(sheet.draft[0].courses.length,2);
+  assert.equal(sheet.draft[0].courses[1].grade,"A");
 });

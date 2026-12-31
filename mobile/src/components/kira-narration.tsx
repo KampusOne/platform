@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Animated,Easing, NativeModules, Platform, Pressable, Text, View } from "react-native";
 import { lessonParts, lessonPosition, speechQueue, type LessonPosition } from "@/src/lib/kira-audio";
 import { lessonBookmark, prepareSpeech } from "@/src/lib/kira-playback";
 import { onDeviceCacheReset } from "@/src/lib/device-cache";
@@ -8,18 +8,32 @@ import { AudiobookPlayer } from "./audiobook-player";
 import { BrowserVoice } from "./browser-voice";
 import { KButton, useInk, Wave } from "./kira-design";
 
+import {useReducedMotionPreference} from "./visual-system";
+function PreparingSound({color}:{color:string}){
+ const progress=useRef(new Animated.Value(0)).current;
+ const reduced=useReducedMotionPreference();
+ useEffect(()=>{
+   if(reduced)return;
+   const animation=Animated.loop(Animated.timing(progress,{toValue:1,duration:820,useNativeDriver:true,easing:Easing.linear}));
+   animation.start();return ()=>animation.stop();
+ },[progress,reduced]);
+ return reduced?<Text style={{color}}>Preparing audio…</Text>:<Animated.View accessibilityRole="progressbar" style={{width:21,height:21,borderRadius:12,borderColor:color,borderWidth:2.5,borderRightColor:"transparent",transform:[{rotate:progress.interpolate({inputRange:[0,1],outputRange:["0deg","360deg"]})}]}}/>;
+}
 type Props = {
+  compact?:boolean;
   text: string;
   available: boolean;
   podcast?: boolean;
   chapters?: string[] | undefined;
   lessonId?: string;
+  onClose?:()=>void;
 };
 type Selection = LessonPosition & { refresh?: boolean };
 
-export function Narration({ text, available, podcast = false, chapters, lessonId }: Props) {
+export function Narration({ compact,text, available, podcast = false, chapters, lessonId, onClose }: Props) {
   const { t, ink, muted, pale, line, clay } = useInk();
-  const [remote, setRemote] = useState(available);
+  const local = Platform.OS==="android" && !!NativeModules?.KiraStudy?.narrate;
+  const [remote, setRemote] = useState(available && !local);
   // On the web the browser's own voice takes over, without a server and without a daily limit.
   const [own, setOwn] = useState(!available && browserSpeaks());
   const [selection, select] = useState<Selection>();
@@ -144,6 +158,8 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
     if (active && index + 1 < parts.length) queue.warm(index + 1);
   };
 
+  if(compact && !own && !ready && !paused && !error && !complete && !closed && parts.length)
+    return <View accessibilityLabel="Preparing audio" style={{alignSelf:"flex-start",padding:9}}><PreparingSound color={clay}/></View>;
   return (
     <View style={{ gap: 10 }}>
       <View
@@ -228,6 +244,20 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
           )}
         </View>
       )}
+      {local && available && !remote && (ready || !!error || paused) && (
+        <View style={{ gap: 4 }}>
+          <Text style={{ color: muted, fontFamily:t.font.body, fontSize:12 }}>
+            Studio voice sends the text to Kira’s online voice service.
+          </Text>
+          <KButton secondary label="Use Studio voice" onPress={()=>{
+            go(index,position.current?.seconds);
+            setRemote(true);
+          }}/>
+        </View>
+      )}
+      {!!onClose&&<Pressable accessibilityRole="button" onPress={()=>{stop();onClose();}} style={{paddingVertical:12,alignSelf:"center"}}>
+        <Text style={{fontFamily:t.font.semibold,color:clay}}>Close player</Text>
+      </Pressable>}
       {own ? (
         selection && (
           <BrowserVoice
@@ -245,6 +275,8 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
         <AudiobookPlayer
           key={index}
           studio
+          title={podcast ? "Study podcast" : "Audio lesson"}
+          artist="Kira Studio"
           url={clip.uri}
           autoPlay
           initialSeconds={selection.seconds}
@@ -262,6 +294,10 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
           <Text accessibilityRole="alert" style={{ color: muted, fontFamily: t.font.body }}>
             {error}
           </Text>
+          {local && !remote && !!NativeModules.KiraStudy.installVoice &&
+            <KButton secondary label="Install an offline voice" onPress={()=>{
+              void NativeModules.KiraStudy.installVoice().catch(()=>fail("Open Android text-to-speech settings to add an English voice."));
+            }}/>}
           <KButton label="Retry audio" secondary onPress={() => go(index, position.current?.seconds, true)} />
           {remote && Platform.OS === "android" && (
             <KButton
@@ -281,9 +317,7 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
           onPress={() => (paused ? go(index, position.current?.seconds) : stop())}
         />
       )}
-      {ready && !complete && parts.length > 1 && (
-        <Text style={{ color: muted, fontFamily: t.font.body, lineHeight: 21 }}>{part?.segment.text}</Text>
-      )}
+
     </View>
   );
 }

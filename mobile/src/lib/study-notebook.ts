@@ -232,7 +232,7 @@ export function notebookInput(book: Book, kind: Kind | "chat", question: string,
   const selected = book.sources.filter((s) => s.selected);
   if (!selected.length) throw new Error("Choose at least one source first.");
   if (selected.length > 12) throw new Error("Choose up to 12 sources at a time.");
-  const task = kind === "chat" ? question.trim() : kind==="audio" && narration ? narration : directions[kind];
+  const task = kind === "chat" ? question.trim() : kind==="audio" && narration ? narration : directions[kind]+(question.trim()?"\nFocus and style, preserving the required output format: "+question.trim().slice(0,900):"");
   if (!task || task.length > 3000) throw new Error("Enter a question up to 3,000 characters.");
   // Keep follow-ups scoped to this exact selection. No prior thread or disabled source travels with the request.
   const refs = selected.map((s) => s.id);
@@ -253,6 +253,7 @@ export function notebookInput(book: Book, kind: Kind | "chat", question: string,
     (!coaching && (kind === "chat" || kind === "report" || kind === "summary")
       ? " Cite source numbers in square brackets, such as [1]. Include a page when supplied, e.g. [1, p. 4]. Never invent a page or infer an unreadable value."
       : "") +
+    (kind==="chat"?"\nTeach from what I already know. For new concepts, connect one familiar idea to the new one, explain where the comparison stops, work through a concrete example and offer a short check. Match requests for a gist or gossip with friendly storytelling while keeping facts precise. For a quick follow-up, answer it directly.":"") +
     context +
     "\n\n";
   // "One more like that" says little by itself. The answer before it holds the question that is meant.

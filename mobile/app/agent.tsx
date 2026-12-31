@@ -1,5 +1,6 @@
 import { WorkspaceAccess } from "@/src/components/creator-access";
 import { CatalogueFilter } from "@/src/components/catalogue-filter";
+import { AgentBalance } from "@/src/components/agent-balance";
 import {VendorAnalytics} from "@/src/components/vendor-analytics";
 import { useLiveRefresh } from "@/src/lib/live-updates";
 import {shareAgentLocation} from '@/src/lib/agent-location';
@@ -7,7 +8,7 @@ import { BrandSwitch } from "@/src/components/brand-switch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
-import { Alert, AppState, Linking, Pressable, Text, View } from "react-native";
+import { Alert, AppState, Image, Linking, Pressable, Text, View } from "react-native";
 import { Ionicons } from '@expo/vector-icons';
 import { MediaImage } from '@/src/components/media-image';
 import { RetryIconButton } from '@/src/components/retry-icon-button';
@@ -26,6 +27,7 @@ import { useAuth } from "@/src/auth/auth-context";
 import { HeaderMenu } from "@/src/components/header-menu";
 import { ScreenSkeleton } from "@/src/components/skeleton";
 type Item = {
+  order_id?: string;
   id: string;
   title?: string;resource_type?:string; course_code?:string; subject?:string; updated_at?:string;
   name?: string;
@@ -174,7 +176,7 @@ function AccountAgentDashboard() {
     if(role!=='RIDER'||!online||!profile?.id)return;
     let active=true,pending=false;
     const refresh=async()=>{if(!active||pending||AppState.currentState!=='active')return;pending=true;try{await shareAgentLocation(profile.id,false);if(active)setLocationStatus('Current location shared while this screen is open.');}catch(e){if(active)setLocationStatus(e instanceof Error?e.message:'Refresh your location for rider routes.');}finally{pending=false;}};
-    void refresh();const timer=setInterval(()=>void refresh(),30000);return()=>{active=false;clearInterval(timer);};
+    void refresh();const timer=setInterval(()=>void refresh(),15000);return()=>{active=false;clearInterval(timer);};
   },[role,online,profile?.id]));
   useLiveRefresh("/v1/agents", () => load().catch(e => { setLoadError(e.message); setReady(true); }), 90_000, role === "RIDER");
   async function refreshPosition(){if(!profile)return;setBusy(true);try{await shareAgentLocation(profile.id);setLocationStatus('Current location shared for delivery routes.');}catch(e){toast(e instanceof Error?e.message:'Location could not refresh.','error');}finally{setBusy(false);}}
@@ -191,6 +193,7 @@ function AccountAgentDashboard() {
       setSelected(null);
       setCode("");
       setRideTab(type === "complete" ? "HISTORY" : "ACTIVE");
+      if(type==="reserve"&&profile)void shareAgentLocation(profile.id,false,true).catch(()=>setLocationStatus("Refresh your location to start live tracking."));
       toast("Delivery updated", "success");
       await load().catch(error=>setLoadError(error instanceof Error ? error.message : "Refresh to see the updated delivery."));
     } catch (e) {
@@ -247,9 +250,9 @@ function AccountAgentDashboard() {
       title={
         seller
           ? "Seller dashboard"
-          : role === "TUTOR"
+          : role === "TUTOR" || requested === "TUTOR"
             ? "Tutor dashboard"
-            : role === "RIDER"
+            : role === "RIDER" || requested === "RIDER"
               ? "Rider dashboard"
               : "Your workspaces"
       }
@@ -280,6 +283,7 @@ function AccountAgentDashboard() {
             <Text style={{flex:1,color:"#FFF9F1",fontFamily:theme.font.displayStrong,fontSize:23}}>{profile.display_name}</Text>
             {withdraw}
           </View>
+          <AgentBalance key={profile.id} role={role}/>
           {ready && !loadError ? <View style={{flexDirection:'row'}}>
             {([
               ['Materials',tutorMaterials],['Sessions',items.length-tutorMaterials],['Published',items.filter(item=>item.status==='PUBLISHED').length]
@@ -322,9 +326,10 @@ function AccountAgentDashboard() {
               </Pressable> : ready ? <BrandSwitch label="Online for deliveries" value={online} onValueChange={value=>void availability(value)}
                 disabled={busy || temporarilySuspended || (!online && ridesSuspended)} /> : null}
             </View>
-            {!seller && ready && <Text style={{fontFamily:theme.font.body,color:"#E2F2EA",fontSize:12,lineHeight:18}}>
+            <AgentBalance key={profile.id} role={profile.agent_type}/>
+            {!seller && ready && <View style={{flexDirection:"row",alignItems:"center",gap:12}}>{withdraw}<Text style={{fontFamily:theme.font.body,color:"#E2F2EA",fontSize:12,lineHeight:18,flex:1}}>
               {online ? locationStatus : "Go online to share your location and accept rides."}
-            </Text>}
+            </Text></View>}
           </View>
           <View style={{flexDirection:"row",paddingVertical:7,paddingHorizontal:4}}>
             {[
@@ -371,15 +376,17 @@ function AccountAgentDashboard() {
         </View>
       )}
       {caps.ready && !role && !caps.error && (
-        <View style={{gap:16,paddingTop:24}}>
-          <Text style={{color:theme.accentText,fontFamily:theme.font.semibold,letterSpacing:1.8,fontSize:11}}>KAMPUSONE  /  {requested==="TUTOR"?"TEACH":requested==="RIDER"?"DELIVER":"SELL"}</Text>
+        <View style={{gap:16,paddingTop:8}}>
+          <Image source={requested==="TUTOR" ? require("../assets/brand-scenes/tutorials.png") : requested==="RIDER" ? require("../assets/brand-scenes/rider.png") : require("../assets/brand-scenes/campus-life.png")}
+            resizeMode="cover" style={{width:"100%",height:185,borderRadius:22,backgroundColor:theme.surfaceTint}}/>
+          <Text style={{color:theme.accentText,fontFamily:theme.font.semibold,fontSize:13}}>{requested==="TUTOR"?"Teaching profile":requested==="RIDER"?"Rider application":"Business profile"}</Text>
           <Text style={{fontFamily:theme.font.displayStrong,fontSize:30,color:theme.text}}>{requested==="TUTOR"?"Make a lesson your own.":requested==="RIDER"?"Deliver on campus.":"Open your campus shop."}</Text>
           <Text style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:16,lineHeight:24}}>{requested==="RIDER"?"Send in an application and track its review.":"Choose a name and photo just for this profile. Start with five "+(requested==="TUTOR"?"lessons or materials":"products")+", then verify your identity to publish more."}</Text>
           <ToolButton label="Get started" onPress={()=>router.push({pathname:"/agent-join",params:{role:requested??"VENDOR"}})} />
         </View>
       )}
       {(role==="VENDOR"||role==="TUTOR") && profile && !temporarilySuspended && <WorkspaceAccess role={role}/> }
-      {(role==="VENDOR"||role==="TUTOR") && profile && <VendorAnalytics key={profile.id} tutor={role==="TUTOR"}/>}
+      {profile && <VendorAnalytics key={profile.id} tutor={role==="TUTOR"} rider={role==="RIDER"}/>}
       {role === "RIDER" && ridesSuspended ? (
         <View style={{ paddingVertical: 16 }}>
           <Text style={{ color: theme.text, fontFamily: theme.font.semibold }}>
@@ -567,6 +574,8 @@ function AccountAgentDashboard() {
                 ) : null}
               </View>
             ) : null}
+            {role==="RIDER"&&item.status==="AVAILABLE"&&<Text style={{fontFamily:theme.font.body,fontSize:13,color:theme.textMuted}}>When you accept, your customer can see your location while you use the rider dashboard or map.</Text>}
+            {role==="RIDER"&&profile&&item.order_id&&["RESERVED","PICKED_UP"].includes(item.status)&&<ToolButton label="Open delivery map" onPress={()=>router.push({pathname:'/delivery-route',params:{orderId:item.order_id!,profileId:profile.id}})}/>}
             {role==="RIDER" && ["AVAILABLE","RESERVED"].includes(item.status) && <Pressable accessibilityRole="button"
               accessibilityLabel={"Review pickup route for " + (item.vendor_name??item.zone_name??"delivery")}
               onPress={()=>void reviewPickup(item)} disabled={busy||temporarilySuspended}

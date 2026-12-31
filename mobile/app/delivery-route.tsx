@@ -6,7 +6,16 @@ import {CampusMapSurface,type MapPayload} from '@/src/components/campus-map-surf
 import {api} from '@/src/lib/api';
 import {useAppearance} from '@/src/lib/appearance';
 type Route={campusId:string;centre:[number,number];distanceMetres:number;geometry:unknown;quotedDeliveryRoute:{distanceMetres:number;geometry:unknown}|null;pickupName:string;pricingNote:string};
+import {OrderMap} from '@/src/components/order-map';
+import {useAuth} from '@/src/auth/auth-context';
+import {cacheScopeForUser} from '@/src/lib/request-policy';
 export default function DeliveryRoute(){
+ const {orderId,profileId}=useLocalSearchParams<{orderId?:string;profileId?:string}>();
+ const {user}=useAuth();
+ if(!user)return null;
+ return orderId?<OrderMap key={cacheScopeForUser(user)+orderId} orderId={orderId} profileId={profileId}/>:<PickupPreview/>;
+}
+function PickupPreview(){
  const {jobId}=useLocalSearchParams<{jobId:string}>(),{theme}=useAppearance(),insets=useSafeAreaInsets();
  const [route,setRoute]=useState<Route|null>(null),[error,setError]=useState(''),[leg,setLeg]=useState<'pickup'|'customer'>('pickup'),[attempt,setAttempt]=useState(0);
  useEffect(()=>{let active=true;void api<{route:Route}>(`/v1/agents/deliveries/${jobId}/route`).then(r=>{if(active){setRoute(r.route);setError('');}}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[jobId,attempt]);

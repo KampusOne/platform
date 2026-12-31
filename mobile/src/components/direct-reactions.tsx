@@ -7,6 +7,8 @@ import { File, Paths } from "expo-file-system";
 import { randomUUID } from "expo-crypto";
 import { Reveal, useInk } from "./kira-design";
 import { gifNames, reactionGif, type ReactionGif } from "@/src/lib/chat-gifs";
+import { giphyReference, type GiphyRef } from "@/src/lib/giphy";
+import { GiphyMessage, GiphySearchButton } from "./giphy";
 import { useReducedMotionPreference } from "./visual-system";
 
 // The sticker's accessible text also works as a fallback in older clients.
@@ -22,7 +24,7 @@ export const stickers = [
 ] as const;
 type Sticker = (typeof stickers)[number];
 export function findSticker(text: string) {
-  return stickers.find(([icon, title]) => text === icon + " " + title);
+  return stickers.find(([icon, title]) => text === icon + " " + title) ?? giphyReference(text);
 }
 
 const motifs = {
@@ -35,7 +37,11 @@ const motifs = {
   "You got this": "rocket-outline",
   "Too funny": "happy-outline",
 } as const;
-export function DirectSticker({ sticker, small = false }: { sticker: Sticker; small?: boolean }) {
+export function DirectSticker({ sticker, small = false }: { sticker: Sticker | GiphyRef; small?: boolean }) {
+  if ("source" in sticker) return <GiphyMessage key={sticker.id} item={sticker} />;
+  return <LocalSticker sticker={sticker} small={small} />;
+}
+function LocalSticker({ sticker, small }: { sticker: Sticker; small: boolean }) {
   const { t } = useInk();
   const [, title, color] = sticker;
   const { width } = useWindowDimensions();
@@ -235,6 +241,7 @@ export function ReactionTray({
         </View>
       )}
       </Reveal>
+      <GiphySearchButton kind={active === "Stickers" ? "Sticker" : "GIF"} onSelect={onSticker} />
     </View>
   );
 }

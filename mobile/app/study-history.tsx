@@ -1,3 +1,4 @@
+import { HeaderMenu } from "@/src/components/header-menu";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Modal, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -97,12 +98,10 @@ function Timer({ base, name }: { base: string; name: string }) {
   }, [focused, load]);
   const pathname = usePathname();
   const [disconnected, setDisconnected] = useState(false);
-  const foreground = pathname === "/study-history" || pathname === "/ai";
-  // Native back, stack resets and swipe-to-dismiss must all use the same
-  // confirmation. A push to Kira leaves this screen mounted underneath it.
-  usePreventRemove(!!session || busy, () => {
-    if (session && !busy) confirm(true);
-  });
+  const foreground = pathname === "/study-history" || pathname === "/ai" || pathname === "/calculator";
+  // Back and swipe stay silent during reading. Only an explicit menu
+  // action may stop the session. Kira and Calculator open over the timer.
+  usePreventRemove(!!session || busy, () => {});
   useEffect(() => {
     if (!session || foreground || pathname === "/restricted" || pathname === "/alarm-ring") return;
     if (router.canGoBack()) router.back();
@@ -213,31 +212,23 @@ function Timer({ base, name }: { base: string; name: string }) {
             >
               {studyClock(elapsed)}
             </Text>
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy}
-              onPress={() => {
-                fail("");
-                confirm(true);
-              }}
-              style={({ pressed }) => ({
-                marginTop: 36,
-                borderRadius: 32,
-                minWidth: 150,
-                minHeight: 54,
-                alignItems: "center",
-                justifyContent: "center",
-                backgroundColor: t.surface,
-                borderWidth: 1,
-                borderColor: line,
-                opacity: pressed ? 0.7 : 1,
-              })}
-            >
-              <Text style={{ ...label, color: clay, fontSize: 17 }}>End reading</Text>
-            </Pressable>
+            <View style={{ position: "absolute", right: 16, top: 12 }}>
+              <HeaderMenu
+                label="Study session options"
+                dropdown
+                disabled={busy}
+                trigger={<Ionicons name="ellipsis-horizontal" size={25} color={ink} />}
+                items={[{
+                  label: "End study session",
+                  icon: "stop-circle-outline",
+                  onPress: () => { fail(""); confirm(true); },
+                }]}
+              />
+            </View>
             {disconnected && !ask && <Hint retry={() => void load()}>Reconnecting. Only time confirmed by the server will be saved.</Hint>}
             {!!error && !ask && <Hint retry={() => void load()}>{error}</Hint>}
             <StudyFloat key={session.id} />
+            <StudyFloat calculator key={session.id+"-calculator"} />
           </LinearGradient>
         ) : (
           <>
@@ -312,7 +303,7 @@ function Timer({ base, name }: { base: string; name: string }) {
                     disabled={busy}
                   />
                   <Text style={{ ...sub, textAlign: "center", maxWidth: 280 }}>
-                    Keep the timer or Kira open while reading. After 90 seconds away, only your last synced time is saved.
+                    Stay on the timer, Kira or Calculator while reading. After 90 seconds away, only your last synced time is saved.
                   </Text>
                 </>
               )}
@@ -325,21 +316,25 @@ function Timer({ base, name }: { base: string; name: string }) {
               accessibilityViewIsModal
               style={{
                 gap: 14,
-                padding: 20,
+                padding: 24,
                 width: "100%",
                 maxWidth: 410,
                 alignSelf: "center",
-                borderRadius: 20,
+                borderRadius: 26,
                 backgroundColor: t.surface,
               }}
             >
+              <View style={{ ...row, gap: 9 }}>
+                <Ionicons name="time-outline" size={21} color={clay} />
+                <Text style={{ ...label, color: clay, fontVariant: ["tabular-nums"] }}>{studyClock(elapsed)}</Text>
+              </View>
               <Text style={title}>End study session?</Text>
               <Text style={copy}>
-                Save {studyClock(elapsed)} to {name} and update your study stats.
+                Your reading time will be saved to {name} and added to your study stats.
               </Text>
               {!!error && <Hint>{error}</Hint>}
               <View style={{ ...row, justifyContent: "flex-end", flexWrap: "wrap" }}>
-                <Action text="Cancel" variant="link" disabled={busy} onPress={close} />
+                <Action text="Keep reading" variant="link" disabled={busy} onPress={close} />
                 <Action
                   text={busy ? "Saving…" : "End and save"}
                   disabled={busy}

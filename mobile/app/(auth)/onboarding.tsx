@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { BackHandler, Image, Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
-import { router, useFocusEffect } from "expo-router";
+import { Redirect, router, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "@/src/auth/auth-context";
 import { AuthField, AuthShell, FormError, PrimaryButton, TextLink } from "@/src/components/auth-ui";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
-import { api, ApiError, authApi } from "@/src/lib/api";
+import { api, ApiError, authApi, invalidateApiReads } from "@/src/lib/api";
 import { writeCache } from "@/src/lib/device-cache";
 import { useOwnedDraftSave } from "@/src/lib/use-owned-draft-save";
 import { useOwnedDraftRestore } from "@/src/lib/use-owned-draft-restore";
@@ -15,7 +15,7 @@ import { DraftRecovery } from "@/src/components/draft-recovery";
 import { cacheScopeForUser } from "@/src/lib/request-policy";
 import { useReducedMotionPreference } from "@/src/components/visual-system";
 import { SlideIn } from "@/src/components/slide-in";
-import { InlineLoading } from "@/src/components/skeleton";
+import { ListSkeleton } from "@/src/components/skeleton";
 import { Selector, useAcademicDirectory } from "@/src/components/academic-selector";
 import {
   academicChoices,
@@ -60,13 +60,46 @@ const admissions = admissionChoices(thisYear);
 type Missing = "FACULTY" | "DEPARTMENT" | "PROGRAMME" | "";
 
 export default function OnboardingScreen() {
-  const { user } = useAuth();
-  return <OnboardingForm key={user ? cacheScopeForUser(user) : "signed-out"} />;
+  const { user, profile, state } = useAuth();
+  const [savedFor, setSavedFor] = useState<string>();
+  if (state === "anonymous") return <Redirect href="/(auth)/sign-in" />;
+  // The refresh changes universityId (and therefore the form's cache key).
+  // Once the PATCH has committed, never remount step 1 for that account.
+  if (user && profile?.id === user.id && profile.onboarding_completed_at) return <Redirect href="/" />;
+  if (user && savedFor === user.id) return <CompletingProfile key={user.id} />;
+  return <OnboardingForm key={user ? cacheScopeForUser(user) : "signed-out"} saved={setSavedFor} />;
 }
-function OnboardingForm() {
+function CompletingProfile() {
+  const { reloadProfile, signOut } = useAuth();
+  const [retry, setRetry] = useState(0);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setFailed(false);
+    void (async () => {
+      // Refresh normally starts its own profile read. Use the explicit read as
+      // a fallback when the session cannot refresh or the profile is still stale.
+      invalidateApiReads(["/v1/student/me"]);
+      await authApi.refresh().catch(() => null);
+      if (active) await reloadProfile().catch(() => undefined);
+      if (active) setFailed(true);
+    })();
+    return () => { active = false; };
+  }, [reloadProfile, retry]);
+  return (
+    <AuthShell gradient title="Your profile is saved"
+      subtitle={failed ? "Reconnect to open your profile." : "Opening your profile…"}>
+      {failed ? <>
+        <PrimaryButton onPress={() => setRetry(value => value + 1)}>Try again</PrimaryButton>
+        <TextLink onPress={() => void signOut().then(done => { if (done) router.replace("/(auth)/sign-in"); })}>Sign out</TextLink>
+      </> : <ListSkeleton count={2} />}
+    </AuthShell>
+  );
+}
+function OnboardingForm({ saved }: { saved: (owner: string) => void }) {
   const { theme, styles } = useThemeStyles(createStyles);
   const reduced = useReducedMotionPreference();
-  const { profile, user, reloadProfile, signOut } = useAuth();
+  const { profile, user, signOut } = useAuth();
   const directory = useAcademicDirectory();
   const [step, setStep] = useState(0),
     [direction, setDirection] = useState(1);
@@ -325,18 +358,16 @@ function OnboardingForm() {
       });
       draftSave.discard();
       await writeCache(draftKey, null).catch(() => {});
-      await authApi.refresh().catch(() => null);
-      await reloadProfile();
-      router.replace("/");
+      if (user) saved(user.id);
     } catch (caught) {
       if (
         caught instanceof ApiError &&
         caught.code === "CONFLICT" &&
         caught.message.includes("Setup is complete")
       ) {
-        await reloadProfile()
-          .then(() => router.replace("/"))
-          .catch(() => setError("Reconnect to load your completed profile."));
+        draftSave.discard();
+        await writeCache(draftKey, null).catch(() => {});
+        if (user) saved(user.id);
       } else setError(caught instanceof Error ? caught.message : "Your profile could not be completed.");
     } finally {
       setLoading(false);
@@ -470,8 +501,8 @@ function OnboardingForm() {
         )}
         {step >= 2 && step <= 5 && (
           <>
-            {directory.loading ? (
-              <InlineLoading />
+            {directory.loading && !directory.catalog ? (
+              <ListSkeleton count={3} />
             ) : directory.error ? (
               <View style={{ marginBottom: 12 }}>
                 <FormError

@@ -1,5 +1,7 @@
 import { useActiveScreen } from "@/src/lib/use-active-screen";
-import {FlatList,ScrollView} from 'react-native';
+import {observeWalk,type WalkSample} from '@/src/lib/walk-preference';
+import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
+import {Alert,FlatList} from 'react-native';
 import { KeyboardModal as Modal } from '@/src/components/keyboard-viewport';
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
@@ -34,7 +36,7 @@ function coordinates(place:CampusPlace):MapCoordinate|null{
 }
 export default function CampusMap(){
   const activeScreen=useActiveScreen();
-  const {profile}=useAuth(),{theme,styles}=useThemeStyles(makeStyles),insets=useSafeAreaInsets(),location=useCampusLocation(),reducedMotion=useReducedMotionPreference();
+  const {profile,user}=useAuth(),{theme,styles}=useThemeStyles(makeStyles),insets=useSafeAreaInsets(),location=useCampusLocation(),reducedMotion=useReducedMotionPreference();
   const [selection,setUniversityId]=useState(''),[schools,setSchools]=useState<School[]>(atlasSchools),[schoolPicker,setSchoolPicker]=useState(false),[schoolQuery,setSchoolQuery]=useState('');
   const universityId=selection||profile?.university_id||'';
   const [selected,setCampusId]=useState('');
@@ -93,6 +95,22 @@ export default function CampusMap(){
   },[destination?.placeId]);
   // Ignore tiny GPS changes. Selecting a campus start never depends on GPS permission.
   const originBucket=useCurrent?'current':origin?`${origin.coordinate[0].toFixed(4)},${origin.coordinate[1].toFixed(4)}`:'';
+  const walked=useRef<WalkSample|null>(null);
+  useEffect(()=>{walked.current=null;},[campusId,destination?.placeId,useCurrent,user?.id]);
+  useEffect(()=>{
+    const sample=walked.current;
+    if(!sample||!activeScreen||!useCurrent||!live||!locationReady||!current)return;
+    const voteFor=observeWalk(sample,live,current.accuracy??999);
+    if(!voteFor)return;
+    Alert.alert('Recommend your walk?', 'Help others find the mapped alternative you followed. KampusOne counts one choice per account for 30 days. Your GPS trail stays on this phone.',[
+      {text:'No thanks',style:'cancel'},
+      {text:'Recommend',onPress:()=>{
+        if(walked.current!==sample)return;
+        void api('/v1/maps/route',{method:'POST',body:JSON.stringify({campusId,origin:sample.origin,destinationId:sample.destinationId,voteFor})})
+          .catch(()=>Alert.alert('Could not recommend this walk','The route may have changed or your connection was interrupted.'));
+      }},
+    ]);
+  },[live,activeScreen,locationReady,useCurrent,current,campusId]);
   const destinationBucket=destination?`${destination.coordinate[0]},${destination.coordinate[1]},${destination.placeId??''}`:'';
   useEffect(()=>{
     let active=true;
@@ -136,6 +154,10 @@ export default function CampusMap(){
         setRouteError('Your GPS position changed while directions were loading. Recalculating…');
         setAttempt(value=>value+1);
         return;
+      }
+      if(canRouteOnline&&useCurrent&&databasePlace(destination.placeId)&&destination.placeId&&!walked.current&&result.alternatives?.some(r=>r.voteKey)){
+        walked.current={routes:[result,...result.alternatives],origin:requestedOrigin,destinationId:destination.placeId,
+          furthest:[],hits:[],done:false};
       }
       setRouteChoices([result,...(result.alternatives??[])]);
       setRouteChoice(0);activePath.current=result;activeOrigin.current=requestedOrigin;

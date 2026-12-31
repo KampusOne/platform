@@ -113,3 +113,23 @@ export async function prepareSpeech(segment: Segment, remote: boolean, signal: A
     throw error;
   }
 }
+
+export function saveLessonAudio(audio:string){
+  if(!mediaIndexKey())throw Error("Sign in to play your lesson.");
+  if(Platform.OS==="web")return "data:audio/mpeg;base64,"+audio;
+  const folder=(directory??=new Directory(Paths.cache,"kira-narration"));
+  if(!folder.exists)folder.create({intermediates:true,idempotent:true});
+  const file=new File(folder,Crypto.randomUUID()+".mp3");
+  file.create();
+  try {file.write(audio,{encoding:"base64"});return file.uri;}
+  catch(error){if(file.exists)file.delete();throw error;}
+}
+
+
+export function releaseLessonAudio(uri: string) {
+  if (!directory || Platform.OS === "web" || !uri.startsWith(directory.uri)) return;
+  try {
+    const file = new File(uri);
+    if (file.exists) file.delete();
+  } catch { /* The OS already evicted this disposable playback copy. */ }
+}

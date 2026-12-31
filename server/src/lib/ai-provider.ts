@@ -398,7 +398,7 @@ async function transcribeWithGroq(config: ReturnType<typeof transcriptionConfigu
   form.append("model", config.groqModel);
   form.append("response_format", "json");
   form.append("temperature", "0");
-  form.append("prompt", "Transcribe a university student's speech faithfully. Preserve names, course codes, numbers, formulas, Nigerian and other accents, hesitations, and non-standard English instead of correcting the speaker.");
+  // Whisper treats an optional prompt as prior speech and may echo it during a pause.
   try {
     const response = await fetcher("https://api.groq.com/openai/v1/audio/transcriptions", {
       method: "POST",
@@ -409,6 +409,7 @@ async function transcribeWithGroq(config: ReturnType<typeof transcriptionConfigu
     if (!response.ok) { void response.body?.cancel().catch(() => undefined); return { ok: false, status: response.status }; }
     const payload = await response.json() as { text?: unknown };
     const text = typeof payload.text === "string" ? payload.text.trim() : "";
+    if (/preserve names,? course codes,? numbers,? formulas|instead of correcting the speaker|transcribe a university student.s speech faithfully/i.test(text)) return { ok: false, status: 422 };
     return text ? { ok: true, text } : { ok: false, status: 422 };
   } catch (error) {
     return { ok: false, timedOut: error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name) };

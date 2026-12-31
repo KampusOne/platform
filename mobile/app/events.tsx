@@ -1,3 +1,6 @@
+import { OrganizerPayout } from "@/src/components/organizer-payout";
+import { OrganiserBalance } from "@/src/components/organiser-balance";
+import { LikeHeart, likeRed } from "@/src/components/like-heart";
 import { useState, useRef, useCallback, useEffect } from "react";
 import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
@@ -196,12 +199,8 @@ function Reactions({ event, update }: { event: EventRow; update: (value: Likes) 
         onPress={() => void like()}
         style={{ ...row, minHeight: 44, minWidth: 44, gap: 5, opacity: busy ? 0.45 : 1 }}
       >
-        <Ionicons
-          name={event.liked ? "heart" : "heart-outline"}
-          size={21}
-          color={event.liked ? clay : muted}
-        />
-        <Text style={{ ...sub, color: event.liked ? clay : muted }}>{event.likes}</Text>
+        <LikeHeart active={Boolean(event.liked)} size={21} idle={muted} />
+        <Text style={{ ...sub, color: event.liked ? likeRed : muted }}>{event.likes}</Text>
       </Pressable>
       {!event.started && <Pressable
         accessibilityRole="button" accessibilityLabel={event.wishlisted ? "Remove from wishlist" : "Add to wishlist"}
@@ -478,7 +477,7 @@ function Directory({initial}: {initial: Browse}) {
                   {e.closed ? " · Sales closed" : ""}
                 </Text>
                 {dashboard && e.payable_kobo !== null && (
-                  <Text style={label}>{money(Number(e.payable_kobo) / 100)} payable</Text>
+                  <Text style={label}>{money(Number(e.payable_kobo) / 100)} collected</Text>
                 )}
               </View>
               <Ionicons name="chevron-forward" color={muted} size={18} />
@@ -716,15 +715,11 @@ function Sales({ event, collection }: { event: Details; collection: string }) {
   return (
     <View style={card}>
       <Text style={{ ...label, color: clay }}>Organiser dashboard</Text>
-      <Text style={title}>{money(Number(event.payable_kobo) / 100)} payable</Text>
+      <Text style={title}>{money(Number(event.payable_kobo) / 100)} collected</Text>
       <Text style={sub}>
         {event.sold} verified tickets · {event.started || event.closed ? "Sales closed" : "On sale"}
       </Text>
-      {!!event.sold && (
-        <Hint>
-          Pending settlement. This amount comes from confirmed receipts. A payout has yet to be recorded.
-        </Hint>
-      )}
+      <OrganizerPayout key={collection} collection={collection} legacy={<OrganiserBalance collection={collection} tickets/>}/>
       <Text style={label}>Ticket buyers</Text>
       {!event.sold ? (
         <Text style={sub}>No confirmed payments yet.</Text>
@@ -875,17 +870,19 @@ function Editor({ owner }: { owner: string }) {
     const tasks = photos.map(p=>({...p}));
     queuePublication({
       title: "Event · " + draft.title.trim(),
-      run: async (progress, signal) => {
+      run: async (progress, signal, setStage) => {
+        if (tasks.length) setStage("Uploading");
         let complete=draft.images.length;
         const pending=await Promise.all(tasks.map(async p=>{
           if (!p.uploaded) {
             if (p.error) { p.promise = uploadPostMedia(p.image); delete p.error; }
             try { p.uploaded = await p.promise; } catch(error) { p.error=errorText(error); throw error; }
           }
-          progress(.85*(++complete/total));
+          progress(++complete/total);
           return p.uploaded;
         }));
         if (signal.aborted || getDeviceCacheRevision()!==revision || !isDeviceCacheOwner(owner)) throw Error("Event cancelled.");
+        setStage("Publishing");
         const payload=eventPayload({...draft,images:[...draft.images,...pending]},start);
         const result=await api<{id:string}>("/v1/events",{method:"POST",signal,body:JSON.stringify(payload),timeoutMs:45000});
         if (!validSharedId(result.id)) throw Error("Couldn’t confirm this event. Retry to check publication.");

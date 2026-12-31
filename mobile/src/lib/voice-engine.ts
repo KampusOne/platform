@@ -1,4 +1,10 @@
 import type { CallLink, CallQuality, CallSignal, IceServer, SignalData } from "./call-peer";
+export type PeerPass = {
+  url: string;
+  ticket: string;
+  expires: number;
+  iceServers: {urls:string[]; username?:string; credential?:string}[];
+};
 export type VoiceKind = "direct" | "group";
 export type Member = { id: string; name: string; imageUrl: string | null; muted: boolean };
 export type VoiceRoom = {

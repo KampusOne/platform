@@ -12,7 +12,7 @@ type IconName = keyof typeof Ionicons.glyphMap;
 // This describes the current screen, never the payment provider's decision.
 export function CheckoutSteps({ step }: { step: 1 | 2 | 3 }) {
   const { styles } = useThemeStyles(makeStyles);
-  const steps = ["Review", "Pay", "Confirm"];
+  const steps = ["Preview", "Pay", "Confirm"];
   return (
     <View
       accessible
@@ -20,12 +20,12 @@ export function CheckoutSteps({ step }: { step: 1 | 2 | 3 }) {
       style={styles.steps}
     >
       {steps.map((label, index) => (
-        <View key={label} style={[styles.step, index > 0 && styles.nextStep]}>
-          {index > 0 && <View style={styles.connector} />}
-          <View style={[styles.number, step === index + 1 && styles.current]}>
-            <Text style={[styles.digit, step === index + 1 && styles.currentDigit]}>{index + 1}</Text>
+        <View key={label} style={styles.step}>
+          {index>0 && <View style={[styles.connector,index<step && styles.complete]} />}
+          <View style={[styles.number, step >= index + 1 && styles.current]}>
+            {index+1<step ? <Ionicons name="checkmark" size={15} color="#fff" /> : <Text style={[styles.digit, step === index + 1 && styles.currentDigit]}>{index + 1}</Text>}
           </View>
-          <Text style={[styles.caption, step === index + 1 && styles.activeCaption]}>{label}</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.caption, step === index + 1 && styles.activeCaption]}>{label}</Text>
         </View>
       ))}
     </View>
@@ -107,8 +107,8 @@ export function ReceiptSeal({ icon, tone }: { icon: IconName; tone: string }) {
 }
 
 export function CheckoutHeader({
-  onClose, loading, host,
-}: { onClose: () => void; loading: boolean; host?: string }) {
+  onClose, onPaid, loading, host,
+}: { onClose: () => void; onPaid?: () => void; loading: boolean; host?: string }) {
   const { theme, styles } = useThemeStyles(makeStyles);
   return (
     <LinearGradient colors={[theme.surfaceTint,theme.surface]} start={{x:0,y:0}} end={{x:1,y:0}} style={styles.chrome}>
@@ -125,7 +125,7 @@ export function CheckoutHeader({
       </View>
       {loading && <InlineLoading color={theme.accentText} size={16} />}
       <Pressable accessibilityRole="button" accessibilityLabel="I have paid, check payment status"
-        onPress={onClose} style={({ pressed }) => [styles.paid, pressed && styles.pressed]}>
+        onPress={onPaid??onClose} style={({ pressed }) => [styles.paid, pressed && styles.pressed]}>
         <Text style={styles.link}>I have paid</Text>
       </Pressable>
     </LinearGradient>
@@ -156,9 +156,9 @@ export function PaymentProblem({
 
 const makeStyles = (t: Theme) => StyleSheet.create({
   steps: { flexDirection: "row", alignItems: "center", paddingHorizontal: 1, paddingBottom: 20 },
-  step: { flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 1 },
-  nextStep: { flexGrow: 1 },
-  connector: { height: 1, backgroundColor: t.border, flex: 1, marginHorizontal: 3 },
+  step: { flex: 1, minWidth: 0, alignItems: "center", gap: 7 },
+  complete: { backgroundColor: t.deepBrand },
+  connector: { position:"absolute", top:11, left:"-30%", width:"60%", height:2, borderRadius:1, backgroundColor:t.border },
   number: { width: 23, height: 23, borderRadius: 12, backgroundColor: t.surfaceMuted, alignItems: "center", justifyContent: "center" },
   current: { backgroundColor: t.deepBrand },
   digit: { color: t.textMuted, fontFamily: t.font.bold, fontSize: 11 },

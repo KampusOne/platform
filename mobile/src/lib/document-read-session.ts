@@ -7,9 +7,9 @@ export const localPdfLimit = 24 * 1024 * 1024;
 const chunkSize = 192 * 1024;
 export type DocumentReadRequest = {
   id: number; mediaId: string; name: string; url: string; type: string; query: string; maxPages: number;
-  localSize?: number; review?: boolean; privateScan?: boolean;
+  localSize?: number; review?: boolean; privateScan?: boolean; resultPage?: number;
 };
-type ReadResult = { text: string; pages: SourcePage[]; skipped: number; scanned: number };
+type ReadResult = { resultImage?: string; text: string; pages: SourcePage[]; skipped: number; scanned: number };
 type ChunkReader = (offset: number) => Promise<string>;
 
 let current: DocumentReadRequest | null = null;
@@ -46,8 +46,8 @@ export function finishDocumentRead(id: number, text?: string, error?: string, de
   resolveCurrent = undefined;
   rejectCurrent = undefined;
   listeners.forEach(listener => listener());
-  if (typeof text === "string" && text.trim() && text.length <= limit)
-    resolve?.({ text, pages: details?.pages ?? [], skipped: details?.skipped ?? 0, scanned: details?.scanned ?? 0 });
+  if (typeof text === "string" && (text.trim() || details?.resultImage) && text.length <= limit)
+    resolve?.({ text, pages: details?.pages ?? [], skipped: details?.skipped ?? 0, scanned: details?.scanned ?? 0, ...(details?.resultImage ? {resultImage:details.resultImage} : {}) });
   else reject?.(new Error(error || "This document could not be read. Attach a clear page as an image or a text export."));
 }
 
@@ -90,7 +90,7 @@ export async function readUploadedDocument(mediaId: string, name: string, type: 
 
 /** Read only the cached file chosen by the user. The WebView receives no file path or file access. */
 export async function readLocalDocument(uri: string, tier: string, signal?: AbortSignal,
-  progress?: (label: string) => void, review = false) {
+  progress?: (label: string) => void, review = false, resultPage?:number) {
   assertReady(signal);
   if (!deviceOcrAvailable()) throw new Error("On-device reading needs the updated Android app.");
   const revision = getDeviceCacheRevision();
@@ -114,7 +114,7 @@ export async function readLocalDocument(uri: string, tier: string, signal?: Abor
     return data;
   };
   return beginRead({ name: "", mediaId: "", url: "", type: "application/pdf", query: "", localSize: size,
-    maxPages: review ? 120 : tier === "pro" ? 300 : 150, review }, revision, signal, progress, read);
+    maxPages: review ? 120 : tier === "pro" ? 300 : 150, review, ...(resultPage!==undefined ? {resultPage} : {}) }, revision, signal, progress, read);
 }
 
 export async function transcribeDocumentPage(request: DocumentReadRequest, value: { page: number; image: string }) {
@@ -161,6 +161,14 @@ export function receiveReaderMessage(request: DocumentReadRequest, raw: string, 
       void transcribeDocumentPage(request, data).then(text => finish({ text }), error => finish({
         error: error instanceof Error ? error.message : "Could not read this page.",
       }));
+    }
+    if (data.type === "result" && request.localSize && request.resultPage!==undefined) {
+      if(data.page!==request.resultPage || !Number.isInteger(data.totalPages) || data.totalPages<data.page ||
+          typeof data.text!=="string" || data.text.length>45000 || typeof data.image!=="string" ||
+          data.image.length>2500000 || !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(data.image))
+        throw Error("Invalid PDF page.");
+      finishDocumentRead(request.id, data.text, undefined, {pages:[], skipped:0, scanned:0, resultImage:data.image});
+      return;
     }
     if (data.type === "result") {
       if (request.review && (!Array.isArray(data.pages) || !data.pages.length ||

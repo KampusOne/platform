@@ -6,7 +6,7 @@ const reminders=[
   {identifier:"k1.setup.classes",hour:16,title:"Add your timetable",body:"Import your timetable to get reminders before class.",path:"/timetable-import"}
 ];
 let queue=Promise.resolve();
-export function updateSetupNotices(owner:string|null,schoolMissing=false,classesMissing=false){
+export function updateSetupNotices(owner:string|null,schoolMissing=false,classesMissing:boolean | null=false){
   if(Platform.OS==="web")return;
   queue=queue.then(async()=>{
     const matches=()=>!owner||isDeviceCacheOwner(owner);
@@ -15,6 +15,7 @@ export function updateSetupNotices(owner:string|null,schoolMissing=false,classes
     const allowed=owner&&(await Notifications.getPermissionsAsync()).granted;
     for(const [i,r] of reminders.entries()){
       if(!matches())return;
+      if (i===1 && classesMissing===null && allowed) continue;
       const needs=allowed&&(i===0?schoolMissing:classesMissing);
       const old=schedules.find(n=>n.identifier===r.identifier);
       if(old&&!needs)await Notifications.cancelScheduledNotificationAsync(r.identifier);

@@ -40,7 +40,11 @@ const subjects = [
 ];
 type Part = { mediaId: string; title: string };
 const publishingMaterials = new Set<string>();
-type Transfer = { start():Promise<Part[]>; notify?:(progress:number)=>void };
+type Transfer = {
+  start():Promise<Part[]>;
+  notify?:(progress:number)=>void;
+  phase?: (stage:"Preparing video"|"Preparing file"|"Starting upload"|"Uploading"|"Checking file")=>void;
+};
 const formats = [
   { value: "VIDEO", name: "Video", icon: "videocam-outline" },
   { value: "PDF", name: "PDF", icon: "document-text-outline" },
@@ -200,11 +204,16 @@ function PublishEditor() {
               "File " + (n + 1) + " of " + assets.length + " · " + Math.round(value * 100) + "%",
             );
         };
+        const phase=(stage:import("@/src/lib/message-upload").UploadStage)=>{
+          if (stage==="Ready"||stage==="Paused"||stage==="Failed") return;
+          task.phase?.(stage);
+          if (current() && stage!=="Uploading") setProgress("File "+(n+1)+" of "+assets.length+" · "+stage);
+        };
         update(0);
         const id =
           selectedKind === "VIDEO"
-            ? await uploadTutorialVideo(owner, source, update)
-            : await uploadMessageFile(owner, source, update, "resource");
+            ? await uploadTutorialVideo(owner, source, update, phase)
+            : await uploadMessageFile(owner, source, update, "resource",undefined,undefined,phase);
         if (revision!==getDeviceCacheRevision())throw Error("Session changed.");
         if (added.has(id)) throw Error("This file is already in your playlist. Your other files are kept.");
         added.add(id);
@@ -272,17 +281,19 @@ function PublishEditor() {
       const key = snapshot.request.key;
       queuePublication({
         title:"Learning material",
-        run:async(progress,signal)=>{
+        run:async(progress,signal,setStage)=>{
           let activeDraft=snapshot;
           if(transfer){
-            transfer.notify=value=>progress(value*0.85);
+            setStage("Uploading");
+            transfer.notify=progress;
+            transfer.phase=setStage;
             const uploaded=await transfer.start();
             if(signal.aborted)return;
             body.parts=[...parts,...uploaded.filter(file=>!parts.some(item=>item.mediaId===file.mediaId))];
             activeDraft={...snapshot,parts:body.parts,request:{key,signature:JSON.stringify(body)}};
             if(JSON.stringify(await readOwnedDraft(draftKey,revision))===JSON.stringify(snapshot))await saved.persist(activeDraft);
           }
-          progress(0.9);
+          setStage("Publishing");
           if(signal.aborted)return;
           const result=await api<{id:string}>("/v1/agents/learning-publish",{
             method:"POST",signal,body:JSON.stringify({...body,requestId:key})

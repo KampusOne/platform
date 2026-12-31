@@ -124,7 +124,7 @@ function GpaRecord({ owner, level }: { owner: string; level: string }) {
       void refreshScreenRead<{ gradingScale: GradingScale }>(
         "/v1/learning/courses",
         ({ gradingScale }) => {
-          if (active) setScale(gradingScale && Object.keys(gradingScale).length ? gradingScale : null);
+          if (active) setScale(gradingScale && Object.keys(gradingScale).length ? {...gradingScale,ABS:0} : null);
         },
         () => {
           if (active) setScale(null);

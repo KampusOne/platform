@@ -1,8 +1,11 @@
+import { usePostBookmark } from "@/src/components/post-bookmark";
+import { LikeHeart, likeRed } from "@/src/components/like-heart";
 import { stagedVideoPost } from "@/src/lib/video-handoff";
 import {useSignedMedia} from '@/src/lib/signed-media';
 import { LessonGestures } from "@/src/components/lesson-gestures";
 import { VideoStage } from "@/src/components/video-stage";
-import { VideoTimeline } from "@/src/components/video-timeline";
+import { SocialVideoControls, socialSpeeds as speeds } from "@/src/components/social-video-controls";
+import { isFeedMuted, setFeedMuted } from "@/src/lib/feed-video-playback";
 import { LinearGradient } from "expo-linear-gradient";
 import { useEvent } from "expo";
 import { Ionicons } from "@expo/vector-icons";
@@ -38,9 +41,8 @@ import { ReplyComposer } from "@/src/components/reply-composer";
 import { useAuth } from "@/src/auth/auth-context";
 import { createVideoPlaybackLifecycle } from "@/src/lib/video-playback-lifecycle";
 import { createNativeMediaLifetime } from "@/src/lib/native-media-lifetime";
-import { postVideoSource, cachedVideoSource, appendVideoPage, FAST_VIDEO_BUFFER_OPTIONS } from "@/src/lib/video-source";
+import { postVideoSource, cachedVideoSource, appendVideoPage, videoIndexes, FAST_VIDEO_BUFFER_OPTIONS } from "@/src/lib/video-source";
 
-const speeds = [1, 1.25, 1.5, 2] as const;
 // Expo's web VideoView maps styles directly to DOM CSS. Keep this unregistered
 // and explicit so the video fills its stage rather than its intrinsic dimensions.
 const videoSurfaceStyle = { position: "absolute" as const, top: 0, left: 0, right: 0, bottom: 0, width: "100%" as const, height: "100%" as const };
@@ -57,12 +59,6 @@ type PersonResponse = {
   };
   isOwner: boolean;
 };
-
-function formatClock(value: number) {
-  if (!Number.isFinite(value) || value < 0) return "0:00";
-  const whole = Math.floor(value);
-  return String(Math.floor(whole / 60)) + ":" + String(whole % 60).padStart(2, "0");
-}
 
 function actionLabel(count: number) {
   return count > 0 ? compactCount(count) : "";
@@ -86,6 +82,7 @@ function trustedVideoUrl(value: string | undefined) {
 }
 
 export default function VideoViewerScreen() {
+  const saveBookmark = usePostBookmark();
   const { theme } = useAppearance();
   const { profile } = useAuth();
   const params = useLocalSearchParams<{
@@ -93,13 +90,14 @@ export default function VideoViewerScreen() {
     position?: string;
     muted?: string;
     url?: string;
+    mediaIndex?: string;
   }>();
   const originalId = validPostId(params.id) ? params.id : "";
-  const [selection, select] = useState<{ original: string; id: string; muted: boolean } | null>(null);
+  const [selection, select] = useState<{ original: string; id: string; mediaIndex: number | undefined } | null>(null);
   const currentSelection = selection?.original === originalId ? selection : undefined;
   const id = currentSelection?.id ?? originalId;
   const requestedPosition = currentSelection ? 0 : Math.max(0, Number(params.position ?? 0) || 0);
-  const requestedMuted = currentSelection?.muted ?? (params.muted !== "0");
+  const requestedMuted = useRef(isFeedMuted()).current;
   const requestedVideoUrl = currentSelection ? "" : trustedVideoUrl(
     typeof params.url === "string" ? params.url : undefined,
   );
@@ -143,8 +141,10 @@ export default function VideoViewerScreen() {
   const lifecycle = useRef(createVideoPlaybackLifecycle());
   const initialSeek = useRef<{ version: number; position: number } | null>(null);
   const [replacementComplete, setReplacementComplete] = useState(false);
-  const playbackKey = post?.id || id;
-  const originalSource = !id || error ? "" : post?.id === id ? postVideoSource(post) : requestedVideoUrl;
+  const selectedIndex = currentSelection ? currentSelection.mediaIndex :
+    /^[0-4]$/.test(params.mediaIndex ?? "") ? Number(params.mediaIndex) : undefined;
+  const playbackKey = selectedIndex === undefined ? id : `${id}:${selectedIndex}`;
+  const originalSource = !id || error ? "" : post?.id === id ? postVideoSource(post,selectedIndex) : requestedVideoUrl;
   const mediaSource=useSignedMedia(originalSource||'');
 
   // Expo's web replaceAsync calls play() itself and discards the browser promise.
@@ -157,7 +157,7 @@ export default function VideoViewerScreen() {
     instance.loop = true;
     if (Platform.OS !== "web") instance.bufferOptions = FAST_VIDEO_BUFFER_OPTIONS;
     instance.muted = requestedMuted;
-    instance.playbackRate = 1;
+    instance.preservesPitch = true; instance.playbackRate = 1;
   });
   const lifetime = useMemo(() => createNativeMediaLifetime(), [player]);
   useLayoutEffect(() => { lifetime.activate(); return () => lifetime.dispose(); }, [lifetime]);
@@ -260,7 +260,9 @@ export default function VideoViewerScreen() {
           if (candidate && !wasPostDeleted(candidate.id)) return candidate;
         }
       };
-      let item = next();
+      const indexes = videoIndexes(post);
+      const sibling = indexes[(selectedIndex === undefined ? 0 : indexes.indexOf(selectedIndex)) + direction];
+      let item = sibling !== undefined ? post : next();
       for (let pages = 0; !item && direction > 0 && pages < 3 && cursor.current !== null; pages++) {
         await extendReel();
         if (generation !== reelGeneration.current || !lifetime.isActive() || !focused.current) return;
@@ -271,17 +273,20 @@ export default function VideoViewerScreen() {
         return;
       }
       const muted = player.muted;
-      writeVideoPlaybackSession(post.id, player.currentTime, muted);
+      writeVideoPlaybackSession(playbackKey, player.currentTime, muted);
       player.pause();
-      setPosition(readVideoPlaybackSession(item.id)?.position || 0);
+      const clips = videoIndexes(item);
+      const mediaIndex = sibling ?? clips[direction > 0 ? 0 : clips.length - 1];
+      const key = mediaIndex === undefined ? item.id : `${item.id}:${mediaIndex}`;
+      setPosition(readVideoPlaybackSession(key)?.position || 0);
       setDuration(0);
       setScrub(null);
       setNotice("");
-      setPerson(null);
+      if (item.id !== post.id) setPerson(null);
       setReplacementComplete(false);
       setPost(item);
       lastDirection.current = direction;
-      select({ original: originalId, id: item.id, muted });
+      select({ original: originalId, id: item.id, mediaIndex });
     } catch {
       if (generation === reelGeneration.current) setNotice("Couldn’t load more videos. Swipe again to retry.");
     } finally {
@@ -303,7 +308,7 @@ export default function VideoViewerScreen() {
     void api<{ post: SocialFeedPost }>("/v1/student/feed/" + id)
       .then(({ post: next }) => {
         if (!live) return;
-        if (!postVideoSource(next)) {
+        if (!postVideoSource(next,selectedIndex)) {
           throw new Error("This post does not contain a playable video.");
         }
         setPost(next);
@@ -321,7 +326,7 @@ export default function VideoViewerScreen() {
       })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [id, retry]);
+  }, [id, retry, selectedIndex]);
 
   useEffect(() => {
     if (!lifetime.isActive()) return;
@@ -330,7 +335,6 @@ export default function VideoViewerScreen() {
     if (!mediaSource) { player.pause(); return () => lifecycle.current.invalidate(version); }
     const remembered = readVideoPlaybackSession(playbackKey);
     const startAt = remembered?.position ?? requestedPosition;
-    const startMuted = remembered?.muted ?? requestedMuted;
     player.pause();
     shouldResume.current = true;
     initialSeek.current = { version, position: startAt };
@@ -339,8 +343,8 @@ export default function VideoViewerScreen() {
     const replace = Platform.OS === "web" || same ? Promise.resolve() : player.replaceAsync(cachedVideoSource(mediaSource));
     void replace.then(() => {
       if (!lifetime.isActive() || !lifecycle.current.completeSource(version)) return;
-      player.muted = startMuted;
-      player.playbackRate = speed;
+      player.muted = isFeedMuted();
+      player.preservesPitch = true; player.playbackRate = speed;
       setReplacementComplete(true);
       playIfReady();
     }).catch(() => {
@@ -355,7 +359,6 @@ export default function VideoViewerScreen() {
     mediaSource,
     retry,
     playbackKey,
-    requestedMuted,
     requestedPosition,
     playIfReady,
     lifetime,
@@ -372,7 +375,7 @@ export default function VideoViewerScreen() {
         playbackSnapshot.current = { position: safePosition, muted: player.muted };
         setPosition(safePosition);
         if (post?.id && (player.playing || focused.current)) {
-          writeVideoPlaybackSession(post.id, safePosition, player.muted);
+          writeVideoPlaybackSession(playbackKey, safePosition, player.muted);
         }
       }
       if (Number.isFinite(nextDuration)) setDuration(Math.max(0, nextDuration));
@@ -381,9 +384,9 @@ export default function VideoViewerScreen() {
     const timer = setInterval(update, 160);
     return () => {
       clearInterval(timer);
-      if (post?.id && replacementComplete) writeVideoPlaybackSession(post.id, playbackSnapshot.current.position, playbackSnapshot.current.muted);
+      if (post?.id && replacementComplete) writeVideoPlaybackSession(playbackKey, playbackSnapshot.current.position, playbackSnapshot.current.muted);
     };
-  }, [player, post?.id, lifetime, replacementComplete]);
+  }, [player, post?.id, playbackKey, lifetime, replacementComplete]);
 
   useFocusEffect(useCallback(() => {
     focused.current = true;
@@ -391,9 +394,9 @@ export default function VideoViewerScreen() {
     return () => {
       focused.current = false;
       lifetime.run(() => { playbackSnapshot.current = { position: Number(player.currentTime) || 0, muted: player.muted }; player.pause(); });
-      if (post?.id) writeVideoPlaybackSession(post.id, playbackSnapshot.current.position, playbackSnapshot.current.muted);
+      if (post?.id) writeVideoPlaybackSession(playbackKey, playbackSnapshot.current.position, playbackSnapshot.current.muted);
     };
-  }, [player, post?.id, playIfReady, lifetime]));
+  }, [player, post?.id, playbackKey, playIfReady, lifetime]));
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
@@ -403,11 +406,11 @@ export default function VideoViewerScreen() {
         playIfReady();
         return;
       }
-      if (post?.id) writeVideoPlaybackSession(post.id, Number(player.currentTime) || 0, player.muted);
+      if (post?.id) writeVideoPlaybackSession(playbackKey, Number(player.currentTime) || 0, player.muted);
       player.pause();
     });
     return () => subscription.remove();
-  }, [player, post?.id, playIfReady, lifetime]);
+  }, [player, post?.id, playbackKey, playIfReady, lifetime]);
 
   useEffect(() => {
     if (!notice) return;
@@ -438,7 +441,7 @@ export default function VideoViewerScreen() {
     if (!lifetime.isActive()) return;
     const index = speeds.indexOf(speed);
     const next = speeds[(index + 1) % speeds.length] ?? 1;
-    player.playbackRate = next;
+    player.preservesPitch = true; player.playbackRate = next;
     setSpeed(next);
   }
 
@@ -447,7 +450,7 @@ export default function VideoViewerScreen() {
     const next = Math.max(0, Math.min(duration, nextPosition));
     player.currentTime = next;
     setPosition(next);
-    if (post?.id) writeVideoPlaybackSession(post.id, next, player.muted);
+    if (post?.id) writeVideoPlaybackSession(playbackKey, next, player.muted);
   }
 
   async function toggleLike() {
@@ -491,7 +494,7 @@ export default function VideoViewerScreen() {
     setBusy("bookmark");
     setPost({ ...post, bookmarked: next });
     try {
-      await api("/v1/student/feed/" + post.id + "/bookmark", { method: next ? "PUT" : "DELETE" });
+      await saveBookmark(post.id, next);
     } catch (caught) {
       setPost(before);
       setNotice(caught instanceof Error ? caught.message : "Saved posts could not be updated.");
@@ -556,19 +559,13 @@ export default function VideoViewerScreen() {
           <Ionicons name="arrow-back" color="#FFFFFF" size={27} />
         </Pressable>
         <View style={{flexDirection:"row",gap:8}}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Next video" onPress={() => void stepVideo(1)} style={styles.headerButton}>
-          <Ionicons name="chevron-down-outline" color="#FFFFFF" size={24} />
-        </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="Use native full screen" onPress={() => void videoRef.current?.enterFullscreen()} style={styles.headerButton}>
-          <Ionicons name="expand-outline" size={20} color="#FFFFFF" />
-        </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Video options" onPress={() => setMenuOpen(true)} style={styles.headerButton}>
           <Ionicons name="ellipsis-vertical" color="#FFFFFF" size={23} />
         </Pressable>
         </View>
       </View>
 
-      <VideoStage id={id} direction={lastDirection.current} style={[styles.mediaStage, commentsOpen && { flex: 0, height: "40%" }]}>
+      <VideoStage id={playbackKey} direction={lastDirection.current} style={[styles.mediaStage, commentsOpen && { flex: 0, height: "40%" }]}>
         <VideoView
           ref={videoRef}
           accessibilityLabel="Post video"
@@ -579,8 +576,9 @@ export default function VideoViewerScreen() {
           surfaceType="textureView"
           style={{...videoSurfaceStyle,opacity:replacementComplete ? 1 : 0}}
         />
-        <LessonGestures key={id} position={position} duration={duration} playing={isPlaying} rate={speed}
-          onSeek={seek} onRate={rate => lifetime.run(() => { player.playbackRate = rate; })}
+        <LessonGestures key={playbackKey} position={position} duration={duration} playing={isPlaying} rate={speed}
+          sample={() => lifetime.run(() => ({position:player.currentTime,duration:player.duration})) ?? {position,duration}}
+          onSeek={seek} onRate={rate => lifetime.run(() => { player.preservesPitch = true; player.playbackRate = rate; })}
           onSwipeUp={() => void stepVideo(1)} onSwipeDown={() => void stepVideo(-1)}
           onTap={() => setClean(value => !value)} />
         {status === "error" || waiting ? (
@@ -598,25 +596,16 @@ export default function VideoViewerScreen() {
         ) : null}
         {!clean && !commentsOpen && <LinearGradient pointerEvents="none" colors={["transparent","#0006","#000D"]}
           style={{position:"absolute",left:0,right:0,bottom:0,height:"42%"}} />}
-        {!commentsOpen && <View style={styles.playbackOverlay}>
-          <View style={styles.controls}>
-            <Pressable accessibilityRole="button" accessibilityLabel={isPlaying ? "Pause video" : "Play video"}
-              disabled={!isPlaying && (!replacementComplete || status !== "readyToPlay")} onPress={togglePlayback} style={styles.controlButton}>
-              <Ionicons name={isPlaying ? "pause" : "play"} size={24} color="#FFFFFF" />
-            </Pressable>
-            <Text style={[styles.remaining, {fontFamily: theme.font.medium}]}>{formatClock(elapsed)}</Text>
-            <View style={{flex:1, marginHorizontal:10}}>
-              <VideoTimeline value={elapsed} duration={duration} onSeek={seek} onPreview={setScrub} />
-            </View>
-            <Text style={[styles.remaining, {fontFamily:theme.font.medium}]}>{formatClock(duration)}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={"Playback speed " + String(speed) + " times"} onPress={cycleSpeed} style={styles.controlButton}>
-              <Text style={[styles.speed,{fontFamily:theme.font.semibold}]}>{speed}×</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel={isMuted ? "Unmute video" : "Mute video"} onPress={() => { if (!lifetime.isActive()) return; player.muted = !isMuted; writeVideoPlaybackSession(post.id, position, !isMuted); }} style={styles.controlButton}>
-              <Ionicons name={isMuted ? "volume-mute-outline" : "volume-high-outline"} size={22} color="#FFFFFF" />
-            </Pressable>
-          </View>
-        </View>}
+        {!commentsOpen && (!clean || !isPlaying) && <SocialVideoControls
+          elapsed={elapsed} duration={duration} speed={speed} playing={isPlaying} muted={isMuted}
+          ready={replacementComplete && status === "readyToPlay"} onPlay={togglePlayback}
+          onSeek={seek} onPreview={setScrub} onSpeed={cycleSpeed}
+          onMute={() => lifetime.run(() => {
+            const next = !player.muted;
+            player.muted = next;
+            setFeedMuted(next);
+            writeVideoPlaybackSession(playbackKey, position, next);
+          })} />}
       </VideoStage>
 
       {!clean && !commentsOpen && <View pointerEvents="box-none" style={styles.meta}>
@@ -650,8 +639,8 @@ export default function VideoViewerScreen() {
             {safeCount(post.repost_count) ? <Text style={[styles.actionCount, { fontFamily: theme.font.medium }]}>{actionLabel(safeCount(post.repost_count))}</Text> : null}
           </Pressable>
           <Pressable accessibilityRole="button" accessibilityState={{ selected: Boolean(post.liked), busy: busy === "like" }} disabled={busy === "like"} onPress={() => void toggleLike()} style={styles.actionButton}>
-            <Ionicons name={post.liked ? "heart" : "heart-outline"} size={24} color={post.liked ? theme.peach : "#FFFFFF"} />
-            {safeCount(post.like_count) ? <Text style={[styles.actionCount, { fontFamily: theme.font.medium }]}>{actionLabel(safeCount(post.like_count))}</Text> : null}
+            <LikeHeart active={Boolean(post.liked)} size={24} idle="#FFFFFF" />
+            {safeCount(post.like_count) ? <Text style={[styles.actionCount, post.liked && {color:likeRed}, { fontFamily: theme.font.medium }]}>{actionLabel(safeCount(post.like_count))}</Text> : null}
           </Pressable>
           <Pressable accessibilityRole="button" accessibilityState={{ selected: post.bookmarked, busy: busy === "bookmark" }} disabled={busy === "bookmark"} onPress={() => void toggleBookmark()} style={styles.iconAction}>
             <Ionicons name={post.bookmarked ? "bookmark" : "bookmark-outline"} size={23} color={post.bookmarked ? theme.peach : "#FFFFFF"} />
@@ -785,35 +774,6 @@ const styles = StyleSheet.create({
   videoStateText: {
     color: "#FFFFFF",
     fontSize: 13,
-  },
-  playbackOverlay: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: "rgba(0,0,0,.52)",
-  },
-  controls: {
-    minHeight: 48,
-    paddingHorizontal: 6,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  controlButton: {
-    minWidth: 44,
-    minHeight: 44,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  remaining: {
-    color: "#FFFFFF",
-    fontVariant: ["tabular-nums"],
-    fontSize: 11,
-  },
-  speed: {
-    color: "#FFFFFF",
-    fontSize: 14,
   },
   meta: {
     position: "absolute", left: 0, right: 0, bottom: 54,

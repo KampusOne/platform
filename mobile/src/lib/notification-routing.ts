@@ -23,6 +23,16 @@ export function notificationButton(value: unknown) {
   }
 }
 
+/** Build a normal back stack for taps from outside the app, including cold launches. */
+export function notificationParent(path: string) {
+  switch (path.split("?")[0]) {
+    case "/conversation": return "/messages";
+    case "/post": return "/(tabs)/feed";
+    case "/notice": return "/notifications";
+    default: return null;
+  }
+}
+
 export function isAlarmCategory(category: unknown) {
   return category === "k1-alarm" || category === "k1-class";
 }

@@ -1,4 +1,5 @@
 import { getAnalytics } from "@react-native-firebase/analytics";
+import Constants from "expo-constants";
 import { Platform } from "react-native";
 
 import type { PendingAnalyticsEvent } from "./analytics";
@@ -19,6 +20,7 @@ function eventParams(event: PendingAnalyticsEvent) {
 export async function deliverNativeAnalytics(
   event: PendingAnalyticsEvent,
 ): Promise<boolean> {
+  if (Constants.expoConfig?.extra?.staging === true) return false;
   try {
     const analytics = getAnalytics();
     if (event.name === "page_view" && event.screen) {

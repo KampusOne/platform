@@ -1,33 +1,61 @@
-import { campusAlarm, everydayClock, localClock, meridiemReply, studentZone, withMeridiem } from "../../../packages/contracts/src/reminder";
+import { alarmSpeech, meridiemReply, campusAlarm, localClock, studentZone } from "../../../packages/contracts/src/reminder";
 import { parseBarChart, tableAt } from "./kira-blocks";
 import type { Book } from "./study-notebook";
 
 type AlarmDraft = NonNullable<NonNullable<ReturnType<typeof campusAlarm>>["alarm"]>;
 export type AlarmIntent = { kind: "clarify"; question: string; original: string } |
-  { kind: "save"; alarm: AlarmDraft; timeZone: string };
+  { kind: "save"; alarm: AlarmDraft; alertMode: "sound" | "vibrationOnly"; timeZone: string };
+const quietMode = /\b(?:vibrat(?:e|ing|ion)(?:[- ]only)?|silent|without sound|no sound)\b/i;
+export function quietAlarm(input: string) {
+  return quietMode.test(input) && /\b(?:alarm|reminder|remind me)\b/i.test(input);
+}
 const command = /\b(?:set|create|add|send|give) (?:me )?(?:an? |my )?(?:alarm|reminder)(?: for me)?\b|\bremind me\b|\b(?:set|put) (?:an? )?alarm for me\b/i;
-const concerning = /\b(?:don't|don’t|do not|no|not|never|avoid|cancel|delete|if|imagine|pretend|example|quote|explain|asked|said|told|says|how|why|whether|and also|or)\b/i;
+const concerning = /\b(?:stop|ignore|won't|wouldn't|shouldn['’]t|wouldn['’]t|should not|hypothetical|unless|translate|don't|don’t|do not|no|not|never|avoid|cancel|delete|if|imagine|pretend|example|quote|explain|asked|said|told|says|how|why|whether|and also|or)\b/i;
 const timeOnly = /^(?:at |by |for )?(?:\d{1,2}(?::\d{2})?\s*(?:[ap]\.?\s*m\.?)?|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+(?:[ap]\.?\s*m\.?|o['’]?clock))?|in \d{1,3} (?:minutes?|mins?|hours?|hrs?))(?:\s+(?:today|tomorrow))?$/i;
-export function explicitAlarm(input: string, now = Date.now(), zone?: string, pending?: string): AlarmIntent | undefined {
-  const raw = everydayClock(input).replace(/\b(?:by|for|after)\s+(?:in\s+)?(\d+)\s*(minutes?|mins?|hours?|hrs?)\b/i,"in $1 $2").replace(/(minutes?|mins?|hours?|hrs?)\s+(?:time|from now)\b/i,"$1");
-  // "PM brooo" answers the question Kira just asked about the same alarm.
-  const period = pending ? meridiemReply(raw) : undefined;
-  const settled = period ? withMeridiem(pending!, period) : undefined;
-  if (settled) return explicitAlarm(settled, now, zone);
-  if (raw.length > 300 || /["“”\`]/.test(raw) || concerning.test(raw)) return;
-  const value = raw.trim().replace(/[.!?]+$/, "").replace(/\s+/g, " ");
+function dayPartAlarm(value: string) {
+  // Only supply the meridiem if the time and the day part are unambiguous.
+  // "By 10" alone, multiple clocks and relative durations still need validation.
+  const periods = value.match(/\b(?:this night|tonight|this evening|in the evening|this afternoon|in the afternoon|this morning|in the morning|tomorrow morning|tomorrow evening|tomorrow night)\b/gi);
+  const clocks = value.match(/\b\d{1,2}(?::[0-5]\d)?\b/g);
+  if (periods?.length !== 1 || clocks?.length !== 1 ||
+      /\b(?:[ap]m|mins?|minutes?|hours?|hrs?|next|after|before|between|every|and|until|instead)\b/i.test(value)) return value;
+  const part = periods[0]!.toLowerCase(), time = clocks[0]!;
+  const hour = Number(time.split(":")[0]);
+  const morning = part.includes("morning");
+  if (!hour || hour>12 || (morning && hour===12) || (/night|evening/.test(part) && (hour<5||hour===12)) ||
+    (part.includes("afternoon") && hour>6 && hour!==12)) return value;
+  const dated = value.replace(periods[0]!,part.startsWith("tomorrow")?"tomorrow":part.startsWith("this")||part==="tonight"?"today":"");
+  return dated.replace(/\b\d{1,2}(?::[0-5]\d)?\b/,time+(morning?" am":" pm"))
+    .replace(/\bto (?:go to )?wake up\b/i,"")
+    .replace(/\s+(?:okay |ok )?so (?:that )?i (?:can|could|will) (?:start )?(read(?:ing)?|study(?:ing)?)$/i,
+      (_,activity:string)=>/^read/i.test(activity)?" for reading":" for studying")
+    .replace(/\s+/g," ").trim();
+}
+
+export function explicitAlarm(raw: string, now = Date.now(), zone?: string, pending?: string): AlarmIntent | undefined {
+  if (raw.length > 300 || /["“”\`]/.test(raw) || concerning.test(raw.replace(/\bno sound\b/gi, ""))) return;
+  const spoken = alarmSpeech(raw)
+    .replace(/\b(?:by|for|after)(?: in)?(?: the)?(?: next)? (\d+|[a-z]+)\s*(minutes?|mins?|hours?|hrs?)\b/i, "in $1 $2")
+    .replace(/\b(minutes?|mins?|hours?|hrs?) (?:time|from now)\b/i, "$1");
+  const value = pending ? meridiemReply(spoken) ?? spoken : spoken;
   const meridiem = pending && /^([ap])\.?\s*m\.?$/i.test(value)
     ? /\b(\d{1,2}(?::\d{2})?)\b/.exec(pending)?.[1] : undefined;
   const follow = pending && timeOnly.test(value) ? value : meridiem ? meridiem + " " + value : undefined;
-  const source = follow ? pending! : value;
+  const original = follow ? pending! : dayPartAlarm(value);
+  const quiet = quietAlarm(original);
+  const request = quiet ? original.replace(quietMode,"").replace(/\s+/g," ").replace(/\bsend me (an? )?/i,"set an ") : original;
+  const context = /[,.;]?\s+i(?:['’]m| am) (?:going|heading) (?:to|for) (?:the )?([a-z][\w ’'-]{0,45})$/i.exec(request);
+  const source = request.slice(0,context?.index).trim().replace(/\bin the next (?=\w+ (?:minutes?|mins?|hours?|hrs?))/i,"in ");
   const match = command.exec(source);
   if (!match) return;
   const prefix = source.slice(0, match.index).trim().replace(/[,;]+$/, "").trim();
-  if (prefix && !/^(?:(?:hey|hi)(?:,? kira)?[,. ]*|kira[,. ]*|please|(?:kira[,. ]* )?(?:can|could|would) you(?: please)?|i(?:['’]m| am| will|'ll|’ll|mma) (?:going|go|heading) (?:to|for) [\w ’'-]{1,60})$/i.test(prefix)) return;
+  const cooking = /^i(?:['’]m| am) ((?:cooking|boiling|baking)(?: [a-z]+){0,3})$/i.exec(prefix)?.[1];
+  if (prefix && !cooking && !/^(?:(?:hey|hi)(?:,? kira)?[,. ]*|kira[,. ]*|please|(?:kira[,. ]* )?(?:can|could|would) you(?: please)?|i(?:['’]m| am| will|'ll|’ll|mma) (?:going|go|heading) (?:to|for) [\w ’'-]{1,60})$/i.test(prefix)) return;
   const tz = studentZone(zone);
   // Past/ambiguous times remain questions. Do not infer an AM/PM choice for explicit one-shot alarms.
-  const location = /\b(?:going|go|heading) (?:to|for) (?:the )?([\w][\w ’'-]{0,60})$/i.exec(prefix)?.[1]?.replace(/\s+(?:today|tomorrow)$/i, "");
+  const location = context?.[1] ?? cooking ?? /\b(?:going|go|heading) (?:to|for) (?:the )?([\w][\w ’'-]{0,60})$/i.exec(prefix)?.[1]?.replace(/\s+(?:today|tomorrow)$/i, "");
   const suffix = source.slice(match.index + match[0].length).trim();
+  if(/\btoday\b/i.test(suffix)&&/\btomorrow\b/i.test(suffix))return;
   const day = /\b(tomorrow|today)\b/i.exec(suffix)?.[1] ?? /\b(tomorrow|today)\b/i.exec(prefix)?.[1];
   const cleanedSuffix = suffix.replace(/\b(?:today|tomorrow)\b/gi, "").replace(/\s+/g, " ").trim().replace(/^[, ]+/, "").replace(/(?:^|\s)please$/i, "").trim();
   // Initial commands can state a label and a time. Follow-ups supply only the missing time.
@@ -36,12 +64,12 @@ export function explicitAlarm(input: string, now = Date.now(), zone?: string, pe
     : cleanedSuffix + (day ? " " + day : "");
   if (follow) {
     const originalLabel = cleanedSuffix
-      .replace(/(?:^| )(?:at |by )?\d{1,2}(?::\d{2})?(?:\s*[ap]\.?\s*m\.?)?(?= |$)/i," ")
+      .replace(/(?:^| )(?:at |by |for )?\d{1,2}(?::\d{2})?(?:\s*[ap]\.?\s*m\.?)?(?= |$)/i," ")
       .trim().replace(/^(?:for|to|called|labelled|labeled)\s+/i,"");
     if (/^[a-z][a-z ’'-]{1,50}$/i.test(originalLabel) && !/\b(?:at|by|when|in|am|pm)\b/i.test(originalLabel))
       candidate += " for " + originalLabel;
   }
-  const ask = (question: string): AlarmIntent => ({ kind: "clarify", question, original: source });
+  const ask = (question: string): AlarmIntent => ({ kind: "clarify", question, original: follow ? original + " " + follow : original });
   if (/\b(?:every|weekdays?|weekends?|daily|weekly|repeat|next|recurring|silent|snooze|(?:mon|tues?|wed(?:nes)?|thurs?|fri|sat(?:ur)?|sun)(?:day)?)\b/i.test(candidate)) return;
   if (!/(?:\d|\b)[ap]\.?\s*m\.?\b|\bin (?:\d+|[a-z]+(?:[ -][a-z]+)?) (?:minutes?|mins?|hours?|hrs?)\b/i.test(candidate)) {
     const number = /\b(\d{1,2})(?::\d{2})?\b/.exec(candidate)?.[1];
@@ -53,8 +81,8 @@ export function explicitAlarm(input: string, now = Date.now(), zone?: string, pe
   // Use the shared zone/absolute-time validator. A cloud tool result is never allowed to authorize this write.
   const parsed = campusAlarm("set an alarm " + candidate, now, tz);
   if (!parsed?.alarm) return ask(parsed?.question ?? "What time should I set the alarm for?");
-  const label = parsed.alarm.label === "Reminder" && location ? location[0]!.toUpperCase() + location.slice(1) : parsed.alarm.label;
-  return { kind: "save", alarm: { ...parsed.alarm, label }, timeZone: tz };
+  const label = parsed.alarm.label === "Reminder" ? (location ? location[0]!.toUpperCase() + location.slice(1) : "Alarm") : parsed.alarm.label;
+  return { kind: "save", alertMode: quiet ? "vibrationOnly" : "sound", alarm: { ...parsed.alarm, label }, timeZone: tz };
 }
 
 export function isCurrentClassRequest(input: string, timetableContext = false) {
@@ -63,6 +91,10 @@ export function isCurrentClassRequest(input: string, timetableContext = false) {
   if (/^(?:(?:what|which) class (?:am i (?:having|taking)|do i have|is (?:on|running|next))(?:(?: right)? (?:now|rn))?|what(?:'s| is) my (?:current|next) class|what(?:'s| is) on my timetable (?:right )?(?:now|rn)|(?:what|which) class i (?:get|dey get) (?:now|rn)|wetin i get for class (?:now|rn))$/i.test(text))
     return true;
   return timetableContext && /^(?:what (?:am i having|do i have)|wetin i get) (?:right )?(?:now|rn)$/i.test(text);
+}
+// Only a typed personal turn or an unambiguous timetable question establishes history context.
+export function hasClassContext(last?: {personal?: string; prompt?:string}) {
+  return last?.personal === "class" || isCurrentClassRequest(last?.prompt ?? "");
 }
 type ClassRow = { id?: string; title?: string; course_code?: string | null; venue?: string | null; day_of_week?: number; starts_at?: string; ends_at?: string; occurs_on?: string | null; status?: string };
 const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -153,13 +185,12 @@ export function noteFromAnswer(id: string, answer: string, time = Date.now(), ti
   return text.length<=50_000 ? { id, title, updated: time, sources:[{id,name:title,kind:"note",text,selected:true}], chat:[], outputs:[] } : undefined;
 }
 
-export function alarmReceipt(exact: boolean, record: {label:string;fires_at?:string|null}|undefined, platform:string, timeZone:string, offline = false) {
+export function alarmReceipt(exact: boolean, record: {label:string;sound?:string;vibration?:boolean;fires_at?:string|null}|undefined, platform:string, timeZone:string, offline=false) {
   if (exact && record?.fires_at && Number.isFinite(Date.parse(record.fires_at))) {
     const time = new Intl.DateTimeFormat("en-NG", { timeZone, hour:"numeric", minute:"2-digit", day:"numeric", month:"short" }).format(new Date(record.fires_at));
-    return record.label + " alarm set for " + time + "." + (offline ? " It rings even without a network." : "");
+    return (record.label === "Alarm" ? "Alarm" : record.label + " alarm") + " set for " + time +
+      (record.sound==="silent" && record.vibration ? " · vibration only." : ".") + (offline ? " It rings without a network." : "");
   }
-  if (offline) return platform==="web" ? "You are offline, so I kept this alarm in the page. Keep KampusOne open for it to ring." :
-    "You are offline, so I saved this alarm on your phone. Open Alarms to check that your phone allows it to ring.";
   return platform==="web" ? "Your alarm was saved. Browser reminders only work while KampusOne stays open." :
-    "Your alarm was saved, but I couldn't verify an exact alarm on this phone. Open Alarms to check its status and permissions.";
+    "Your alarm was saved, but I couldn't verify an exact alarm on this phone. Check notification and exact alarm access in Settings, then check the alarm in KampusOne.";
 }

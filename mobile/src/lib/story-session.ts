@@ -5,7 +5,7 @@ import type { Story } from "@/src/components/direct-stories";
 
 export type Viewer = { viewer_id: string; display_name: string; profile_image_url: string | null; liked: boolean };
 export type Activity = { views: number; likes: number; people: Viewer[]; nextCursor?: string | null };
-export type StoryTrack = { id: string; title: string; artist: string; url: string };
+export type StoryTrack = { id: string; title: string; artist: string; url: string; startMs?: number; durationMs?: number; mood?: string; legacy?: boolean };
 export type StoryDetail = {
   music?: StoryTrack | null;
   body: string;
@@ -18,7 +18,7 @@ export type StoryDetail = {
   presentation?: import("./story-appearance").Presentation | null;
   replies?: boolean;
   soundtrack?: "dawn" | "walk" | "drift" | null;
-  song?: import("@/src/components/story-style").StorySong | null;
+  song?: StoryTrack | null;
 };
 
 export function expiresLocally(detail: StoryDetail, fallback: string) {
