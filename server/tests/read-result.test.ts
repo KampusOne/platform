@@ -82,11 +82,13 @@ it("reads the picture as it is when it cannot be cut", async () => {
   expect(looks.map((look) => look.pictures)).toEqual([["O"]]);
 });
 it("asks a second time when an answer is late or fails", async () => {
-  vi.useFakeTimers();
+  // Only the waiting is pretended. The signature for the picture service is real work and needs real turns.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const until = async (done: () => boolean) => { for (let turn = 0; turn < 20_000 && !done(); turn++) await new Promise((next) => setImmediate(next)); };
   vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
   let asked = 0; const { env } = model(() => ++asked === 1 ? new Promise<string>(() => undefined) : page(rows, total));
   const late = readResultPicture(env, picture("O"), options());
-  await vi.advanceTimersByTimeAsync(8_100);
+  await until(() => asked === 1); await vi.advanceTimersByTimeAsync(8_100);
   expect(codes(await late)).toEqual(everything); expect(asked).toBe(2);
   asked = 0; const failing = model(() => { if (++asked === 1) throw new Error("capacity"); return page(rows, total); });
   expect(codes(await readResultPicture(failing.env, picture("O"), options()))).toEqual(everything);
