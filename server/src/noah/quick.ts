@@ -13,6 +13,7 @@ import type { Bindings } from "../types";
 import type { PeriodKey } from "../lib/insights";
 import { linksIn, type LinkTarget } from "../lib/open-link";
 import { cancelAction, confirmAction } from "./actions";
+import { aboutBoosts, lift, startBoost, wishOf } from "./boosts";
 import type { Act } from "./acts";
 import { thinkingState } from "./model";
 import { addToList, allTags, finishOnList, openList, tagPeople, withTag } from "./notes";
@@ -191,6 +192,10 @@ async function links(q: Q): Promise<Quick | null> {
     for (const item of chosen.slice(0, 8)) { q.turn.said += "\n" + item.id; said.push(sayResult("take_down", await q.run("take_down", { kind: item.kind, id: item.id })) ?? "It is down."); }
     return { text: said.join("\n") };
   }
+  if (order && !wantsDown && !wantsBack && lift.test(q.flat) && target && (q.links.length || /\b(?:it|this|that|am|the (?:post|video|link))\b/.test(q.flat))) {
+    if (target.type !== "content" || target.kind !== "POST") return { text: "Only a post in the feed can be boosted, and that link is something else. Press Share on the post and paste its link." };
+    return { text: await startBoost(q.turn, target.id, wishOf(q.turn.question.toLowerCase().replace(/<?(?:https?|kampusone):\/\/[^\s<>]+>?/g, " "))), links: [{ title: "Open the feed", path: "/admin/content/feed" }] };
+  }
   if (!wantsDown && !wantsBack && q.links.at(-1)?.type === "content" && judging.test(q.flat)) return opinion(q);
   // The link came alone. If he ordered a takedown just before without a link, this is the missing half of it.
   if (!wantsDown && !wantsBack) {
@@ -217,6 +222,11 @@ async function links(q: Q): Promise<Quick | null> {
   // His reason deserves good wording, so the model does it. Without the model the person reads the reason as he wrote it.
   if (q.sure && (reason || leftover(q.flat, thing))) return null;
   return takeDown(q, q.flat, reason);
+}
+/** "How is the boost going", "stop the boost". */
+async function boosting(q: Q): Promise<Quick | null> {
+  const words = await aboutBoosts(q.turn, q.flat.replace(/\?+$/, "").trim());
+  return words ? { text: words, links: [{ title: "Open the feed", path: "/admin/content/feed" }] } : null;
 }
 async function takeDown(q: Q, asked: string, reason = why.exec(asked.replace(down, " "))?.[1]): Promise<Quick | null> {
   const result = await q.run("take_down", reason ? { reason: "This was removed by the KampusOne team. The reason: " + reason.replace(/\?+$/, "").trim() + "." } : {});
@@ -247,11 +257,13 @@ const signUp = /\b(?:sign(?:ed|s|ing)?[ -]?ups?|joined|registered|registrations?
 const inApp = /\b(?:(?:open(?:ed)?|us(?:ed?|ing)|visit(?:ed)?|enter(?:ed)?|was on|were on|been on|came (?:on|to)) (?:the |our |to )?(?:app|kampusone)|came online|active|online)\b/;
 const notVisits = /\b(?:can|cannot|can['’]?t|cant|unable|problems?|issues?|errors?|fail\w*|passwords?|otp|codes?|how (?:do|to|can|should)|staff|admins?|dashboard|sellers?|vendors?|riders?|agents?|plans?|subscri\w*|most|least|campaigns?|e-?mails?|streaks?|google|apple|kira|products?|accounts?)\b/;
 const wholeFollow = /^(?:(?:and|so|okay|ok|but|also) )*(?:who(?: (?:are|were) (?:they|those|these|the (?:people|users)))?|names?|(?:the|their) names?|(?:what|wetin) (?:are|is|be) (?:their|the|dem) (?:names?|schools?)|who and (?:what|which|where)(?: (?:school|university|campus)s?)?|(?:what|which) schools?(?: (?:are|do|did|is) (?:they|those)(?: from)?)?|(?:the|their) (?:names?|schools?) and (?:names?|schools?)|(?:list|show|name|give)(?: me)? (?:them|their names?|the names?|names?|the list)|from (?:what|which) schools?|where are they from|(?:the )?(?:ones|people|users) that (?:logged|signed) in|logged in too|who (?:logged in|signed in|used the app|opened it))$/;
+/** "Their profile info": everything that says who they are, not only a name. */
+const profileWords = /^(?:(?:and|so|okay|ok|but|also) )*(?:(?:show|give|tell|send|drop|get|see|open|check|what(?:'s| is| are)|i (?:want|need)) (?:me |us )?)?(?:(?:the|their|dem|all|full|complete|more) )*(?:profiles?(?: (?:info(?:rmation)?|details?|data))?|info(?:rmation)?|details?|bios?|records?|user (?:info|details)|everything|more)(?: (?:of|about|on) (?:them|these|those|dem|the (?:people|users|students)))?(?: too)?$/;
 /** Keep the actual metric, school and cutoff for a drill down. Never infer a filter from numbers in a previous answer. */
 async function visits(q: Q): Promise<Quick | null> {
   const said = q.flat.replace(/\?+$/, "").trim(), last = q.memory.history.at(-1);
   const prior = last?.role === "assistant" && recent(last, 45) && !last.data.failed ? last.data.about?.cohort : undefined;
-  const details = wholeFollow.test(said) || /^(?:(?:show|give|tell) me )?(?:the |their )?(?:devices?|details|more|names? and (?:their )?schools?|what time|how long|breakdown|the rest)(?: too)?$/.test(said);
+  const full = profileWords.test(said), details = full || wholeFollow.test(said) || /^(?:(?:show|give|tell) me )?(?:the |their )?(?:devices?|details|more|names? and (?:their )?schools?|what time|how long|breakdown|the rest)(?: too)?$/.test(said);
   const changePeriod = /^(?:(?:how|what) about |for )?(?:today|yesterday|(?:last|this) (?:week|month)|this year|(?:last |past )?(?:7|30|90) days)(?: too)?$/.test(said);
   const changeSchool = prior && /^(?:what about |how about |only )?(?:for |at |in |from )([a-z][\w -]{1,65})$/.exec(said)?.[1];
   const refresh = /^(?:check again|refresh|update|now|what about now)$/.test(said);
@@ -275,9 +287,11 @@ async function visits(q: Q): Promise<Quick | null> {
   };
   const links = [{ title: "Open People", path: "/admin/people" }];
   try {
-    const found = await visitors(q.turn.env, cohort);
-    const limit = details ? 30 : /\b(?:how many|hw many|number of)\b/.test(said) && found.total > 8 ? 5 : 12;
-    return { text: sayVisits(found, cohort, limit), links, about: { cohort } };
+    let found = await visitors(q.turn.env, cohort, full);
+    // Nobody was there when he asked first. Who came since then is what he wants to know now.
+    if (!found.total && previous && details && cohort.asOf < Date.now() - 60_000) { cohort.asOf = Date.now(); found = await visitors(q.turn.env, cohort, full); }
+    const limit = full ? 10 : details ? 30 : /\b(?:how many|hw many|number of)\b/.test(said) && found.total > 8 ? 5 : 12, one = full && found.total === 1 ? found.people[0] : undefined;
+    return { text: sayVisits(found, cohort, limit, full), links: one ? [{ title: "Open the full record", path: "/admin/people?person=" + one.id }] : links, about: { cohort, ...(one ? { person: { id: one.id, name: one.name } } : {}) } };
   } catch {
     return { text: "I couldn't read that activity report just now. The count is unavailable.", links, about: { cohort } };
   }
@@ -502,9 +516,10 @@ async function slackNow(q: Q): Promise<Quick> {
 
 /** "The week in numbers", "daily report": the whole business in one period. */
 async function report(q: Q): Promise<Quick | null> {
-  const said = /^(?:(?:send|give|show|tell|get|bring) (?:me |us )?)?(?:the |a |an |my |our |this |last )*(?:(week|month|day|today|yesterday|year)(?:'s)? (?:in numbers|report|numbers|summary|figures)|(weekly|monthly|daily|yearly) (?:report|numbers|summary|figures)|(?:report|numbers|figures|summary) (?:of|for) (?:the |this |last )?(week|month|day|today|yesterday|year))$/.exec(q.flat.replace(/\?+$/, "").trim());
+  const plain = q.flat.replace(/\?+$/, "").trim().replace(/^(?:(?:send|give|show|tell|get|bring|drop|share|post|pull(?: up)?|run|do|read|fetch|let me (?:see|have|get)|i (?:want|need)(?: to see)?|(?:can|could) (?:you|i|u) (?:send|give|show|drop|get|have|see|share)|where(?:'s| is))\b(?: me| us)? ?)/, "").replace(/ (?:here|now|so far|for me)$/, "").trim(), kind = "(?:in numbers|reports?|numbers|summary|figures|stats|statistics|recap)";
+  const said = new RegExp(`^(?:the |a |an |my |our |this |last |full |whole )*(?:(week|month|day|today|yesterday|year)(?:'?s)? ${kind}|(weekly|monthly|daily|yearly) ${kind}(?: (?:for|of) (?:today|yesterday))?|(?:reports?|numbers|figures|summary|stats|statistics|recap)(?: (?:of|for|on|from))? (?:the |this |last )?(week|month|day|today|yesterday|year)|(reports?))$`).exec(plain);
   if (!said) return null;
-  const word = (said[1] ?? said[2] ?? said[3])!, last = /\blast month\b/.test(q.flat), period = /^month/.test(word) ? last ? "last_month" : "month" : word === "yesterday" ? "yesterday" : /^(?:day|daily|today)/.test(word) ? "today" : /^year/.test(word) ? "year" : "7d";
+  const word = /\byesterday$/.test(plain) ? "yesterday" : said[1] ?? said[2] ?? said[3] ?? "today", last = /\blast month\b/.test(q.flat), period = /^month/.test(word) ? last ? "last_month" : "month" : word === "yesterday" ? "yesterday" : /^(?:day|daily|today)/.test(word) ? "today" : /^year/.test(word) ? "year" : "7d";
   const words = sayResult("business_report", await q.run("business_report", { period }));
   return words ? { text: words, links: [{ title: "Open the dashboard", path: "/admin" }] } : null;
 }
@@ -654,7 +669,7 @@ export async function quickAnswer(turn: Turn, memory: Memory, run: Run, sure: bo
   const seed = [...first].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) >>> 0, memory.history.length + Math.floor(Date.now() / 60_000));
   const q: Q = { turn, memory, run, sure, flat, asks: /\?/.test(text) || /^(?:how|what|who|when|where|which|why|is|are|was|were|did|do|does|has|have|any|can|could|will|should)\b/.test(flat), links: linksIn(text), seed };
   if (sure && (text.length > 420 || first.split(" ").length > 26)) return /[“"]/.test(text) ? published(q) : null;
-  for (const intent of [reply, published, headlines, toEveryone, links, audit, visits, remind, report, stories, decide, notes, templates, aboutMail, isItDone, crowds, money, where, ranks, things, storage, whatWaits, senses, slow, health, latestPosts, guard, person, (entry: Q) => talk(entry, first)]) {
+  for (const intent of [reply, published, headlines, toEveryone, boosting, links, audit, visits, remind, report, stories, decide, notes, templates, aboutMail, isItDone, crowds, money, where, ranks, things, storage, whatWaits, senses, slow, health, latestPosts, guard, person, (entry: Q) => talk(entry, first)]) {
     // Inside a support thread the words are usually meant for the student, so only what he asks for there is answered.
     const answer = await intent(turn.about && !sure && intent !== reply ? { ...q, sure: true } : q);
     if (answer) return answer;

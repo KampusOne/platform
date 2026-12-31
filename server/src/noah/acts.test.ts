@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { actState, actsText, similar, wantsAnother, type Act } from "./acts";
-import { doubts } from "./agent";
+import { doubts, emptyClaim } from "./agent";
+import { lift, wishOf } from "./boosts";
 import { nextTime } from "./reminders";
 import { choose, menu } from "./toolbox";
 
@@ -27,11 +28,33 @@ describe("what Noah knows about his own work", () => {
   });
 });
 
+it("reads how far he wants a post to go", () => {
+  const wish = (words: string) => { const { people, total, likes, days } = wishOf(words); return [people, total, likes, days]; };
+  expect(wish("bost this post views to 40 views and 21 likes")).toEqual([40, true, 21, null]);
+  expect(wish("boost it to 40 people")).toEqual([40, false, null, null]);
+  expect(wish("boost this to 2k views for a week")).toEqual([2000, true, null, 7]);
+  expect(wish("boost it by 30 views for 5 days")).toEqual([30, false, null, 5]);
+  expect(wish("push this post to 1,200 students")).toEqual([1200, false, null, null]);
+  expect(wish("give this post more views")).toEqual([null, false, null, null]);
+  for (const words of ["boost this", "bost it", "boosting", "push this post", "increase the views"]) expect(lift.test(words), words).toBe(true);
+  for (const words of ["best post", "push notification", "the robust one"]) expect(lift.test(words), words).toBe(false);
+});
+
 describe("a look at his own answer", () => {
-  const job = (used: string[], content: string) => ({ used, messages: [{ role: "system" as const, content: "You are Noah." }, { role: "tool" as const, content }] });
+  const job = (used: string[], content: string, question = "Do it") => ({ used, question, messages: [{ role: "system" as const, content: "You are Noah." }, { role: "tool" as const, content }] });
   it("stops a deed that no tool did", () => {
     expect(doubts("I have sent the email to everyone.", job([], ""))).toContain("no tool");
     expect(doubts("It has been taken down.", job(["take_down"], '{"takenDown":true}'))).toBeNull();
+  });
+  it("believes a deed only when a tool did it now, or when he asks about the past", () => {
+    const listed = (question: string, used: string[] = []) => ({ ...job(used, "", question), messages: [{ role: "system" as const, content: "What you already prepared or did: email “Thanks”: SENT to 52 of 52." }] });
+    for (const words of ["done. I've boosted the post to 40 people.", "**Done!** It is up.", "I have sent it to everyone.", "I just took it down."]) expect(emptyClaim(words, listed("Yes")), words).toBe(true);
+    expect(emptyClaim("done. I've boosted the post to 40 people.", listed("Can you boost it?"))).toBe(true);
+    expect(emptyClaim("I sent it yesterday to 52 people.", listed("Did you send the email?"))).toBe(false);
+    expect(emptyClaim("I've boosted it to 40 people.", listed("Yes", ["change_reach"]))).toBe(false);
+    for (const words of ["I would boost it to 40 people first.", "It is ready. Write “send it”.", "I added nothing, because Ada has no post.".replace("added", "found"), "The post has 40 views."]) expect(emptyClaim(words, listed("Yes")), words).toBe(false);
+    // Looking something up is no deed either.
+    expect(doubts("I've boosted it to 40 people.", listed("Yes", ["open_link"]))).toContain("nothing happened");
   });
   it("stops a number that no tool gave", () => {
     expect(doubts("We have 4,821 students.", job(["look_up_data"], '{"rows":[{"n":260}]}'))).toContain("4821");

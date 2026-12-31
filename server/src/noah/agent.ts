@@ -181,8 +181,20 @@ const HARD = /\b(?:why|plan|strateg|analy[sz]e|compare|investigate|audit|improve
 const effortFor = (job: Job): Effort => (job.code || job.question.length > 260 || HARD.test(job.question) ? (job.step > 0 && !job.code ? "medium" : "high") : job.messages.at(-1)?.role === "tool" ? "low" : "medium");
 const DONE_WORDS = /\b(?:i(?:'ve| have)?|has been|have been|was|were|is now|are now)\s+(?:now |just |already |successfully )?(?:sent|posted|published|emailed|taken? (?:it )?down|took (?:it )?down|removed|deleted|banned|suspended|restored|put back|boosted|scheduled|cancelled|created|given|replied|told|notified)\b/i;
 const DID = /^(?:take_down|put_back|reply_to_|post_news|skip_news|edit_news|look_for_news|newsroom|set_badge|change_reach|remind_me|my_reminders|teach|run_repair|cancel_prepared|check_action|prepare_|support_inbox|read_support|open_link|customer_record|look_up_data|work_waiting|content_to_review|find_)/;
+/** Tools that change something. Looking something up is no deed. */
+const ACTS = /^(?:take_down|put_back|reply_to_|post_news|skip_news|edit_news|look_for_news|set_badge|change_reach|tag_people|my_list|my_reminders|remind_me|teach|run_repair|cancel_prepared|prepare_|draw_picture|work_on_code)/;
+/** "Done. I've boosted the post": he says that he did it just now. */
+const CLAIM = /^\W*(?:(?:it(?:'s| is)|all|that(?:'s| is)) )?done\b|\bi(?:'ve| have)?(?: now| just| already| successfully| also)*\s+(?:sent|posted|published|emailed|mailed|replied|notified|informed|taken|took|removed|deleted|hidden|hid|banned|suspended|restored|put|boosted|pushed|promoted|scheduled|cancelled|stopped|created|added|tagged|changed|updated|set|saved|switched|turned|verified|started|launched)\b/i;
+/** Asked about what happened before, he may speak of a deed without doing it again. "Can you boost it?" is an order. */
+const asksPast = (question: string) => /^(?:(?:so|and|but|ok|okay|noah|hey|please|abeg)[ ,]+)*(?:did|have|has|had|was|were|is|are|how|what|when|which|who|why|status|any update|update|e don|you don)\b/i.test(question.trim()) || /\?\s*$/.test(question) && !/^(?:(?:please|noah|abeg)[ ,]+)*(?:can|could|will|would|should) (?:you|u|we|i)\b/i.test(question.trim());
+/** He claims a deed that no tool did. On 30 December he "boosted" a post this way, and nothing happened. */
+export function emptyClaim(answer: string, job: Pick<Job, "used" | "messages" | "question">) {
+  return CLAIM.test(answer.replace(/\*/g, "")) && !job.used.some((name) => ACTS.test(name)) && !(asksPast(job.question) && (job.used.length > 0 || /What you already prepared or did/.test(String(job.messages[0]?.content ?? ""))));
+}
+const NOTHING_DONE = "I have not done that yet. Nothing was changed. Write the order once more in one line, with the link or the name in it, and I do it at once.";
 /** What does not add up in an answer, in words for Noah. Null when it is fine. */
-export function doubts(answer: string, job: Pick<Job, "used" | "messages">): string | null {
+export function doubts(answer: string, job: Pick<Job, "used" | "messages" | "question">): string | null {
+  if (emptyClaim(answer, job)) return "Check yourself before he reads this: your answer says that you did it, but you used no tool that does it, so nothing happened. If he ordered it, or said yes to your offer, use the tool now and then tell him the result. If no tool can do it, say so. Then give only the final answer.";
   if (DONE_WORDS.test(answer) && !job.used.some((name) => DID.test(name)) && !/What you already prepared or did/.test(String(job.messages[0]?.content ?? ""))) return "Check yourself before he reads this: your answer says something was done, but you used no tool that does it. If he asked for it, use the tool now. If not, correct the answer. Then give only the final answer.";
   const known = job.messages.map((message) => String(message.content ?? "")).join("\n").replace(/(?<=\d)[,\u202f\u00a0](?=\d)/g, ""), digits = [...new Set(answer.replace(/(?<=\d)[,\u202f\u00a0](?=\d)/g, "").match(/(?<![\w.:/-])\d{2,}(?:\.\d+)?(?![\w:/-])/g) ?? [])];
   const loose = digits.filter((value) => !known.includes(value) && !/^(?:19|20)\d\d$/.test(value));
@@ -203,7 +215,8 @@ export async function advance(env: Bindings, settings: NoahSettings, staff: Auth
     if (!reply.calls.length || last) {
       // One look at his own answer: a deed no tool did, or a number no tool gave, goes back to him once.
       const doubt = last || job.checked ? null : doubts(reply.content, job);
-      if (!doubt) { text = reply.content; finished = true; break; }
+      // Told once that nothing happened, he may not say it again. The owner gets the truth instead.
+      if (!doubt) { text = !job.used.length && emptyClaim(reply.content, job) ? NOTHING_DONE : reply.content; finished = true; break; }
       job.checked = true;
       job.messages.push({ role: "assistant", content: reply.content }, { role: "user", name: "check", content: "(An automatic check, not a message from him.) " + doubt });
       continue;
