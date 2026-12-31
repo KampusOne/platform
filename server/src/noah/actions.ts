@@ -6,6 +6,7 @@ import { recordAudit } from "../lib/audit";
 import { database, firstRow } from "../lib/database";
 import { sendMail } from "../lib/email";
 import { AppError } from "../lib/errors";
+import { ourName } from "../lib/our-name";
 import { inGroup, peopleGroup, type PeopleGroup } from "../lib/people-group";
 import { saveSetting, settingRecord, type SettingKey } from "../lib/platform-settings";
 import { newsletterSchools, publishNewsletter } from "../routes/newsletter";
@@ -79,7 +80,9 @@ export async function noticeReaders(env: Bindings, staff: AuthenticatedUser, not
     select (select count(*)::int from audience) total,(select coalesce(jsonb_agg(jsonb_build_object('id',x.id,'name',x.name,'username',x.username) order by x.joined desc,x.id),'[]') from (select * from audience order by joined desc,id limit 12) x) people`))!;
 }
 /** The app cuts the words of a notice that leads somewhere. One that only wants to be read has no address, so it shows them all. */
-export async function sendNotice(env: Bindings, staff: AuthenticatedUser, requestId: string, notice: NoticeReaders & { title: string; body: string; path: string }) {
+export async function sendNotice(env: Bindings, staff: AuthenticatedUser, requestId: string, value: NoticeReaders & { title: string; body: string; path: string }) {
+  // Also for a notice that was prepared before the name was put right.
+  const notice = { ...value, title: ourName(value.title), body: ourName(value.body) };
   const scope = await resolveAdminScope(env, staff, notice.schoolId ?? undefined, "notifications.manage");
   const sent = firstRow(await database(env).execute<{ people: number }>(sql`
     with audience as (
@@ -102,7 +105,7 @@ async function run(env: Bindings, staff: AuthenticatedUser, id: string, kind: ke
     const { items } = payloads.news_post.parse(raw), scope = await resolveAdminScope(env, staff, undefined, "content.manage"), { publisher, schools } = await newsletterSchools(env, scope);
     const allowed = new Set(schools.map((entry) => entry.id));
     if (items.some((item) => item.campuses.some((campus) => !allowed.has(campus)))) throw new AppError(403, "FORBIDDEN", "The newsletter account cannot post to one of those schools.");
-    const posted = await publishNewsletter(env, staff.id, publisher, scope, id, items);
+    const posted = await publishNewsletter(env, staff.id, publisher, scope, id, items.map((item) => ({ ...item, title: ourName(item.title), body: ourName(item.body) })));
     return "Posted. " + count(posted.length, "post") + " went out through the newsletter account.";
   }
   if (kind === "email") {

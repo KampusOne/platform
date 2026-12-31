@@ -32,8 +32,9 @@ const ask = async (body: Record<string, unknown>) => {
 beforeAll(async () => {
   db = await currentDatabase();
   await db.query("insert into public.users(id,email,password_hash,updated_at) values($1,'source@example.invalid','test-only',now())", [student]);
-  const found = await db.query<{ id: string }>("select id from public.universities where name='University of Benin'");
-  school = found.rows[0]!.id;
+  // The migrations alone do not bring this school along.
+  await db.query("insert into public.universities(id,name,slug,updated_at) values('12000000-0000-4000-8000-000000000002','University of Benin','university-of-benin',now()) on conflict do nothing");
+  school = (await db.query<{ id: string }>("select id from public.universities where name='University of Benin'")).rows[0]!.id;
   await db.query("insert into public.profiles(id,user_id,username,display_name,university_id,updated_at) values(gen_random_uuid(),$1,'ada_studies','Ada',$2,now())", [student, school]);
   await db.query("insert into public.media_objects(id,owner_user_id,institution_id,kind,object_key,original_name,content_type,size_bytes) values($1,$2,$3,'resource','private/x','MTH110_PQ.pdf','application/pdf',2000)", [media, student, school]);
 }, 120_000);
