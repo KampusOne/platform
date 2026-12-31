@@ -266,7 +266,9 @@ export async function advance(env: Bindings, settings: NoahSettings, staff: Auth
   }
   keep();
   if (!finished) return null;
-  const words = text || (turn.actions.length ? "It is ready. Check it, then write “send it” or press Confirm." : sayJob(job.messages) ?? "I could not finish that. Ask me for one part of it.");
+  // However he words it, the owner must see that it waits, and what to write.
+  const waits = turn.actions.some((action) => action.status === "PENDING" && /^(?:notice|email|news_post)$/.test(action.kind)) && text && !/[“"']send it[.,]?[”"']|\b(?:write|say|type|reply|answer)\b[^.\n]{0,24}\bsend it\b|\bpress(?:es)? (?:the )?confirm/i.test(text) ? "\nNothing has gone out yet. Write “send it” and it goes." : "";
+  const words = (text && text + waits) || (turn.actions.length ? "It is ready. Check it, then write “send it” or press Confirm." : sayJob(job.messages) ?? "I could not finish that. Ask me for one part of it.");
   const used = turn.sources.filter((source) => turn.actions.some((action) => action.kind === "news_post") || words.includes(source.title.split(":")[0]!)).slice(0, 8);
   return finish(env, job, { text: words, charts: turn.charts.slice(0, 2), actions: turn.actions, sources: used, ...(turn.pictures.length ? { pictures: turn.pictures } : {}), ...(turn.person && job.used.includes("customer_record") ? { links: [{ title: "Open the full record", path: "/admin/people?person=" + turn.person.id }] } : {}) }, turn.person ? { person: turn.person } : undefined, "thought");
 }

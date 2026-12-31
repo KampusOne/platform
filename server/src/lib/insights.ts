@@ -4,13 +4,13 @@ import { AppError } from "./errors";
 import { batch } from "./database-batch";
 
 const DAY = 86_400_000, LAGOS = 3_600_000;
-export const periods = ["today", "yesterday", "7d", "30d", "90d", "month", "last_month", "year", "all"] as const;
+export const periods = ["today", "yesterday", "2d", "24h", "7d", "30d", "90d", "month", "last_month", "year", "all"] as const;
 export type PeriodKey = (typeof periods)[number];
 export type Period = { key: string; label: string; start: string; end: string; previousStart: string; bucket: "hour" | "day" | "week" | "month" };
 const lagos = (at: number) => new Date(at + LAGOS);
 const startOfDay = (at: number) => Math.floor((at + LAGOS) / DAY) * DAY - LAGOS;
 const firstOfMonth = (at: number, offset = 0) => { const day = lagos(at); return Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + offset, 1) - LAGOS; };
-const names: Record<PeriodKey, string> = { today: "Today", yesterday: "Yesterday", "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days", month: "This month", last_month: "Last month", year: "This year", all: "All time" };
+const names: Record<PeriodKey, string> = { today: "Today", yesterday: "Yesterday", "2d": "Yesterday and today", "24h": "Last 24 hours", "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days", month: "This month", last_month: "Last month", year: "This year", all: "All time" };
 
 /** Nigeria stays on UTC+1 all year. The period before has the same length, so a change compares like with like. */
 export function insightPeriod(value: string | undefined, now = Date.now()): Period {
@@ -23,6 +23,8 @@ export function insightPeriod(value: string | undefined, now = Date.now()): Peri
     if (!(start < end) || end - start > 800 * DAY) throw new AppError(400, "BAD_REQUEST", "Choose a start date before the end date, up to two years apart.");
   } else if (key === "today") start = today;
   else if (key === "yesterday") { start = today - DAY; end = today; }
+  else if (key === "2d") start = today - DAY;
+  else if (key === "24h") start = now - DAY;
   else if (key === "7d") start = today - 6 * DAY;
   else if (key === "30d") start = today - 29 * DAY;
   else if (key === "90d") start = today - 89 * DAY;

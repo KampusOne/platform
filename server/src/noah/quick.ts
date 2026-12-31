@@ -3,6 +3,7 @@ import { database, firstRow } from "../lib/database";
 import { resolveAdminScope } from "../lib/admin-access";
 import { AppError } from "../lib/errors";
 import { roomAgain } from "../lib/ai-allowance";
+import { ourName } from "../lib/our-name";
 import { emailTemplates } from "../lib/email-templates";
 import { arrivalsState } from "../services/mail-arrivals";
 import { listStories, moveStory, postStories, skipStories } from "./newsroom";
@@ -12,7 +13,7 @@ import { readLater } from "./when";
 import type { Bindings } from "../types";
 import { insightPeriod, type PeriodKey } from "../lib/insights";
 import { linksIn, type LinkTarget } from "../lib/open-link";
-import { cancelAction, confirmAction, repeatNotice } from "./actions";
+import { cancelAction, confirmAction, noticeOf, noticeState, prepare, repeatNotice } from "./actions";
 import { aboutBoosts, lift, startBoost, wishOf } from "./boosts";
 import type { Act } from "./acts";
 import { thinkingState } from "./model";
@@ -24,20 +25,21 @@ import { clockOf, quoted, sayResult, whenWas } from "./say";
 import { judge } from "./moderation";
 import { postedLately } from "./headlines";
 import { newsSources } from "./news";
-import { hoursIn, partIn, readNotice, saySetUp, setUp } from "./set-up";
+import { aimIn, hoursIn, readNotice, titleFor, toReader } from "./notice-words";
+import { partIn, saySetUp, setUp } from "./set-up";
 import { sayVisits, visitors, type Cohort } from "./visits";
 import { askEyes, picturesNow, voiceNow } from "./senses";
 import { pageFor } from "./pages";
 import { rankFor, rankWords } from "./ranks";
 import { buckets, size, storageReport } from "./storage";
 import { voiceFault } from "../services/kira-voice";
-import { findSchool, onePerson, readersNamed, type Turn } from "./tools";
+import { findSchool, noticeCard, onePerson, readersNamed, type Turn } from "./tools";
 import { count, naira } from "./words";
 
 /** A page of the dashboard that belongs to an answer. */
 export type Link = { title: string; path: string };
 /** Who an answer was about, so that "this user" means something in the next message. */
-export type About = { cohort?: Cohort; scan?: { days: number; school?: string }; headlines?: { ids: string[]; period?: "today" | "yesterday" }; /** Campus stories that just went out. */ stories?: string[]; person?: { id: string; name: string } };
+export type About = { cohort?: Cohort; scan?: { days: number; school?: string }; headlines?: { ids: string[]; period?: "today" | "yesterday" }; /** Campus stories that just went out. */ stories?: string[]; person?: { id: string; name: string }; /** He was asked for the words of a notice to this person. */ asks?: "notice" };
 export type Past = { role: "user" | "assistant"; content: string; at: string; data: { actions?: { id: string; title: string }[]; about?: About; failed?: boolean; found?: { kind: string; id: string }[]; pictures?: { url: string; words: string }[]; code?: boolean } };
 export type Memory = { history: Past[]; acts: Act[]; name: string };
 export type Quick = { text: string; links?: Link[]; about?: About; /** Prepared changes that were just confirmed or cancelled in words. */ settled?: string[] };
@@ -56,12 +58,13 @@ const common = new Set("a an the our my we us i you do does did have has had got
 const leftover = (text: string, extra?: RegExp) => text.replace(/\?/g, " ").split(" ").filter((word) => word && !common.has(word) && !/^\d+$/.test(word) && !(extra && extra.test(word))).join(" ");
 
 const spans: [RegExp, PeriodKey, string][] = [
+  [/\b(?:since|from) yesterday\b|\byesterday (?:and|till|until|to) (?:today|now)\b|\btoday and yesterday\b/, "2d", "since yesterday"], [/\b(?:last|past) (?:24 ?-?(?:h|hrs?|hours?)|day)\b/, "24h", "in the last 24 hours"],
   [/\byesterday\b/, "yesterday", "yesterday"], [/\btoday\b|\bsince (?:this )?morning\b|\bthis morning\b/, "today", "today"], [/\blast month\b/, "last_month", "last month"], [/\bthis month\b/, "month", "this month"],
   [/\b(?:this|last|past) week\b|\b(?:7|seven) days\b|\bweekly\b/, "7d", "in the last 7 days"], [/\b(?:30|thirty) days\b|\bpast month\b/, "30d", "in the last 30 days"], [/\b(?:90|ninety) days\b|\b(?:three|3) months\b/, "90d", "in the last 90 days"], [/\bthis year\b/, "year", "this year"],
   [/\ball time\b|\bever\b|\boverall\b|\bso far\b|\baltogether\b|\bsince (?:we )?(?:launch(?:ed)?|started)\b|\bin total\b/, "all", "so far"],
 ];
 /** What the same length of time before is called, so that a comparison says with what. */
-const earlier: Partial<Record<PeriodKey, string>> = { yesterday: "the day before", "7d": "in the 7 days before", "30d": "in the 30 days before", "90d": "in the 90 days before", month: "in the whole of last month", last_month: "the month before", year: "the year before" };
+const earlier: Partial<Record<PeriodKey, string>> = { yesterday: "the day before", "2d": "in the 2 days before", "24h": "in the 24 hours before", "7d": "in the 7 days before", "30d": "in the 30 days before", "90d": "in the 90 days before", month: "in the whole of last month", last_month: "the month before", year: "the year before" };
 const spanOf = (text: string) => { const found = spans.find(([words]) => words.test(text)); return found ? { key: found[1], words: found[2] } : null; };
 /** The school that the rest of a question names. Null means every school, undefined means the words are something else. */
 async function schoolIn(q: Q, words: string) {
@@ -127,13 +130,66 @@ async function decide(q: Q): Promise<Quick | null> {
   }
   return { text: results.join("\n"), settled: chosen.map((act) => act.id) };
 }
-/** "Send it again": a notice he has seen go out needs no second drawing up and no second yes. An email becomes a follow-up, which takes thought. */
+/** "Send it again", "yes resend it cus I didn't get anything": a notice he has seen needs no second drawing up and no second yes. An email becomes a follow-up, which takes thought. */
 async function onceMore(q: Q): Promise<Quick | null> {
-  if (!/^(?:re-?send|(?:send|post|push)(?: (?:it|this|that|them|am|the (?:notice|notification|message)))? (?:again|once more|one more time|another time))(?: (?:it|this|that|them|am|now|the (?:notice|notification|message)))*$/.test(q.flat.replace(/\?+$/, "").trim())) return null;
-  const last = q.memory.acts.find((act) => act.here && (act.status !== "PENDING" || act.expired));
+  const said = q.flat.replace(/\?+$/, "").replace(/ (?:cus|cuz|cos|coz|bcos|because|cause|since|as) .*$/, "").replace(/^(?:(?:yes|yeah|yh|yep|ok|okay|oya|please|pls) )+/, "").trim();
+  if (!/^(?:re-?send|(?:send|post|push)(?: (?:it|this|that|them|am|the (?:notice|notification|message)))? (?:again|once more|one more time|another time))(?: (?:it|this|that|them|am|now|again|the (?:notice|notification|message)))*$/.test(said)) return null;
+  const last = q.memory.acts.find((act) => act.here && act.status !== "CANCELLED");
   if (last?.kind !== "notice" || !["DONE", "PENDING"].includes(last.status)) return null;
+  if (last.status === "PENDING" && !last.expired) { const first = await confirmAction(q.turn.env, q.turn.staff, last.id); return { text: "It had not gone out yet, it was still waiting for your yes. " + (first.result ?? ""), settled: [last.id] }; }
   const card = await repeatNotice(q.turn.env, q.turn.staff, q.turn.threadId, last.id);
   return card ? { text: card.status === "DONE" ? `Sent again, ${quoted(card.preview.lines.find((entry) => entry.label === "Title")?.value ?? card.title, 90)}. ${(card.result ?? "").replace(/^Sent/, "It went")}`.trim() : "That did not work: " + (card.result ?? "no reason was given"), settled: [card.id] } : null;
+}
+/** The person behind a name. Two of them, or a wrong @username, is an answer. A word that is nobody's name belongs to another kind of sentence. */
+async function named(q: Q, name: string): Promise<{ id: string; name: string } | { text: string } | null> {
+  return onePerson(q.turn, name, null).catch((error: unknown) => (error instanceof AppError && (name.startsWith("@") || /^Several people/.test(error.message)) ? { text: error.message } : null));
+}
+/** "I didn't get anything": when it went out, to whom, on how many phones, and who has opened it. */
+async function arrived(q: Q): Promise<Quick | null> {
+  const last = q.memory.acts.find((act) => act.here && act.kind === "notice" && act.status !== "CANCELLED"), said = q.flat.replace(/\?+$/, "").trim();
+  if (!last || !(/\b(?:did ?n['’]?t|did not|have ?n['’]?t|have not|never|not|no)\b.{0,24}\b(?:see|seen|get|got|gotten|receive|received|recieve|recieved|come|came|enter|entered|show|showing)\b/.test(said) && /\b(?:notif\w*|notice|alert|push|anything|nothing|it|any)\b/.test(said) || /^(?:did|have|has|who|how many)\b.{0,30}\b(?:see|seen|read|open|opened|get|gotten|got|receive|received)\b.{0,20}\b(?:it|notif\w*|notice|message|them)$/.test(said)) || mailWord.test(said) || said.split(" ").length > 14) return null;
+  if (last.status === "PENDING") return { text: last.expired ? "It never went out: it expired before you confirmed it." : "It has not gone out yet. It waits for you: write “send it” or press Confirm." };
+  const state = last.status === "DONE" ? await noticeState(q.turn.env, last.id) : null;
+  if (!state?.total) return null;
+  const all = state.total, one = all === 1;
+  return { text: `${quoted(state.title, 80)} went to ${state.names.join(", ")}${all > state.names.length ? " and " + (all - state.names.length) + " more" : ""}, ${whenWas(last.decided_at)}. ${state.pushed ? (one ? "It was sent to the phone" : `${state.pushed} of ${all} got it on the phone`) : one ? "No phone is signed in on that account, so nothing rang" : "None of them has a phone signed in, so nothing rang"}. ${state.read ? (one ? "It was opened in the app." : `${state.read} opened it in the app.`) : "In the app it stands under notifications, not opened yet."}${state.pushed ? "" : " For another account write “send it to @username”."}` };
+}
+/** "Send to Gideon too @warrior", "send it to the new 4 users since yesterday": words he has read, for the people he names now. */
+async function sendTo(q: Q): Promise<Quick | null> {
+  const last = q.memory.acts.find((act) => act.here && act.status !== "CANCELLED"), aim = last?.kind === "notice" && ["PENDING", "DONE"].includes(last.status) && Date.now() - Date.parse(last.decided_at ?? last.created_at) < 3 * 3_600_000 ? aimIn(q.turn.question) : null;
+  if (!last || !aim) return null;
+  const { env, staff } = q.turn, old = await noticeOf(env, staff, last.id), waits = last.status === "PENDING" && !last.expired, keep = waits && aim.too;
+  if (!old || keep && !old.payload.userIds.length && !old.payload.group || keep && old.payload.group && aim.since || aim.everyone && waits && !old.payload.userIds.length && !old.payload.group && !old.payload.schoolId) return null;
+  const people: string[] = [];
+  for (const name of aim.names) { const found = await named(q, name); if (!found || "text" in found) return found; people.push(found.id); }
+  const group = aim.since ? { name: "people who joined " + aim.since.words, since: aim.since.at } : keep ? old.payload.group : undefined, opens = old.preview.lines.find((line) => line.label === "Button" || line.label === "Opens");
+  const card = await noticeCard(q.turn, { title: ourName(old.payload.title), message: ourName(old.payload.body), userIds: aim.everyone ? [] : [...new Set([...(keep ? old.payload.userIds : []), ...people])], schoolId: null, group, label: "all schools", path: old.payload.path, ...(opens ? { opens } : {}) });
+  if ("error" in card) return { text: card.error };
+  const line = (label: string) => card.preview.lines.find((entry) => entry.label === label)?.value ?? "", total = Number(line("People")), fresh = total - people.length, title = quoted(line("Title"), 90);
+  const made = await prepare(env, staff, q.turn.threadId, card), dropped = waits ? [last.id] : [];
+  if (waits) await cancelAction(env, staff, last.id, "Replaced by a newer version.");
+  // A few people he names get it at once. A crowd, or another number than he expects, he sees first.
+  const other = aim.expects && aim.since && fresh !== aim.expects ? ` You said ${aim.expects} new ${aim.expects === 1 ? "person" : "people"}, and I find ${fresh}.` : "";
+  if (!aim.now || aim.everyone || total > 25 || other) { q.turn.actions.push(made); return { text: `${title} is ready for ${aim.everyone ? "everyone, " + count(total, "person", "people") : line("To")}.${other} ${line("Phones")}\nWrite “send it” and it goes out.`, settled: dropped }; }
+  const sent = await confirmAction(env, staff, made.id);
+  return { text: sent.status === "DONE" ? `${title}: ${(sent.result ?? "").replace(/^Sent/, "sent")}\nTo ${line("To")}.` : "That did not work: " + (sent.result ?? "no reason was given"), settled: [...dropped, made.id] };
+}
+/** "@warrior" alone, or "@warrior is the username": he shows whom he means. */
+async function mention(q: Q): Promise<Quick | null> {
+  const handle = /^(?:(?:the |his |her |my )?(?:user ?name|handle|id)(?: is|:)? )?@([a-z0-9_.]{2,30})(?: (?:is |na )?(?:the |his |her |my )?(?:user ?name|handle|account|person|one))?$/.exec(q.flat.replace(/\?+$/, "").trim())?.[1], found = handle ? await onePerson(q.turn, "@" + handle, null).catch((error: unknown) => (error instanceof AppError ? error.message : null)) : null;
+  // "Is the user name", "for Gideon": he writes in pieces, and the piece before said who it is.
+  const last = q.memory.history.at(-1), person = last?.role === "assistant" && recent(last, 10) ? last.data.about?.person : undefined, piece = q.flat.replace(/\?+$/, "").trim();
+  if (!handle && person && !last!.data.about!.asks && (/^(?:(?:it|that|this) )?(?:is|'s|na) (?:the |his |her |my )?(?:user ?name|handle)(?: (?:for|of) .{2,40})?$/.test(piece) || piece === "for " + person.name.toLowerCase())) return { text: `Yes, I have ${person.name}. What should I do?`, about: { person } };
+  if (!found) return null;
+  if (typeof found === "string") return { text: `Nobody has the username @${handle}.` };
+  return { text: `That is ${found.name}${found.username ? " (@" + found.username + ")" : ""}, ${short(found.school) ?? "no school yet"}. Tell me what to do with this account.`, about: { person: { id: found.id, name: found.name } }, links: [{ title: "Open the full record", path: "/admin/people?person=" + found.id }] };
+}
+const pronoun = "(?:him|her|them|this (?:user|person|one)|that (?:user|person|one))";
+/** "Send him a notification" without words: he is asked for them, with the name, so nobody mixes two people up. */
+async function askWords(q: Q): Promise<Quick | null> {
+  if (!new RegExp(`^(?:send|give|drop|push|write) (?:to )?${pronoun} (?:an? |the )?(?:in-? ?app |push )*(?:notification|notice|message|alert)s?(?: (?:too|also))?$`).test(q.flat.replace(/\?+$/, "").trim())) return null;
+  const person = [...q.memory.history].reverse().find((past) => past.data.about?.person && recent(past, 60))?.data.about?.person;
+  return person ? { text: `What should it say to ${person.name}?`, about: { person, asks: "notice" } } : null;
 }
 async function aboutMail(q: Q): Promise<Quick | null> {
   if (!mailWord.test(q.flat) || !movement.test(q.flat) || order.test(q.flat) || !(q.asks || /^(?:how|status|update|e don|the|any|did|has|have|is|are|was|tell)\b|^(?:e-?mail|mail)s? (?:status|update|progress)$/.test(q.flat))) return null;
@@ -291,7 +347,7 @@ async function visits(q: Q): Promise<Quick | null> {
   if (signIn.test(said) && signUp.test(said)) return null;
   const span = spanOf(said);
   const previous = follows ? prior : undefined;
-  const rest = follows ? (changePeriod ? "" : changeSchool || "") : leftover(said.replace(signIn, " ").replace(signUp, " ").replace(inApp, " "), /^(?:who|whose|which|names?|list|show|how|many|hw|number|anyone|anybody|people|ppl|users?|students?|person|persons|today|yesterday|week|month|days?|last|past|this|morning|their|them|schools?|what|give|tell|see|too|also|only|exactly|so|far|right|currently|from|about|that)$/);
+  const rest = follows ? (changePeriod ? "" : changeSchool || "") : leftover(said.replace(signIn, " ").replace(signUp, " ").replace(inApp, " "), /^(?:who|whose|which|names?|list|show|how|many|hw|number|anyone|anybody|people|ppl|users?|students?|person|persons|today|yesterday|since|till|until|week|month|days?|hours?|hrs?|24h|24hrs|last|past|this|morning|their|them|schools?|what|give|tell|see|too|also|only|exactly|so|far|right|currently|from|about|that)$/);
   const school = await schoolIn(q, rest);
   if (school === undefined) return null;
   const scope = await resolveAdminScope(q.turn.env, q.turn.staff, school?.id ?? previous?.scope ?? undefined, "users.view");
@@ -703,14 +759,28 @@ async function reply(q: Q): Promise<Quick | null> {
 /** Without the model: an email or a notice in his own words, to everyone, to a group or to those who just joined. It is only prepared, so he sees it before it goes out. */
 async function toPeople(q: Q): Promise<Quick | null> {
   if (q.sure || !mailWord.test(q.flat) && !/\b(?:notif|notice|push|inform|tell|announce)/.test(q.flat)) return null;
-  const order = readNotice(q.turn.question), people = q.links.flatMap((link) => (link.type === "person" ? [link.id] : []));
-  if (!order || !order.everyone && !order.hours && !order.without && !order.place && !people.length) return null;
+  const order = readNotice(q.turn.question), people = q.links.flatMap((link) => (link.type === "person" ? [link.id] : [])), about = q.memory.history.at(-1)?.data.about;
+  if (!order) return null;
+  // "Them" are the people of the list he just got, "him" is the person we spoke about.
+  const list = order.them && about?.cohort?.metric === "registrations" ? about.cohort : undefined, one = !list && new RegExp("\\b" + pronoun + "\\b").test(q.flat) ? [...q.memory.history].reverse().find((past) => past.data.about?.person && recent(past, 60))?.data.about?.person : undefined;
+  if (list) order.hours = Math.max(1, Math.ceil((Date.now() - Date.parse(insightPeriod(list.period, list.asOf).start)) / 3_600_000));
+  if (one) people.push(one.id);
+  for (const name of order.names) { const found = await named(q, name); if (found && "text" in found) return found; if (found) people.push(found.id); }
+  if (!order.everyone && !order.hours && !order.without && !order.place && !people.length) return null;
   const school = order.place ?? (order.everyone ? "ALL" : undefined), { title, message } = order;
   if (order.place && !await readersNamed(q.turn, [order.place]).catch(() => null)) return null;
   const result = mailWord.test(q.flat) ? order.without || people.length ? null : await q.run("prepare_email", { subject: title, body: "Hi {name},\n\n" + message, kind: "NEWS", school: school ?? "ALL", ...(order.hours ? { joined_hours: order.hours } : {}), look: "letter" })
     : await q.run("prepare_notice", { title: title.slice(0, 100), message, ...(school ? { school } : {}), ...(order.hours ? { joined_hours: order.hours } : {}), ...(order.without ? { without: order.without } : {}), ...(people.length ? { people } : {}), ...(order.opens ? { opens: order.opens, ...(order.button ? { button: order.button } : {}) } : {}) });
   const told = result ? sayResult("prepare_email", result) ?? "It is ready." : "";
   return result ? { text: told + ((result as { prepared?: unknown }).prepared === true ? " These are your own words. I can write it better once I can think freely again." : "") } : null;
+}
+
+/** Without the model: the words he was asked for. */
+async function wordsNow(q: Q): Promise<Quick | null> {
+  const last = q.memory.history.at(-1), about = last?.role === "assistant" && recent(last, 60) ? last.data.about : undefined;
+  if (q.sure || about?.asks !== "notice" || !about.person || q.asks || refuse.test(q.flat) || q.turn.question.trim().length < 4) return null;
+  const message = toReader(q.turn.question.replace(/\s+/g, " ").trim()), told = sayResult("prepare_notice", await q.run("prepare_notice", { title: titleFor(message).slice(0, 100), message, people: [about.person.id] })) ?? "It is ready.";
+  return { text: `${told}\n${quoted(message, 300)}`, about: { person: about.person } };
 }
 
 /** Answers what needs no thinking, or null. The order matters: an order comes before a question about the same words. */
@@ -722,7 +792,7 @@ export async function quickAnswer(turn: Turn, memory: Memory, run: Run, sure: bo
   const seed = [...first].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) >>> 0, memory.history.length + Math.floor(Date.now() / 60_000));
   const q: Q = { turn, memory, run, sure, flat, asks: /\?/.test(text) || /^(?:how|what|who|when|where|which|why|is|are|was|were|did|do|does|has|have|any|can|could|will|should)\b/.test(flat), links: linksIn(text), seed };
   if (sure && (text.length > 420 || first.split(" ").length > 26)) return /[“"]/.test(text) ? published(q) : null;
-  for (const intent of [reply, published, headlines, toPeople, boosting, links, audit, setUpNow, visits, remind, report, stories, onceMore, decide, notes, templates, aboutMail, isItDone, crowds, money, where, ranks, things, storage, whatWaits, senses, slow, health, latestPosts, guard, person, (entry: Q) => talk(entry, first)]) {
+  for (const intent of [reply, wordsNow, published, headlines, toPeople, boosting, links, audit, setUpNow, visits, remind, report, stories, onceMore, sendTo, askWords, decide, mention, arrived, notes, templates, aboutMail, isItDone, crowds, money, where, ranks, things, storage, whatWaits, senses, slow, health, latestPosts, guard, person, (entry: Q) => talk(entry, first)]) {
     // Inside a support thread the words are usually meant for the student, so only what he asks for there is answered.
     const answer = await intent(turn.about && !sure && intent !== reply ? { ...q, sure: true } : q);
     if (answer) return answer;
