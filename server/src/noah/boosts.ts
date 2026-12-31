@@ -7,7 +7,7 @@ import { quoted, whenWas } from "./say";
 import { count } from "./words";
 
 /** The reach of a post in the owner's words. A boost shows a post to more real people. It never writes a view or a like that nobody gave. */
-export const lift = /\bb+o+u?s+t+(?:s|ed|ing)?\b|\b(?:promote|pump|amplify)\b|\bpush\b.{0,24}\b(?:post|video|it|this|views?|reach|people)\b|\b(?:increase|raise|grow|add)\b.{0,30}\b(?:views?|reach)\b|\b(?:get|give|bring)\b.{0,24}\b(?:more )?(?:views|reach|eyes)\b/;
+export const lift = /\bb+o+u?s+t+(?:s|ed|ing)?\b|\b(?:promote|pump|amplify)\b|\bpush\b.{0,24}\b(?:post|video|it|this|views?|reach|people)\b|\b(?:increase|raise|grow|add)\b.{0,30}\b(?:views?|reach)\b|\b(?:get|give|bring)\b.{0,24}\bmore (?:views|reach|eyes|people)\b/;
 export type Wish = { /** How many people, or null for everyone who can see it. */ people: number | null; /** He named the views the post should have in the end, not the ones to add. */ total: boolean; likes: number | null; days: number | null };
 const number = (digits: string | undefined, thousand: string | undefined) => (digits ? Math.round(Number(digits.replace(/,/g, "")) * (thousand ? 1000 : 1)) : null);
 export function wishOf(said: string): Wish {

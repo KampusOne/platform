@@ -192,8 +192,10 @@ async function links(q: Q): Promise<Quick | null> {
     for (const item of chosen.slice(0, 8)) { q.turn.said += "\n" + item.id; said.push(sayResult("take_down", await q.run("take_down", { kind: item.kind, id: item.id })) ?? "It is down."); }
     return { text: said.join("\n") };
   }
-  if (order && !wantsDown && !wantsBack && lift.test(q.flat) && target && (q.links.length || /\b(?:it|this|that|am|the (?:post|video|link))\b/.test(q.flat))) {
-    if (target.type !== "content" || target.kind !== "POST") return { text: "Only a post in the feed can be boosted, and that link is something else. Press Share on the post and paste its link." };
+  const isPost = target?.type === "content" && target.kind === "POST";
+  // "Promote him" is about a person. "Boost" is always about a post.
+  if (order && !wantsDown && !wantsBack && lift.test(q.flat) && target && (isPost || /\bb+o+u?s+t/.test(q.flat)) && (q.links.length || /\b(?:it|this|that|am|the (?:post|video|link))\b/.test(q.flat))) {
+    if (!isPost) return { text: "Only a post in the feed can be boosted, and that link is something else. Press Share on the post and paste its link." };
     return { text: await startBoost(q.turn, target.id, wishOf(q.turn.question.toLowerCase().replace(/<?(?:https?|kampusone):\/\/[^\s<>]+>?/g, " "))), links: [{ title: "Open the feed", path: "/admin/content/feed" }] };
   }
   if (!wantsDown && !wantsBack && q.links.at(-1)?.type === "content" && judging.test(q.flat)) return opinion(q);

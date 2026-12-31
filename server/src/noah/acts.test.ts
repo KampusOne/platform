@@ -37,7 +37,7 @@ it("reads how far he wants a post to go", () => {
   expect(wish("push this post to 1,200 students")).toEqual([1200, false, null, null]);
   expect(wish("give this post more views")).toEqual([null, false, null, null]);
   for (const words of ["boost this", "bost it", "boosting", "push this post", "increase the views"]) expect(lift.test(words), words).toBe(true);
-  for (const words of ["best post", "push notification", "the robust one"]) expect(lift.test(words), words).toBe(false);
+  for (const words of ["best post", "push notification", "the robust one", "give me the views of this post", "how many people did it reach"]) expect(lift.test(words), words).toBe(false);
 });
 
 describe("a look at his own answer", () => {
