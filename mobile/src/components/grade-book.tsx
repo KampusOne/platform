@@ -323,9 +323,12 @@ export function Summary({
           {number}
           <Text style={styles.meta}>{maximum > 0 ? "out of " + maximum.toFixed(2) : "Weighted GPA"}</Text>
         </View>
-        {!!message && <Text style={styles.note}>{message}</Text>}
+        {!!message && <Text style={place ? [styles.heading, { textAlign: "center" }] : styles.note}>{message}</Text>}
         {!!place && <Text style={[styles.body, { textAlign: "center" }]}>{place.next}</Text>}
-        <Text style={[styles.meta, { textAlign: "center" }]}>{detail}</Text>
+        <Text style={[styles.meta, { textAlign: "center" }]}>
+          {detail}
+          {place ? "\nClass limits that most schools use. Your handbook goes first." : ""}
+        </Text>
         <View style={[styles.row, { alignSelf: "stretch", paddingTop: 14 }]}>
           {[
             ["Units", total.units],
@@ -368,7 +371,6 @@ export function Summary({
             {moves.map((line) => (
               <Text key={line} style={styles.meta}>{line}</Text>
             ))}
-            {!!place && <Text style={styles.meta}>By the limits most schools use. Your handbook goes first.</Text>}
           </View>
         )}
       </LinearGradient>

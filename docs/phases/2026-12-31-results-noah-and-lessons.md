@@ -30,7 +30,7 @@ Measured with the real model on eleven invented sheets (`scripts/fixtures/result
 
 ## Music
 
-Uploaded songs reach the app through `/v1/stories/songs`. The list came into the app's code on 28 December, the newest Android version is from 19 December and knows only its three built-in tracks. A new Android build is needed. The web app shows uploaded songs already.
+Uploaded songs reach the app through `/v1/stories/songs`. The list came into the app's code on 28 December, the newest Android version is from 19 December and knows only its three built-in tracks. A new Android build is needed. The code of the web app has the list already.
 
 ## Not changed
 
