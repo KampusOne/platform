@@ -21,9 +21,11 @@ export async function verifyResult(env: AIEnvironment, { name, image, expected }
     } catch (error) { keep('FAILED: ' + (error instanceof Error ? error.message.slice(0, 160) : 'unknown')); throw error; }
   } } : undefined;
   const read = await readResultPicture({ ...env, ...(watched ? { AI: watched } : {}), AI_ASSISTANT_ENABLED: 'true' } as unknown as Bindings, { mimeType: 'image/jpeg', data: image }, { deadline: start + 65_000, school: null }).catch((error: unknown) => { steps.push({ at: Date.now() - start, ms: 0, neurons: 0, asked: 'reader', answer: 'THREW: ' + String(error).slice(0, 200) }); return null; });
-  const courses = read?.sheet.terms.flatMap((term) => term.courses) ?? [], found = new Map(courses.map((course) => [course.code, course]));
-  const missing = expected.filter(([code]) => !found.has(code)).map(([code]) => code);
-  const wrong = expected.flatMap(([code, units, grade]) => { const course = found.get(code); return course && (course.units !== units || course.grade !== grade) ? [`${code} ${course.units ?? '?'}${course.grade ?? '?'} instead of ${units}${grade}`] : []; });
-  const extra = courses.filter((course) => !expected.some(([code]) => code === course.code)).map((course) => course.code);
+  const courses = read?.sheet.terms.flatMap((term) => term.courses) ?? [], left = [...courses], missing: string[] = [], wrong: string[] = [];
+  // A repeated course stands on the page twice, so every line is matched with a line of its own, the exact ones first.
+  const take = (test: (course: (typeof courses)[number]) => boolean) => { const at = left.findIndex(test); return at < 0 ? null : left.splice(at, 1)[0]!; };
+  const open = expected.filter(([code, units, grade]) => !take((course) => course.code === code && course.units === units && course.grade === grade));
+  for (const [code, units, grade] of open) { const course = take((item) => item.code === code); if (course) wrong.push(`${code} ${course.units ?? '?'}${course.grade ?? '?'} instead of ${units}${grade}`); else missing.push(code); }
+  const extra = left.map((course) => course.code);
   return { name, outcome: !missing.length && !wrong.length && !extra.length ? 'read_completely' : 'read_partly', right: expected.length - missing.length - wrong.length, of: expected.length, missing, wrong, extra, terms: read?.sheet.terms.length ?? 0, average: read?.averages.total.average ?? null, elapsedMs: Date.now() - start, neurons: steps.reduce((sum, step) => sum + step.neurons, 0), steps };
 }
