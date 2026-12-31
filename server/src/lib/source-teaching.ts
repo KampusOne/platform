@@ -68,8 +68,10 @@ function holds(talk: string, question: SourceQuestion) {
   return false;
 }
 const printedIn = (study: Study): Printed[] => study.papers.flatMap((paper) => paper.questions.map((question) => ({ paper, question })));
-const similar = /\b(?:similar|same (?:pattern|style|format|form|type|kind|structure|way)|(?:just )?like (?:this|that|it|these|those|the (?:one|ones|first|last|previous)|(?:question|number|no\.?|q)\s*\d+)|pattern|variation|different (?:numbers|figures|values)|new (?:question|one)s?|another version|e get as)\b/i;
-const wantsOne = /\b(?:ask|give|set|test|quiz|examine|drill|challenge|try|throw|bring|show|send|drop)\b[^.?!\n]{0,50}\b(?:me|us|questions?|quiz|test|one)\b|\b(?:next|another|one more|more|past) (?:past )?(?:questions?|ones?)\b|\b(?:practi[cs]e|revise|revision)\b.{0,30}\b(?:questions?|with me|together)\b|^(?:next|another(?: one)?|one more|more|continue|go on)[.!?]*$|\bquestions? (?:from|in|on|out of) (?:the|my|this|that|our)\b/i;
+const similar = /\b(?:similar|same (?:pattern|style|format|form|type|kind|structure|way)|(?:just )?like (?:this|that|it|these|those|the (?:one|ones|first|last|previous)|(?:question|number|no\.?|q)\s*\d+)|pattern|variation|(?:different|other|new) (?:numbers|figures|values)|another version|(?:make up|create|generate|formulate|compose|invent) (?:\w+ ){0,3}(?:questions?|one)|your own questions?)\b/i;
+const wantsOne = /\b(?:ask|test|quiz|examine|drill|challenge|grill)\b(?: \w+){0,2} (?:me|us|with|questions?)\b|\b(?:give|set|show|send|throw|bring|drop|try|do|take|start|want|need|get)\b[^.?!\n]{0,45}\b(?:questions?|quiz|test|one more|another(?: one)?|the next(?: one)?)\b|\b(?:next|another|one more|more|past) (?:past )?(?:questions?|ones?)\b|\b(?:practi[cs]e|revise|revision)\b.{0,30}\b(?:questions?|with me|together)\b|^(?:next|another(?: one)?|one more|more|continue|go on)[.!?]*$|\bquestions? (?:from|in|on|out of) (?:the|my|this|that|our)\b/i;
+/** Help with a question that is on the table already. */
+const helps = /\b(?:explain|solve|solutions?|answers?|teach|summari[sz]e|why|how (?:do|to|did|can)|hint|mark my|check my|correct my|my answer|step by step|i do(?:n[’']?t| not) (?:get|understand))\b/i, surveys = /\b(?:which|what) (?:topics?|areas?|questions? (?:is|are|come|do))|\b(?:come|comes|coming) (?:up|out)\b|\b(?:most (?:common|repeated|likely)|repeated|frequent\w*|trends?|focus on)\b/i;
 const many: Record<string, number> = { a: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, ten: 10 };
 /** "Question 3 of 2019/2020": the ones that the student names. */
 function namedIn(wish: string, study: Study) {
@@ -79,8 +81,9 @@ function namedIn(wish: string, study: Study) {
   return all.slice(0, 4);
 }
 /** The printed question that the talk is about: the last one that somebody quoted. */
-function lastIn(earlier: string, study: Study) {
+function lastIn(earlier: string, study: Study, /** Kira's own questions count too, and they are not printed. */ onlyNow = false) {
   const turns = earlier.split(/\n(?=\{"question"|Student: |Kira: )/).reverse();
+  if (onlyNow && /new question, in the style of/i.test(turns.slice(0, 2).join("\n"))) return null;
   for (const turn of turns) { const talk = flat(turn), found = printedIn(study).filter(({ question }) => holds(talk, question)).at(-1); if (found) return found; }
   return null;
 }
@@ -136,7 +139,11 @@ export function sourceTeaching(study: Study, talk: StudyTalk): string | null {
       const base = chosen[0] ?? printedIn(study).filter(({ question }) => holds(flat(wish), question)).at(-1) ?? lastIn(earlier, study) ?? first;
       task.push(`NOW: the student wants a new question in the pattern of a printed one. The pattern to follow is ${quoted(base, study)}\nThe new one needs: ${form(base)}. Do not give its answer before the student has tried, unless he asks for it.`);
     } else if (chosen.length) task.push("NOW: the student means " + chosen.map((printed) => quoted(printed, study)).join("\n"));
-    else if (wantsOne.test(wish) && !/\b(?:explain|solve|answer|teach|summari[sz]e|why|how do|how to|mark my)\b/i.test(wish)) {
+    else if (surveys.test(wish)) task.push("NOW: answer from the printed questions listed above. Group them by topic, name the questions behind every topic, and count how often each one comes up. Keep what was counted apart from your advice.");
+    else if (helps.test(wish)) {
+      const about = lastIn(earlier, study, true);
+      if (about && wish.length < 400) task.push(`NOW: this is most likely about the question you two are working on, ${quoted(about, study)}`);
+    } else if (wantsOne.test(wish)) {
       const wanted = /\b(\d{1,2}|a|one|two|three|four|five|six|seven|eight|ten)\s+(?:\w+\s+){0,2}questions\b/i.exec(wish)?.[1]?.toLowerCase(), amount = Math.min(8, Math.max(1, wanted ? many[wanted] ?? (Number(wanted) || 1) : 1)), next = nextQuestions(study, talk, amount);
       task.push(next.length ? `NOW: ask ${next.length === 1 ? "this printed question" : "these printed questions"} next, word for word, and say where ${next.length === 1 ? "it stands" : "each one stands"}. Do not add an answer. ${next.map((printed) => quoted(printed, study)).join("\n")}` : `NOW: every printed question has been asked already. Say so in half a sentence and give a new one in the pattern of ${quoted(lastIn(earlier, study) ?? first, study)}`);
     }

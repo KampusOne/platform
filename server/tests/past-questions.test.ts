@@ -155,6 +155,13 @@ describe("teaching from it", () => {
     expect(now(told("give me a question like question 2"))).toContain("question 2 [Page 1]");
     expect(now(told("give me one like question 2", {}, objective, "x.pdf"))).toContain("4 lettered answers (A to D)");
   });
+  it("stays with the question on the table when help is wanted", () => {
+    const earlier = "Student: Next question\nKira: From your UNIBEN 2024/2025 MTH 110 past question, question 5: Solve the equation sin 2θ = cos θ for 0° ≤ θ ≤ 360°.";
+    for (const wish of ["Show me the solution", "I don't understand, explain", "give me a hint and the answer"]) expect(now(told(wish, { earlier }))).toMatch(/^NOW: this is most likely about the question you two are working on, .+question 5 \[Page 3\]/);
+    // Her own question is on the table now, so no printed one is put in its place.
+    expect(now(told("Show me the solution", { earlier: earlier + "\nStudent: One more like it\nKira: New question, in the style of question 5: Solve sin 2x = sin x for 0° ≤ x ≤ 180°." }))).toBe("");
+    expect(now(told("Which topics come up most often?"))).toContain("Group them by topic"); expect(now(told("Ask me the questions one at a time."))).toContain("question 1 [Page 1]");
+  });
   it("puts the question that the student names in front of her", () => {
     expect(now(told("Solve question 3"))).toMatch(/^NOW: the student means UNIBEN 2024\/2025 MTH 110 past question, question 3 \[Page 2\]/);
     const words = now(told("explain question 2 of 2019/2020", {}, objective, "x.pdf"));

@@ -36,6 +36,7 @@ import { notebookStore } from "@/src/lib/notebook-store";
 import { deviceOcrAvailable } from "@/src/lib/device-ocr";
 import { askNotebook, chooseFiles, exceedsLocalLimit, importSource, needsReader, pdfPreview, type Pick } from "@/src/lib/notebook-input";
 import {
+  holdsQuestions,
   notebookInput,
   labels,
   type Book,
@@ -420,14 +421,14 @@ function Library({ owner, campus, entry }: { owner: string; campus: string | nul
       }),
     );
   }
-  function create(kind: Kind | "chat", plan?: AudioPlan, prior?:Output) {
+  function create(kind: Kind | "chat", plan?: AudioPlan, prior?:Output, asked?: string) {
     if (!book) return;
     if (!count) {
       setTab("Sources");
       fail("Add or select a source to continue.");
       return;
     }
-    const question = kind === "chat" ? draft.trim() : "";
+    const question = kind === "chat" ? (asked ?? draft).trim() : "";
     Keyboard.dismiss();
     void run(
       kind === "chat" ? "Reading your sources…" : "Creating " + labels[kind].toLowerCase() + "…",
@@ -774,6 +775,8 @@ function Library({ owner, campus, entry }: { owner: string; campus: string | nul
     );
   }
   function chat(b: Book) {
+    // A past question can ask for itself: real questions first, and one more like it on request.
+    const papers = selected.some((s) => holdsQuestions(s.text));
     return (
       <View style={{ gap: 24 }}>
         {!b.chat.length ? (
@@ -784,11 +787,18 @@ function Library({ owner, campus, entry }: { owner: string; campus: string | nul
             </Text>
             {count ? (
               <>
-                {[
-                  "Explain the main ideas step by step.",
-                  "Summarize the key points for revision.",
-                  "Give me a worked example.",
-                ].map((q) => (
+                {(papers
+                  ? [
+                      "Ask me the questions one at a time.",
+                      "Explain question 1 step by step.",
+                      "Which topics come up most often?",
+                    ]
+                  : [
+                      "Explain the main ideas step by step.",
+                      "Summarize the key points for revision.",
+                      "Give me a worked example.",
+                    ]
+                ).map((q) => (
                   <Pressable
                     accessibilityRole="button"
                     key={q}
@@ -835,6 +845,29 @@ function Library({ owner, campus, entry }: { owner: string; campus: string | nul
                   <Ionicons name="copy-outline" size={15} color={muted} />
                 </Pressable>
               </View>
+              {papers && entry === b.chat.at(-1) ? (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  {["Next question", "One more like it", "Show me the solution"].map((q) => (
+                    <Pressable
+                      key={q}
+                      accessibilityRole="button"
+                      disabled={busy}
+                      onPress={() => create("chat", undefined, undefined, q)}
+                      style={{
+                        minHeight: 44,
+                        justifyContent: "center",
+                        paddingHorizontal: 15,
+                        borderWidth: 1,
+                        borderColor: line,
+                        borderRadius: 14,
+                        opacity: busy ? 0.5 : 1,
+                      }}
+                    >
+                      <Text style={{ ...label, fontSize: 14, fontFamily: t.font.medium }}>{q}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
             </View>
           ))
         )}
