@@ -8,7 +8,7 @@ import { insightPeriod, insights, periods, saleKinds, type Insights } from "../l
 import { settingRecord } from "../lib/platform-settings";
 import { newsletterSchools } from "../routes/newsletter";
 import { accountParts, partWords, type AccountPart, type PeopleGroup } from "../lib/people-group";
-import { cancelAction, kindName, noticeReaders, prepare, type Prepared } from "./actions";
+import { cancelAction, kindName, noticeReaders, phoneWords, prepare, type Prepared } from "./actions";
 import { actState, oneAct, repeats, similar, wantsAnother } from "./acts";
 import type { ToolSpec } from "./model";
 import { contentKinds, reviewQueue, scanContent, type ContentKind } from "./moderation";
@@ -30,11 +30,11 @@ const emailBanners = ["campus", "evening", "lecture", "exams", "calendar", "mone
 
 export type Source = { title: string; url: string };
 /** One question from one staff member. Every tool works inside that person's own permissions. */
-export type Turn = { env: Bindings; staff: AuthenticatedUser; threadId: string | null; charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: Set<string>; /** What he drew in this turn. */ pictures: Drawn[]; schools?: Promise<School[]>; /** The sets of tools in front of Noah. */ sets?: Set<string>; /** What the owner wrote now, and everything he wrote lately in this chat. Only these words can order something at once. */ question: string; said: string; /** The support request this chat is about. */ about?: string | null; /** Open once work on the code was asked for. */ code?: boolean; /** The one person this question turned out to be about. */ /** What a look through the posts found, in the order he sees it. */ found?: { kind: string; id: string }[]; person?: { id: string; name: string } };
+export type Turn = { env: Bindings; staff: AuthenticatedUser; threadId: string | null; charts: Chart[]; actions: ActionCard[]; sources: Source[]; links: Set<string>; /** What he drew in this turn. */ pictures: Drawn[]; schools?: Promise<School[]>; /** The sets of tools in front of Noah. */ sets?: Set<string>; /** What the owner wrote now, and everything he wrote lately in this chat. Only these words can order something at once. */ question: string; said: string; /** The support request this chat is about. */ about?: string | null; /** Open once work on the code was asked for. */ code?: boolean; /** The one person this question turned out to be about. */ /** What a look through the posts found, in the order he sees it. */ found?: { kind: string; id: string }[]; person?: { id: string; name: string }; /** He was told once in this run that something is missing. */ reminded?: boolean };
 export type Tool = { spec: ToolSpec; run: (turn: Turn, input: unknown) => Promise<unknown> };
 
 export const text = (description: string) => ({ type: "string", description }), list = (description: string) => ({ type: "array", items: { type: "string" }, description });
-const period = { type: "string", enum: [...periods], description: "Nigerian time. today, yesterday, 7d, 30d, 90d, month (this month), last_month, year or all." };
+const period = { type: "string", enum: [...periods], description: "Nigerian time. 2d is since yesterday, month is this month so far." };
 export const school = text("School name or nickname such as UNIBEN. Leave out for every school.");
 export function tool<T>(name: string, description: string, properties: Record<string, unknown>, required: string[], schema: z.ZodType<T>, run: (turn: Turn, value: T) => Promise<unknown>): Tool {
   return {
@@ -103,6 +103,15 @@ async function groupFor(turn: Turn, value: Wanted): Promise<{ schoolId: string |
   if (!hours && !value.without && (readers.everyone || readers.schools.length === 1 && !readers.group)) return { schoolId: readers.schools[0]?.id ?? null, label: where || "all schools" };
   const name = ["people", value.without ? partWords[value.without].without : "", hours ? "who joined in the last " + hoursText(hours) : "", where ? "at " + where : ""].filter(Boolean).join(" ");
   return { schoolId: null, label: name, group: { name: name.slice(0, 300), ...(readers.everyone ? {} : { schools: readers.schools.map((entry) => entry.id) }), ...(hours ? { since: new Date(Date.now() - hours * 3_600_000).toISOString() } : {}), ...(value.without ? { without: value.without } : {}) } };
+}
+/** The card of a notice: who gets it, on how many phones, and the words. */
+export async function noticeCard(turn: Turn, wish: { title: string; message: string; userIds: string[]; schoolId: string | null; group?: PeopleGroup | undefined; /** "University of Benin", or "all schools". */ label: string; tag?: string | undefined; path: string; /** What the button or a tap opens. */ opens?: { label: string; value: string } | undefined }): Promise<Prepared | { error: string }> {
+  const { title, message, userIds, schoolId, group, label, tag, path, opens } = wish, faults = calendarFaults(title + "\n" + message), reach = await noticeReaders(turn.env, turn.staff, { userIds, schoolId, group });
+  if (!reach.total) return { error: "Nobody gets this: there are no " + (group?.name ?? "active accounts at " + label) + "." };
+  const few = reach.total <= 12 && (userIds.length > 0 || Boolean(group)), names = reach.people.map((entry) => entry.name), also = userIds.length ? count(userIds.length, "chosen person", "chosen people") : "";
+  const everyone = group ? group.name.charAt(0).toUpperCase() + group.name.slice(1) + (also ? ", and " + also : "") : tag ? "Everyone tagged " + tag : also ? also.charAt(0).toUpperCase() + also.slice(1) : "Everyone at " + label;
+  return { kind: "notice", title: (tag && !group ? "Notify " + count(reach.total, "person", "people") + " tagged " + tag : few ? "Notify " + names.join(", ").slice(0, 150) : "Notify " + count(reach.total, "person", "people") + (group ? " (" + group.name + ")" : schoolId ? " at " + label : "")).slice(0, 190), payload: { userIds, schoolId, ...(group ? { group } : {}), title, body: message, path }, preview: {
+    lines: [{ label: "Title", value: title }, { label: "To", value: few ? reach.people.map((entry) => entry.name + (entry.username ? " (@" + entry.username + ")" : "")).join(", ") : everyone }, { label: "People", value: String(reach.total) }, { label: "Phones", value: phoneWords(reach.total, reach.phones) }, ...(opens ? [opens] : [])], body: message, ...(few ? { people: reach.people.map(({ id, name }) => ({ id, name })) } : {}), ...(faults.length ? { warning: faults.join(" ") } : {}) } };
 }
 const may = (turn: Turn, permission: string, scope: string | null) => resolveAdminScope(turn.env, turn.staff, scope ?? undefined, permission).then((found) => found === scope).catch(() => false);
 
@@ -351,7 +360,7 @@ export const tools: Tool[] = [
   tool("prepare_notice", "Prepare an in-app notification with a push: to named people, one school, a group of schools, people who just signed up, accounts that still lack something, a tag, or everyone. It can carry a button that opens a screen of the app. Use it for 'tell this person to do this'.", { title: text("Up to 100 characters"), message: text("Up to 600 characters, clear and polite"), people: list("Names, @usernames, profile links or IDs. With joined_hours or without, they get it as well."), school: text(`One school, a group such as "Edo State", "South West" or "federal universities", or ALL for every user. Ignored when only people are named.`), joined_hours: { type: "integer", minimum: 1, maximum: 2160, description: "Only accounts that signed up in the last so many hours" }, without: { type: "string", enum: accountParts, description: "Only accounts that still lack this" }, tag: text("Everyone with this tag"), button: text("Words on its button, such as Get started"), opens: { type: "string", enum: screenNames, description: "The screen that a tap or the button opens" } }, ["title", "message"],
     z.object({ title: z.string().trim().min(3).max(100), message: z.string().trim().min(3).max(600), people: z.array(z.string().trim().min(2).max(300)).max(20).nullish(), school: optional, joined_hours: z.coerce.number().int().min(1).max(2160).nullish(), without: z.enum(accountParts).nullish(), tag: optional, button: z.string().trim().max(32).nullish().transform((words) => words || undefined), opens: z.enum(screenNames).nullish() }), async (turn, value) => {
       value.title = ourName(value.title); value.message = ourName(value.message);
-      const wrong = wrongDates(value.title + "\n" + value.message, turn.question), faults = calendarFaults(value.title + "\n" + value.message);
+      const wrong = wrongDates(value.title + "\n" + value.message, turn.question);
       if (wrong) return wrong;
       const tagged = value.tag ? await withTag(turn.env, value.tag, 200) : [], named = tagged.length ? [] : value.people ?? [];
       if (value.tag && !tagged.length) return { error: "Nobody has the tag “" + value.tag + "”." };
@@ -359,16 +368,14 @@ export const tools: Tool[] = [
       const chosen = named.length > 0 || tagged.length > 0, grouped = Boolean(value.joined_hours || value.without) || !chosen;
       if (!chosen && !value.school && !value.joined_hours && !value.without) return { error: "Say who should get it: named people, a tag, new accounts, a school or a group of schools, or ALL." };
       if (value.button && !value.opens) return { error: "Say which screen the button opens: " + screenNames.join(", ") + "." };
+      // "For people who signed up in the last 24 hours and for Gideon" became a notice for Gideon alone.
+      if (!value.joined_hours && !tagged.length && named.length < 2 && !turn.reminded && /\b(?:sign(?:ed|s)?[ -]?up|joined|registered|new (?:\d+ )?(?:users?|people|students?|accounts?|members?))\b/i.test(turn.question)) { turn.reminded = true; return { error: "He also means the accounts that signed up lately. Call again with joined_hours, and put the people he names in people. If he does not mean them, call again as before." }; }
       const stop = await onceOnly(turn, "notice", { title: value.title, body: value.message }, null);
       if (stop) return stop;
       const { schoolId, group, label } = grouped ? await groupFor(turn, value) : { schoolId: null, group: undefined, label: "" }, scope = await resolveAdminScope(turn.env, turn.staff, schoolId ?? undefined, "notifications.manage");
       const found: { id: string; name: string; username: string | null }[] = tagged.length ? tagged : await Promise.all(named.map((name) => onePerson(turn, name, scope))), userIds = [...new Set(found.map((entry) => entry.id))];
-      const reach = await noticeReaders(turn.env, turn.staff, { userIds, schoolId: scope, group });
-      if (!reach.total) return { error: "Nobody gets this: there are no " + (group?.name ?? "active accounts at " + label) + "." };
-      const few = reach.total <= 12, everyone = group ? group.name.charAt(0).toUpperCase() + group.name.slice(1) + (found.length ? ", and " + inWords(found.map((entry) => entry.name)) : "") : tagged.length ? "Everyone tagged " + value.tag : "Everyone at " + label;
-      const listed = reach.people.map((entry) => entry.name + (entry.username ? " (@" + entry.username + ")" : "")).join(", ");
-      return propose(turn, { kind: "notice", title: tagged.length && !group ? "Notify " + count(reach.total, "person", "people") + " tagged " + value.tag : few && (chosen || group) ? "Notify " + reach.people.map((entry) => entry.name).join(", ").slice(0, 150) : ("Notify " + count(reach.total, "person", "people") + (group ? " (" + group.name + ")" : schoolId || scope ? " at " + label : "")).slice(0, 190), payload: { userIds, schoolId: scope, ...(group ? { group } : {}), title: value.title, body: value.message, path: value.opens ? opening(value.opens, value.button) : "/notifications" }, preview: {
-        lines: [{ label: "Title", value: value.title }, { label: "To", value: few && (chosen || group) ? listed : everyone }, { label: "People", value: String(reach.total) }, ...(value.opens ? [value.button ? { label: "Button", value: value.button + ", opens " + screens[value.opens][1] } : { label: "Opens", value: screens[value.opens][1] }] : [])], body: value.message, ...(few ? { people: reach.people.map(({ id, name }) => ({ id, name })) } : {}), ...(faults.length ? { warning: faults.join(" ") } : {}) } });
+      const card = await noticeCard(turn, { title: value.title, message: value.message, userIds, schoolId: scope, group, label, ...(tagged.length ? { tag: value.tag } : {}), path: value.opens ? opening(value.opens, value.button) : "/notifications", ...(value.opens ? { opens: value.button ? { label: "Button", value: value.button + ", opens " + screens[value.opens][1] } : { label: "Opens", value: screens[value.opens][1] } } : {}) });
+      return "error" in card ? card : propose(turn, card);
     }),
   tool("prepare_takedown", "Prepare taking down public content. The person who posted it is told the reason you give. Use IDs from find_content, content_to_review or scan_content.", { items: { type: "array", items: { type: "object", properties: { kind: { type: "string", enum: [...contentKinds] }, id: text("Content ID") }, required: ["kind", "id"] } }, reason: text("Clear, polite reason the uploader will read, naming the rule") }, ["items", "reason"],
     z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: z.string().uuid() })).min(1).max(25), reason: z.string().trim().min(10).max(600) }), (turn, value) => decision(turn, "takedown", value.items, value.reason)),

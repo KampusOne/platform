@@ -31,6 +31,19 @@ On 31 December at 8:36 Noah told the owner that a notice to three people had gon
 - "Send it again" repeats a notice without a model.
 - "Do all new users have their timetable uploaded" is answered from the accounts, not from the screens people opened.
 
+## The talk of 9:35 to 9:51
+
+While this was being built the owner talked with Noah again. The free allowance was used up, so the small backup model answered, and he had to say everything three times. What came of it (`notice-words.ts`, `quick.ts`):
+
+- **Words he has read go to the people he names next, at once.** "Send to Gideon too @warrior", "send it to the new 4 users since yesterday, also to gideon". A crowd of more than 25, everybody, or another number than he expects is shown first.
+- **He sees where a notice arrives.** The card and the result say how many of the people have a phone signed in. "I didn't get anything" is answered with when, to whom, on how many phones and whether it was opened. That morning a notice had gone to an account without a phone.
+- "@warrior" alone names a person, and "is the user name" belongs to it. "Send him a notification" asks for the words with the name of the person.
+- "Resend it, I didn't get anything" sends a notice that was still waiting.
+- A notice for "people who signed up and Gideon" can no longer be prepared for Gideon alone without a second look.
+- "Since yesterday" and "the last 24 hours" are periods of their own (`2d`, `24h`).
+- Every prepared message ends with what to write.
+- The name of the app is put right again when a notice or a post goes out. One had said "KampenOne".
+
 ## Not changed
 
 No migration, no new secret, no new switch. Email drafts can carry a `group` in their segment; the editor in the dashboard keeps it.

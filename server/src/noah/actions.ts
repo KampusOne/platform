@@ -73,27 +73,31 @@ type NoticeReaders = { userIds: string[]; schoolId: string | null; group?: Peopl
 const readersOf = ({ userIds, group }: NoticeReaders, scope: string | null): SQL => sql`public.users u join public.profiles p on p.user_id=u.id and p.deleted_at is null
       where u.deleted_at is null and u.status::text='ACTIVE' and u.email_verified_at is not null and (${scope}::uuid is null or p.university_id=${scope}::uuid)
         and (${!userIds.length && !group}::boolean or u.id=any(${sql.param(userIds)}::uuid[])${group ? sql` or ${inGroup(group)}` : sql``})`;
-/** Who would get a notice now: how many, and the newest dozen by name. */
+/** A phone counts while somebody is signed in on it and has not turned notifications off. */
+const onPhone = sql`exists(select 1 from app_private.push_devices d where d.user_id=u.id and d.active and exists(select 1 from public.refresh_tokens r where r.user_id=d.user_id and r.family_id=d.session_family_id and r.revoked_at is null and r.expires_at>now())) and coalesce(p.settings->>'notifications','true')='true'`;
+/** "4 of them also get it on their phone." On 31 December he sent a notice to an account without a phone and wondered where it was. */
+export const phoneWords = (total: number, phones: number) => phones === total ? (total === 1 ? "It also goes to the phone." : "It also goes to their phones.") : phones ? `${phones} of them also ${phones === 1 ? "gets" : "get"} it on the phone, the others see it in the app.` : total === 1 ? "No phone is signed in there, so it only shows inside the app." : "None of them has a phone signed in, so they see it inside the app.";
+/** Who would get a notice now: how many, on how many phones, and the newest dozen by name. */
 export async function noticeReaders(env: Bindings, staff: AuthenticatedUser, notice: NoticeReaders) {
   const scope = await resolveAdminScope(env, staff, notice.schoolId ?? undefined, "notifications.manage");
-  return firstRow(await database(env).execute<{ total: number; people: { id: string; name: string; username: string | null }[] }>(sql`with audience as (select u.id,coalesce(nullif(p.display_name,''),p.username) name,p.username,u.created_at joined from ${readersOf(notice, scope)})
-    select (select count(*)::int from audience) total,(select coalesce(jsonb_agg(jsonb_build_object('id',x.id,'name',x.name,'username',x.username) order by x.joined desc,x.id),'[]') from (select * from audience order by joined desc,id limit 12) x) people`))!;
+  return firstRow(await database(env).execute<{ total: number; phones: number; people: { id: string; name: string; username: string | null }[] }>(sql`with audience as (select u.id,coalesce(nullif(p.display_name,''),p.username) name,p.username,u.created_at joined,${onPhone} phone from ${readersOf(notice, scope)})
+    select (select count(*)::int from audience) total,(select count(*)::int from audience where phone) phones,(select coalesce(jsonb_agg(jsonb_build_object('id',x.id,'name',x.name,'username',x.username) order by x.joined desc,x.id),'[]') from (select * from audience order by joined desc,id limit 12) x) people`))!;
 }
 /** The app cuts the words of a notice that leads somewhere. One that only wants to be read has no address, so it shows them all. */
 export async function sendNotice(env: Bindings, staff: AuthenticatedUser, requestId: string, value: NoticeReaders & { title: string; body: string; path: string }) {
   // Also for a notice that was prepared before the name was put right.
   const notice = { ...value, title: ourName(value.title), body: ourName(value.body) };
   const scope = await resolveAdminScope(env, staff, notice.schoolId ?? undefined, "notifications.manage");
-  const sent = firstRow(await database(env).execute<{ people: number }>(sql`
+  const sent = firstRow(await database(env).execute<{ people: number; phones: number }>(sql`
     with audience as (
-      select u.id user_id,p.university_id from ${readersOf(notice, scope)}
+      select u.id user_id,p.university_id,${onPhone} phone from ${readersOf(notice, scope)}
     ), notices as (
       insert into public.in_app_notifications(user_id,institution_id,title,body,path,dedupe_key) select user_id,university_id,${notice.title},${notice.body},${notice.path === "/notifications" ? null : notice.path}::text,'notice:'||${requestId}::text||':'||user_id from audience
       on conflict(dedupe_key) do nothing returning user_id,dedupe_key
     ), queued as (
       insert into app_private.notification_outbox(user_id,channel,subject,body,dedupe_key) select user_id,'PUSH',${notice.title},left(${notice.body},240),dedupe_key from notices on conflict(dedupe_key) do nothing returning 1
-    ) select (select count(*)::int from notices) people,(select count(*) from queued) queued`))?.people ?? 0;
-  await recordAudit(env, { actorUserId: staff.id, universityId: scope, action: "notice.sent", targetType: "notice", targetId: requestId, metadata: { title: notice.title, people: sent, chosen: notice.userIds.length, ...(notice.group ? { group: notice.group.name } : {}) } });
+    ) select (select count(*)::int from notices) people,(select count(*)::int from notices n join audience a on a.user_id=n.user_id where a.phone) phones,(select count(*) from queued) queued`)) ?? { people: 0, phones: 0 };
+  await recordAudit(env, { actorUserId: staff.id, universityId: scope, action: "notice.sent", targetType: "notice", targetId: requestId, metadata: { title: notice.title, people: sent.people, chosen: notice.userIds.length, ...(notice.group ? { group: notice.group.name } : {}) } });
   return sent;
 }
 
@@ -113,7 +117,7 @@ async function run(env: Bindings, staff: AuthenticatedUser, id: string, kind: ke
     const result = await staffCall(env, staff, "POST", "/v1/admin/broadcasts/" + email.campaignId + "/send-now" + (email.schoolId ? "?universityId=" + email.schoolId : ""), { revision: email.revision, confirm: "SEND_CAMPAIGN" });
     return "Sending now to " + count(Number(result.recipientCount ?? 0), "person", "people") + ". Delivery shows in Email.";
   }
-  if (kind === "notice") return "Sent to " + count(await sendNotice(env, staff, id, payloads.notice.parse(raw)), "person", "people") + ".";
+  if (kind === "notice") { const { people, phones } = await sendNotice(env, staff, id, payloads.notice.parse(raw)); return "Sent to " + count(people, "person", "people") + "." + (people ? " " + phoneWords(people, phones) : ""); }
   if (kind === "takedown" || kind === "restore") {
     const change = payloads[kind].parse(raw), scope = await resolveAdminScope(env, staff, change.schoolId ?? undefined, "content.manage");
     let done = 0;
@@ -185,10 +189,18 @@ export async function confirmAction(env: Bindings, staff: AuthenticatedUser, id:
     return card(row);
   }
 }
+/** One of his notices, with its words and its readers. */
+export async function noticeOf(env: Bindings, staff: AuthenticatedUser, id: string) {
+  const row = firstRow(await database(env).execute<Row>(sql`select ${columns} from app_private.noah_actions a where a.id=${id}::uuid and a.kind='notice' and a.requested_by=${staff.id}::uuid`));
+  return row ? { title: row.title, preview: row.preview, payload: payloads.notice.parse(row.payload) } : null;
+}
+/** How a notice ended: who has it, on how many phones it rang, and who has opened it. */
+export const noticeState = async (env: Bindings, id: string) => firstRow(await database(env).execute<{ title: string; total: number; read: number; pushed: number; names: string[] }>(sql`with sent as (select n.title,n.read_at,coalesce(p.display_name,p.username,'someone')||coalesce(' (@'||p.username||')','') name,o.state from public.in_app_notifications n left join public.profiles p on p.user_id=n.user_id left join app_private.notification_outbox o on o.dedupe_key=n.dedupe_key and o.channel='PUSH' where n.dedupe_key like ${"notice:" + id + ":%"})
+  select coalesce(max(title),'') title,count(*)::int total,count(read_at)::int read,(count(*) filter (where state='SENT'))::int pushed,coalesce((array_agg(name order by name))[1:4],'{}') names from sent`))!;
 /** The same notice once more: the same words for the same people, on his order. */
 export async function repeatNotice(env: Bindings, staff: AuthenticatedUser, threadId: string | null, id: string) {
-  const old = firstRow(await database(env).execute<Row>(sql`select ${columns} from app_private.noah_actions a where a.id=${id}::uuid and a.kind='notice' and a.requested_by=${staff.id}::uuid`));
-  return old ? confirmAction(env, staff, (await prepare(env, staff, threadId, { kind: "notice", title: old.title, preview: old.preview, payload: payloads.notice.parse(old.payload) })).id) : null;
+  const old = await noticeOf(env, staff, id);
+  return old ? confirmAction(env, staff, (await prepare(env, staff, threadId, { kind: "notice", ...old })).id) : null;
 }
 export async function cancelAction(env: Bindings, staff: AuthenticatedUser, id: string, note: string | null = null) {
   const row = firstRow(await database(env).execute<Row>(sql`with changed as (update app_private.noah_actions set status='CANCELLED',decided_by=${staff.id}::uuid,decided_at=now(),result=case when ${note}::text is null then result else jsonb_build_object('message',${note}::text) end where id=${id}::uuid and status='PENDING' returning *) select ${columns} from changed a

@@ -6,7 +6,7 @@ import { app } from "../src/app";
 import { audienceForCampaign, type Campaign } from "../src/services/broadcast-delivery";
 import { restingPlaces } from "../src/noah/model";
 import { readersIn } from "../src/noah/quick";
-import { readNotice } from "../src/noah/set-up";
+import { aimIn, readNotice, toReader } from "../src/noah/notice-words";
 import { createSession } from "../src/services/sessions";
 import type { Bindings } from "../src/types";
 
@@ -92,7 +92,7 @@ describe("a notice to the people who just joined", () => {
     expect(line(ready, "People")).toBe("3"); expect(line(ready, "Button")).toBe("Get started, opens Settings");
     expect(await notices()).toEqual([]);
     steps = "gone";
-    expect((await say("Send it")).text).toBe("Sent to 3 people.");
+    expect((await say("Send it")).text).toBe("Sent to 3 people. None of them has a phone signed in, so they see it inside the app.");
     expect(await notices()).toEqual([second, esther, kelvin].sort().map((person) => ({ user_id: person, title: written.title, body: written.message, path: "/settings?button=Get%20started" })));
     // A push waits for each of them.
     expect(await rows("select count(*)::int n from app_private.notification_outbox where channel='PUSH' and subject=$1", [written.title])).toEqual([{ n: 3 }]);
@@ -111,7 +111,7 @@ describe("a notice to the people who just joined", () => {
     const ready = await say("Tell the new users to add their timetable");
     // He was told once that nothing was prepared, and then he prepared it.
     expect(String(asked[2]!.input.messages.at(-1)!.content)).toContain("nothing is prepared");
-    expect(ready.text).toBe("It is ready for two people."); expect(ready.actions).toHaveLength(1);
+    expect(ready.text).toBe("It is ready for two people.\nNothing has gone out yet. Write “send it” and it goes."); expect(ready.actions).toHaveLength(1);
     // The lookup of the names is no sending.
     thread = null; steps = [[["who_was_active", { period: "today", metric: "registrations" }]], "done. I've sent the notification to Esther Onibudo and Kelvin Togetherness.", "I've sent it to both."];
     expect((await say("Send a notification to the new users about timetables")).text).toBe("I have not done that yet. Nothing was changed. Write the order once more in one line, with the link or the name in it, and I do it at once.");
@@ -124,7 +124,7 @@ describe("a notice to the people who just joined", () => {
     expect((await say("Tell the new users to add their timetable")).text).toContain("So far this is only a draft. Write “send it” and it goes out with these words.");
     steps = [[["prepare_notice", { title: "Add your timetable today", message: "Your classes are easier to follow with a timetable. Please add yours now.", people: ["Esther Onibudo", "Kelvin Togetherness"] }]], "It went to both of them."];
     const sent = await say("Send it");
-    expect(sent.text).toBe("It went to both of them."); expect(sent.actions[0]).toMatchObject({ status: "DONE", result: "Sent to 2 people." });
+    expect(sent.text).toBe("It went to both of them."); expect(sent.actions[0]).toMatchObject({ status: "DONE", result: expect.stringContaining("Sent to 2 people.") });
     expect((await notices()).map((entry) => entry.user_id)).toEqual([esther, kelvin].sort());
     // Other words, or somebody he did not read about, wait for another yes.
     thread = null; await forget(); steps = [draft, draft]; await say("Tell the new users to add their timetable, please");
@@ -139,7 +139,7 @@ describe("a notice to the people who just joined", () => {
     expect(String(asked[0]!.input.messages[0]!.content)).toContain("You prepared and sent no notification, no email lately. If the chat says so, it is wrong.");
     steps = [[["prepare_notice", { title: "Add your timetable", message: "Please add your timetable in the app.", people: ["Esther Onibudo"] }]], "It is ready."];
     await say("Tell Esther to add her timetable"); steps = "gone"; await say("send it"); expect(await notices()).toHaveLength(1);
-    expect((await say("Send it again")).text).toBe("Sent again, “Add your timetable”. It went to 1 person.");
+    expect((await say("Send it again")).text).toBe("Sent again, “Add your timetable”. It went to 1 person. No phone is signed in there, so it only shows inside the app.");
     expect(await notices()).toHaveLength(2);
     // The model may prepare the same words a second time too, because he asks for it.
     steps = [[["prepare_notice", { title: "Add your timetable", message: "Please add your timetable in the app.", people: ["Esther Onibudo"] }]], "It is ready to go out once more."];
@@ -237,5 +237,79 @@ describe("campus stories without a school of their own", () => {
     expect((await call("PATCH", path, { reach: "SCHOOLS", schools: group, group: "Lagos" })).json.story).toMatchObject({ readers: expect.stringMatching(/^(?:LASU and Caleb University|Caleb University and LASU)$/), why: "It is about schools in Lagos State." });
     expect((await call("PATCH", path, { reach: "SCHOOLS", schools: [...group, uniben], group: "Lagos" })).json.story.why).toBe("You chose the readers.");
     expect((await call("GET", "/v1/admin/newsletter/room/region?name=FEDERAL")).json.schools.sort()).toEqual([uniben, unibadan, bayero].sort());
+  });
+});
+
+/** The same morning, 9:35 to 9:51. The free allowance was used up and he had to say everything three times. */
+describe("the talk about a notice, without a model", () => {
+  const phone = async (person: string) => {
+    const family = crypto.randomUUID();
+    await db.query("insert into public.refresh_tokens(id,user_id,family_id,token_hash,expires_at) values(gen_random_uuid(),$1,$2,$3,now()+interval '9 days')", [person, family, family]);
+    await db.query("insert into app_private.push_devices(user_id,token,platform,label,build_version,active,session_family_id) values($1,$2,'android','Phone','0.3.66',true,$3)", [person, "ExponentPushToken[" + family + "]", family]);
+  };
+  it("knows whom he means, asks for the words, and says when no phone is there", async () => {
+    expect((await say("@warrior")).text).toBe("That is Gideon Second (@warrior), UNIBEN. Tell me what to do with this account.");
+    expect((await say("Is the user name")).text).toBe("Yes, I have Gideon Second. What should I do?");
+    expect((await say("Send him a notification")).text).toBe("What should it say to Gideon Second?");
+    const ready = await say("He should set up his account and timetable");
+    expect(ready.text).toBe("It is ready: Notify Gideon Second. Write “send it” or press Confirm, and it happens.\n“Please set up your account and timetable.”");
+    expect(line(ready, "Phones")).toBe("No phone is signed in there, so it only shows inside the app.");
+    // It was still waiting. "Resend" sends it, and says why nothing had come.
+    expect((await say("Yes resend it cus i didn't get anything")).text).toBe("It had not gone out yet, it was still waiting for your yes. Sent to 1 person. No phone is signed in there, so it only shows inside the app.");
+    expect((await notices()).map((entry) => entry.user_id)).toEqual([second]);
+    expect((await say("I didn't see any in app notifications")).text).toMatch(/^“Finish setting up KampusOne” went to Gideon Second \(@warrior\), today at .+\. No phone is signed in on that account, so nothing rang\. In the app it stands under notifications, not opened yet\. For another account write “send it to @username”\.$/);
+    // A word that is nobody's name is another kind of sentence, and two people with one name are a question.
+    expect((await say("send it to gideon")).text).toMatch(/^Several people match “gideon”|sent to 1 person/);
+  });
+
+  it("sends words he has read to the people he names next, at once", async () => {
+    await phone(esther);
+    steps = [[["prepare_notice", { title: "Welcome to KampenOne!", message: "Welcome aboard! Set up your university and timetable to get the most out of Kampen One.", people: ["@warrior"] }]], "Let me know when to send it."];
+    const first = await say("Send Gideon a welcome notice @warrior");
+    // Whatever the model says, he reads what to write.
+    expect(first.text).toBe("Let me know when to send it.\nNothing has gone out yet. Write “send it” and it goes."); expect(line(first, "Title")).toBe("Welcome to KampusOne!");
+    steps = "gone";
+    const all = await say("Send it to the new 2 users that have joined since yesterday and add push notifications too also send it to @warrior");
+    expect(all.text).toBe("“Welcome to KampusOne!”: sent to 3 people. 1 of them also gets it on the phone, the others see it in the app.\nTo Esther Onibudo (@esther), Kelvin Togetherness (@kelvin), Gideon Second (@warrior).");
+    expect(await notices()).toEqual([second, esther, kelvin].sort().map((person) => ({ user_id: person, title: "Welcome to KampusOne!", body: "Welcome aboard! Set up your university and timetable to get the most out of KampusOne.", path: null })));
+    // One more person gets the same words, and nobody gets them twice.
+    expect((await say("Send to Ada too @ada")).text).toContain("To Ada Obi (@ada).");
+    expect(await notices()).toHaveLength(4);
+  });
+
+  it("shows a crowd or a wrong number first", async () => {
+    steps = [[["prepare_notice", { title: "Add your timetable", message: "Please add your timetable in the app.", people: ["@ada"] }]], "Ready. Write “send it”."];
+    await say("Tell Ada to add her timetable"); steps = "gone";
+    const more = await say("Send it to the new 4 users that joined since yesterday");
+    expect(more.text).toContain("You said 4 new people, and I find 2."); expect(more.actions).toHaveLength(1); expect(await notices()).toEqual([]);
+    const everyone = await say("send it to everyone");
+    expect(everyone.text).toMatch(/^“Add your timetable” is ready for everyone, 7 people\./); expect(await notices()).toEqual([]);
+    expect((await say("send it")).text).toMatch(/^Sent to 7 people\./);
+  });
+
+  it("lists who came since yesterday, and writes to them", async () => {
+    const list = (await say("List the users that have joined from yesterday till now")).text;
+    expect(list).toMatch(/^2 people joined since yesterday:\n/); expect(list).toContain("Esther Onibudo (@esther)"); expect(list).toContain("Kelvin Togetherness (@kelvin)");
+    const ready = await say("Yh send them an in app notifications and push notifications too that they need to setup their timetable and universities too if they haven't to get started");
+    expect(ready.actions[0]!.preview.body).toBe("Please set up your timetable and universities too if you haven't, to get started.");
+    expect(line(ready, "To")).toBe("Esther Onibudo (@esther), Kelvin Togetherness (@kelvin)");
+  });
+
+  it("reminds the model of the people it left out", async () => {
+    steps = [[["prepare_notice", { title: "Complete your profile", message: "Please complete your profile and add your timetable.", people: ["@warrior"] }]], [["prepare_notice", { title: "Complete your profile", message: "Please complete your profile and add your timetable.", people: ["@warrior"], joined_hours: 24 }]], "It is ready for three people. Write “send it”."];
+    const ready = await say("The notification is for people who signed up in the last 24 hours and for Gideon okay just tell them to complete their profile and add their timetables");
+    expect(line(ready, "People")).toBe("3");
+    // Without a model he finds the same people.
+    thread = null; steps = "gone"; await forget();
+    const own = await say("The notification is for people who signed up in the last 24 hours and for @warrior okay just tell them to complete their profile and add their timetables");
+    expect(line(own, "To")).toBe("Esther Onibudo (@esther), Kelvin Togetherness (@kelvin), Gideon Second (@warrior)"); expect(own.actions[0]!.preview.body).toBe("Please complete your profile and add your timetables.");
+  });
+
+  it("reads whom he names, and nothing else", () => {
+    const at = new Date("2026-12-31T08:48:30Z"), names = (text: string) => aimIn(text, at)?.names;
+    expect(names("send it to esther and kelvin")).toEqual(["esther", "kelvin"]); expect(names("add @ada too")).toEqual(["@ada"]);
+    expect(aimIn("send it to the 2 new users from yesterday till now", at)).toMatchObject({ expects: 2, since: { at: "2026-12-29T23:00:00.000Z", words: "since yesterday" } });
+    for (const text of ["Send it", "send it again", "yes send it to them now", "Send him a notification", "send it tomorrow", "send the email to everyone", "send it to new users", "send it to edo state"]) expect(aimIn(text, at), text).toBeNull();
+    expect(toReader("they should all bring their ID cards")).toBe("Please bring your ID cards."); expect(toReader("Resumption is on Monday")).toBe("Resumption is on Monday.");
   });
 });

@@ -183,7 +183,7 @@ noahRoutes.post("/moderation/scan", async (c) => {
 
 noahRoutes.post("/notices", async (c) => {
   const user = currentUser(c), notice = await input(c, z.object({ requestId: z.string().uuid(), userIds: z.array(z.string().uuid()).max(200).default([]), schoolId: z.string().uuid().nullable().default(null), title: z.string().trim().min(3).max(100), body: z.string().trim().min(3).max(600) }).strict() as z.ZodType<{ requestId: string; userIds: string[]; schoolId: string | null; title: string; body: string }>);
-  return c.json({ people: await sendNotice(c.env, user, notice.requestId, { ...notice, path: "/notifications" }) });
+  return c.json(await sendNotice(c.env, user, notice.requestId, { ...notice, path: "/notifications" }));
 });
 
 const settingKey = z.enum(Object.keys(settingSchemas) as [SettingKey, ...SettingKey[]]);
