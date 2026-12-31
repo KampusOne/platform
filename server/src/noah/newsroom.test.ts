@@ -58,11 +58,14 @@ describe("groups of schools", () => {
     expect(["Edo State", "the South West", "private universities in Ogun State", "federal and state universities"].map((name) => groupNamed(name, every)?.name)).toEqual(["schools in Edo State", "schools in the south-west", "private universities in Ogun State", "federal universities and state universities"]);
     expect(["University of Benin", "Lagos State University", "Niger Delta University", "everyone"].map((name) => groupNamed(name, every))).toEqual([null, null, null, null]);
   });
-  it("sends a group to the schools with people, a named school to itself, and never to nobody", () => {
+  it("sends a group to the schools with people, a named school to itself, and no story to nobody", () => {
     const byId = new Map(every.map((school) => [school.id, school])), here = new Set(["University of Benin"]);
     expect(roomsFor({ reach: "SCHOOLS", schools: ["Ambrose Alli University, Ekpoma", "University of Benin"], why: "It is about schools in Edo State." }, byId, here)).toEqual({ everyone: false, campuses: ["University of Benin"], readers: "schools in Edo State (so far people from UNIBEN are here)", empty: false });
     expect(roomsFor({ reach: "SCHOOLS", schools: ["Bayero University, Kano"], why: "It is about schools in Kano State." }, byId, here)).toMatchObject({ everyone: true, readers: "everybody, because nobody from schools in Kano State has joined yet" });
-    expect(roomsFor({ reach: "SCHOOLS", schools: ["University of Ibadan"], why: "It names University of Ibadan." }, byId, here)).toEqual({ everyone: false, campuses: ["University of Ibadan"], readers: "University of Ibadan", empty: true });
+    expect(roomsFor({ reach: "SCHOOLS", schools: ["University of Benin"], why: "It names University of Benin." }, byId, here)).toEqual({ everyone: false, campuses: ["University of Benin"], readers: "University of Benin", empty: false });
+    expect(roomsFor({ reach: "SCHOOLS", schools: ["University of Ibadan"], why: "It names University of Ibadan." }, byId, here)).toEqual({ everyone: true, campuses: [], readers: "everybody, because nobody from University of Ibadan has joined yet", empty: false });
+    // His own choice stays, and Noah says that nobody reads it there yet.
+    for (const why of ["You chose the readers.", "He chose the readers."]) expect(roomsFor({ reach: "SCHOOLS", schools: ["University of Ibadan"], why }, byId, here)).toEqual({ everyone: false, campuses: ["University of Ibadan"], readers: "University of Ibadan", empty: true });
     expect(roomsFor({ reach: "SCHOOLS", schools: [], why: "The report does not say which school." }, byId, here)).toMatchObject({ everyone: true, readers: "everybody" });
   });
   it("knows one event from two papers, and two schools with the same trouble", () => {

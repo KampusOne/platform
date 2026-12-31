@@ -172,6 +172,8 @@ describe("teaching from it", () => {
       const words = now(told("explain step by step", { earlier: earlier + own + more }));
       expect(words).toMatch(/^NOW: this is most likely about the new question that you wrote yourself, not about a printed one/); expect(words).toContain('"""\nSolve sin 2x = sin x for 0° ≤ x ≤ 180°.\n"""'); expect(words).not.toContain("cos θ");
     }
+    // A model writes the heading in its own way.
+    for (const head of ["**New question (in the style of question 5, 10 marks):**", "New question in the pattern of question 5 [1]:", "**New practice question – style of question 5**"]) expect(now(told("Show me the solution", { earlier: earlier + "\nStudent: One more like it\nKira: " + head + "\n\nSolve sin 2x = sin x for 0° ≤ x ≤ 180°." })), head).toContain('not about a printed one. Take exactly its numbers:\n"""\nSolve sin 2x');
     // A later printed one is on the table again.
     expect(now(told("Show me the solution", { earlier: own.trim() + "\nStudent: Next question\nKira: From your UNIBEN 2024/2025 MTH 110 past question, question 5: Solve the equation sin 2θ = cos θ for 0° ≤ θ ≤ 360°." }))).toContain("question 5 [Page 3]");
     // Another one takes other numbers than the ones before.

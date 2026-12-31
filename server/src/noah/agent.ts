@@ -212,14 +212,21 @@ export function sameDraft(card: Pick<ActionCard, "preview">, draft: string) {
   return body.length > 3 && similar(body, draft) >= 0.9 && shown.includes(flat(line("Title") || line("Subject") || card.preview.lines[0]?.label || "\u0000")) && readers;
 }
 const NOTHING_DONE = "I have not done that yet. Nothing was changed. Write the order once more in one line, with the link or the name in it, and I do it at once.";
+/** Numbers that stand in no tool result and in none of his words. How long a text should be is advice and no fact. */
+function strange(answer: string, job: Pick<Job, "messages">) {
+  const known = job.messages.map((message) => String(message.content ?? "")).join("\n").replace(/(?<=\d)[,\u202f\u00a0](?=\d)/g, ""), digits = [...new Set(answer.replace(/(?<=\d)[,\u202f\u00a0](?=\d)/g, "").replace(/\d+(?:\s*(?:[-\u2010-\u2015]|to)\s*\d+)?\s*[-\u2010-\u2015]?\s*(?:characters?|chars?|words?|letters?|pixels?|px)\b/gi, "").match(/(?<![\w.:/-])\d{2,}(?:\.\d+)?(?![\w:/-])/g) ?? [])];
+  return digits.filter((value) => !known.includes(value) && !/^(?:19|20)\d\d$/.test(value));
+}
+/** "Help me improve this blog article …", with the article behind it. */
+export const wantsText = (question: string) => /\b(?:improve|re-?write|write|draft|edit|polish|shorten|proof-?read|translate|re-?phrase|summari[sz]e)\b/i.test(question.slice(0, 160)) && (question.length > 400 || /\b(?:article|blog|caption|speech|letter|essay|description|bio|slogan|text|paragraph|post)\b/i.test(question.slice(0, 160)));
 /** What does not add up in an answer, in words for Noah. Null when it is fine. */
 export function doubts(answer: string, job: Pick<Job, "used" | "messages" | "question"> & { about?: string | null }): string | null {
   if (emptyClaim(answer, job)) return "Check yourself before he reads this: your answer says that you did it, but you used no tool that does it, so nothing happened. If he ordered it, or said yes to your offer, use the tool now and then tell him the result. If no tool can do it, say so. Then give only the final answer.";
   if (emptyPromise(answer, job)) return "Check yourself before he reads this: you say that something is ready or ask whether to send it, but nothing is prepared, so his “send it” would do nothing. Call prepare_notice, prepare_email or prepare_news_post now, with exactly these words and these people, and then say that it is ready. If you need something from him first, ask only that. Then give only the final answer.";
   if (DONE_WORDS.test(answer) && !job.used.some((name) => DID.test(name)) && !/What you already prepared or did/.test(String(job.messages[0]?.content ?? ""))) return "Check yourself before he reads this: your answer says something was done, but you used no tool that does it. If he asked for it, use the tool now. If not, correct the answer. Then give only the final answer.";
-  const known = job.messages.map((message) => String(message.content ?? "")).join("\n").replace(/(?<=\d)[,\u202f\u00a0](?=\d)/g, ""), digits = [...new Set(answer.replace(/(?<=\d)[,\u202f\u00a0](?=\d)/g, "").match(/(?<![\w.:/-])\d{2,}(?:\.\d+)?(?![\w:/-])/g) ?? [])];
-  const loose = digits.filter((value) => !known.includes(value) && !/^(?:19|20)\d\d$/.test(value));
-  return loose.length ? "Check yourself before he reads this: these numbers are in no tool result: " + loose.slice(0, 8).join(", ") + ". If you calculated them, do the calculation again from the tool's numbers. If they are guesses, look them up or leave them out. Then give only the final answer." : null;
+  const loose = strange(answer, job);
+  // A text that he wants written or improved is not sent back for a number. A small model then talks about the check and the text is gone.
+  return loose.length && !wantsText(job.question) ? "Check yourself before he reads this: these numbers are in no tool result: " + loose.slice(0, 8).join(", ") + ". If you calculated them, do the calculation again from the tool's numbers. If they are guesses, look them up or leave them out. Then give only the final answer." : null;
 }
 /** Tools that ask ten or more other services at once. A Worker of the free plan may ask fifty in one run. */
 const HEAVY = new Set(["campus_news", "scan_content", "prepare_email", "prepare_headlines_email", "storage_report", "system_health", "business_report", "look_at_picture", "make_picture", "customer_record", "post_news", "change_news_readers", "read_story"]);
@@ -239,6 +246,8 @@ export async function advance(env: Bindings, settings: NoahSettings, staff: Auth
       // Told once that nothing happened, he may not say it again. The owner gets the truth instead.
       if (!doubt) {
         text = emptyClaim(reply.content, job) && !job.used.some((name) => REPORTS.test(name)) ? NOTHING_DONE : reply.content + (emptyPromise(reply.content, job) && DRAFT.test(reply.content) ? "\n(So far this is only a draft. Write “send it” and it goes out with these words.)" : "");
+        const check = wantsText(job.question) ? strange(reply.content, job) : [];
+        if (check.length) text += "\n\n(Please check " + (check.length === 1 ? "this number, it is" : "these numbers, they are") + " not from your text: " + check.slice(0, 8).join(", ") + ".)";
         finished = true; break;
       }
       job.checked = true;

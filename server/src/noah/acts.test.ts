@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { actState, actsText, similar, wantsAnother, type Act } from "./acts";
-import { doubts, emptyClaim } from "./agent";
+import { doubts, emptyClaim, wantsText } from "./agent";
 import { lift, wishOf } from "./boosts";
 import { nextTime } from "./reminders";
 import { choose, menu } from "./toolbox";
@@ -59,6 +59,10 @@ describe("a look at his own answer", () => {
   it("stops a number that no tool gave", () => {
     expect(doubts("We have 4,821 students.", job(["look_up_data"], '{"rows":[{"n":260}]}'))).toContain("4821");
     expect(doubts("We have 1,260 students since 2026.", job(["look_up_data"], '{"rows":[{"n":1260}]}'))).toBeNull();
+    // How long a text should be is advice, also with the hyphen that a model likes.
+    expect(doubts("Keep the title under 60 characters and write a 155\u2011character description of 120 to 150 words.", job([], ""))).toBeNull();
+    expect(["Help me improve this blog article for Google.", "write a caption for this", "rewrite: " + "a ".repeat(220)].map(wantsText)).toEqual([true, true, true]);
+    expect(["how many users do we have", "write to the new users that they need a timetable", "improve our sales"].map(wantsText)).toEqual([false, false, false]);
   });
 });
 

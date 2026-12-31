@@ -98,6 +98,20 @@ describe("a notice to the people who just joined", () => {
     expect(await rows("select count(*)::int n from app_private.notification_outbox where channel='PUSH' and subject=$1", [written.title])).toEqual([{ n: 3 }]);
   });
 
+  it("knows who “they” are after a notice", async () => {
+    steps = [[["prepare_notice", { title: "Welcome to KampusOne", message: "Please set up your school and your timetable.", people: ["Esther Onibudo", "Kelvin Togetherness"] }]], "It is ready."];
+    await say("Tell Esther and Kelvin to set up their school and timetable"); steps = "gone"; await say("send it");
+    expect((await say("Have they completed their profile now")).text).toBe("No. Of the 2 people you wrote to, nobody has everything filled in yet.\nStill missing something:\n- Esther Onibudo (@esther): no timetable, no department or level and no picture\n- Kelvin Togetherness (@kelvin): no timetable, no school, no department or level and no picture");
+    expect((await say("have all users completed their profile")).text).toMatch(/of the 7 people/i);
+  });
+
+  it("gives him the text that he wanted improved, not a word about a number in it", async () => {
+    const article = "KampusOne is building a single digital home for campus life. ".repeat(12), better = "**KampusOne: one home for campus life**\n\n" + "Your lectures, your friends and your errands belong to the same day. ".repeat(8) + "\n\nMeta description: keep it under 155\u2011character length. Some 47 schools could follow.";
+    steps = [better, "No 155\u2011character figure appears in the response."];
+    const answer = (await say("Help me improve this blog article for students and for Google search. Keep it true. Title: What you need to know about KampusOne\n\n" + article)).text;
+    expect(answer).toContain("Your lectures, your friends and your errands belong to the same day."); expect(answer).toMatch(/\(Please check this number, it is not from your text: 47\.\)$/); expect(answer).not.toContain("appears in the response");
+  });
+
   it("is prepared from his own words when no model is free", async () => {
     const ready = await say(order);
     expect(ready.text).toMatch(/^It is ready: Notify Esther Onibudo, Kelvin Togetherness, Gideon Second\. Write “send it” or press Confirm, and it happens\. These are your own words\./);
@@ -200,14 +214,14 @@ describe("campus stories without a school of their own", () => {
     expect(answer).toContain("- “Oluwakemi Adegbuyi named 2026 Sportsperson of the Year”, for everybody");
     expect(answer).toContain("- “Lagos State to provide grants for young entrepreneurs”, for schools in Lagos State (so far people from Caleb University are here)");
     expect(answer).toContain("- “Kano gives students free buses”, for everybody, because nobody from schools in Kano State has joined yet");
-    expect(answer).toContain("Nobody from University of Ibadan has joined yet, so nobody reads it there for now. Write “show it to everyone” if all should see it.");
+    expect(answer).toContain("- “UI promotes 12 academics to professors”, for everybody, because nobody from University of Ibadan has joined yet");
     expect(await posts(plain)).toMatchObject([{ visibility: "PUBLIC" }]); expect(await posts(kano)).toMatchObject([{ visibility: "PUBLIC" }]);
-    expect(await posts(lagos)).toMatchObject([{ university_id: calebs, visibility: "CAMPUS" }]); expect(await posts(one)).toMatchObject([{ university_id: unibadan, visibility: "CAMPUS" }]);
+    expect(await posts(lagos)).toMatchObject([{ university_id: calebs, visibility: "CAMPUS" }]); expect(await posts(one)).toMatchObject([{ visibility: "PUBLIC" }]);
   });
 
   it("changes who sees a story that is out", async () => {
-    const one = await story("UI fixes a new date for resumption", { schools: [unibadan], why: "It names University of Ibadan." });
-    expect((await say("post 1")).text).toContain("It is live: “UI fixes a new date for resumption”, for University of Ibadan.");
+    const one = await story("UI fixes a new date for resumption", { schools: [unibadan], why: "You chose the readers." });
+    expect((await say("post 1")).text).toBe("It is live: “UI fixes a new date for resumption”, for University of Ibadan.\nNobody from University of Ibadan has joined yet, so nobody reads it there for now. Write “show it to everyone” if all should see it.");
     const [first] = await posts(one);
     expect((await say("Show it to everyone")).text).toBe("Changed. “UI fixes a new date for resumption” is now for everybody.");
     expect(await posts(one)).toMatchObject([{ id: first!.id, visibility: "PUBLIC", status: "PUBLISHED" }]);

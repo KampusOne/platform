@@ -99,7 +99,7 @@ function lastIn(earlier: string, study: Study) {
   for (const turn of turnsOf(earlier)) { const talk = flat(turn), found = printedIn(study).filter(({ question }) => holds(talk, question)).at(-1); if (found) return found; }
   return null;
 }
-const ownHead = /new question,? in the (?:style|pattern) of [^\n:]{0,80}:?[*_\s]*/i;
+const ownHead = /\bnew (?:practice |similar )?question\b[^\n:]{0,24}\b(?:style|pattern) of [^\n:]{0,100}:?[)*_\s]*/i;
 /** A question that Kira wrote herself, without its heading. */
 const ownIn = (turn: string) => { const head = ownHead.exec(turn), text = head ? turn.slice(head.index + head[0].length).replace(/^[ \t]*>[ \t]?/gm, "").trim().slice(0, 900) : ""; return text.length > 8 ? text : null; };
 /** The question on the table, printed or Kira's own, and whether she has only just asked it. */
