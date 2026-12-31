@@ -7,14 +7,15 @@ import { AppError } from "../lib/errors";
 import { insightPeriod, insights, periods, saleKinds, type Insights } from "../lib/insights";
 import { settingRecord } from "../lib/platform-settings";
 import { newsletterSchools } from "../routes/newsletter";
-import { cancelAction, kindName, prepare, type Prepared } from "./actions";
+import { accountParts, partWords, type AccountPart, type PeopleGroup } from "../lib/people-group";
+import { cancelAction, kindName, noticeReaders, prepare, type Prepared } from "./actions";
 import { actState, oneAct, repeats, similar, wantsAnother } from "./acts";
 import type { ToolSpec } from "./model";
 import { contentKinds, reviewQueue, scanContent, type ContentKind } from "./moderation";
 import { campusNews, readStory, type School } from "./news";
 import { calendarFaults, wrongDates } from "./calendar";
-import { crowd } from "./numbers";
-import { shortNames } from "./places";
+import { crowd, schoolsHere } from "./numbers";
+import { groupNamed, inWords, readersFor, roomsFor, shortNames } from "./places";
 import type { ActionCard, Chart } from "./slack";
 import { staffCall } from "./staff-call";
 import { count, naira, percent } from "./words";
@@ -62,10 +63,47 @@ export async function findSchool(turn: Turn, name: string | undefined): Promise<
   if (exact.length === 1) return exact[0]!;
   throw new AppError(400, "BAD_REQUEST", matches.length ? "More than one school matches “" + name + "”: " + matches.slice(0, 6).map((entry) => entry.name).join("; ") + ". Ask which one." : "No listed school matches “" + name + "”.");
 }
+/** Who "UNIBEN", "UNILAG and LASU", "Edo State", "federal universities" or "ALL" means. */
+export type Readers = { everyone: boolean; schools: School[]; /** "everyone", "University of Benin", "schools in Edo State". */ name: string; /** A state, a region or a kind of school. */ group: boolean };
+export async function readersNamed(turn: Turn, words: readonly string[]): Promise<Readers> {
+  // "Students at UNIBEN", "everyone in Edo State" and "only UI" name the place at the end.
+  const bare = (name: string) => name.trim().replace(/[.!?]+$/, "").replace(/^(?:(?:only|just|all|the) )*(?:(?:students?|people|users?|members|everyone|everybody|those|them) (?:who are |that are )?(?:at|in|of|from|for) )(?:the )?/i, "").replace(/^(?:only|just) /i, "").replace(/ (?:students?|people|users?|only|alone)$/i, "").trim();
+  const wanted = words.map(bare).filter(Boolean), schools = await allSchools(turn), byId = new Map(schools.map((entry) => [entry.id, entry])), found = new Map<string, School>(), said: string[] = [];
+  let group = false;
+  if (!wanted.length || wanted.some((name) => /^(?:all|every(?:one|body)?|(?:all|every) (?:the )?(?:schools?|universit(?:y|ies)|students?|users?|campus(?:es)?))$/i.test(name))) return { everyone: true, schools: [], name: "everyone", group: false };
+  const add = async (name: string, last: boolean): Promise<boolean> => {
+    const some = groupNamed(name, schools);
+    if (some) { group = true; said.push(some.name); some.schools.forEach((id) => found.set(id, byId.get(id)!)); return true; }
+    const school = await findSchool(turn, name).catch((error: unknown) => { if (last) throw error; return null; });
+    if (school) { found.set(school.id, school); said.push(school.name); }
+    return Boolean(school);
+  };
+  for (const name of wanted) {
+    // "UNILAG and LASU" are two names. "Schools in Lagos and Ogun" and "University of Agriculture and Environmental Sciences" are one.
+    const parts = name.split(/\s*(?:,|&|\+|\band\b)\s*/i).map((part) => part.trim()).filter(Boolean);
+    if (!await add(name, parts.length < 2)) for (const part of parts) await add(part, true);
+  }
+  return { everyone: false, schools: [...found.values()], name: inWords(said), group };
+}
 const scoped = async (turn: Turn, name: string | undefined, permission: string) => {
   const chosen = await findSchool(turn, name), scope = await resolveAdminScope(turn.env, turn.staff, chosen?.id, permission);
   return { scope, label: chosen?.name ?? (scope ? (await allSchools(turn)).find((entry) => entry.id === scope)?.name ?? "your school" : "all schools") };
 };
+/** Screens of the app that a notice can open. Phones with an older version know these addresses too. */
+const screens = { settings: ["/settings", "Settings"], profile: ["/profile-settings", "their profile"], timetable: ["/timetable", "their timetable"], results: ["/gpa", "the CGPA page"], study: ["/notebooks", "Study with Kira"], kira: ["/ai", "Kira"], feed: ["/feed", "the feed"], store: ["/store", "the store"], tutorials: ["/tutorials", "tutorials"], events: ["/events", "events"], map: ["/map", "the campus map"], messages: ["/messages", "messages"], calendar: ["/academic-calendar", "the academic calendar"], support: ["/support", "support"], alerts: ["/notification-preferences", "notification settings"] } as const;
+export type Screen = keyof typeof screens;
+export const screenNames = Object.keys(screens) as [Screen, ...Screen[]];
+/** The words of the button travel in the address, so a phone that does not know buttons still opens the right screen. */
+const opening = (screen: Screen, button: string | undefined) => screens[screen][0] + (button ? "?button=" + encodeURIComponent(button).replace(/[!'()*~]/g, (sign) => "%" + sign.charCodeAt(0).toString(16).toUpperCase()) : "");
+const hoursText = (hours: number) => (hours > 24 && hours % 24 === 0 ? hours / 24 + " days" : hours === 1 ? "hour" : hours + " hours");
+type Wanted = { school?: string | undefined; joined_hours?: number | null | undefined; without?: AccountPart | null | undefined };
+/** Which accounts a notice or an email is for. One school alone is a limit of its own. Everything else is a group. */
+async function groupFor(turn: Turn, value: Wanted): Promise<{ schoolId: string | null; group?: PeopleGroup; label: string }> {
+  const readers = await readersNamed(turn, value.school ? [value.school] : []), hours = value.joined_hours ?? 0, where = readers.everyone ? "" : readers.name;
+  if (!hours && !value.without && (readers.everyone || readers.schools.length === 1 && !readers.group)) return { schoolId: readers.schools[0]?.id ?? null, label: where || "all schools" };
+  const name = ["people", value.without ? partWords[value.without].without : "", hours ? "who joined in the last " + hoursText(hours) : "", where ? "at " + where : ""].filter(Boolean).join(" ");
+  return { schoolId: null, label: name, group: { name: name.slice(0, 300), ...(readers.everyone ? {} : { schools: readers.schools.map((entry) => entry.id) }), ...(hours ? { since: new Date(Date.now() - hours * 3_600_000).toISOString() } : {}), ...(value.without ? { without: value.without } : {}) } };
+}
 const may = (turn: Turn, permission: string, scope: string | null) => resolveAdminScope(turn.env, turn.staff, scope ?? undefined, permission).then((found) => found === scope).catch(() => false);
 
 const slot = (at: string, bucket: string) => {
@@ -114,6 +152,7 @@ async function people(turn: Turn, query: string, scope: string | null, limit = 8
     order by (lower(p.username)=lower(${query.replace(/^@/, "")})) desc nulls last,(lower(p.display_name)=lower(${query})) desc nulls last,p.display_name limit ${limit}`)).rows;
 }
 export async function onePerson(turn: Turn, query: string, scope: string | null) {
+  query = /\/s\/profile\/([0-9a-f-]{36})\b/i.exec(query)?.[1] ?? query;
   const found = await people(turn, query.replace(/^@/, ""), scope, 6);
   if (!found.length) throw new AppError(400, "BAD_REQUEST", "No account matches “" + query + "”.");
   const exact = found.filter((entry) => entry.id === query || plain(entry.name) === plain(query) || entry.username?.toLowerCase() === query.replace(/^@/, "").toLowerCase());
@@ -145,7 +184,7 @@ async function onceOnly(turn: Turn, kind: "email" | "notice" | "news_post", word
 export async function propose(turn: Turn, action: Prepared) {
   const card = await prepare(turn.env, turn.staff, turn.threadId, action);
   turn.actions.push(card);
-  return { prepared: true, next: "Tell him it is ready and what it says. It happens when he writes “send it” or presses Confirm. Nothing has happened yet.", title: card.title, preview: card.preview };
+  return { prepared: true, id: card.id.slice(0, 8), next: "Tell him it is ready and what it says. It happens when he writes “send it” or presses Confirm. Nothing has happened yet.", title: card.title, preview: card.preview };
 }
 export const roleSets: Record<string, string[]> = {
   "content editor": ["overview.view", "content.view", "content.create", "content.manage", "content.delete"],
@@ -260,26 +299,28 @@ export const tools: Tool[] = [
     ]);
     return { jobs: jobs.rows, notificationsLast2Days: queue.rows, kiraLastDay: ai.rows, readingPictures, readingAloud };
   }),
-  tool("prepare_news_post", "Prepare posts for the official newsletter account. Each story goes to the schools it affects. The person confirms before anything is posted.", { stories: { type: "array", minItems: 1, maxItems: 10, items: { type: "object", properties: { title: text("Short headline in your own words"), body: text("2 to 5 short sentences in your own words, ending with Source: name"), schools: list("Affected schools by name, or [\"ALL\"] for every school") }, required: ["title", "body", "schools"] } } }, ["stories"],
-    z.object({ stories: z.array(z.object({ title: z.string().trim().min(3).max(180), body: z.string().trim().min(20).max(2800), schools: z.array(z.string().max(160)).min(1).max(60) })).min(1).max(10) }), async (turn, value) => {
+  tool("prepare_news_post", "Prepare posts for the official newsletter account. A story goes to the schools it is about or to their group, and to everyone when it names none. An announcement goes to everyone. He confirms before anything is posted.", { stories: { type: "array", minItems: 1, maxItems: 10, items: { type: "object", properties: { title: text("Short headline in your own words"), body: text("2 to 5 short sentences in your own words, ending with Source: name"), schools: list("School names, a group such as Edo State, South West or federal universities, or ALL. Leave it out when no school is named") }, required: ["title", "body"] } } }, ["stories"],
+    z.object({ stories: z.array(z.object({ title: z.string().trim().min(3).max(180), body: z.string().trim().min(20).max(2800), schools: z.array(z.string().max(160)).max(60).nullish() })).min(1).max(10) }), async (turn, value) => {
       const wrong = wrongDates(value.stories.map((story) => story.title + "\n" + story.body).join("\n"), turn.question);
       if (wrong) return wrong;
       const stop = await onceOnly(turn, "news_post", { title: value.stories[0]!.title, body: value.stories.map((story) => story.title + "\n" + story.body).join("\n\n") }, null);
       if (stop) return stop;
-      const scope = await resolveAdminScope(turn.env, turn.staff, undefined, "content.manage"), { schools } = await newsletterSchools(turn.env, scope), open = new Map(schools.map((entry) => [entry.id, entry.name]));
-      const items = await Promise.all(value.stories.map(async (story) => {
-        const campuses = story.schools.some((name) => /^all\b/i.test(name)) ? [...open.keys()] : [...new Set((await Promise.all(story.schools.map((name) => findSchool(turn, name)))).flatMap((entry) => (entry ? [entry.id] : [])))];
-        const blocked = campuses.filter((id) => !open.has(id));
-        if (blocked.length) throw new AppError(403, "FORBIDDEN", "The newsletter account cannot post to one of those schools yet.");
-        return { title: story.title, body: story.body, campuses };
+      const scope = await resolveAdminScope(turn.env, turn.staff, undefined, "content.manage"), { schools } = await newsletterSchools(turn.env, scope), open = new Map(schools.map((entry) => [entry.id, entry])), here = await schoolsHere(turn.env);
+      const rooms = await Promise.all(value.stories.map(async (story) => {
+        const named = story.schools?.length ? await readersNamed(turn, story.schools) : null;
+        const for_ = named ? { reach: named.everyone ? "EVERYONE" as const : "SCHOOLS" as const, schools: named.schools.map((entry) => entry.id), why: named.group ? "It is about " + named.name + "." : "He chose the readers." } : readersFor(story.title, story.body, schools);
+        if (for_.schools.length && !for_.schools.some((id) => open.has(id))) throw new AppError(403, "FORBIDDEN", "The newsletter account cannot post to that school yet.");
+        const room = roomsFor(for_, open, here);
+        // Staff of one school have no way to reach the others.
+        return scope && room.everyone ? { ...room, everyone: false, campuses: [scope], readers: open.get(scope)?.name ?? "your school" } : room;
       }));
-      const reach = new Set(items.flatMap((item) => item.campuses));
+      const items = value.stories.map((story, index) => ({ title: story.title, body: story.body, ...(rooms[index]!.everyone ? { campuses: [], everyone: true as const } : { campuses: rooms[index]!.campuses }) }));
       return propose(turn, { kind: "news_post", title: "Post " + count(items.length, "story", "stories") + " from the newsletter account", payload: { items }, preview: {
-        lines: items.map((item) => ({ label: item.title, value: item.campuses.length > 4 ? count(item.campuses.length, "school") : item.campuses.map((id) => open.get(id)).join(", ") })).concat({ label: "Reach", value: count(reach.size, "school") }),
-        body: items.map((item) => item.title + "\n" + item.body).join("\n\n"), warning: "Students at these schools see it in their feed, and followers of the newsletter get a notification." } });
+        lines: items.map((item, index) => ({ label: item.title, value: "For " + rooms[index]!.readers + (rooms[index]!.empty ? " (nobody from there has joined yet)" : "") })),
+        body: items.map((item) => item.title + "\n" + item.body).join("\n\n"), warning: "They see it in their feed, and followers of the newsletter get a notification." } });
     }),
-  tool("prepare_email", "Prepare a new email to one school, everyone, one group or everyone with a tag. He confirms before it is sent. To change an email that still waits, give replaces. To write again to the people who got an earlier one, give follows. Never for a question about an email you already prepared or sent: that is check_action. The templates on the Email page are: " + emailTemplates.map((entry) => entry.name + " (" + entry.style + ")").join(", ") + ".", { replaces: text("Short ID of a waiting email that this version replaces"), follows: text("Short ID of a sent email. The new one goes to the same people as a follow-up, so school and group are not needed."), subject: text("Subject line"), body: text("Short paragraphs with an empty line between them. {name} becomes each reader's first name. Light marks work: ## heading, - list, **bold**, [words](https address). Lines such as When: Friday become a small table, and a line Code: ABC12 becomes a code box."), look: { type: "string", enum: ["poster", "news", "invite", "offer", "letter", "notice"], description: "poster for a feature or announcement, news for campus news, invite for events, offer for discounts, letter for a personal word, notice for payments and service changes" }, banner: { type: "string", enum: [...emailBanners, "none"], description: "The picture at the top" }, button_label: text("Words on the button, if there is one"), button_url: text("The https address it opens"), school: text("School name, or ALL for every user"), group: { type: "string", enum: ["ALL", "STUDENT", "VENDOR", "TUTOR", "RIDER", "BUYER", "STAFF"] }, kind: { type: "string", enum: ["NEWS", "SERVICE"], description: "SERVICE for account, safety or service issues that everyone must get. NEWS for greetings, offers and updates: only people who accept news emails get it." }, tag: text("Only people with this tag") }, ["subject", "body", "kind"],
-    z.object({ subject: z.string().trim().min(3).max(160).refine((line) => !/[\r\n]/.test(line)), body: z.string().trim().min(5).max(12000), replaces: z.string().trim().max(40).nullish(), follows: z.string().trim().max(40).nullish(), school: z.string().trim().max(160).nullish(), group: z.enum(["ALL", "STUDENT", "VENDOR", "TUTOR", "RIDER", "BUYER", "STAFF"]).nullish(), kind: z.enum(["NEWS", "SERVICE"]), look: z.enum(["poster", "news", "invite", "offer", "letter", "notice"]).nullish(), banner: z.enum([...emailBanners, "none"]).nullish(), button_label: z.string().trim().max(40).nullish(), button_url: z.string().trim().max(600).nullish(), tag: z.string().trim().max(60).nullish() }), async (turn, value) => {
+  tool("prepare_email", "Prepare a new email to one school, everyone, one group or everyone with a tag. He confirms before it is sent. To change an email that still waits, give replaces. To write again to the people who got an earlier one, give follows. Never for a question about an email you already prepared or sent: that is check_action. The templates on the Email page are: " + emailTemplates.map((entry) => entry.name + " (" + entry.style + ")").join(", ") + ".", { replaces: text("Short ID of a waiting email that this version replaces"), follows: text("Short ID of a sent email. The new one goes to the same people as a follow-up, so school and group are not needed."), subject: text("Subject line"), body: text("Short paragraphs with an empty line between them. {name} becomes each reader's first name. Light marks work: ## heading, - list, **bold**, [words](https address). Lines such as When: Friday become a small table, and a line Code: ABC12 becomes a code box."), look: { type: "string", enum: ["poster", "news", "invite", "offer", "letter", "notice"], description: "poster for a feature or announcement, news for campus news, invite for events, offer for discounts, letter for a personal word, notice for payments and service changes" }, banner: { type: "string", enum: [...emailBanners, "none"], description: "The picture at the top" }, button_label: text("Words on the button, if there is one"), button_url: text("The https address it opens"), school: text(`One school, a group such as "Edo State" or "federal universities", or ALL for every user`), joined_hours: { type: "integer", minimum: 1, maximum: 2160, description: "Only accounts that signed up in the last so many hours" }, group: { type: "string", enum: ["ALL", "STUDENT", "VENDOR", "TUTOR", "RIDER", "BUYER", "STAFF"] }, kind: { type: "string", enum: ["NEWS", "SERVICE"], description: "SERVICE for account, safety or service issues that everyone must get. NEWS for greetings, offers and updates: only people who accept news emails get it." }, tag: text("Only people with this tag") }, ["subject", "body", "kind"],
+    z.object({ subject: z.string().trim().min(3).max(160).refine((line) => !/[\r\n]/.test(line)), body: z.string().trim().min(5).max(12000), replaces: z.string().trim().max(40).nullish(), follows: z.string().trim().max(40).nullish(), school: z.string().trim().max(160).nullish(), joined_hours: z.coerce.number().int().min(1).max(2160).nullish(), group: z.enum(["ALL", "STUDENT", "VENDOR", "TUTOR", "RIDER", "BUYER", "STAFF"]).nullish(), kind: z.enum(["NEWS", "SERVICE"]), look: z.enum(["poster", "news", "invite", "offer", "letter", "notice"]).nullish(), banner: z.enum([...emailBanners, "none"]).nullish(), button_label: z.string().trim().max(40).nullish(), button_url: z.string().trim().max(600).nullish(), tag: z.string().trim().max(60).nullish() }), async (turn, value) => {
       value.subject = ourName(value.subject); value.body = ourName(value.body);
       const wrong = wrongDates(value.subject + "\n" + value.body, turn.question);
       if (wrong) return wrong;
@@ -288,40 +329,46 @@ export const tools: Tool[] = [
       if (tagged) value.school = value.school ?? "ALL";
       const db = database(turn.env), before = value.follows ? await oneAct(turn.env, turn.staff.id, value.follows) : null;
       if (value.follows && (!before?.campaign_id || before.status !== "DONE")) return { error: before ? "That email has not gone out, so there is nothing to follow up. " + actState(before) : "There is no sent email with that ID. Use the short ID from the list of what you did." };
-      if (!before && !value.school) return { error: "Say which school, or ALL for everyone." };
+      if (!before && !value.school && !value.joined_hours) return { error: "Say which school or group, or ALL for everyone." };
       const earlier = before ? firstRow(await db.execute<{ institution_id: string | null; segment: { thread?: string } | null }>(sql`select institution_id,segment from app_private.email_campaigns where id=${before.campaign_id}::uuid`)) : null;
       if (before && !/^re:/i.test(value.subject)) value.subject = ("Re: " + before.subject).slice(0, 160);
       const stop = await onceOnly(turn, "email", { title: value.subject, body: value.body }, value.replaces);
       if (stop) return stop;
-      const { scope, label } = earlier ? { scope: await resolveAdminScope(turn.env, turn.staff, earlier.institution_id ?? undefined, "broadcasts.manage"), label: "" } : await scoped(turn, value.school ?? undefined, "broadcasts.manage"), query = scope ? "?universityId=" + scope : "";
+      const { scope, label, some } = earlier ? { scope: await resolveAdminScope(turn.env, turn.staff, earlier.institution_id ?? undefined, "broadcasts.manage"), label: "", some: undefined } : await groupFor(turn, tagged ? { school: value.school ?? undefined } : { school: value.school ?? undefined, joined_hours: value.joined_hours }).then(async ({ schoolId, group, label }) => ({ scope: await resolveAdminScope(turn.env, turn.staff, schoolId ?? undefined, "broadcasts.manage"), label, some: group })), query = scope ? "?universityId=" + scope : "";
       const persona = firstRow(await db.execute<{ id: string; display_name: string }>(sql`select id,display_name from app_private.email_personas where active order by case display_name when 'KampusOne' then 0 else 1 end,display_name limit 1`));
       if (!persona) throw new AppError(409, "CONFLICT", "Add a sender name in Email settings first.");
       const look = value.look ?? (value.kind === "NEWS" ? "poster" : "notice"), banner = value.banner ?? (look === "letter" || look === "notice" ? "none" : look === "news" ? "news" : look === "invite" ? "party" : "campus");
-      const draft = await staffCall<{ id: string }>(turn.env, turn.staff, "POST", "/v1/admin/broadcasts" + query, { personaId: persona.id, kind: value.kind === "NEWS" ? "MARKETING" : "OPERATIONAL", subject: value.subject, body: value.body, segment: before ? { role: "ALL", userIds: [], follows: before.campaign_id!, thread: earlier?.segment?.thread ?? before.campaign_id! } : { role: value.group ?? "ALL", userIds: tagged?.map((entry) => entry.id) ?? [] }, design: { style: look, ...(banner !== "none" ? { banner: `https://kampusone.app/email/${banner}.jpg` } : {}), ...(value.button_label && webAddress(value.button_url ?? "https://kampusone.app") ? { button: { label: value.button_label, url: value.button_url ?? "https://kampusone.app" } } : {}) } });
+      const draft = await staffCall<{ id: string }>(turn.env, turn.staff, "POST", "/v1/admin/broadcasts" + query, { personaId: persona.id, kind: value.kind === "NEWS" ? "MARKETING" : "OPERATIONAL", subject: value.subject, body: value.body, segment: before ? { role: "ALL", userIds: [], follows: before.campaign_id!, thread: earlier?.segment?.thread ?? before.campaign_id! } : { role: value.group ?? "ALL", userIds: tagged?.map((entry) => entry.id) ?? [], ...(some ? { group: some } : {}) }, design: { style: look, ...(banner !== "none" ? { banner: `https://kampusone.app/email/${banner}.jpg` } : {}), ...(value.button_label && webAddress(value.button_url ?? "https://kampusone.app") ? { button: { label: value.button_label, url: value.button_url ?? "https://kampusone.app" } } : {}) } });
       const review = await staffCall<{ eligibleCount: number; excludedCount: number; notOptedInCount?: number }>(turn.env, turn.staff, "POST", "/v1/admin/broadcasts/" + draft.id + "/preview" + query, { revision: 1 });
       if (!review.eligibleCount) throw new AppError(409, "CONFLICT", value.kind === "NEWS" ? "Nobody in that group accepts news emails yet. A SERVICE email reaches everyone, but only for account, safety or service matters. An in-app notice also reaches everyone." : "No account matches that group.");
       const revision = firstRow(await db.execute<{ revision: number }>(sql`select revision from app_private.email_campaigns where id=${draft.id}::uuid`))?.revision ?? 1;
       // When he wants a wrong date all the same, the card still says so before he confirms.
       const warning = [...calendarFaults(value.subject + "\n" + value.body), ...(review.excludedCount ? [count(review.excludedCount, "account") + " will not get it because of their email choices or a missing address."] : [])].join(" ");
-      return propose(turn, { kind: "email", title: (before ? "Follow up with " : "Email ") + count(review.eligibleCount, "person", "people") + (scope && label ? " at " + label : ""), payload: { campaignId: draft.id, revision, schoolId: scope }, preview: {
-        lines: [{ label: "Subject", value: value.subject }, { label: "To", value: before ? "Everyone who got “" + before.subject + "”" : tagged ? "Everyone tagged " + value.tag : (value.group && value.group !== "ALL" ? value.group.toLowerCase() + "s at " : "Everyone at ") + label }, { label: "People", value: String(review.eligibleCount) }, { label: "From", value: persona.display_name }, { label: "Look", value: look + (banner === "none" ? "" : ", banner: " + banner) + (value.button_label ? ", button: " + value.button_label : "") }], body: value.body, campaign: draft.id,
+      return propose(turn, { kind: "email", title: (before ? "Follow up with " : "Email ") + count(review.eligibleCount, "person", "people") + (some ? " (" + some.name + ")" : scope && label ? " at " + label : ""), payload: { campaignId: draft.id, revision, schoolId: scope }, preview: {
+        lines: [{ label: "Subject", value: value.subject }, { label: "To", value: before ? "Everyone who got “" + before.subject + "”" : tagged ? "Everyone tagged " + value.tag : some ? (value.group && value.group !== "ALL" ? value.group.charAt(0) + value.group.slice(1).toLowerCase() + "s among " + some.name : some.name.charAt(0).toUpperCase() + some.name.slice(1)) : (value.group && value.group !== "ALL" ? value.group.toLowerCase() + "s at " : "Everyone at ") + label }, { label: "People", value: String(review.eligibleCount) }, { label: "From", value: persona.display_name }, { label: "Look", value: look + (banner === "none" ? "" : ", banner: " + banner) + (value.button_label ? ", button: " + value.button_label : "") }], body: value.body, campaign: draft.id,
         ...(warning ? { warning } : {}) } });
     }),
-  tool("prepare_notice", "Prepare an in-app notification with a push to one or more named people, one school or everyone. Use it for 'tell this person to do this'.", { title: text("Up to 100 characters"), message: text("Up to 600 characters, clear and polite"), people: list("Names, @usernames or IDs. Leave out to reach a school or everyone."), school: text("School name, or ALL for every user. Ignored when people are named."), tag: text("Everyone with this tag") }, ["title", "message"],
-    z.object({ title: z.string().trim().min(3).max(100), message: z.string().trim().min(3).max(600), people: z.array(person).max(20).nullish(), school: optional, tag: optional }), async (turn, value) => {
+  tool("prepare_notice", "Prepare an in-app notification with a push: to named people, one school, a group of schools, people who just signed up, accounts that still lack something, a tag, or everyone. It can carry a button that opens a screen of the app. Use it for 'tell this person to do this'.", { title: text("Up to 100 characters"), message: text("Up to 600 characters, clear and polite"), people: list("Names, @usernames, profile links or IDs. With joined_hours or without, they get it as well."), school: text(`One school, a group such as "Edo State", "South West" or "federal universities", or ALL for every user. Ignored when only people are named.`), joined_hours: { type: "integer", minimum: 1, maximum: 2160, description: "Only accounts that signed up in the last so many hours" }, without: { type: "string", enum: accountParts, description: "Only accounts that still lack this" }, tag: text("Everyone with this tag"), button: text("Words on its button, such as Get started"), opens: { type: "string", enum: screenNames, description: "The screen that a tap or the button opens" } }, ["title", "message"],
+    z.object({ title: z.string().trim().min(3).max(100), message: z.string().trim().min(3).max(600), people: z.array(z.string().trim().min(2).max(300)).max(20).nullish(), school: optional, joined_hours: z.coerce.number().int().min(1).max(2160).nullish(), without: z.enum(accountParts).nullish(), tag: optional, button: z.string().trim().max(32).nullish().transform((words) => words || undefined), opens: z.enum(screenNames).nullish() }), async (turn, value) => {
       value.title = ourName(value.title); value.message = ourName(value.message);
       const wrong = wrongDates(value.title + "\n" + value.message, turn.question), faults = calendarFaults(value.title + "\n" + value.message);
       if (wrong) return wrong;
       const tagged = value.tag ? await withTag(turn.env, value.tag, 200) : [], named = tagged.length ? [] : value.people ?? [];
       if (value.tag && !tagged.length) return { error: "Nobody has the tag “" + value.tag + "”." };
-      if (!named.length && !tagged.length && !value.school) return { error: "Say who should get it: named people, a tag, a school, or ALL." };
+      // Someone he names is never a reason to write to a whole school.
+      const chosen = named.length > 0 || tagged.length > 0, grouped = Boolean(value.joined_hours || value.without) || !chosen;
+      if (!chosen && !value.school && !value.joined_hours && !value.without) return { error: "Say who should get it: named people, a tag, new accounts, a school or a group of schools, or ALL." };
+      if (value.button && !value.opens) return { error: "Say which screen the button opens: " + screenNames.join(", ") + "." };
       const stop = await onceOnly(turn, "notice", { title: value.title, body: value.message }, null);
       if (stop) return stop;
-      const { scope, label } = await scoped(turn, named.length || tagged.length ? undefined : value.school, "notifications.manage");
-      const found: { id: string; name: string; username: string | null }[] = tagged.length ? tagged : await Promise.all(named.map((name) => onePerson(turn, name, scope)));
-      const reach = found.length || (firstRow(await database(turn.env).execute<{ people: number }>(sql`select count(*)::int people from public.users u join public.profiles p on p.user_id=u.id and p.deleted_at is null where u.deleted_at is null and u.status::text='ACTIVE' and u.email_verified_at is not null and (${scope}::uuid is null or p.university_id=${scope}::uuid)`))?.people ?? 0);
-      return propose(turn, { kind: "notice", title: tagged.length ? "Notify " + count(tagged.length, "person", "people") + " tagged " + value.tag : found.length ? "Notify " + found.map((entry) => entry.name).join(", ").slice(0, 150) : "Notify " + count(reach, "person", "people") + (scope ? " at " + label : ""), payload: { userIds: found.map((entry) => entry.id), schoolId: scope, title: value.title, body: value.message, path: "/notifications" }, preview: {
-        lines: [{ label: "Title", value: value.title }, { label: "To", value: found.length ? found.map((entry) => entry.name + (entry.username ? " (@" + entry.username + ")" : "")).join(", ") : "Everyone at " + label }, { label: "People", value: String(reach) }], body: value.message, people: found.map(({ id, name }) => ({ id, name })), ...(faults.length ? { warning: faults.join(" ") } : {}) } });
+      const { schoolId, group, label } = grouped ? await groupFor(turn, value) : { schoolId: null, group: undefined, label: "" }, scope = await resolveAdminScope(turn.env, turn.staff, schoolId ?? undefined, "notifications.manage");
+      const found: { id: string; name: string; username: string | null }[] = tagged.length ? tagged : await Promise.all(named.map((name) => onePerson(turn, name, scope))), userIds = [...new Set(found.map((entry) => entry.id))];
+      const reach = await noticeReaders(turn.env, turn.staff, { userIds, schoolId: scope, group });
+      if (!reach.total) return { error: "Nobody gets this: there are no " + (group?.name ?? "active accounts at " + label) + "." };
+      const few = reach.total <= 12, everyone = group ? group.name.charAt(0).toUpperCase() + group.name.slice(1) + (found.length ? ", and " + inWords(found.map((entry) => entry.name)) : "") : tagged.length ? "Everyone tagged " + value.tag : "Everyone at " + label;
+      const listed = reach.people.map((entry) => entry.name + (entry.username ? " (@" + entry.username + ")" : "")).join(", ");
+      return propose(turn, { kind: "notice", title: tagged.length && !group ? "Notify " + count(reach.total, "person", "people") + " tagged " + value.tag : few && (chosen || group) ? "Notify " + reach.people.map((entry) => entry.name).join(", ").slice(0, 150) : ("Notify " + count(reach.total, "person", "people") + (group ? " (" + group.name + ")" : schoolId || scope ? " at " + label : "")).slice(0, 190), payload: { userIds, schoolId: scope, ...(group ? { group } : {}), title: value.title, body: value.message, path: value.opens ? opening(value.opens, value.button) : "/notifications" }, preview: {
+        lines: [{ label: "Title", value: value.title }, { label: "To", value: few && (chosen || group) ? listed : everyone }, { label: "People", value: String(reach.total) }, ...(value.opens ? [value.button ? { label: "Button", value: value.button + ", opens " + screens[value.opens][1] } : { label: "Opens", value: screens[value.opens][1] }] : [])], body: value.message, ...(few ? { people: reach.people.map(({ id, name }) => ({ id, name })) } : {}), ...(faults.length ? { warning: faults.join(" ") } : {}) } });
     }),
   tool("prepare_takedown", "Prepare taking down public content. The person who posted it is told the reason you give. Use IDs from find_content, content_to_review or scan_content.", { items: { type: "array", items: { type: "object", properties: { kind: { type: "string", enum: [...contentKinds] }, id: text("Content ID") }, required: ["kind", "id"] } }, reason: text("Clear, polite reason the uploader will read, naming the rule") }, ["items", "reason"],
     z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: z.string().uuid() })).min(1).max(25), reason: z.string().trim().min(10).max(600) }), (turn, value) => decision(turn, "takedown", value.items, value.reason)),

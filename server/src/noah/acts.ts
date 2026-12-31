@@ -28,8 +28,11 @@ export function actState(act: Act) {
   return (act.campaign === "COMPLETED" ? "SENT" + at + ". It is finished: " : act.campaign === "CANCELLED" ? "STOPPED. " : "SENDING since" + at + ": ") + went + " of " + count(total, "person", "people") + " reached the mail service" + (act.delivered ? ", " + act.delivered + " confirmed as delivered" : "") + (act.failed ? ", " + act.failed + " failed" : "") + ".";
 }
 export function actsText(acts: Act[]) {
-  if (!acts.length) return "";
-  return "What you already prepared or did, newest first. This list is right, even if the chat says something else:\n" + acts.map((act) => "- [" + act.id.slice(0, 8) + "] " + (act.kind === "email" && act.subject ? "email “" + act.subject + "”: " : act.title + ": ") + actState(act) + (act.here ? " (in this chat)" : "")).join("\n").slice(0, 3600);
+  // On 31 December he told the owner twice that a notice had gone out. There was none, and only a list that says so can correct the chat.
+  const none = acts.length < 12 ? ([["notice", "notification"], ["email", "email"]] as const).filter(([kind]) => !acts.some((act) => act.kind === kind)).map(([, words]) => words) : [];
+  const missing = none.length ? "You prepared and sent no " + none.join(", no ") + " lately. If the chat says so, it is wrong." : "";
+  if (!acts.length) return missing;
+  return (missing ? missing + "\n" : "") + "What you already prepared or did, newest first. This list is right, even if the chat says something else:\n" + acts.map((act) => "- [" + act.id.slice(0, 8) + "] " + (act.kind === "email" && act.subject ? "email “" + act.subject + "”: " : act.title + ": ") + actState(act) + (act.here ? " (in this chat)" : "")).join("\n").slice(0, 3600);
 }
 
 const wordsOf = (text: string) => new Set(text.normalize("NFKC").toLowerCase().replace(/https?:\/\/\S+/g, " ").match(/[\p{L}\d]{3,}/gu) ?? []);

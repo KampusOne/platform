@@ -14,7 +14,7 @@ import { ScreenSkeleton } from "@/src/components/skeleton";
 import { ProfileAvatar } from "@/src/components/profile-avatar";
 import { useAppearance } from "@/src/lib/appearance";
 import { useToast } from "@/src/components/toast";
-import { noticeDate, notificationPath } from "@/src/lib/notification-routing";
+import { noticeDate, notificationButton, notificationPath } from "@/src/lib/notification-routing";
 import { ContentReveal } from "@/src/components/content-reveal";
 import { SectionTabs } from "@/src/components/section-tabs";
 import { api } from "@/src/lib/api";
@@ -23,6 +23,8 @@ type Notice = {
   title: string;
   body: string;
   path: string | null;
+  /** The words on its button, when it has one. */
+  button: string | null;
   created_at: string | null;
   read_at: string | null;
   actor_user_id: string | null;
@@ -41,6 +43,7 @@ function normalizeNotices(value: unknown): Notice[] {
         title: typeof raw.title === "string" && raw.title.trim() ? raw.title : "KampusOne notification",
         body: typeof raw.body === "string" ? raw.body : "",
         path: notificationPath(raw.path),
+        button: notificationButton(raw.path),
         created_at: typeof raw.created_at === "string" ? raw.created_at : null,
         read_at: typeof raw.read_at === "string" ? raw.read_at : null,
         actor_user_id: typeof raw.actor_user_id === "string" ? raw.actor_user_id : null,
@@ -366,7 +369,7 @@ export default function Notifications() {
                       {!!actor && <Text style={{fontFamily:theme.font.medium,color:theme.text,fontSize:14,lineHeight:20}}>{title}</Text>}
                     {!!n.body && (
                       <Text
-                        numberOfLines={n.path ? 3 : undefined}
+                        numberOfLines={n.path && !n.button ? 3 : undefined}
                         style={{
                           fontFamily: theme.font.body,
                           fontSize: 13,
@@ -385,6 +388,13 @@ export default function Notifications() {
                       </Text>
                     )}
                     </Pressable>
+                    {!!n.button && (
+                      <Pressable accessibilityRole="button" onPress={()=>void open(n)}
+                        style={({pressed})=>({alignSelf:"flex-start",justifyContent:"center",minHeight:44,marginTop:6,paddingHorizontal:18,
+                          borderRadius:14,backgroundColor:theme.deepBrand,opacity:pressed?0.62:1})}>
+                        <Text style={{fontFamily:theme.font.semibold,fontSize:14,color:"#fff"}}>{n.button}</Text>
+                      </Pressable>
+                    )}
                   </View>
                 </View>
               </View>

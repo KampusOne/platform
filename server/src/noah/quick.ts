@@ -5,14 +5,14 @@ import { AppError } from "../lib/errors";
 import { roomAgain } from "../lib/ai-allowance";
 import { emailTemplates } from "../lib/email-templates";
 import { arrivalsState } from "../services/mail-arrivals";
-import { listStories, postStories, readersOf, skipStories } from "./newsroom";
+import { listStories, moveStory, postStories, skipStories } from "./newsroom";
 import { noahSettings } from "./settings";
 import { ownerInSlack } from "./support";
 import { readLater } from "./when";
 import type { Bindings } from "../types";
-import type { PeriodKey } from "../lib/insights";
+import { insightPeriod, type PeriodKey } from "../lib/insights";
 import { linksIn, type LinkTarget } from "../lib/open-link";
-import { cancelAction, confirmAction } from "./actions";
+import { cancelAction, confirmAction, repeatNotice } from "./actions";
 import { aboutBoosts, lift, startBoost, wishOf } from "./boosts";
 import type { Act } from "./acts";
 import { thinkingState } from "./model";
@@ -24,19 +24,20 @@ import { clockOf, quoted, sayResult, whenWas } from "./say";
 import { judge } from "./moderation";
 import { postedLately } from "./headlines";
 import { newsSources } from "./news";
+import { hoursIn, partIn, readNotice, saySetUp, setUp } from "./set-up";
 import { sayVisits, visitors, type Cohort } from "./visits";
 import { askEyes, picturesNow, voiceNow } from "./senses";
 import { pageFor } from "./pages";
 import { rankFor, rankWords } from "./ranks";
 import { buckets, size, storageReport } from "./storage";
 import { voiceFault } from "../services/kira-voice";
-import { findSchool, onePerson, type Turn } from "./tools";
+import { findSchool, onePerson, readersNamed, type Turn } from "./tools";
 import { count, naira } from "./words";
 
 /** A page of the dashboard that belongs to an answer. */
 export type Link = { title: string; path: string };
 /** Who an answer was about, so that "this user" means something in the next message. */
-export type About = { cohort?: Cohort; scan?: { days: number; school?: string }; headlines?: { ids: string[]; period?: "today" | "yesterday" }; person?: { id: string; name: string } };
+export type About = { cohort?: Cohort; scan?: { days: number; school?: string }; headlines?: { ids: string[]; period?: "today" | "yesterday" }; /** Campus stories that just went out. */ stories?: string[]; person?: { id: string; name: string } };
 export type Past = { role: "user" | "assistant"; content: string; at: string; data: { actions?: { id: string; title: string }[]; about?: About; failed?: boolean; found?: { kind: string; id: string }[]; pictures?: { url: string; words: string }[]; code?: boolean } };
 export type Memory = { history: Past[]; acts: Act[]; name: string };
 export type Quick = { text: string; links?: Link[]; about?: About; /** Prepared changes that were just confirmed or cancelled in words. */ settled?: string[] };
@@ -93,6 +94,11 @@ const actWords = (act: Act) => (act.kind === "email" ? "the email " + quoted(act
 
 const agree = /^(?:(?:yes|yeah|yep|yea|yh|sure|correct|perfect|good|great|nice|fine|cool|looks good|e good|okay|ok|alright|oya)[ ,]*)*(?:yes|yeah|yep|yea|yh|confirm(?:ed)?|approved?|proceed|go ahead|carry on|do it|make it happen|send|post|publish|release|oya)(?: (?:it|them|am|all|both|out|now|then|to them|to everyone|to everybody|the email|the mail|the post|the notice|sharp sharp|\d{1,2}))*$/;
 const refuse = /^(?:no|nope|nah|cancel|stop|don't|dont|do not|leave it|forget it|drop it|never ?mind|abort|scrap)\b/;
+/** "Send it", "yes", "go ahead": a yes and nothing else. */
+export function saysYes(text: string) {
+  const first = flatten(text), said = (first.replace(before, "").replace(after, "").trim() || first).replace(/\?+$/, "").trim();
+  return agree.test(said) && said.split(" ").length <= 9;
+}
 async function decide(q: Q): Promise<Quick | null> {
   const said = q.flat.replace(/\?+$/, "").trim();
   if (q.asks || !(agree.test(said) || refuse.test(said)) || said.split(" ").length > 9) return null;
@@ -120,6 +126,14 @@ async function decide(q: Q): Promise<Quick | null> {
     results.push(card.status === "DONE" ? (card.result ?? "Done.").replace(/ ?Delivery shows in Email\.?/, "") + (act.kind === "email" ? " I will tell you when the last one is out." : "") : card.status === "FAILED" ? "That did not work: " + card.result : card.result ?? "It is being carried out now.");
   }
   return { text: results.join("\n"), settled: chosen.map((act) => act.id) };
+}
+/** "Send it again": a notice he has seen go out needs no second drawing up and no second yes. An email becomes a follow-up, which takes thought. */
+async function onceMore(q: Q): Promise<Quick | null> {
+  if (!/^(?:re-?send|(?:send|post|push)(?: (?:it|this|that|them|am|the (?:notice|notification|message)))? (?:again|once more|one more time|another time))(?: (?:it|this|that|them|am|now|the (?:notice|notification|message)))*$/.test(q.flat.replace(/\?+$/, "").trim())) return null;
+  const last = q.memory.acts.find((act) => act.here && (act.status !== "PENDING" || act.expired));
+  if (last?.kind !== "notice" || !["DONE", "PENDING"].includes(last.status)) return null;
+  const card = await repeatNotice(q.turn.env, q.turn.staff, q.turn.threadId, last.id);
+  return card ? { text: card.status === "DONE" ? `Sent again, ${quoted(card.preview.lines.find((entry) => entry.label === "Title")?.value ?? card.title, 90)}. ${(card.result ?? "").replace(/^Sent/, "It went")}`.trim() : "That did not work: " + (card.result ?? "no reason was given"), settled: [card.id] } : null;
 }
 async function aboutMail(q: Q): Promise<Quick | null> {
   if (!mailWord.test(q.flat) || !movement.test(q.flat) || order.test(q.flat) || !(q.asks || /^(?:how|status|update|e don|the|any|did|has|have|is|are|was|tell)\b|^(?:e-?mail|mail)s? (?:status|update|progress)$/.test(q.flat))) return null;
@@ -297,6 +311,22 @@ async function visits(q: Q): Promise<Quick | null> {
   } catch {
     return { text: "I couldn't read that activity report just now. The count is unavailable.", links, about: { cohort } };
   }
+}
+/** "Do all new users have their timetable uploaded?", "who has no school?" */
+async function setUpNow(q: Q): Promise<Quick | null> {
+  const said = q.flat.replace(/\?+$/, "").trim(), part = partIn(said), last = q.memory.history.at(-1), prior = last?.role === "assistant" && recent(last, 45) ? last.data.about?.cohort : undefined;
+  if (part === undefined || !(q.asks || /^(?:who|which|list|show|how many|hw many|do|have|has|did|is|are|check|users?|people|students?)\b/.test(said)) || /^(?:can|could|will|would|should|how (?:do|to|can)|why|when|where)\b/.test(said)) return null;
+  if (!/\b(?:upload(?:ed)?|add(?:ed)?|set(?: ?-?up)?|fill(?:ed)?|have|has|had|got|put|chosen|chose|choose|pick(?:ed)?|select(?:ed)?|complete(?:d|ly)?|finish(?:ed)?|without|missing|lack(?:s|ing)?|no|not|incomplete|onboarded)\b/.test(said) || !/\b(?:users?|students?|people|ppl|everyone|everybody|they|them|who|accounts?|members?|all)\b/.test(said)) return null;
+  // "How many schools have users?" counts schools, not accounts.
+  const people = said.search(/\b(?:users?|students?|people|ppl|everyone|everybody|they|them|who|accounts?|members?|all)\b/), thing = said.search(/\b(?:time ?tables?|pictures?|photos?|pics?|dp|avatars?|departments?|dept|facult\w+|levels?|schools?|universit\w+|campus)\b/);
+  if (thing >= 0 && thing < people && !/\b(?:no|without|missing)\b/.test(said)) return null;
+  const span = spanOf(said), fresh = signUp.test(said) || /\bnew(?:ly)?\b/.test(said) || /\b(?:they|them)\b/.test(said) && prior?.metric === "registrations", hours = hoursIn(said);
+  const rest = leftover(said.replace(signUp, " "), /^(?:time|tables?|timetables?|profiles?|pictures?|photos?|pics?|dp|avatars?|departments?|dept|faculty|faculties|levels?|courses?|schools?|universit(?:y|ies)|campus|upload(?:ed)?|add(?:ed)?|sets?|set-up|fill(?:ed)?|complete(?:d|ly)?|finish(?:ed)?|without|missing|lacks?|lacking|no|incomplete|onboarded|new|newly|who|whose|which|list|how|many|hw|everyone|everybody|they|them|their|ppl|put|chosen|chose|choose|pick(?:ed)?|select(?:ed)?|still|already|any|anyone|them|those|last|past|hrs?|h|hours?|days?|week|month|full|fully|properly|well|done|don't|doesn't|haven't|hasn't|havent|hasnt|dont|details?|info|yet)$/);
+  const school = await schoolIn(q, rest);
+  if (school === undefined) return null;
+  const window = hours && !span ? { start: new Date(Date.now() - hours * 3_600_000).toISOString(), end: null, words: `in the last ${hours} hours` } : fresh || span ? (({ key, words }) => ({ ...insightPeriod(key), words }))(span ?? (prior?.metric === "registrations" ? { key: prior.period, words: prior.words } : { key: "7d" as const, words: "in the last 7 days" })) : null;
+  const scope = await resolveAdminScope(q.turn.env, q.turn.staff, school?.id, "users.view"), found = await setUp(q.turn.env, { scope, since: window?.start ?? null, until: window?.end ?? null }, part);
+  return { text: saySetUp(found, part, [school ? "at " + (short(school.name) ?? school.name) : "", window ? "who joined " + window.words : ""].filter(Boolean).join(" "), /^(?:do|does|did|have|has|is|are|all|every)\b/.test(said)), links: [{ title: "Open People", path: "/admin/people" }] };
 }
 const him = /^(?:this|that|the|same)? ?(?:user|person|student|guy|girl|account|one|him|her|them|he|she|his|hers)$/;
 async function record(q: Q, query: string): Promise<Quick | null> {
@@ -527,6 +557,15 @@ async function report(q: Q): Promise<Quick | null> {
 }
 
 /* Campus stories and what rises in the feed. */
+const everybody = "(?:everyone|everybody|every (?:school|university|student)|all (?:the )?(?:universities|schools|students|users))";
+/** The readers he wants for a story that is out: "show it to everyone", "it is only for UNIBEN". Null when he says something else. */
+export function readersIn(said: string): string | null {
+  const it = "(?:it|this|that|them|both|(?:the|that|this) (?:story|stories|post|posts|news|one))", see = "(?: (?:should|must|can|may|to|go|dey)? ?(?:see|read|get)(?: " + it + ")?)";
+  // "Post all" and "show all" are other orders, so "all" alone needs a "to" or "for" before it.
+  if (new RegExp(`^(?:(?:(?:show|open|give|make|let|post|send|change|move|switch|set|put|share) )?(?:${it} )?(?:(?:is|should be|visible|open|available|public) )*(?:to|for) (?:${everybody}|all)|(?:let|make) ${everybody}${see}|${everybody}${see})$`).test(said)) return "ALL";
+  const some = new RegExp(`^(?:(?:show|make|keep|limit|restrict|leave|post) )?(?:${it} )?(?:(?:is|should be|must be|be) )?(?:only|just) (?:(?:for|to|at|in) )?(.{2,70}?)${see}?$`).exec(said) ?? new RegExp(`^(?:(?:make|keep|limit|restrict|change|move|switch|set) )(?:${it} )(?:(?:to|for|at) )(.{2,70}?)(?: (?:only|alone))?$`).exec(said) ?? new RegExp(`^(?:${it} )?(?:is )?(?:for )?(.{2,70}?) (?:only|alone)${see}?$`).exec(said);
+  return some?.[1]?.trim() ?? null;
+}
 /** A numbered list of published stories is independent of the unpublished newsroom queue. */
 async function published(q: Q): Promise<Quick | null> {
   const said = q.flat.replace(/\?+$/, "").trim(), last = q.memory.history.at(-1);
@@ -583,6 +622,16 @@ async function stories(q: Q): Promise<Quick | null> {
   const last = q.memory.history.at(-1), spoke = last?.role === "assistant" && recent(last, 20) && /\b(?:news|newspapers?|newsroom|headlines?)\b/i.test(last.content);
   const look = /^(?:go (?:and )?)?(?:look|search|check|find|get|scan|hunt|fetch|read|bring)(?: me| us)?(?: out| up)?(?: for| through)?(?: (?:some|the|any|more|new|fresh|latest|today's|campus|school|university|trending))* (?:news(?: ?papers?)?|headlines?|gist)(?: (?:now|again|today|please|for (?:me|us|today)))*(?: (?:about|on|concerning) (.{3,80}))?$/.exec(said), any = spoke && /^(?:is there |are there |do (?:you|we) have |you get )?any(?: (?:new|fresh|more|other))*(?: (?:ones?|stories|news|gist))?(?: (?:now|today|yet|again|new|currently))*$|^(?:look|check|search|read)(?: (?:now|again|for (?:some|more|new ones?)))+$/.test(said);
   if (look || any) return { text: sayResult("look_for_news", await q.run("look_for_news", look?.[1] ? { topic: look[1] } : {})) ?? "I am reading the newspapers now.", links: link };
+  // "Show it to everyone", "only UNIBEN should see it": the stories that went out a moment ago.
+  const out = last?.role === "assistant" && recent(last, 60) ? last.data.about?.stories : undefined, place = out?.length ? readersIn(said) : null;
+  if (out?.length && place) {
+    const to = await readersNamed(q.turn, [place]).catch(() => null);
+    if (to) {
+      const moved: Awaited<ReturnType<typeof moveStory>>[] = [];
+      for (const id of out.slice(0, 6)) moved.push(await moveStory(q.turn.env, q.turn.staff.id, id, to.everyone ? { reach: "EVERYONE", schools: [] } : { reach: "SCHOOLS", schools: to.schools.map((entry) => entry.id), ...(to.group ? { group: to.name } : {}) }));
+      return { text: sayResult("change_news_readers", { moved: moved.map((item) => ({ headline: item.headline, for: item.readers, nobodyThereYet: item.empty })) })!, links: link, about: { stories: out } };
+    }
+  }
   const pickOf = (words: string) => (/\b(?:all|everything|both|them)\b/.test(words) ? "all" as const : [...new Set((words.match(/\d{1,2}/g) ?? []).map(Number))]);
   const many = "((?:(?:numbers?|no|stor(?:y|ies)|news)? ?\\d{1,2}(?:,|&| and| )*)+|all(?: of them)?|everything|both|them all)", tail = "(?: (?:the )?(?:news|stor(?:y|ies)|now|please))*";
   const both = new RegExp(`^(?:yes )?(?:post|publish) (?:the )?${many}${tail}(?:,? (?:and )?(?:then )?(?:skip|drop|remove|leave) ${many}${tail})?$`).exec(said), skip = new RegExp(`^(?:skip|drop) (?:the )?${many}${tail}$`).exec(said);
@@ -592,8 +641,8 @@ async function stories(q: Q): Promise<Quick | null> {
     // The numbers move when a story leaves the list, so the ones to drop are dropped by what they are.
     const out = chosen(skip ? skip[1] : both?.[2]), dropped = out.length ? await skipStories(q.turn.env, q.turn.staff.id, out.flatMap((number) => ready[number - 1]?.id ?? [])) : [], keep = both ? chosen(both[1]).flatMap((number) => ready[number - 1]?.id ?? []) : [];
     if (both && !keep.length) return { text: `There ${ready.length === 1 ? "is only one story" : `are only ${ready.length} stories`} in the list. Which one do you mean?\n` + ready.map((story, index) => `${index + 1}. ${story.headline}`).join("\n"), links: link };
-    const names = new Map((await database(q.turn.env).execute<{ id: string; name: string }>(sql`select id,name from public.universities where deleted_at is null`)).rows.map((school) => [school.id, school])), result = keep.length ? await postStories(q.turn.env, q.turn.staff.id, keep) : null, rest = await listStories(q.turn.env);
-    return { text: [result ? sayResult("post_news", { posted: result.done.map((item) => ({ headline: item.headline, for: readersOf(ready.find((story) => story.id === item.id)!, names) })), notPosted: result.left }) : "", dropped.length ? "Dropped: " + dropped.map((headline) => quoted(headline, 80)).join(", ") + "." : "",
+    const result = keep.length ? await postStories(q.turn.env, q.turn.staff.id, keep) : null, rest = await listStories(q.turn.env);
+    return { ...(result?.done.length ? { about: { stories: result.done.map((item) => item.id) } } : {}), text: [result ? sayResult("post_news", { posted: result.done.map((item) => ({ headline: item.headline, for: item.readers, nobodyThereYet: item.empty })) }) : "", dropped.length ? "Dropped: " + dropped.map((headline) => quoted(headline, 80)).join(", ") + "." : "",
       // The numbers have moved, so he sees the new ones before he uses one again.
       rest.length ? "Still waiting:\n" + rest.slice(0, 10).map((story, index) => `${index + 1}. ${story.headline}`).join("\n") : ""].filter(Boolean).join("\n") || "Those stories were dealt with already.", links: link };
   }
@@ -651,13 +700,15 @@ async function reply(q: Q): Promise<Quick | null> {
   return { text: (sayResult("reply_to_support", await q.run("reply_to_support", { message })) ?? "Sent.") + "\nI sent it in your own words." };
 }
 
-/** Without the model: an email or a notice to everyone in his own words. It is only prepared, so he sees it before it goes out. */
-async function toEveryone(q: Q): Promise<Quick | null> {
-  if (q.sure || !/\b(?:everyone|everybody|all|every (?:user|student|one))\b/.test(q.flat)) return null;
-  const said = /\b(?:saying|that says|to say|telling them(?: that)?|tell them(?: that)?|that|say)\b[:, ]+(.{4,1500})$/i.exec(q.turn.question.replace(/\s+/g, " ").trim())?.[1]?.replace(/[ ,]*\b(?:okay|ok|please|pls|abeg)\s*[.!]?$/i, "").trim();
-  if (!said) return null;
-  const words = said.charAt(0).toUpperCase() + said.slice(1) + (/[.!?…]$/.test(said) ? "" : "."), title = words.length > 60 ? words.slice(0, 57).replace(/\s+\S*$/, "") + "…" : words.replace(/\.$/, "");
-  const result = mailWord.test(q.flat) ? await q.run("prepare_email", { subject: title, body: "Hi {name},\n\n" + words, kind: "NEWS", school: "ALL", look: "letter" }) : /\b(?:notif|notice|push|inform|tell|announce)/.test(q.flat) ? await q.run("prepare_notice", { title: title.slice(0, 100), message: words.slice(0, 600), school: "ALL" }) : null;
+/** Without the model: an email or a notice in his own words, to everyone, to a group or to those who just joined. It is only prepared, so he sees it before it goes out. */
+async function toPeople(q: Q): Promise<Quick | null> {
+  if (q.sure || !mailWord.test(q.flat) && !/\b(?:notif|notice|push|inform|tell|announce)/.test(q.flat)) return null;
+  const order = readNotice(q.turn.question), people = q.links.flatMap((link) => (link.type === "person" ? [link.id] : []));
+  if (!order || !order.everyone && !order.hours && !order.without && !order.place && !people.length) return null;
+  const school = order.place ?? (order.everyone ? "ALL" : undefined), { title, message } = order;
+  if (order.place && !await readersNamed(q.turn, [order.place]).catch(() => null)) return null;
+  const result = mailWord.test(q.flat) ? order.without || people.length ? null : await q.run("prepare_email", { subject: title, body: "Hi {name},\n\n" + message, kind: "NEWS", school: school ?? "ALL", ...(order.hours ? { joined_hours: order.hours } : {}), look: "letter" })
+    : await q.run("prepare_notice", { title: title.slice(0, 100), message, ...(school ? { school } : {}), ...(order.hours ? { joined_hours: order.hours } : {}), ...(order.without ? { without: order.without } : {}), ...(people.length ? { people } : {}), ...(order.opens ? { opens: order.opens, ...(order.button ? { button: order.button } : {}) } : {}) });
   const told = result ? sayResult("prepare_email", result) ?? "It is ready." : "";
   return result ? { text: told + ((result as { prepared?: unknown }).prepared === true ? " These are your own words. I can write it better once I can think freely again." : "") } : null;
 }
@@ -671,7 +722,7 @@ export async function quickAnswer(turn: Turn, memory: Memory, run: Run, sure: bo
   const seed = [...first].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) >>> 0, memory.history.length + Math.floor(Date.now() / 60_000));
   const q: Q = { turn, memory, run, sure, flat, asks: /\?/.test(text) || /^(?:how|what|who|when|where|which|why|is|are|was|were|did|do|does|has|have|any|can|could|will|should)\b/.test(flat), links: linksIn(text), seed };
   if (sure && (text.length > 420 || first.split(" ").length > 26)) return /[“"]/.test(text) ? published(q) : null;
-  for (const intent of [reply, published, headlines, toEveryone, boosting, links, audit, visits, remind, report, stories, decide, notes, templates, aboutMail, isItDone, crowds, money, where, ranks, things, storage, whatWaits, senses, slow, health, latestPosts, guard, person, (entry: Q) => talk(entry, first)]) {
+  for (const intent of [reply, published, headlines, toPeople, boosting, links, audit, setUpNow, visits, remind, report, stories, onceMore, decide, notes, templates, aboutMail, isItDone, crowds, money, where, ranks, things, storage, whatWaits, senses, slow, health, latestPosts, guard, person, (entry: Q) => talk(entry, first)]) {
     // Inside a support thread the words are usually meant for the student, so only what he asks for there is answered.
     const answer = await intent(turn.about && !sure && intent !== reply ? { ...q, sure: true } : q);
     if (answer) return answer;

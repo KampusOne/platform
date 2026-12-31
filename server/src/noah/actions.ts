@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
 import type { AuthenticatedUser, Bindings } from "../types";
 import { resolveAdminScope } from "../lib/admin-access";
@@ -6,6 +6,7 @@ import { recordAudit } from "../lib/audit";
 import { database, firstRow } from "../lib/database";
 import { sendMail } from "../lib/email";
 import { AppError } from "../lib/errors";
+import { inGroup, peopleGroup, type PeopleGroup } from "../lib/people-group";
 import { saveSetting, settingRecord, type SettingKey } from "../lib/platform-settings";
 import { newsletterSchools, publishNewsletter } from "../routes/newsletter";
 import { contentKinds, decideContent, type ContentKind } from "./moderation";
@@ -21,9 +22,9 @@ export type Prepared = { [K in keyof typeof payloads]: { kind: K; title: string;
 const uuid = z.string().uuid(), reason = z.string().trim().min(5).max(600), school = uuid.nullable();
 /** What each prepared change may contain. It is checked when prepared and again when confirmed. */
 export const payloads = {
-  news_post: z.object({ items: z.array(z.object({ title: z.string().min(1).max(180), body: z.string().min(1).max(3000), campuses: z.array(uuid).min(1).max(400) }).strict()).min(1).max(10) }).strict(),
+  news_post: z.object({ items: z.array(z.object({ title: z.string().min(1).max(180), body: z.string().min(1).max(3000), campuses: z.array(uuid).max(400), /** One post that every school sees. */ everyone: z.literal(true).optional() }).strict().refine((item) => Boolean(item.everyone) !== item.campuses.length > 0, "Say who sees it.")).min(1).max(10) }).strict(),
   email: z.object({ campaignId: uuid, revision: z.number().int().positive(), schoolId: school }).strict(),
-  notice: z.object({ userIds: z.array(uuid).max(200), schoolId: school, title: z.string().trim().min(3).max(100), body: z.string().trim().min(3).max(600), path: z.string().regex(/^\/[a-z0-9\-/?=&_]*$/i).max(200) }).strict(),
+  notice: z.object({ userIds: z.array(uuid).max(200), schoolId: school, /** They get it besides the chosen people. */ group: peopleGroup.optional(), title: z.string().trim().min(3).max(100), body: z.string().trim().min(3).max(600), path: z.string().regex(/^\/(?!\/)[a-z0-9\-/?=&_%.]*$/i).max(200) }).strict(),
   takedown: z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: uuid }).strict()).min(1).max(25), reason, schoolId: school }).strict(),
   restore: z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: uuid }).strict()).min(1).max(25), reason, schoolId: school }).strict(),
   staff_access: z.object({ userId: uuid, permissions: z.array(z.string().max(60)).max(50), universityIds: z.array(uuid).max(500), allUniversities: z.boolean(), status: z.enum(["ACTIVE", "SUSPENDED"]), reason: z.string().trim().min(10).max(1000) }).strict(),
@@ -66,20 +67,30 @@ export async function recentActions(env: Bindings, staff: AuthenticatedUser, lim
     where ${all} or a.requested_by=${staff.id}::uuid order by a.created_at desc limit ${limit}`)).rows.map(card);
 }
 
-export async function sendNotice(env: Bindings, staff: AuthenticatedUser, requestId: string, notice: { userIds: string[]; schoolId: string | null; title: string; body: string; path: string }) {
+type NoticeReaders = { userIds: string[]; schoolId: string | null; group?: PeopleGroup | undefined };
+/** The chosen people and the group together. With neither, everybody of the school or of the app. */
+const readersOf = ({ userIds, group }: NoticeReaders, scope: string | null): SQL => sql`public.users u join public.profiles p on p.user_id=u.id and p.deleted_at is null
+      where u.deleted_at is null and u.status::text='ACTIVE' and u.email_verified_at is not null and (${scope}::uuid is null or p.university_id=${scope}::uuid)
+        and (${!userIds.length && !group}::boolean or u.id=any(${sql.param(userIds)}::uuid[])${group ? sql` or ${inGroup(group)}` : sql``})`;
+/** Who would get a notice now: how many, and the newest dozen by name. */
+export async function noticeReaders(env: Bindings, staff: AuthenticatedUser, notice: NoticeReaders) {
+  const scope = await resolveAdminScope(env, staff, notice.schoolId ?? undefined, "notifications.manage");
+  return firstRow(await database(env).execute<{ total: number; people: { id: string; name: string; username: string | null }[] }>(sql`with audience as (select u.id,coalesce(nullif(p.display_name,''),p.username) name,p.username,u.created_at joined from ${readersOf(notice, scope)})
+    select (select count(*)::int from audience) total,(select coalesce(jsonb_agg(jsonb_build_object('id',x.id,'name',x.name,'username',x.username) order by x.joined desc,x.id),'[]') from (select * from audience order by joined desc,id limit 12) x) people`))!;
+}
+/** The app cuts the words of a notice that leads somewhere. One that only wants to be read has no address, so it shows them all. */
+export async function sendNotice(env: Bindings, staff: AuthenticatedUser, requestId: string, notice: NoticeReaders & { title: string; body: string; path: string }) {
   const scope = await resolveAdminScope(env, staff, notice.schoolId ?? undefined, "notifications.manage");
   const sent = firstRow(await database(env).execute<{ people: number }>(sql`
     with audience as (
-      select u.id user_id,p.university_id from public.users u join public.profiles p on p.user_id=u.id and p.deleted_at is null
-      where u.deleted_at is null and u.status::text='ACTIVE' and u.email_verified_at is not null and (${scope}::uuid is null or p.university_id=${scope}::uuid)
-        and (cardinality(${sql.param(notice.userIds)}::uuid[])=0 or u.id=any(${sql.param(notice.userIds)}::uuid[]))
+      select u.id user_id,p.university_id from ${readersOf(notice, scope)}
     ), notices as (
-      insert into public.in_app_notifications(user_id,institution_id,title,body,path,dedupe_key) select user_id,university_id,${notice.title},${notice.body},${notice.path},'notice:'||${requestId}::text||':'||user_id from audience
+      insert into public.in_app_notifications(user_id,institution_id,title,body,path,dedupe_key) select user_id,university_id,${notice.title},${notice.body},${notice.path === "/notifications" ? null : notice.path}::text,'notice:'||${requestId}::text||':'||user_id from audience
       on conflict(dedupe_key) do nothing returning user_id,dedupe_key
     ), queued as (
       insert into app_private.notification_outbox(user_id,channel,subject,body,dedupe_key) select user_id,'PUSH',${notice.title},left(${notice.body},240),dedupe_key from notices on conflict(dedupe_key) do nothing returning 1
     ) select (select count(*)::int from notices) people,(select count(*) from queued) queued`))?.people ?? 0;
-  await recordAudit(env, { actorUserId: staff.id, universityId: scope, action: "notice.sent", targetType: "notice", targetId: requestId, metadata: { title: notice.title, people: sent, chosen: notice.userIds.length } });
+  await recordAudit(env, { actorUserId: staff.id, universityId: scope, action: "notice.sent", targetType: "notice", targetId: requestId, metadata: { title: notice.title, people: sent, chosen: notice.userIds.length, ...(notice.group ? { group: notice.group.name } : {}) } });
   return sent;
 }
 
@@ -170,6 +181,11 @@ export async function confirmAction(env: Bindings, staff: AuthenticatedUser, id:
     if (waiting) throw error;
     return card(row);
   }
+}
+/** The same notice once more: the same words for the same people, on his order. */
+export async function repeatNotice(env: Bindings, staff: AuthenticatedUser, threadId: string | null, id: string) {
+  const old = firstRow(await database(env).execute<Row>(sql`select ${columns} from app_private.noah_actions a where a.id=${id}::uuid and a.kind='notice' and a.requested_by=${staff.id}::uuid`));
+  return old ? confirmAction(env, staff, (await prepare(env, staff, threadId, { kind: "notice", title: old.title, preview: old.preview, payload: payloads.notice.parse(old.payload) })).id) : null;
 }
 export async function cancelAction(env: Bindings, staff: AuthenticatedUser, id: string, note: string | null = null) {
   const row = firstRow(await database(env).execute<Row>(sql`with changed as (update app_private.noah_actions set status='CANCELLED',decided_by=${staff.id}::uuid,decided_at=now(),result=case when ${note}::text is null then result else jsonb_build_object('message',${note}::text) end where id=${id}::uuid and status='PENDING' returning *) select ${columns} from changed a

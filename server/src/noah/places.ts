@@ -1,3 +1,5 @@
+import { count } from "./words";
+
 /** Which school a piece of news is about, and where every school lies. No model decides this, so the same words always reach the same students. */
 export type Place = { id: string; name: string; slug?: string };
 
@@ -68,10 +70,12 @@ const short: [RegExp, string[]][] = [
 export const shortNames = (school: Place) => short.filter(([pattern]) => pattern.test(school.name)).flatMap(([, codes]) => codes);
 const flat = (value: string) => " " + value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\d]+/gu, " ").trim() + " ";
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Names that the news uses and our list does not have yet, since the President renamed both in 2025. */
+const renamed: [RegExp, string][] = [[/^university of abuja\b/i, "Yakubu Gowon University"], [/^university of maiduguri\b/i, "Muhammadu Buhari University"]];
 /** "Federal University, Lafia, Nasarawa State" is known as "Federal University Lafia". "Federal University" alone names nobody. */
 function namesOf(school: Place) {
   const parts = school.name.split(",").map((part) => part.trim()).filter(Boolean), first = parts[0] ?? school.name, vague = /^(?:federal|state) university(?: of (?:technology|agriculture|education|health sciences|agriculture and technology|science and technology|health science and technology))?$/i.test(first);
-  return [vague ? parts.slice(0, 2).join(" ") : first, ...(vague && parts[1] ? [first + " of " + parts[1], first + " " + parts[1]] : [])].map(flat).filter((name) => name.trim().length > 4);
+  return [vague ? parts.slice(0, 2).join(" ") : first, ...(vague && parts[1] ? [first + " of " + parts[1], first + " " + parts[1]] : []), ...renamed.filter(([pattern]) => pattern.test(school.name)).map(([, name]) => name)].map(flat).filter((name) => name.trim().length > 4);
 }
 type Known = { school: Place; names: string[]; tokens: RegExp[]; state: string | null };
 const kept = new WeakMap<readonly Place[], Known[]>();
@@ -127,30 +131,114 @@ export const schoolsOf = (schools: readonly Place[], wanted: { states?: readonly
   return known(schools).filter((item) => item.state && all.has(item.state)).map((item) => item.school.id);
 };
 
+/* Groups of schools. */
+export const kinds = ["FEDERAL", "STATE", "PRIVATE", "TECHNOLOGY", "AGRICULTURE", "EDUCATION", "MEDICAL", "OPEN"] as const;
+export type Kind = (typeof kinds)[number];
+export const kindNames: Record<Kind, string> = { FEDERAL: "federal universities", STATE: "state universities", PRIVATE: "private universities", TECHNOLOGY: "universities of technology", AGRICULTURE: "universities of agriculture", EDUCATION: "universities of education", MEDICAL: "medical universities", OPEN: "open universities" };
+/** Who runs a school, after the lists of the National Universities Commission of 2026. A school that is on neither list is private. */
+const federal = /\bfederal university\b|^(?:abubakar tafawa|ahmadu bello|air force institute|alex ekwueme|bayero|joseph sarwuan|michael okpara|modibbo adama|national open|national university of science|nigeria police|nigerian army|nigerian defence|nigerian maritime|nnamdi azikiwe|obafemi awolowo|usumanu danfodiyo|african aviation|college of petroleum|university of (?:abuja|benin|calabar|ibadan|ilorin|jos|lagos|maiduguri|nigeria|port harcourt|uyo))\b/i;
+const ofState = /\bstate university\b|^(?:abdulkadir kure|abdulsalam abubakar|adekunle ajasin|aliko dangote|ambrose alli|bamidele olumilua|bayelsa medical|chukwuemeka odumegwu|confluence university|cross river university|delta university of|dennis osadebe|emanuel alayande|first technical|ibrahim badamasi|ignatius ajuru|kashim ibrahim|kingsley ozumba|ladoke akintola|moshood abiola|niger delta|olabisi onabanjo|olusegun agagu|prince abubakar|rev\. fr\. moses|shehu shagari|sule lamido|umar musa|university of (?:aeronautics|africa|agriculture and environmental|cross river|delta|ilesa|innovation|medical sciences))\b/i;
+export function kindsOf(name: string): Kind[] {
+  const first = name.split(",")[0]!;
+  return [federal.test(name) ? "FEDERAL" : ofState.test(first) ? "STATE" : "PRIVATE", ...(/technolog|technical/i.test(first) ? ["TECHNOLOGY" as const] : []), ...(/agricultur/i.test(first) ? ["AGRICULTURE" as const] : []), ...(/\bof education\b/i.test(first) ? ["EDUCATION" as const] : []), ...(/medical|medicine|health scien/i.test(first) ? ["MEDICAL" as const] : []), ...(/\bopen university\b/i.test(first) ? ["OPEN" as const] : [])];
+}
+const all = "(?:universities|varsities|institutions|tertiary institutions|schools)";
+const kindWords: [RegExp, Kind[]][] = [
+  [new RegExp("\\bfederal(?:[- ]owned)? (?:(?:and|&) state |, state (?:and|&) private )?" + all + "\\b", "i"), ["FEDERAL"]], [new RegExp("\\bstate(?:[- ](?:owned|government))? (?:(?:and|&) private )?" + all + "\\b", "i"), ["STATE"]], [new RegExp("\\bprivate(?:ly[- ]owned)? " + all + "\\b", "i"), ["PRIVATE"]], [new RegExp("\\bpublic " + all + "\\b", "i"), ["FEDERAL", "STATE"]],
+  [/\b(?:universities|varsities) of (?:science and )?technology\b|\btechnolog(?:y|ical) (?:universities|varsities)\b/i, ["TECHNOLOGY"]], [/\b(?:universities|varsities) of agriculture\b|\bagricultur(?:e|al) (?:universities|varsities)\b/i, ["AGRICULTURE"]], [/\b(?:universities|varsities) of education\b/i, ["EDUCATION"]], [/\b(?:medical|health sciences?) (?:universities|varsities)\b|\b(?:universities|varsities) of (?:medical|health)/i, ["MEDICAL"]], [/\bopen universities\b/i, ["OPEN"]],
+];
+export type Group = { schools: string[]; /** "private universities in Ogun State" */ name: string };
+/** "A, B and C" */
+export const inWords = (names: readonly string[]) => names.length < 2 ? names[0] ?? "" : names.slice(0, -1).join(", ") + " and " + names.at(-1);
+const runs = (kind: Kind) => kind === "FEDERAL" || kind === "STATE" || kind === "PRIVATE", stateName = (state: string) => state === "FCT" ? "Abuja" : state + " State";
+/** The schools of some kinds, in some places. Null when there are none, or when it would be every school. */
+export function groupOf(schools: readonly Place[], wanted: { kinds?: readonly Kind[]; states?: readonly string[]; zones?: readonly Zone[] }): Group | null {
+  const asked = [...new Set(wanted.kinds ?? [])], owners = asked.filter(runs), fields = asked.filter((kind) => !runs(kind)), places = [...new Set([...(wanted.states ?? []), ...(wanted.zones ?? []).flatMap((zone) => zones[zone] ?? [])])];
+  if (!fields.length && !places.length && (!owners.length || owners.length === 3)) return null;
+  const found = known(schools).filter((item) => { const mine = kindsOf(item.school.name); return (!owners.length || owners.some((kind) => mine.includes(kind))) && (!fields.length || fields.some((kind) => mine.includes(kind))) && (!places.length || item.state !== null && places.includes(item.state)); }).map((item) => item.school.id);
+  const what = asked.length ? inWords([...owners, ...fields].map((kind) => kindNames[kind])) : "schools", where = [...(wanted.states ?? []).map(stateName), ...(wanted.zones ?? []).map((zone) => "the " + zone.toLowerCase().replace("_", "-"))];
+  return found.length ? { schools: found, name: what + (where.length ? " in " + inWords(where) : "") } : null;
+}
+/** Kinds of schools that the text speaks of. "Edo State universities" are universities in Edo State, not state universities. */
+const kindsIn = (text: string) => { const plain = text.replace(new RegExp("\\b(?:" + states.join("|") + ")[- ]state\\b", "gi"), " "); return kindWords.filter(([pattern]) => pattern.test(plain)).flatMap(([, found]) => found); };
+/** Names that are ordinary words too, or a part of other names. They need "State", "government" or "students" after them. */
+const unclear = ["Niger", "Delta", "Plateau", "Rivers", "Imo"];
+const statesIn = (text: string) => states.filter((state) => new RegExp("(?<![\\p{L}])" + (state === "Delta" ? "(?<!niger[- ])" : "") + (state === "FCT" ? "(?:FCT|Abuja)" : state.replace(" ", "[- ]")) + (unclear.includes(state) ? " (?:state|students?|gov(?:ernmen)?t|governor|varsit|universit|polytechnic|indigenes|undergraduates|youths?)" : "(?![\\p{L}])"), "iu").test(text));
+const zonesIn = (text: string) => [...new Set(zoneWords.filter(([pattern]) => pattern.test(text)).flatMap(([, found]) => found))];
+/** A phrase that is nothing but a group: "Edo State", "the South West", "private universities in Ogun State", "federal and state universities". */
+export function groupNamed(phrase: string, schools: readonly Place[]): Group | null {
+  // "Lagos State University" is one school, "Lagos State" is a group.
+  if (/\buniversity\b/i.test(phrase)) return null;
+  const text = phrase.trim().replace(/\s+/g, " "), found = { kinds: kindsIn(text), zones: zonesIn(text), states: states.filter((state) => new RegExp("\\b" + (state === "FCT" ? "(?:FCT|Abuja)" : state) + "\\b", "i").test(text) && !(state === "Niger" && /niger delta/i.test(text)) && !(state === "Delta" && /niger delta/i.test(text))) };
+  if (!found.kinds.length && !found.zones.length && !found.states.length) return null;
+  const rest = [...kindWords.map(([pattern]) => pattern), ...zoneWords.map(([pattern]) => pattern)].reduce((left, pattern) => left.replace(pattern, " "), text).replace(new RegExp("\\b(?:" + states.join("|") + "|Abuja)\\b", "gi"), " ").replace(/\b(?:all|the|every|everyone|everybody|people|students?|schools?|universit(?:y|ies)|varsit(?:y|ies)|states?|regions?|zones?|in|at|of|from|and|or|only|owned|based|nigeria)\b/gi, " ").replace(/[^\p{L}]+/gu, "");
+  return rest ? null : groupOf(schools, found);
+}
+
 const zoneWords: [RegExp, Zone[]][] = [
   [/south[- ]?west(?:ern)?|western nigeria|yoruba states/i, ["SOUTH_WEST"]], [/south[- ]?east(?:ern)?|eastern nigeria|igbo states/i, ["SOUTH_EAST"]], [/south[- ]?south|niger[- ]delta region/i, ["SOUTH_SOUTH"]],
-  [/north[- ]?central|middle belt/i, ["NORTH_CENTRAL"]], [/north[- ]?east(?:ern)?/i, ["NORTH_EAST"]], [/north[- ]?west(?:ern)?/i, ["NORTH_WEST"]], [/northern (?:nigeria|universities|states|students)|in the north\b/i, ["NORTH_CENTRAL", "NORTH_EAST", "NORTH_WEST"]], [/southern (?:nigeria|universities|states|students)|in the south\b/i, ["SOUTH_WEST", "SOUTH_EAST", "SOUTH_SOUTH"]],
+  [/north[- ]?central|middle belt/i, ["NORTH_CENTRAL"]], [/north[- ]?east(?:ern)?/i, ["NORTH_EAST"]], [/north[- ]?west(?:ern)?/i, ["NORTH_WEST"]], [/northern (?:nigeria|universities|states|students)|in the north\b(?![- ]?(?:east|west|central))/i, ["NORTH_CENTRAL", "NORTH_EAST", "NORTH_WEST"]], [/southern (?:nigeria|universities|states|students)|in the south\b(?![- ]?(?:east|west|south))/i, ["SOUTH_WEST", "SOUTH_EAST", "SOUTH_SOUTH"]],
 ];
 const campus = /universit|student|campus|undergraduate|lecturer|varsit|polytechnic|school|matric|admission|tertiary/i;
-const nation = /\bASUU\b|\bNASU\b|\bSSANU\b|\bNELFUND\b|\bJAMB\b|\bUTME\b|\bNUC\b|\bNANS\b|\bTETFUND\b|\bNYSC\b|\bWAEC\b|\bNECO\b|nigerian (?:universities|students|undergraduates|varsities)|(?:all|federal|public|private|state(?:-owned)?|tertiary|our) (?:universities|varsities|institutions|tertiary institutions)|(?:universities|varsities|students|undergraduates|lecturers|institutions|campuses|graduates) (?:nationwide|in nigeria|across (?:nigeria|the country|the nation))|tertiary institutions|federal government|education minist|student loans?/i;
+const nation = /\bASUU\b|\bNASU\b|\bSSANU\b|\bNELFUND\b|\bJAMB\b|\bUTME\b|\bNUC\b|\bNANS\b|\bTETFUND\b|\bNYSC\b|\bWAEC\b|\bNECO\b|nigerian (?:universities|students|undergraduates|varsities)|(?:all|tertiary|our) (?:universities|varsities|institutions|tertiary institutions)|(?:universities|varsities|students|undergraduates|lecturers|institutions|campuses|graduates) (?:nationwide|in nigeria|across (?:nigeria|the country|the nation))|tertiary institutions|federal government|education minist|student loans?/i;
 
 export type Audience = { reach: "SCHOOLS" | "EVERYONE"; schools: string[]; why: string };
 /**
- * Named schools first. Then a region or a state, when the news speaks of its schools or students.
+ * Named schools first. Then a group: a kind of school, a region or a state, when the news speaks of its schools or students.
  * Then the whole country. Null means that nothing in the words says who it is for.
  */
 export function audienceOf(text: string, schools: readonly Place[]): Audience | null {
   const named = schoolsIn(text, schools), names = new Map(schools.map((school) => [school.id, titleOf(school)]));
   if (named.length && named.length <= 12) return { reach: "SCHOOLS", schools: named, why: "It names " + named.slice(0, 3).map((id) => names.get(id)).join(", ") + (named.length > 3 ? " and " + (named.length - 3) + " more" : "") + "." };
-  if (campus.test(text)) {
-    const regions = zoneWords.filter(([pattern]) => pattern.test(text)).flatMap(([, list]) => list);
-    if (regions.length) { const found = schoolsOf(schools, { zones: regions }); if (found.length) return { reach: "SCHOOLS", schools: found, why: "It is about schools in the " + [...new Set(regions)].map((zone) => zone.toLowerCase().replace("_", "-")).join(" and ") + "." }; }
-    if (!nation.test(text)) {
-      // "Oyo State government", "students in Kano". The bare word "Niger" or "Delta" is not enough.
-      const where = states.filter((state) => new RegExp("(?<![\\p{L}])" + state.replace(" ", "[- ]") + (["Niger", "Delta", "Plateau", "Rivers", "Imo"].includes(state) ? " (?:state|students?|gov(?:ernmen)?t|varsit|universit|polytechnic|indigenes|undergraduates)" : "") + (["Niger", "Delta", "Plateau", "Rivers", "Imo"].includes(state) ? "" : "(?![\\p{L}])"), "iu").test(text));
-      if (where.length && where.length <= 3) { const found = schoolsOf(schools, { states: where }); if (found.length) return { reach: "SCHOOLS", schools: found, why: "It is about schools in " + where.map((state) => state === "FCT" ? "Abuja" : state + " State").join(" and ") + "." }; }
-    }
-  }
+  const about = kindsIn(text), regions = campus.test(text) ? zonesIn(text) : [], where = campus.test(text) && !nation.test(text) && !regions.length ? statesIn(text) : [];
+  const group = groupOf(schools, { kinds: about, zones: regions, states: where.length <= 3 ? where : [] }) ?? (about.length ? groupOf(schools, { kinds: about }) : null);
+  if (group) return { reach: "SCHOOLS", schools: group.schools, why: "It is about " + group.name + "." };
   if (nation.test(text)) return { reach: "EVERYONE", schools: [], why: "It is about students in the whole country." };
   return null;
+}
+
+/** Bodies and exams that every student in the country has to do with, whatever state the report comes from. */
+const everywhere = /\b(?:ASUU|NASU|SSANU|NELFUND|JAMB|UTME|NUC|NANS|TETFUND|NYSC|WAEC|NECO)\b/i, general = /\b(?:universities|varsities|tertiary|undergraduates|nigerian students|students nationwide)\b/i;
+/**
+ * Who sees a story. The headline decides before the rest of the report: the schools it names, then the group they belong to.
+ * What belongs to no school in particular, and every general notice, is for everybody. `sure` is false when nothing but this rule decided.
+ */
+export function readersFor(headline: string, report: string, schools: readonly Place[], hint = ""): Audience & { sure: boolean } {
+  const first = audienceOf(headline, schools);
+  if (first?.reach === "SCHOOLS") return { ...first, sure: true };
+  // "FG rolls out grants for Kwara businesses" is for Kwara, although the Federal Government pays.
+  const states = everywhere.test(headline) ? [] : statesIn(headline), home = states.length && states.length <= 3 ? groupOf(schools, { states }) : null;
+  if (home) return { reach: "SCHOOLS", schools: home.schools, why: "It is about " + home.name + ".", sure: true };
+  // A school that is only the place of a speech is not what the news is about.
+  const whole = first || general.test(headline) ? first ?? audienceOf(headline + " students nationwide", schools) : audienceOf(headline + ". " + report, schools);
+  if (whole) return { ...whole, sure: true };
+  const guess = hint ? audienceOf(hint + " students", schools) : null;
+  return guess?.reach === "SCHOOLS" ? { ...guess, sure: false } : { reach: "EVERYONE", schools: [], why: "It names no school, so everybody sees it.", sure: false };
+}
+
+/** Who a story is for, as it is stored with it. */
+export type StoryReaders = { reach: "SCHOOLS" | "EVERYONE"; schools: string[]; why: string };
+/** Older stories were kept for a school that nobody had chosen. What belongs to no school is for everybody. */
+export const ofNoSchool = (story: Pick<StoryReaders, "reach" | "schools">) => story.reach === "SCHOOLS" && !story.schools.length;
+/** "schools in Edo State", when the story is about a group of schools. */
+const groupIn = (why: string) => /^It is about (.+?)\.$/.exec(why)?.[1] ?? null;
+/** "UNIBEN", "UNILAG and LASU", "Schools in Edo State", "Federal universities" or "All universities", for the picture and the lists. */
+export function readersOf(story: StoryReaders, names: Map<string, { id: string; name: string }>) {
+  const list = story.reach === "EVERYONE" ? [] : story.schools.map((id) => names.get(id)).filter((school): school is { id: string; name: string } => Boolean(school)), group = groupIn(story.why);
+  if (!list.length) return "All universities";
+  if (list.length === 1) return titleOf(list[0]!);
+  return list.length <= 3 ? inWords(list.map((school) => shortNames(school)[0] ?? titleOf(school))) : group ? group.charAt(0).toUpperCase() + group.slice(1) : count(list.length, "school");
+}
+/**
+ * Which schools get a story. A school that is named keeps its story, also before its first student is here.
+ * A group reaches its schools with people in them. When there are none yet, and when no school is named, everybody sees it.
+ */
+export function roomsFor(story: StoryReaders, names: Map<string, { id: string; name: string }>, here: Set<string>): { everyone: boolean; campuses: string[]; readers: string; /** Nobody can read it there yet. */ empty: boolean } {
+  const listed = story.schools.filter((id) => names.has(id)), present = listed.filter((id) => here.has(id)), all = { everyone: true, campuses: [], empty: false };
+  if (story.reach === "EVERYONE" || !listed.length) return { ...all, readers: "everybody" };
+  const label = readersOf(story, names), group = groupIn(story.why) ?? (listed.length > 12 ? "these schools" : null);
+  if (!group) return { everyone: false, campuses: listed, readers: label, empty: !present.length };
+  if (!present.length) return { ...all, readers: `everybody, because nobody from ${group} has joined yet` };
+  const some = present.slice(0, 4).map((id) => shortNames(names.get(id)!)[0] ?? titleOf(names.get(id)!));
+  return { everyone: false, campuses: present, readers: `${group === "these schools" ? label : group} (so far people from ${present.length > 4 ? some.join(", ") + " and " + (present.length - 4) + " more" : inWords(some)} are here)`, empty: false };
 }
