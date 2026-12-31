@@ -92,8 +92,9 @@ describe("the morning of 30 December, without a model", () => {
   it("reports distinct recent visitors and separates logins from screen views", async () => {
     await db.query("insert into app_private.website_visits(visitor,path) values (repeat('a',24),'/'),(repeat('a',24),'/team')");
     const daily = await say("daily report");
-    expect(daily.text).toContain("2 people signed in. 0 people viewed an app screen.");
-    expect(daily.text).toContain("1 distinct visitor and 2 page views. 1 distinct visitor in the last 5 minutes.");
+    // Who used the app and who signed in are two counts, and the first one is the same as in the list of names.
+    expect(daily.text).toContain("2 people used the app, 5 minutes together."); expect(daily.text).toContain("2 people signed in.");
+    expect(daily.text).toContain("1 person visited the website, 2 page views. 1 in the last 5 minutes.");
     expect((await say("weekly report")).text).not.toContain("last 5 minutes");
     expect(asked).toHaveLength(0);
   });

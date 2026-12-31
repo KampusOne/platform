@@ -13,7 +13,7 @@ on:
         description: One check costs far less of the shared allowance than all of them
         type: choice
         default: all
-        options: [all, baseline, facultyGrid200, facultyGrid100, facultyWebp100, facultyPhoto100, measuredPhoto200]
+        options: [all, baseline, facultyGrid200, facultyGrid100, facultyWebp100, facultyPhoto100, measuredPhoto200, results]
 permissions:
   contents: read
 jobs:
@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        case: ${{ fromJSON(inputs.case && inputs.case != 'all' && format('["{0}"]', inputs.case) || '["baseline","facultyGrid200","facultyGrid100","facultyWebp100","facultyPhoto100","measuredPhoto200"]') }}
+        case: ${{ fromJSON(inputs.case && inputs.case != 'all' && format('["{0}"]', inputs.case) || '["baseline","facultyGrid200","facultyGrid100","facultyWebp100","facultyPhoto100","measuredPhoto200","results"]') }}
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 6
@@ -37,13 +37,17 @@ jobs:
         working-directory: server
       - run: npm ci
         working-directory: packages/contracts
+      - run: npm ci
+        if: matrix.case == 'results'
+        working-directory: portal
       - run: node scripts/kira-connection-check.mjs --self-test
       - name: Verify full class, calendar, exam and multi-level faculty imports
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PROBE_VERIFY_UPLOADS: 'true'
-          PROBE_ACADEMIC_ONLY: 'true'
+          PROBE_ACADEMIC_ONLY: ${{ matrix.case != 'results' }}
+          PROBE_RESULTS_ONLY: ${{ matrix.case == 'results' }}
           PROBE_GATEWAY_ONLY: 'true'
           PROBE_ACADEMIC_CASE: ${{ matrix.case }}
         run: node scripts/kira-connection-check.mjs

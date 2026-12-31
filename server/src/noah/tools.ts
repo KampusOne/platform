@@ -13,6 +13,7 @@ import type { ToolSpec } from "./model";
 import { contentKinds, reviewQueue, scanContent, type ContentKind } from "./moderation";
 import { campusNews, readStory, type School } from "./news";
 import { calendarFaults, wrongDates } from "./calendar";
+import { crowd } from "./numbers";
 import { shortNames } from "./places";
 import type { ActionCard, Chart } from "./slack";
 import { staffCall } from "./staff-call";
@@ -178,20 +179,21 @@ export const chosenSchools = async (turn: Turn, names: string[] | null | undefin
 };
 
 export const tools: Tool[] = [
-  tool("business_report", "Period totals for sales, service charges, buyers, sellers, sign-ups, distinct successful sign-ins, app screen viewers, sessions, page views, website visitors and Kira requests. For live website traffic use today. Optional charts.",
+  tool("business_report", "The daily report and any other period: sales, service charges, buyers, sellers, new accounts, people who used the app, sign-ins, sessions, website visitors, Kira requests and what waits, with the period before. For live website traffic use today. Optional charts.",
     { period, school, charts: { type: "array", items: { type: "string", enum: [...chartNames] }, description: "Up to 2, shown under your answer" } }, ["period"],
     z.object({ period: z.string().max(30), school: optional, charts: z.array(z.enum(chartNames)).max(6).nullish() }), async (turn, value) => {
       const { scope, label } = await scoped(turn, value.school, "overview.view");
       const [money, activity] = await Promise.all([may(turn, "finance.view", scope), may(turn, "analytics.view", scope)]);
-      const report = await insights(turn.env, scope, insightPeriod(value.period), { money, activity }), m = report.money, a = report.activity, w = report.website;
+      const key = periods.find((name) => name === value.period), [report, here] = await Promise.all([insights(turn.env, scope, insightPeriod(value.period), { money, activity }), key ? crowd(turn.env, key, scope) : null]), m = report.money, a = report.activity, w = report.website;
       for (const name of (value.charts ?? []).slice(0, 2)) { const chart = chartFor(report, name, label); if (chart?.points.some((point) => point.value)) turn.charts.push(chart); }
       return {
         where: label, period: report.period.label,
         ...(m ? { sales: { payments: m.sales, total: naira(m.gross), change: percent(m.gross, m.previous.gross), before: naira(m.previous.gross), platformKeeps: naira(m.service), sellersGet: naira(m.sellers), deliveryFares: naira(m.delivery),
           byType: m.kinds.map((row) => ({ type: row.name, payments: row.sales, total: naira(row.gross), platformKeeps: naira(row.service) })), topSellers: m.topSellers.slice(0, 5).map((row) => row.name + ": " + naira(row.gross)), topBuyers: m.topBuyers.slice(0, 5).map((row) => row.name + ": " + naira(row.gross)),
           topProducts: m.topItems.slice(0, 5).map((row) => row.name + ": " + naira(row.gross)), bySchool: m.schools.slice(0, 5).map((row) => row.name + ": " + naira(row.gross)) } } : { sales: "This person may not see money." }),
-        people: { total: report.people.total, joined: report.people.joined, change: percent(report.people.joined, report.people.joinedBefore), activeSellers: report.people.sellers },
-        ...(a ? { app: { signedIn: a.signedIn, activePeople: a.active, change: percent(a.active, a.activeBefore), sessions: a.sessions, pageViews: a.views, minutesUsed: a.minutes, topScreens: a.screens.slice(0, 5), platforms: a.platforms } } : {}),
+        people: { total: report.people.total, joined: report.people.joined, ...(here ? { joinedInThePeriodBefore: here.before, newest: here.newest.slice(0, 5) } : { change: percent(report.people.joined, report.people.joinedBefore) }), activeSellers: report.people.sellers },
+        // "Used the app" means the same here as in every other answer: people who had it open.
+        ...(a ? { app: { ...(here ? { usedTheApp: here.opened, usedTheAppInThePeriodBefore: here.openedBefore, minutesTogether: here.minutes } : { usedTheApp: a.active }), signedIn: a.signedIn, sessions: a.sessions, screensOpened: a.views, topScreens: a.screens.slice(0, 5), platforms: a.platforms } } : {}),
         ...(w ? { website: { visitors: w.visitors, visitorsInLast5Minutes: w.recentVisitors, pageViews: w.views, topPages: w.pages.slice(0, 5), from: w.sources.slice(0, 5) } } : {}),
         kira: { requests: report.kira.requests, failed: report.kira.failed, liked: report.kira.likes, disliked: report.kira.dislikes, use: report.kira.modes.slice(0, 6) }, waiting: report.queues,
         note: "Sale types: " + Object.values(saleKinds).join(", ") + ". 'platformKeeps' is the service charge and Kira income.",

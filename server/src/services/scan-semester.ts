@@ -8,7 +8,7 @@ import { studentAIPolicy, studentExperienceReady } from "../lib/student-ai-polic
 import { consumeAcademicImportQuota } from "../lib/ai-quota";
 
 import { editableCourses, unreadable } from "../lib/result-scan";
-import { readResultPicture, schoolScale } from "./read-result";
+import { forStudent, readResultPicture, schoolScale } from "./read-result";
 
 export async function scanSemester(
   env: Bindings,
@@ -81,7 +81,7 @@ export async function scanSemester(
     const courses = read ? editableCourses(read.sheet) : [];
     if (!read || !courses.length || (row !== null && !courses.some((course) => course.grade))) throw unreadable(row);
     if (read.sheet.classList) throw new AppError(400, "BAD_REQUEST", "This is a class list. Choose Class list and enter your printed serial number.");
-    const result = { row, courses: courses.slice(0, 40), terms: read.sheet.terms, averages: read.averages };
+    const result = { row, courses: courses.slice(0, 40), ...forStudent(read) };
     // Keep neither the image nor the results in Kira chat or its request log.
     await db.execute(
       sql`update app_private.ai_requests set status='COMPLETED' where user_id=${user.id}::uuid and idempotency_key=${key}::uuid and status='PROCESSING'`,

@@ -12,13 +12,23 @@ export type ResultCourse = {
   /** The grade was worked out from the score because no letter is printed. */
   fromScore?: boolean;
 };
-export type ResultTerm = { session: string | null; semester: 1 | 2 | 3 | null; level: number | null; courses: ResultCourse[] };
+export type ResultTerm = {
+  session: string | null; semester: 1 | 2 | 3 | null; level: number | null; courses: ResultCourse[];
+  /** The same courses taken again. The page prints them in the same table, and every attempt counts. */
+  repeated?: true;
+  /** The totals printed under this semester. They only serve to check the reading. */
+  printed?: { units: number[]; averages: number[] };
+};
 export type ResultSheet = {
   terms: ResultTerm[];
   /** What each grade is worth, when the page itself prints it. */
   points: Record<string, number>;
   /** Totals of units printed on the page. They only serve to check the reading. */
   printedUnits: number[];
+  /** Averages printed on the page. They only serve to check the reading too, and are never shown. */
+  printedAverages: number[];
+  /** Printed serial numbers that no line was read for, such as 4 between 3 and 5. */
+  holes: number[];
   /** Several students share the page and nobody said which row to read. */
   classList: boolean;
 };
@@ -28,7 +38,9 @@ type Role = "code" | "title" | "units" | "score" | "grade" | "point" | "quality"
 
 const fivePoint: Record<string, number> = { A: 5, B: 4, C: 3, D: 2, E: 1, F: 0 };
 const polytechnic: Record<string, number> = { A: 4, AB: 3.5, B: 3.25, BC: 3, C: 2.75, CD: 2.5, D: 2.25, E: 2, F: 0 };
-const notCourses = new Set("LEVEL LEVELS YEAR YR PAGE ROOM HALL BLOCK TEL PHONE DATE NO NOS REG REGNO TOTAL SUM UNIT UNITS CREDIT CREDITS GPA CGPA GP WGP CGP TGP TNU TCU TCE TCR TUR TUP TLU CTNU SESSION SEMESTER SEM PART SET CLASS SERIAL ID JAMB OF AND IN TO AT BY FOR THE AS IS JAN FEB MAR APR MAY JUN JUNE JUL JULY AUG SEP SEPT OCT NOV DEC MON TUE WED THU FRI SAT SUN SCORE MARK MARKS GRADE POINT POINTS AGE BOX PMB VOL CODE CODES NAME SEX STATE LGA MATRIC MATNO UPTO FROM ABOVE BELOW OVER".split(" "));
+const notCourses = new Set("LEVEL LEVELS YEAR YR PAGE ROOM HALL BLOCK TEL PHONE DATE NO NOS REG REGNO TOTAL SUM UNIT UNITS CREDIT CREDITS GPA CGPA GP WGP CGP TGP TNU TCU TCE TCR TUR TUP TLU CTNU SESSION SEMESTER PART CLASS SERIAL JAMB OF AND TO AT BY FOR THE JUNE JULY SEPT SCORE MARK MARKS GRADE POINT POINTS PMB CODE CODES NAME STATE LGA MATRIC MATNO UPTO FROM ABOVE BELOW OVER".split(" "));
+/** Words in a sentence, but course codes somewhere: AGE is agricultural engineering, MAR is marine science. They count when they stand where a code stands. */
+const seldom = new Set("AGE MAR SET SEM IN AS IS ID JAN FEB APR MAY JUN JUL AUG SEP OCT NOV DEC MON TUE WED THU FRI SAT SUN BOX VOL SEX".split(" "));
 const codeSource = "(?:([A-Z]{2,8})-)?([A-Z]{2,8})[ ._-]{0,3}(\\d{3,4})(?:\\.\\d)?([A-Z]{0,2})(?![A-Z0-9])";
 const heads: [Role, RegExp][] = [
   ["code", /^(?:course|subject)?\s*(?:code|codes|no\.?|number|num)$|^courses?$|^c\/code$|^subjects?$/],
@@ -59,18 +71,32 @@ function cell(raw: string): Cell {
   if (unit) return { text, number: Number(unit[1]), grade: null, score: null };
   return { text, number: null, grade: letter(upper.replace(/[*#.]+$/, "").replace(/^"|"$/g, "")), score: null };
 }
+const asDigit: Record<string, string> = { O: "0", Q: "0", I: "1", L: "1", S: "5", Z: "2", B: "8" }, asLetter: Record<string, string> = { 0: "O", 1: "I", 5: "S", 6: "G", 7: "T", 8: "B" };
+/** A phone reads "MTH 1l0" and "6ST 111". The signs are put right without moving anything, so every position stays the same. */
+const mended = (text: string) => text.toUpperCase()
+  .replace(/(?<![A-Z0-9])([A-Z]{2,4}[ ._-]?)([0-9OQILSZB]{3})(?![A-Z0-9])/g, (whole, name: string, digits: string) => (digits.match(/\d/g) ?? []).length >= 2 ? name + digits.replace(/\D/g, (sign) => asDigit[sign]!) : whole)
+  .replace(/(?<![A-Z0-9])([A-Z0-9]{3})(?=[ ._-]?\d{3}(?![A-Z0-9]))/g, (name) => (name.match(/[A-Z]/g) ?? []).length === 2 && !/^(?:1ST|2ND|3RD|\dTH)$/.test(name) ? name.replace(/\d/, (sign) => asLetter[sign] ?? sign) : name);
+/** "EEE211/GET201" is one course under two names, and "MTH 201/203" too. The first name is kept. */
+const otherName = /^\s*\/\s*(?:(?:[A-Z]{2,8}-)?[A-Z]{2,8}[ ._-]{0,3})?\d{3,4}[A-Z]{0,2}(?![A-Z0-9])/;
 function codesIn(text: string) {
-  const found: { code: string; from: number; to: number; inline: number | null }[] = [];
-  for (const match of text.toUpperCase().matchAll(new RegExp("(?<![A-Z0-9])" + codeSource, "g"))) {
+  const found: { code: string; from: number; to: number; inline: number | null }[] = [], source = mended(text);
+  for (const match of source.matchAll(new RegExp("(?<![A-Z0-9])" + codeSource, "g"))) {
     const [whole, , prefix, digits, tail] = match as unknown as [string, string | undefined, string, string, string];
-    if (notCourses.has(prefix) || /^(?:19|20)\d\d$/.test(digits) && !/^[A-Z]{3}$/.test(prefix)) continue;
+    if (match.index < (found.at(-1)?.to ?? 0) || notCourses.has(prefix) || /^(?:19|20)\d\d$/.test(digits) && !/^[A-Z]{3}$/.test(prefix)) continue;
     let to = match.index + whole.length, inline: number | null = null;
+    if (seldom.has(prefix)) {
+      const cellStart = source.lastIndexOf("|", match.index) + 1, cellEnd = source.indexOf("|", to), alone = source.includes("|") && !source.slice(cellStart, match.index).trim() && !source.slice(to, cellEnd < 0 ? undefined : cellEnd).trim();
+      if (!alone && !(/^\s*(?:\d{1,3}[.)]?\s+)?$/.test(source.slice(0, match.index)) && /\s\d{1,3}\s*[A-F]?\s*$/.test(source.slice(to)))) continue;
+    }
+    to += otherName.exec(source.slice(to))?.[0].length ?? 0;
     const units = /^\s*[([{]\s*(\d{1,2})\s*(?:UNITS?|CU|CR|CREDITS?|HRS?|U)?\s*[)\]}]/.exec(text.toUpperCase().slice(to));
     if (units && Number(units[1]) <= 30) { inline = Number(units[1]); to += units[0].length; }
     found.push({ code: prefix + " " + digits + tail, from: match.index, to, inline });
   }
   return found;
 }
+/** The course codes on one line, each course once. */
+export const codesOnLine = (line: string) => codesIn(line).map((found) => found.code);
 const word: Record<string, 1 | 2 | 3> = { first: 1, "1st": 1, harmattan: 1, alpha: 1, second: 2, "2nd": 2, rain: 2, omega: 2, third: 3, "3rd": 3, summer: 3 };
 const years: Record<string, number> = { one: 100, two: 200, three: 300, four: 400, five: 500, six: 600, first: 100, second: 200, third: 300, fourth: 400, fifth: 500, sixth: 600, "1": 100, "2": 200, "3": 300, "4": 400, "5": 500, "6": 600 };
 /** Session, semester and level from a heading. Two semesters on one line belong to tables side by side. */
@@ -106,7 +132,8 @@ function loose(text: string) {
 
 export function readResultText(source: string, serial: number | null = null): ResultSheet {
   const lines = source.replace(/\r\n?/g, "\n").split("\n").map((line) => line.replace(/\u00a0/g, " ").trimEnd());
-  const terms: ResultTerm[] = [], rows: Row[] = [], printedUnits: number[] = [], pointsSeen: Record<string, number> = {};
+  const terms: ResultTerm[] = [], rows: Row[] = [], printedUnits: number[] = [], printedAverages: number[] = [], pointsSeen: Record<string, number> = {};
+  const totals: { side: number; term: ResultTerm; units?: number; average?: number }[] = [];
   let session: string | null = null, level: number | null = null, semesters: (1 | 2 | 3 | null)[] = [null], roles: Role[] | null = null, table = 0, students = 0, classList = false;
   const termFor = (side: number) => {
     const semester = semesters.length > 1 ? semesters[Math.min(side, semesters.length - 1)]! : semesters[0]!;
@@ -136,6 +163,11 @@ export function readResultText(source: string, serial: number | null = null): Re
     const line = lines[at]!;
     if (!line.trim() || /^[\s|:=-]+$/.test(line)) continue;
     const codes = codesIn(line), parts = split(line);
+    if (!codes.length || codes.length === 1 && /\bC?GPA\b/i.test(line)) {
+      const found = [...line.matchAll(/\b(c?)gpa\b[^\d\n]{0,14}(\d\.\d{1,2})(?!\d)/gi)], own = found.filter((item) => !item[1]);
+      printedAverages.push(...found.map((item) => Number(item[2])));
+      own.slice(0, semesters.length > 1 ? semesters.length : 1).forEach((item, side) => totals.push({ side, term: termFor(side), average: Number(item[2]) }));
+    }
     if (!codes.length) {
       const found = heading(line);
       if (found.session || found.level || found.semesters.length) {
@@ -145,8 +177,10 @@ export function readResultText(source: string, serial: number | null = null): Re
         else if (found.session) semesters = [null];
         roles = null; table++;
       }
-      const total = /\b(?:total\s*(?:number\s*of\s*)?(?:credit\s*)?units?|tnu|tcu|tur|tlu|units?\s*(?:registered|taken|offered)|credit\s*load|total\s*credits?(?:\s*(?:units?|load|registered))?)\b[^\d]{0,24}(\d{1,3})\b/i.exec(line);
-      if (total) printedUnits.push(Number(total[1]));
+      const sums = [...line.matchAll(/\b(?:total\s*(?:number\s*of\s*)?(?:credit\s*)?units?|tnu|tcu|tur|tlu|units?\s*(?:registered|taken|offered)|credit\s*load|total\s*credits?(?:\s*(?:units?|load|registered))?)\b[^\d]{0,24}(\d{1,3})\b/gi)];
+      printedUnits.push(...sums.map((item) => Number(item[1])));
+      // Under two tables side by side stand two totals. Otherwise the first one is this semester's, and the next one may count everything so far.
+      sums.slice(0, semesters.length > 1 ? semesters.length : 1).forEach((item, side) => totals.push({ side, term: termFor(side), units: Number(item[1]) }));
       const names = parts.map(roleOf), known = names.filter((name) => name !== "other");
       if (parts.length > 1 && new Set(known).size >= 2) { roles = names; table++; }
       continue;
@@ -214,16 +248,36 @@ export function readResultText(source: string, serial: number | null = null): Re
   for (const row of rows) tables.set(row.table, [...(tables.get(row.table) ?? []), row]);
   for (const group of tables.values()) for (const [row, course] of settle(group, pointsSeen)) {
     const twin = row.term.courses.find((item) => item.code === course.code);
-    // A slip and its summary may print the same course twice. Keep the fuller one.
+    // A slip and its summary may print the same course twice. Keep the fuller one. Another mark means another attempt.
     if (!twin) row.term.courses.push(course);
+    else if (twin.grade && course.grade && twin.grade !== course.grade || twin.score !== null && course.score !== null && twin.score !== course.score) {
+      let next = terms.indexOf(row.term) + 1;
+      while (terms[next]?.repeated && terms[next]!.courses.some((item) => item.code === course.code)) next++;
+      if (!terms[next]?.repeated) terms.splice(next, 0, { session: row.term.session, semester: row.term.semester, level: row.term.level, courses: [], repeated: true });
+      terms[next]!.courses.push(course);
+    }
     else { twin.title ||= course.title; twin.units ??= course.units; twin.grade ??= course.grade; twin.score ??= course.score; }
   }
   const kept = terms.filter((term) => term.courses.length);
+  for (const { term, units, average } of totals) {
+    const printed = term.printed ??= { units: [], averages: [] };
+    if (units && !printed.units.includes(units)) printed.units.push(units);
+    if (average && !printed.averages.includes(average)) printed.averages.push(average);
+  }
   for (const course of kept.flatMap((term) => term.courses)) if (!course.grade && course.score !== null && course.score <= 100) {
     const known = Object.keys(pointsSeen).some((name) => name.length > 1 && !/[+-]/.test(name));
     if (!known) { course.grade = course.score >= 70 ? "A" : course.score >= 60 ? "B" : course.score >= 50 ? "C" : course.score >= 45 ? "D" : course.score >= 40 ? "E" : "F"; course.fromScore = true; }
   }
-  return { terms: kept, points: pointsSeen, printedUnits, classList };
+  return { terms: kept, points: pointsSeen, printedUnits, printedAverages, holes: holesIn([...tables.values()]), classList };
+}
+/** Lines are numbered 1, 2, 3 on most results. A number that is missing in between is a line that was skipped. */
+function holesIn(groups: Row[][]) {
+  return groups.flatMap((group) => {
+    const numbers = group.map((row) => row.before.find((value) => value.number !== null)?.number ?? null), known = numbers.filter((value): value is number => value !== null && Number.isInteger(value));
+    // They must really count upwards. Units before the code do not.
+    if (known.length < 3 || known.length < group.length * 0.7 || known.some((value, index) => index > 0 && value <= known[index - 1]!) || known.at(-1)! > 90 || known.at(-1)! - known[0]! > known.length * 2) return [];
+    return Array.from({ length: known.at(-1)! }, (_, index) => index + 1).filter((number) => !known.includes(number) && (number > known[0]! || known[0]! <= 4));
+  });
 }
 
 function settle(group: Row[], pointsSeen: Record<string, number>): [Row, ResultCourse][] {
@@ -287,13 +341,16 @@ function settle(group: Row[], pointsSeen: Record<string, number>): [Row, ResultC
 
 export type Average = { units: number; points: number; average: number | null };
 export type ResultAverages = { scale: 4 | 5 | 7; terms: Average[]; total: Average; /** Courses left out because their unit or grade is missing. */ missing: { code: string; needs: "unit" | "grade" | "unit and grade" }[] };
+/** What each grade is worth on this result: the school's own scale, then the one printed on the page, then the usual one. */
+export function gradeWorth(sheet: Pick<ResultSheet, "terms"> & { points?: Record<string, number> }, school?: Record<string, number> | null) {
+  const grades = sheet.terms.flatMap((term) => term.courses.flatMap((course) => course.grade ? [course.grade] : [])), diploma = grades.some((grade) => ["AB", "BC", "CD"].includes(grade));
+  const base = school && Object.keys(school).length ? school : diploma ? polytechnic : fivePoint, printed = sheet.points ?? {};
+  return { worth: (grade: string) => (school ? school[grade] : undefined) ?? printed[grade] ?? base[grade] ?? base[grade[0]!], top: Math.max(...Object.values(base), ...Object.values(school ? {} : printed)), diploma };
+}
 /** Works out every semester's GPA and the CGPA. A failed course counts its units with zero points. */
 export function averages(sheet: Pick<ResultSheet, "terms"> & { points?: Record<string, number> }, school?: Record<string, number> | null): ResultAverages {
-  const grades = sheet.terms.flatMap((term) => term.courses.flatMap((course) => course.grade ? [course.grade] : []));
-  const base = school && Object.keys(school).length ? school : grades.some((grade) => ["AB", "BC", "CD"].includes(grade)) ? polytechnic : fivePoint;
-  const printed = sheet.points ?? {}, worth = (grade: string) => (school ? school[grade] : undefined) ?? printed[grade] ?? base[grade] ?? base[grade[0]!];
+  const { worth, top } = gradeWorth(sheet, school);
   const missing: ResultAverages["missing"] = [], total = { units: 0, points: 0 };
-  const top = Math.max(...Object.values(base), ...Object.values(school ? {} : printed));
   const terms = sheet.terms.map((term) => {
     let units = 0, points = 0;
     for (const course of term.courses) {
@@ -306,7 +363,7 @@ export function averages(sheet: Pick<ResultSheet, "terms"> & { points?: Record<s
   });
   return { scale: top > 5 ? 7 : top > 4 ? 5 : 4, terms, total: { units: total.units, points: round(total.points), average: total.units ? round(total.points / total.units) : null }, missing };
 }
-const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+export const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
 
 /** True when a page or text holds course codes with units or grades beside them. */
 export function looksLikeResult(text: string) {

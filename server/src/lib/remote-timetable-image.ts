@@ -22,7 +22,7 @@ async function imageOperation(env:AIEnvironment,body:Record<string,unknown>,dead
     if(Number(response.headers.get('content-length')??0)>4_200_000)throw new Error('Invalid image service response');
     const text=await response.text();if(text.length>4_200_000)throw new Error('Invalid image service response');
     const value=JSON.parse(text);if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid image service response');
-    return value as {layout?:TimetableLayoutImage;rows?:TimetableImageRow[];batch?:AIMedia;width?:unknown;height?:unknown;lines?:unknown};
+    return value as {layout?:TimetableLayoutImage;rows?:TimetableImageRow[];batch?:AIMedia;width?:unknown;height?:unknown;lines?:unknown;cut?:unknown};
   } catch {
     console.warn(JSON.stringify({event:'timetable.image.unavailable',stage,httpStatus:httpStatus??null,operation:body.operation}));
     throw new AIProviderError(503,'AI_PROVIDER_BUSY','The image reader is temporarily unavailable. Your full file is kept; no import credit was used.');
@@ -47,5 +47,20 @@ export async function remoteLinesAround(env:AIEnvironment,media:AIMedia,boxes:Wo
     const {width,height,lines}=await imageOperation(env,{operation:'lines',media,boxes,climb},deadline);
     if(typeof width!=='number'||typeof height!=='number'||!(width>0&&height>0)||!Array.isArray(lines)||lines.length!==boxes.length||!lines.every((line)=>line&&alongPage(line.x)&&alongPage(line.y)))return null;
     return {width,height,lines:lines as LinesAround[]};
+  }catch{return null;}
+}
+/** A page that was turned upright, straightened and cut into strips which overlap by one line. */
+export type CutPage={page:AIMedia;strips:AIMedia[]};
+/** The words run up the page. The two copies are half a turn apart, and only a reader can say which one is upright. */
+export type SidewaysPage={sideways:[number,number];copies:AIMedia[]};
+const picture=(value:unknown):value is AIMedia=>{const media=value as AIMedia|null;return media?.mimeType==='image/jpeg'&&typeof media.data==='string'&&media.data.length>400&&media.data.length<4_200_000&&/^[A-Za-z0-9+/]*={0,2}$/.test(media.data);};
+const plain=({mimeType,data}:AIMedia):AIMedia=>({mimeType,data});
+/** Without it a page is still read, only from the picture as it is. So this never throws. */
+export async function remotePageStrips(env:AIEnvironment,media:AIMedia,turn?:number,deadline?:number):Promise<CutPage|SidewaysPage|null> {
+  try {
+    const cut=(await imageOperation(env,{operation:'strips',media,...(turn===undefined?{}:{turn})},deadline)).cut as {page?:unknown;strips?:unknown;sideways?:unknown;copies?:unknown}|undefined;
+    if(Array.isArray(cut?.sideways)&&cut.sideways.length===2&&cut.sideways.every(value=>value===90||value===270)&&Array.isArray(cut.copies)&&cut.copies.length===2&&cut.copies.every(picture))return{sideways:cut.sideways as [number,number],copies:cut.copies.map(plain)};
+    if(!picture(cut?.page)||!Array.isArray(cut.strips)||cut.strips.length>6||!cut.strips.every(picture))return null;
+    return{page:plain(cut.page),strips:cut.strips.map(plain)};
   }catch{return null;}
 }

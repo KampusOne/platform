@@ -1,9 +1,9 @@
 import {randomBytes} from 'node:crypto';
-import {appendFileSync,readFileSync} from 'node:fs';
+import {appendFileSync,readFileSync,writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 
 // An expiring, token-protected preview; never a production route or user prompt.
-export async function probe(request, env, readPrivateAIPdf, verifyAcademicImports, imageProcessingPublicKey, verifySavedStorePayments, verifyKiraRecovery) {
+export async function probe(request, env, readPrivateAIPdf, verifyAcademicImports, imageProcessingPublicKey, verifySavedStorePayments, verifyKiraRecovery, verifyResult) {
   const supplied=request.headers.get('x-probe-token')??'', expiry=Number(env.PROBE_EXPIRES_AT);
   const path=new URL(request.url).pathname;
   if(request.method!=='POST'||!['/__kira_probe','/__kira_probe_ready'].includes(path)||!/^[a-f0-9]{64}$/.test(supplied)||!/^[a-f0-9]{64}$/.test(env.PROBE_TOKEN??'')||!Number.isFinite(expiry)||expiry<=Date.now()||expiry>Date.now()+240000)return new Response(null,{status:404});
@@ -16,6 +16,8 @@ export async function probe(request, env, readPrivateAIPdf, verifyAcademicImport
     const readiness=async(model)=>{if(!env.GEMINI_API_KEY)return{model,status:0};try{const response=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':env.GEMINI_API_KEY},redirect:'manual',signal:AbortSignal.timeout(15000),body:JSON.stringify({contents:[{role:'user',parts:[{text:'Return only the digit 4.'}]}],generationConfig:{temperature:0,maxOutputTokens:64}})});const data=await response.json().catch(()=>({})),message=data?.error?.message??'';return{model,status:response.status,generated:typeof data?.candidates?.[0]?.content?.parts?.[0]?.text==='string',hint:/billing/i.test(message)?'billing_required':/quota|rate limit|resource exhausted/i.test(message)?'service_limit':/not found|not supported|unavailable/i.test(message)?'model_unavailable':/key|permission/i.test(message)?'authentication':'none'};}catch{return{model,status:0};}};
     return Response.json({kind:'kampusone-kira-probe-v1',models:await Promise.all([list('gemini','https://generativelanguage.googleapis.com/v1beta/models',env.GEMINI_API_KEY),list('groq','https://api.groq.com/openai/v1/models',env.GROQ_API_KEY)]),readiness:await Promise.all(['gemini-2.5-flash','gemini-3.5-flash-lite','gemini-3.8-flash','gemma-4-26b-a4b-it'].map(readiness))},{headers:{'Cache-Control':'no-store'}});
   }
+  // An invented result sheet travels in the request, so that no picture has to be part of the script.
+  if(env.PROBE_RESULTS_ONLY==='true')return Response.json({kind:'kampusone-kira-probe-v1',result:await verifyResult(env,await request.json())},{headers:{'Cache-Control':'no-store'}});
   if(env.PROBE_IMAGE_KEY_ONLY==='true')return Response.json({kind:'kampusone-kira-probe-v1',imageProcessingKey:await imageProcessingPublicKey(env.JWT_SECRET)},{headers:{'Cache-Control':'no-store'}});
   if(env.PROBE_COLLECTIONS_ONLY==='true')return Response.json({kind:'kampusone-kira-probe-v1',collections:await verifySavedStorePayments(env)},{headers:{'Cache-Control':'no-store'}});
   if(env.PROBE_ACADEMIC_ONLY==='true') {
@@ -184,12 +186,12 @@ if(process.argv.includes('--self-test')) {
     const handwriting=process.env.PROBE_VERIFY_UPLOADS==='true'?JSON.parse(readFileSync(new URL('./fixtures/handwritten-timetable.json',import.meta.url),'utf8')):null;
     stage='document reader bundle';
     const {build}=createRequire(new URL('../server/package.json',import.meta.url))('esbuild');
-    const reader=await build({stdin:{contents:"export {imageProcessingPublicKey} from './src/lib/image-processing-auth.ts';export {readPrivateAIPdf} from './src/lib/ai-pdf-reader.ts';export {verifyAcademicImports} from './scripts/verify-academic-imports.ts';export {verifySavedStorePayments} from './scripts/verify-saved-store-payments.ts';export {verifyKiraRecovery} from './scripts/verify-kira-recovery.ts';",resolveDir:new URL('../server/',import.meta.url).pathname,sourcefile:'probe-document-entry.ts'},bundle:true,format:'esm',platform:'browser',target:'es2022',minify:true,write:false,logLevel:'silent',plugins:[{name:'private-webp-module',setup(build){build.onResolve({filter:/webp_dec\.wasm$/},()=>({path:'./webp-decoder.wasm',external:true}));}}]});
-    form.set('metadata',JSON.stringify({main_module:'probe.mjs',compatibility_date:'2026-09-09',bindings:[...inherited,...(process.env.PROBE_COLLECTIONS_ONLY==='true'?settings.bindings.filter(b=>['ENVIRONMENT','PHASE_2_SCHEMA_READY','PHASE_3_SCHEMA_READY','UNIFIED_SCHEMA_READY','BACHS_PRICED_CHECKOUT_ENABLED','PAYMENTS_ENABLED'].includes(b.name)&&b.type==='plain_text'):[]),{name:'PROBE_KIRA_ONLY',type:'plain_text',text:process.env.PROBE_KIRA_ONLY==='true'?'true':'false'},{name:'PROBE_AI_MODELS_ONLY',type:'plain_text',text:process.env.PROBE_AI_MODELS_ONLY==='true'?'true':'false'},{name:'PROBE_COLLECTIONS_ONLY',type:'plain_text',text:process.env.PROBE_COLLECTIONS_ONLY==='true'?'true':'false'},{name:'AI',type:'ai'},...(process.env.PROBE_IMAGE_KEY_ONLY==='true'?[]:[{name:'TIMETABLE_IMAGE_PROCESSOR_URL',type:'plain_text',text:'https://agents.kampusone.app/internal-processing/timetable-image'}]),{name:'PROBE_TOKEN',type:'plain_text',text:probeToken},{name:'PROBE_EXPIRES_AT',type:'plain_text',text:String(Date.now()+240000)},{name:'PROBE_IMAGE_KEY_ONLY',type:'plain_text',text:process.env.PROBE_IMAGE_KEY_ONLY==='true'?'true':'false'},{name:'PROBE_ACADEMIC_ONLY',type:'plain_text',text:process.env.PROBE_ACADEMIC_ONLY==='true'?'true':'false'},{name:'PROBE_GATEWAY_ONLY',type:'plain_text',text:process.env.PROBE_GATEWAY_ONLY==='true'?'true':'false'},{name:'PROBE_VERIFY_UPLOADS',type:'plain_text',text:process.env.PROBE_VERIFY_UPLOADS==='true'?'true':'false'},{name:'PROBE_METADATA_ONLY',type:'plain_text',text:process.env.PROBE_METADATA_ONLY==='true'?'true':'false'},{name:'PROBE_BANKS_ONLY',type:'plain_text',text:process.env.PROBE_BANKS_ONLY==='true'?'true':'false'}]}));
+    const reader=await build({stdin:{contents:"export {imageProcessingPublicKey} from './src/lib/image-processing-auth.ts';export {readPrivateAIPdf} from './src/lib/ai-pdf-reader.ts';export {verifyAcademicImports} from './scripts/verify-academic-imports.ts';export {verifySavedStorePayments} from './scripts/verify-saved-store-payments.ts';export {verifyKiraRecovery} from './scripts/verify-kira-recovery.ts';export {verifyResult} from './scripts/verify-results.ts';",resolveDir:new URL('../server/',import.meta.url).pathname,sourcefile:'probe-document-entry.ts'},bundle:true,format:'esm',platform:'browser',target:'es2022',minify:true,write:false,logLevel:'silent',plugins:[{name:'private-webp-module',setup(build){build.onResolve({filter:/webp_dec\.wasm$/},()=>({path:'./webp-decoder.wasm',external:true}));}}]});
+    form.set('metadata',JSON.stringify({main_module:'probe.mjs',compatibility_date:'2026-09-09',bindings:[...inherited,...(process.env.PROBE_COLLECTIONS_ONLY==='true'?settings.bindings.filter(b=>['ENVIRONMENT','PHASE_2_SCHEMA_READY','PHASE_3_SCHEMA_READY','UNIFIED_SCHEMA_READY','BACHS_PRICED_CHECKOUT_ENABLED','PAYMENTS_ENABLED'].includes(b.name)&&b.type==='plain_text'):[]),{name:'PROBE_KIRA_ONLY',type:'plain_text',text:process.env.PROBE_KIRA_ONLY==='true'?'true':'false'},{name:'PROBE_AI_MODELS_ONLY',type:'plain_text',text:process.env.PROBE_AI_MODELS_ONLY==='true'?'true':'false'},{name:'PROBE_RESULTS_ONLY',type:'plain_text',text:process.env.PROBE_RESULTS_ONLY==='true'?'true':'false'},{name:'PROBE_COLLECTIONS_ONLY',type:'plain_text',text:process.env.PROBE_COLLECTIONS_ONLY==='true'?'true':'false'},{name:'AI',type:'ai'},...(process.env.PROBE_IMAGE_KEY_ONLY==='true'?[]:[{name:'TIMETABLE_IMAGE_PROCESSOR_URL',type:'plain_text',text:'https://agents.kampusone.app/internal-processing/timetable-image'}]),{name:'PROBE_TOKEN',type:'plain_text',text:probeToken},{name:'PROBE_EXPIRES_AT',type:'plain_text',text:String(Date.now()+240000)},{name:'PROBE_IMAGE_KEY_ONLY',type:'plain_text',text:process.env.PROBE_IMAGE_KEY_ONLY==='true'?'true':'false'},{name:'PROBE_ACADEMIC_ONLY',type:'plain_text',text:process.env.PROBE_ACADEMIC_ONLY==='true'?'true':'false'},{name:'PROBE_GATEWAY_ONLY',type:'plain_text',text:process.env.PROBE_GATEWAY_ONLY==='true'?'true':'false'},{name:'PROBE_VERIFY_UPLOADS',type:'plain_text',text:process.env.PROBE_VERIFY_UPLOADS==='true'?'true':'false'},{name:'PROBE_METADATA_ONLY',type:'plain_text',text:process.env.PROBE_METADATA_ONLY==='true'?'true':'false'},{name:'PROBE_BANKS_ONLY',type:'plain_text',text:process.env.PROBE_BANKS_ONLY==='true'?'true':'false'}]}));
     const faculty=readFileSync(new URL('./fixtures/uniben-engineering-2026.jpg',import.meta.url)).toString('base64');
     const facultyPhoto=readFileSync(new URL('./fixtures/uniben-engineering-2026-photo.jpg',import.meta.url)).toString('base64');
     const facultyWebp=readFileSync(new URL('./fixtures/uniben-engineering-2026.webp',import.meta.url)).toString('base64');
-    form.set('probe.mjs',new Blob([`import {imageProcessingPublicKey,readPrivateAIPdf,verifyAcademicImports,verifySavedStorePayments,verifyKiraRecovery} from './document-reader.mjs';export default {fetch: (request,env)=>(${probe.toString()})(request,{...env,PROBE_TIMETABLE_PNG:${JSON.stringify(png)},PROBE_HANDWRITING:${JSON.stringify(handwriting)},PROBE_FACULTY_JPEG:${JSON.stringify(faculty)},PROBE_FACULTY_WEBP:${JSON.stringify(facultyWebp)},PROBE_FACULTY_PHOTO:${JSON.stringify(facultyPhoto)},PROBE_CALENDAR_PDF:${JSON.stringify(readFileSync(new URL("./fixtures/synthetic-academic-calendar.pdf",import.meta.url)).toString("base64"))}},readPrivateAIPdf,verifyAcademicImports,imageProcessingPublicKey,verifySavedStorePayments,verifyKiraRecovery)};`],{type:'application/javascript+module'}),'probe.mjs');
+    form.set('probe.mjs',new Blob([`import {imageProcessingPublicKey,readPrivateAIPdf,verifyAcademicImports,verifySavedStorePayments,verifyKiraRecovery,verifyResult} from './document-reader.mjs';export default {fetch: (request,env)=>(${probe.toString()})(request,{...env,PROBE_TIMETABLE_PNG:${JSON.stringify(png)},PROBE_HANDWRITING:${JSON.stringify(handwriting)},PROBE_FACULTY_JPEG:${JSON.stringify(faculty)},PROBE_FACULTY_WEBP:${JSON.stringify(facultyWebp)},PROBE_FACULTY_PHOTO:${JSON.stringify(facultyPhoto)},PROBE_CALENDAR_PDF:${JSON.stringify(readFileSync(new URL("./fixtures/synthetic-academic-calendar.pdf",import.meta.url)).toString("base64"))}},readPrivateAIPdf,verifyAcademicImports,imageProcessingPublicKey,verifySavedStorePayments,verifyKiraRecovery,verifyResult)};`],{type:'application/javascript+module'}),'probe.mjs');
     form.set('webp-decoder.wasm',new Blob([readFileSync(new URL('../server/node_modules/@jsquash/webp/codec/dec/webp_dec.wasm',import.meta.url))],{type:'application/wasm'}),'webp-decoder.wasm');
     form.set('document-reader.mjs',new Blob([reader.outputFiles[0].text],{type:'application/javascript+module'}),'document-reader.mjs');
     form.set('wrangler-session-config',JSON.stringify({workers_dev:true}));
@@ -205,10 +207,10 @@ if(process.argv.includes('--self-test')) {
       if(ready.status!==503||attempt===3)throw new Error(`HTTP ${ready.status}`);
       await ready.body?.cancel();await new Promise(resolve=>setTimeout(resolve,1000));
     }
-    const run=async academicCase=>{
+    const run=async(academicCase,sheet)=>{
       stage='live inference'+(academicCase?' '+academicCase:'');
       if(academicCase)report('Checking academic '+academicCase);
-      const r=await fetchSafe(`https://${host}/__kira_probe`,{method:'POST',probeTimeoutMs:180000,headers:{'cf-workers-preview-token':preview.preview_token,'x-probe-token':probeToken,...(academicCase?{'x-probe-academic-case':academicCase}:{})}});
+      const r=await fetchSafe(`https://${host}/__kira_probe`,{method:'POST',probeTimeoutMs:180000,headers:{'cf-workers-preview-token':preview.preview_token,'x-probe-token':probeToken,...(academicCase?{'x-probe-academic-case':academicCase}:{})},...(sheet?{body:JSON.stringify(sheet)}:{})});
       if(!r.ok){const body=await r.text();const code=/error(?: code)?[\s:]+(\d{4})/i.exec(body)?.[1]??/"code"\s*:\s*(\d{4})\b/.exec(body)?.[1];const hint=/memory/i.test(body)?'memory':/CPU|resource limit|execution time/i.test(body)?'cpu':/WebAssembly|wasm/i.test(body)?'wasm':'unclassified';throw new Error(`HTTP ${r.status}${code?' edge code '+code:''}; ${hint}`);}
       const value=await r.json();if(value.kind!=='kampusone-kira-probe-v1')throw new Error('Unexpected probe result');return value;
     };
@@ -229,6 +231,25 @@ if(process.argv.includes('--self-test')) {
       report('Image verification public key: '+JSON.stringify(key));
       report('Public verification material only. No inference, payment I/O, credential export or application writes.');
       process.exitCode=0;
+    } else if(process.env.PROBE_RESULTS_ONLY==='true') {
+      const folder=new URL('./fixtures/results/',import.meta.url),truth=JSON.parse(readFileSync(new URL('truth.json',folder),'utf8'));
+      // The strips are cut by the code of this revision, so a change can be judged before it is released.
+      let pageStrips;
+      if(process.env.PROBE_LIVE_STRIPS!=='true'){
+        const file=new URL('../portal/.page-strips.mjs',import.meta.url),cutter=await build({entryPoints:[new URL('../portal/lib/page-strips.ts',import.meta.url).pathname],bundle:true,format:'esm',platform:'node',external:['sharp'],write:false,logLevel:'silent'});
+        writeFileSync(file,cutter.outputFiles[0].text);({pageStrips}=await import(file.href));
+      }
+      let right=0,all=0;
+      for(const [name,expected] of Object.entries(truth)) {
+        const bytes=readFileSync(new URL(name+'.jpg',folder)),cuts={};
+        if(pageStrips){cuts['']=await pageStrips(bytes);for(const turn of cuts[''].sideways??[])cuts[turn]=await pageStrips(bytes,turn);}
+        const {result:read}=await run('result '+name,{name,expected,image:bytes.toString('base64'),...(pageStrips?{cuts}:{})});
+        right+=read.right;all+=read.of;
+        report(`Result ${read.name}: ${read.right} of ${read.of} courses right; ${read.terms} semesters, average ${read.average}; ${read.elapsedMs}ms, ${read.neurons} neurons${read.missing.length?`; missing ${read.missing.join(', ')}`:''}${read.wrong.length?`; wrong ${read.wrong.join(', ')}`:''}${read.extra.length?`; extra ${read.extra.join(', ')}`:''}${read.unsure.length?`; unsure ${read.unsure.join(', ')}`:''}${read.short?'; a printed total is larger':''}; looks ${read.steps.map(step=>step.at+'+'+step.ms).join(' ')}`);
+        if(read.outcome!=='read_completely'){report('Result fixture steps: '+JSON.stringify(read.steps));process.exitCode=1;}
+      }
+      report(`Results together: ${right} of ${all} courses right`);
+      report('Invented result sheets only. No student data, credits, payments or writes.');
     } else if(process.env.PROBE_ACADEMIC_ONLY==='true') {
       // Each request matches one app import's memory/CPU envelope. Do not keep
       // three independent dense-table imports in one Worker invocation.
@@ -243,7 +264,7 @@ if(process.argv.includes('--self-test')) {
       }
       result={kind:'kampusone-kira-probe-v1',academicImports};
     } else result=await run();
-    if(process.env.PROBE_KIRA_ONLY!=='true'&&process.env.PROBE_AI_MODELS_ONLY!=='true'&&process.env.PROBE_IMAGE_KEY_ONLY!=='true'&&process.env.PROBE_COLLECTIONS_ONLY!=='true') {
+    if(process.env.PROBE_KIRA_ONLY!=='true'&&process.env.PROBE_AI_MODELS_ONLY!=='true'&&process.env.PROBE_IMAGE_KEY_ONLY!=='true'&&process.env.PROBE_COLLECTIONS_ONLY!=='true'&&process.env.PROBE_RESULTS_ONLY!=='true') {
     if(process.env.PROBE_ACADEMIC_ONLY==='true'){
       const expected=process.env.PROBE_ACADEMIC_CASE?(process.env.PROBE_ACADEMIC_CASE==='baseline'?4:1):9;
       if(!Array.isArray(result.academicImports)||result.academicImports.length!==expected)throw new Error('Missing academic extraction proofs');

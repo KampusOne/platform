@@ -4,15 +4,18 @@ import { database, firstRow } from "../lib/database";
 import { insightPeriod, waitingWork, type PeriodKey, type Waiting } from "../lib/insights";
 
 /** Plain facts about the business. Each one is a single small question to the database, and no model is involved. */
-export type Crowd = { active: number; joined: number; before: number; opened: number; now: number; newest: { name: string; school: string | null }[] };
+export type Crowd = { active: number; joined: number; before: number; /** People who had the app open, and how many in the period before. The same count as in the list of who was here. */ opened: number; openedBefore: number; minutes: number; now: number; newest: { name: string; school: string | null }[] };
 export async function crowd(env: Bindings, key: PeriodKey, school: string | null) {
   const { start, end, previousStart } = insightPeriod(key);
+  // A day is compared with the whole day before it.
+  const prior = key === "today" || key === "yesterday" ? new Date(Date.parse(start) - 86_400_000).toISOString() : previousStart;
   return firstRow(await database(env).execute<Crowd>(sql`with everyone as (select u.id,u.created_at at time zone 'UTC' joined,u.status::text status,coalesce(p.display_name,p.username,'Someone') name,s.name school from public.users u left join public.profiles p on p.user_id=u.id left join public.universities s on s.id=p.university_id where u.deleted_at is null and u.email_verified_at is not null and (${school}::uuid is null or p.university_id=${school}::uuid)),
-    used as (select f.user_id,max(f.ended_at) seen from app_private.foreground_usage_samples f where f.ended_at>=least(${start}::timestamptz,now()-interval '6 minutes') and f.started_at<${end}::timestamptz group by 1)
+    used as (select f.user_id,max(f.ended_at) seen,coalesce(bool_or(f.ended_at>=${start}::timestamptz and f.ended_at<${end}::timestamptz),false) inside,coalesce(bool_or(f.ended_at<${start}::timestamptz),false) past,coalesce(sum(f.seconds) filter (where f.ended_at>=${start}::timestamptz and f.ended_at<${end}::timestamptz),0) seconds
+      from app_private.foreground_usage_samples f where f.ended_at>=${prior}::timestamptz and f.ended_at<${end}::timestamptz or f.ended_at>now()-interval '6 minutes' group by 1)
     select (select count(*)::int from everyone where status='ACTIVE') active,
       (select count(*)::int from everyone where joined>=${start}::timestamptz and joined<${end}::timestamptz) joined,
-      (select count(*)::int from everyone where joined>=${previousStart}::timestamptz and joined<${start}::timestamptz) before,
-      (select count(*)::int from used join everyone e on e.id=used.user_id where used.seen>=${start}::timestamptz) opened,
+      (select count(*)::int from everyone where joined>=${prior}::timestamptz and joined<${start}::timestamptz) before,
+      (select count(*)::int from used join everyone e on e.id=used.user_id where used.inside) opened,(select count(*)::int from used join everyone e on e.id=used.user_id where used.past) "openedBefore",(select round(coalesce(sum(used.seconds),0)/60.0)::int from used join everyone e on e.id=used.user_id) minutes,
       (select count(*)::int from used join everyone e on e.id=used.user_id where used.seen>now()-interval '6 minutes') now,
       (select coalesce(jsonb_agg(jsonb_build_object('name',x.name,'school',x.school) order by x.joined desc),'[]') from (select * from everyone where joined>=${start}::timestamptz and joined<${end}::timestamptz order by joined desc limit 8) x) newest`))!;
 }

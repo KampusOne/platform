@@ -1,4 +1,5 @@
 import type { ChatMessage } from "./model";
+import { shortNames } from "./places";
 import { count, naira } from "./words";
 
 /**
@@ -62,6 +63,7 @@ function facts(value: Loose, depth = 0): string[] {
   });
 }
 
+const waitWords: Record<string, [string, string]> = { support: ["support message", "support messages"], reports: ["reported post", "reported posts"], reviews: ["content check", "content checks"], applications: ["seller application", "seller applications"], products: ["product to approve", "products to approve"], materials: ["study material to approve", "study materials to approve"], payouts: ["payout request", "payout requests"], disputes: ["dispute", "disputes"], jobs: ["background job failing", "background jobs failing"] };
 /** One result in words, or null when there is nothing worth saying. */
 export function sayResult(name: string, value: unknown): string | null {
   const result = (value ?? {}) as Loose;
@@ -87,15 +89,19 @@ export function sayResult(name: string, value: unknown): string | null {
     case "run_repair": return text(result.repair) + ": " + text(result.result);
     case "business_report": {
       const sales = result.sales as Loose | string | undefined, people = (result.people ?? {}) as Loose, app = result.app as Loose | undefined;
-      const website = result.website as Loose | undefined, kira = result.kira as Loose | undefined;
+      const website = result.website as Loose | undefined, kira = result.kira as Loose | undefined, period = text(result.period).toLowerCase(), today = period === "today", yesterday = period === "yesterday";
+      // A day so far is not worse than a whole one, so the line says what it is compared with.
+      const before = (value: unknown) => (value === undefined || value === null ? "" : today ? Number(value) ? ` Yesterday it was ${Number(value)} in the whole day.` : " Yesterday nobody did." : Number(value) ? ` It was ${Number(value)} ${yesterday ? "the day before" : "in the period before"}.` : ` Nobody did ${yesterday ? "the day before" : "in the period before"}.`), newest = list(people.newest).map((entry) => text(entry.name) + (entry.school ? ` (${shortNames({ id: "", name: text(entry.school) })[0] ?? text(entry.school)})` : "")), joined = Number(people.joined ?? 0);
+      const queues = (result.waiting ?? {}) as Record<string, number>, waits = Object.entries(queues).filter(([, value]) => Number(value) > 0).map(([name, value]) => count(Number(value), ...(waitWords[name] ?? [name, name] as [string, string])));
+      const day = today || yesterday ? lagos(Date.now() - (yesterday ? 86_400_000 : 0), { weekday: "long", day: "numeric", month: "long" }) : "", where = text(result.where) === "all schools" ? "KampusOne" : text(result.where);
       return many([
-        `${text(result.where) === "all schools" ? "KampusOne" : text(result.where)}, ${text(result.period).toLowerCase()}:`,
-        typeof sales === "object" && sales ? `- Sales ${text(sales.total)} from ${count(Number(sales.payments ?? 0), "payment")}, ${text(sales.change)}. You keep ${text(sales.platformKeeps)}.` : "",
-        `- ${count(Number(people.joined ?? 0), "person", "people")} joined, ${text(people.total)} in all.`,
-        app ? `- ${count(Number(app.signedIn), "person", "people")} signed in. ${count(Number(app.activePeople), "person", "people")} viewed an app screen.` : "",
-        app ? `- ${count(Number(app.sessions), "session")}, ${count(Number(app.minutesUsed), "minute")} in the app.` : "",
-        website ? `- Website had ${count(Number(website.visitors), "distinct visitor")} and ${count(Number(website.pageViews), "page view")}.${website.visitorsInLast5Minutes != null ? " " + count(Number(website.visitorsInLast5Minutes), "distinct visitor") + " in the last 5 minutes." : ""}` : "",
-        kira ? `- Kira received ${count(Number(kira.requests), "request")}, ${text(kira.failed)} failed.` : "",
+        day ? `${where} on ${day}${today ? ", so far" : ""}:` : `${where}, ${period}:`,
+        `- ${joined ? count(joined, "person", "people") : "Nobody"} joined${newest.length ? ": " + (joined > newest.length ? newest.join(", ") + " and " + (joined - newest.length) + " more" : newest.length > 1 ? newest.slice(0, -1).join(", ") + " and " + newest.at(-1) : newest[0]) : ""}.${before(people.joinedInThePeriodBefore)} ${text(people.total)} in all.`,
+        app ? `- ${count(Number(app.usedTheApp ?? 0), "person", "people")} used the app${app.minutesTogether ? ", " + count(Number(app.minutesTogether), "minute") + " together" : ""}.${before(app.usedTheAppInThePeriodBefore)} ${count(Number(app.signedIn ?? 0), "person", "people")} signed in.` : "",
+        typeof sales === "object" && sales ? Number(sales.payments ?? 0) ? `- Sales ${text(sales.total)} from ${count(Number(sales.payments ?? 0), "payment")}, ${text(sales.change)}. You keep ${text(sales.platformKeeps)}.` : `- No payment ${today ? "yet" : "came in"}.` : "",
+        kira ? Number(kira.requests) ? `- Kira got ${count(Number(kira.requests), "question")}${Number(kira.failed) ? ", " + Number(kira.failed) + " failed" : ""}.` : "- Nobody asked Kira anything." : "",
+        website ? !Number(website.visitors) ? "- Nobody visited the website." : `- ${count(Number(website.visitors), "person", "people")} visited the website, ${count(Number(website.pageViews), "page view")}.${website.visitorsInLast5Minutes != null ? " " + Number(website.visitorsInLast5Minutes) + " in the last 5 minutes." : ""}` : "",
+        today ? waits.length ? "- Waiting for you: " + waits.join(", ") + "." : "- Nobody is waiting for you." : "",
       ]);
     }
     case "look_up_data": { const rows = list(result.rows); return !rows.length ? "The data has nothing for that." : rows.length === 1 && Object.keys(rows[0]!).length === 1 ? text(Object.values(rows[0]!)[0]) || "0" : rows.slice(0, 12).map((row) => "- " + Object.entries(row).filter(([key]) => !/(?:^|_)id$/.test(key)).slice(0, 5).map(([, part]) => (typeof part === "string" && /^\d{4}-\d\d-\d\dT/.test(part) ? whenWas(part) : text(part) || (part === true ? "yes" : part === false ? "no" : "none"))).join(", ")).join("\n") + (rows.length > 12 ? "\nand " + (rows.length - 12) + " more." : ""); }
