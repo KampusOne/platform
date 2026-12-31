@@ -22,12 +22,12 @@ export async function codeAccess(env: Bindings): Promise<Access | null> {
 async function call<T>(access: Access, method: string, path: string, body?: unknown, accept = "application/vnd.github+json"): Promise<T> {
   const response = await fetch(API + path, { method, headers: { Authorization: "Bearer " + access.token, Accept: accept, "User-Agent": "kampusone-noah", "X-GitHub-Api-Version": "2022-11-28", ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15_000) });
   if (response.status === 404) throw new AppError(404, "NOT_FOUND", "GitHub does not know that file or change.");
-  if (response.status === 401) throw new AppError(409, "CONFLICT", "GitHub refused the key. Create a new one and save it under Noah and Slack.");
+  if (response.status === 401) throw new AppError(409, "CONFLICT", "GitHub refused the key. Create a new one and save it under Connections.");
   if (response.status === 403 || response.status === 429) throw new AppError(409, "CONFLICT", "GitHub refused this. The key may miss a permission, or GitHub is asking for a short pause.");
   if (!response.ok) throw new AppError(409, "CONFLICT", "GitHub could not do that (" + response.status + ").");
   return (accept.includes("raw") ? await response.text() : response.status === 204 ? null : await response.json()) as T;
 }
-const need = async (env: Bindings) => { const access = await codeAccess(env); if (!access) throw new AppError(409, "CONFLICT", "The code is not connected yet. Open Noah and Slack in the dashboard and add a GitHub key first."); return access; };
+const need = async (env: Bindings) => { const access = await codeAccess(env); if (!access) throw new AppError(409, "CONFLICT", "The code is not connected yet. Open Connections in the dashboard and add a GitHub key first."); return access; };
 const place = (path: string) => { const clean = path.trim().replace(/^\/+/, ""); if (!clean || clean.length > 240 || /\.\.|[\s?#]/.test(clean)) throw new AppError(400, "BAD_REQUEST", "That is not a file in the project."); return clean; };
 
 /** Saves the key after checking that it really opens the project. */

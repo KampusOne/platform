@@ -90,7 +90,7 @@ export async function mailState(env: Bindings, act: Act, seed = 0): Promise<stri
   const failed = lost ? (await database(env).execute<{ name: string }>(sql`select coalesce(p.display_name,'someone') name from app_private.email_recipients r left join public.profiles p on p.user_id=r.user_id where r.campaign_id=${act.campaign_id}::uuid and not r.is_test and r.status in ('BOUNCED','COMPLAINED','FAILED') order by 1 limit 6`)).rows.map((row) => row.name) : [];
   const out = pick({ seed }, [`${title} is out: all ${all} went, ${whenWas(act.decided_at)}.`, `Done. ${title} went to all ${count(all, "person", "people")}, ${whenWas(act.decided_at)}.`, `It is finished. ${count(went, "person", "people")} of ${all} were sent ${title}, ${whenWas(act.decided_at)}.`]);
   return (went < all && lost ? `${title} went to ${went} of ${all}, ${whenWas(act.decided_at)}.` : out)
-    + (there ? there >= went ? lost ? ` ${there} have it in their inbox.` : " Everybody has it in their inbox." : ` ${there} have it in their inbox so far, and I am waiting to hear about the rest.` : (await arrivalsState(env)).blocked ? " Whether each one landed I cannot see: our Resend key may only send. With a full access key under Controls, Noah and Slack, Answers by email, I can." : " The mail service took them and has not said yet which ones landed. I ask it every minute.")
+    + (there ? there >= went ? lost ? ` ${there} have it in their inbox.` : " Everybody has it in their inbox." : ` ${there} have it in their inbox so far, and I am waiting to hear about the rest.` : (await arrivalsState(env)).blocked ? " Whether each one landed I cannot see: our Resend key may only send. With a full access key under Controls, Connections, Answers by email, I can." : " The mail service took them and has not said yet which ones landed. I ask it every minute.")
     + (lost ? ` It could not reach ${failed.length ? failed.join(", ") : count(lost, "address", "addresses")}.` : "");
 }
 const actWords = (act: Act) => (act.kind === "email" ? "the email " + quoted(act.subject ?? act.title, 70) : act.title.charAt(0).toLowerCase() + act.title.slice(1));
@@ -598,7 +598,7 @@ async function health(q: Q): Promise<Quick | null> {
 }
 /** Where alerts go, and when the last one arrived. */
 async function slackNow(q: Q): Promise<Quick> {
-  const { env } = q.turn, settings = await noahSettings(env), links = [{ title: "Open Noah and Slack", path: "/admin/controls/noah" }];
+  const { env } = q.turn, settings = await noahSettings(env), links = [{ title: "Open Connections", path: "/admin/controls/noah" }];
   if (!settings.token) return { text: "Slack is not connected. The page shows the four steps.", links };
   const mine = settings.channel ? null : await ownerInSlack(env, settings).catch(() => null), { problem, delivery } = settings.slackState, waits = firstRow(await database(env).execute<{ total: number }>(sql`select count(*)::int total from app_private.noah_alerts where slack_state='WAITING' and created_at<now()-interval '5 minutes'`))?.total ?? 0;
   const place = settings.channel ? `Alerts go to #${settings.channel.name}` : mine ? "Alerts come to our direct message" : "Alerts have nowhere to go yet: link your Slack account or choose a channel";

@@ -88,7 +88,7 @@ export const deskTools: Tool[] = [
     z.object({ kit: z.enum(kitNames), detail: optional }), async (turn, value) => ({ repair: kits[value.kit].name, result: await runKit(turn.env, value.kit, value.detail ?? null) })),
   tool("work_on_code", "Get ready to look into the app's own code: to find why something is broken, explain how it works, or prepare a repair. Call this first; the code tools open after it.", {}, [], z.object({}).passthrough(), async (turn) => {
     const status = await codeStatus(turn.env);
-    if (!status.connected) return { error: "The code is not connected yet. The owner adds a GitHub key in the dashboard under Noah and Slack, Code repairs." };
+    if (!status.connected) return { error: "The code is not connected yet. The owner adds a GitHub key in the dashboard under Connections, Code repairs." };
     turn.code = true;
     return { ready: true, repository: status.repo, map: "server/src/routes: what the app and dashboard call, one file for each area. server/src/lib and server/src/services: shared logic and background work. server/src/kira and server/src/lib/ai-*.ts: Kira. server/src/noah: you. mobile/app: the app's screens. mobile/src: its parts and logic. portal/components/desk: the dashboard. packages/contracts/src: shared shapes. docs: notes.",
       how: "Search with find_code, read only the part you need with read_code, then prepare_code_fix with small exact replacements. Read a file before changing it. Change as little as possible and keep the style around it. Say what was wrong in plain words." };
