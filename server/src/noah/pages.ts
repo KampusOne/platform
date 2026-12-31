@@ -24,7 +24,7 @@ export const pages: Page[] = [
   { ask: /\b(?:switch(?:es)?|sign ?ups?|maintenance|turn (?:on|off)|features?)\b/, path: "controls", title: "App switches", under: "Controls" },
   { ask: /\b(?:plans?|subscriptions?|premium|benefits?)\b/, path: "controls/plans", title: "Plans", under: "Controls" },
   { ask: /\b(?:teach|train)\b/, path: "controls/teach", title: "Teach", under: "Controls", how: "Write a fact or a rule in plain words, and Kira or I use it from then on." },
-  { ask: /\b(?:slack|channels?|alerts?)\b/, path: "controls/noah", title: "Noah and Slack", under: "Controls" },
+  { ask: /\b(?:slack|channels?|alerts?)\b/, path: "controls/noah", title: "Connections", under: "Controls" },
   { ask: /\bkira(?:'s)?\b/, path: "controls/kira", title: "Kira", under: "Controls" },
   { ask: /\b(?:storage|repairs?|buckets?)\b/, path: "controls/repairs", title: "Repairs", under: "Controls" },
   { ask: /\b(?:audit|history|who (?:changed|did))\b/, path: "controls/audit", title: "Audit log", under: "Controls" },
