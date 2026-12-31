@@ -37,6 +37,9 @@ jobs:
         working-directory: server
       - run: npm ci
         working-directory: packages/contracts
+      - run: npm ci
+        if: matrix.case == 'results'
+        working-directory: portal
       - run: node scripts/kira-connection-check.mjs --self-test
       - name: Verify full class, calendar, exam and multi-level faculty imports
         env:

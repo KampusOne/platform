@@ -3,6 +3,7 @@ import {createRemoteJWKSet,importJWK,jwtVerify,type JWTVerifyGetKey} from 'jose'
 import sharp from 'sharp';
 import {decode as jpeg} from 'jpeg-js';
 import {decode as decodePng,encode as encodePng} from 'fast-png';
+import {pageStrips} from './page-strips';
 import {linesAround,type WordBox} from '../../packages/contracts/src/ruled-lines';
 import {createTimetablePixels} from '../../packages/contracts/src/timetable-pixels';
 import type {TimetableImageRow} from '../../packages/contracts/src/timetable-pixels';
@@ -89,12 +90,17 @@ export async function privateTimetableImage(request:Request,getKey:JWTVerifyGetK
     if(Buffer.byteLength(body)>maxBody)return new Response(null,{status:413,headers});
     if(createHash('sha256').update(body).digest('hex')!==bodyHash)return new Response(null,{status:401,headers});
     const input=JSON.parse(body);
-    if(!['layout','rows','lines'].includes(input.operation)||!input.media||!['image/jpeg','image/png','image/webp'].includes(input.media.mimeType)||typeof input.media.data!=='string'||!/^[A-Za-z0-9+/]*={0,2}$/.test(input.media.data))return new Response(null,{status:400,headers});
+    if(!['layout','rows','lines','strips'].includes(input.operation)||!input.media||!['image/jpeg','image/png','image/webp'].includes(input.media.mimeType)||typeof input.media.data!=='string'||!/^[A-Za-z0-9+/]*={0,2}$/.test(input.media.data))return new Response(null,{status:400,headers});
     let media=input.media as {mimeType:string;data:string};
     const bytes=Buffer.from(media.data,'base64');
     if(input.operation==='lines'){
       if(!wordBoxes(input.boxes)||typeof input.climb!=='number'||Math.abs(input.climb)>1)return new Response(null,{status:400,headers});
       return Response.json(await ruledLines(bytes,input.boxes,input.climb),{headers});
+    }
+    if(input.operation==='strips'){
+      if(input.turn!==undefined&&![0,90,180,270].includes(input.turn))return new Response(null,{status:400,headers});
+      const output=JSON.stringify({cut:await pageStrips(bytes,input.turn)});
+      return Buffer.byteLength(output)>maxBody?Response.json({},{headers}):new Response(output,{headers:{...headers,'Content-Type':'application/json'}});
     }
     const metadata=await sharp(bytes,{limitInputPixels:4_000_000,animated:false}).metadata();
     if(!metadata.width||!metadata.height||metadata.width*metadata.height>4_000_000||metadata.pages&&metadata.pages>1)return Response.json({},{headers});

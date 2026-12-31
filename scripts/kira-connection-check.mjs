@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import {appendFileSync,readFileSync} from 'node:fs';
+import {appendFileSync,readFileSync,writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 
 // An expiring, token-protected preview; never a production route or user prompt.
@@ -233,11 +233,19 @@ if(process.argv.includes('--self-test')) {
       process.exitCode=0;
     } else if(process.env.PROBE_RESULTS_ONLY==='true') {
       const folder=new URL('./fixtures/results/',import.meta.url),truth=JSON.parse(readFileSync(new URL('truth.json',folder),'utf8'));
+      // The strips are cut by the code of this revision, so a change can be judged before it is released.
+      let pageStrips;
+      if(process.env.PROBE_LIVE_STRIPS!=='true'){
+        const file=new URL('../portal/.page-strips.mjs',import.meta.url),cutter=await build({entryPoints:[new URL('../portal/lib/page-strips.ts',import.meta.url).pathname],bundle:true,format:'esm',platform:'node',external:['sharp'],write:false,logLevel:'silent'});
+        writeFileSync(file,cutter.outputFiles[0].text);({pageStrips}=await import(file.href));
+      }
       let right=0,all=0;
       for(const [name,expected] of Object.entries(truth)) {
-        const {result:read}=await run('result '+name,{name,expected,image:readFileSync(new URL(name+'.jpg',folder)).toString('base64')});
+        const bytes=readFileSync(new URL(name+'.jpg',folder)),cuts={};
+        if(pageStrips){cuts['']=await pageStrips(bytes);for(const turn of cuts[''].sideways??[])cuts[turn]=await pageStrips(bytes,turn);}
+        const {result:read}=await run('result '+name,{name,expected,image:bytes.toString('base64'),...(pageStrips?{cuts}:{})});
         right+=read.right;all+=read.of;
-        report(`Result ${read.name}: ${read.right} of ${read.of} courses right; ${read.terms} semesters, average ${read.average}; ${read.elapsedMs}ms, ${read.neurons} neurons${read.missing.length?`; missing ${read.missing.join(', ')}`:''}${read.wrong.length?`; wrong ${read.wrong.join(', ')}`:''}${read.extra.length?`; extra ${read.extra.join(', ')}`:''}`);
+        report(`Result ${read.name}: ${read.right} of ${read.of} courses right; ${read.terms} semesters, average ${read.average}; ${read.elapsedMs}ms, ${read.neurons} neurons${read.missing.length?`; missing ${read.missing.join(', ')}`:''}${read.wrong.length?`; wrong ${read.wrong.join(', ')}`:''}${read.extra.length?`; extra ${read.extra.join(', ')}`:''}${read.unsure.length?`; unsure ${read.unsure.join(', ')}`:''}${read.short?'; a printed total is larger':''}`);
         if(read.outcome!=='read_completely'){report('Result fixture steps: '+JSON.stringify(read.steps));process.exitCode=1;}
       }
       report(`Results together: ${right} of ${all} courses right`);
