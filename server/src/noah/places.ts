@@ -68,15 +68,18 @@ const short: [RegExp, string[]][] = [
 export const shortNames = (school: Place) => short.filter(([pattern]) => pattern.test(school.name)).flatMap(([, codes]) => codes);
 const flat = (value: string) => " " + value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\d]+/gu, " ").trim() + " ";
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** "Federal University, Lafia, Nasarawa State" is known as "Federal University Lafia". "Federal University" alone names nobody. */
+function namesOf(school: Place) {
+  const parts = school.name.split(",").map((part) => part.trim()).filter(Boolean), first = parts[0] ?? school.name, vague = /^(?:federal|state) university(?: of (?:technology|agriculture|education|health sciences|agriculture and technology|science and technology|health science and technology))?$/i.test(first);
+  return [vague ? parts.slice(0, 2).join(" ") : first, ...(vague && parts[1] ? [first + " of " + parts[1], first + " " + parts[1]] : [])].map(flat).filter((name) => name.trim().length > 4);
+}
 type Known = { school: Place; names: string[]; tokens: RegExp[]; state: string | null };
 const kept = new WeakMap<readonly Place[], Known[]>();
 function known(schools: readonly Place[]) {
   const had = kept.get(schools);
   if (had) return had;
   const list = schools.map((school): Known => {
-    // "Federal University, Lafia, Nasarawa State" is known as "Federal University Lafia". "Federal University" alone names nobody.
-    const parts = school.name.split(",").map((part) => part.trim()).filter(Boolean), first = parts[0] ?? school.name, vague = /^(?:federal|state) university(?: of (?:technology|agriculture|education|health sciences|agriculture and technology|science and technology|health science and technology))?$/i.test(first);
-    const names = [vague ? parts.slice(0, 2).join(" ") : first, ...(vague && parts[1] ? [first + " of " + parts[1], first + " " + parts[1]] : [])].map(flat).filter((name) => name.trim().length > 4);
+    const names = namesOf(school);
     const tokens = shortNames(school).map((code) => code === "UI" ? /(?<![\p{L}\d])UI(?=[’'\s]+(?:s\s+)?(?:students?|lecturers?|management|VC|SU|SUG|alumni|graduates?|professors?|ranked|senate|undergraduates?|hostels?|convocation|matriculat))|\(UI\)/u : new RegExp("(?<![\\p{L}\\d])" + escape(code) + "(?![\\p{L}\\d])", code.length > 4 ? "iu" : "u"));
     return { school, names, tokens, state: stateOf(school.name) };
   });
@@ -104,6 +107,20 @@ export function schoolsIn(text: string, schools: readonly Place[]) {
   }
   for (const item of list) if (item.tokens.some((token) => token.test(text))) found.add(item.school.id);
   return [...found];
+}
+const codeOf = new Map(short.flatMap(([pattern, codes]) => codes.map((code) => [code, pattern] as const))), headings = new WeakMap<readonly Place[], [string, Place][]>();
+/** The one school on a heading such as "UNIVERSITY OF BENIN, BENIN CITY" or "UNILAG PAST QUESTIONS". Whole documents are read with it, so it looks up only what the line could hold. */
+export function headingSchool(line: string, schools: readonly Place[]): Place | null {
+  for (const code of line.match(/\b[A-Z][A-Z-]{1,11}\b/g) ?? []) {
+    const pattern = codeOf.get(code);
+    if (pattern && (code.length > 2 || /past|question|exam|session|semester/i.test(line))) { const found = schools.find((school) => pattern.test(school.name)); if (found) return found; }
+  }
+  if (!/universit|polytechnic|college|institute|academy/i.test(line)) return null;
+  let list = headings.get(schools);
+  if (!list) headings.set(schools, list = schools.flatMap((school) => namesOf(school).map((name): [string, Place] => [name, school])).sort((a, b) => b[0].length - a[0].length));
+  const words = flat(line), found = list.find(([name]) => words.includes(name));
+  // Two schools can share a name. Then the line does not say which one it is.
+  return found && !list.some(([name, school]) => name === found[0] && school !== found[1]) ? found[1] : null;
 }
 export const schoolsOf = (schools: readonly Place[], wanted: { states?: readonly string[]; zones?: readonly Zone[] }) => {
   const all = new Set([...(wanted.states ?? []), ...(wanted.zones ?? []).flatMap((zone) => zones[zone] ?? [])]);
