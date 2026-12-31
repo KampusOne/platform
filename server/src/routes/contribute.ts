@@ -1,3 +1,4 @@
+import { proceedsRoutes } from "./organizer-proceeds";
 import { bachsPaymentMethodMatches } from "../lib/bachs-pricing";
 import { Hono } from "hono";
 import { sql } from "drizzle-orm";
@@ -17,6 +18,7 @@ import { bachsCollectionsEnabled, collectionConfigured } from "../lib/collection
 import type { Bindings, Variables } from "../types";
 
 export const contributionRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+contributionRoutes.route("/",proceedsRoutes);
 const field = z
   .object({
     label: z.string().trim().min(1).max(70),
@@ -112,8 +114,8 @@ contributionRoutes.get("/:id", async (c) => {
       owner: string;
     }>(sql`select f.id,f.title,f.price,f.fields,f.owner,(f.closed or coalesce(e.starts_at<=now(),false)) closed,
  e.id event_id,p.display_name organizer,o.reference,
- coalesce(o.service_fee_kobo,case when e.id is null then f.price else 0 end) service_fee_kobo,
- coalesce(o.amount,f.price*100 + case when e.id is null then f.price else 0 end) total_kobo,
+ coalesce(o.service_fee_kobo,f.price * 5) service_fee_kobo,
+ coalesce(o.amount,f.price*100 + f.price * 5) total_kobo,
  null::text checkout_url,o.checkout_id is not null has_checkout,
  r.receipt_no,r.provider_paid_at paid_at,o.answers from app_private.collections f join public.profiles p on p.user_id=f.owner and p.university_id=f.institution_id and p.deleted_at is null
  left join app_private.campus_events e on e.collection_id=f.id
@@ -125,6 +127,7 @@ contributionRoutes.get("/:id", async (c) => {
   return c.json({ form, enabled: enabled(c.env) });
 });
 contributionRoutes.get("/:id/receipts", async (c) => {
+  c.header("Cache-Control", "private, no-store");
   const u = currentUser(c),
     start = Math.max(0, Number.parseInt(c.req.query("after") || "0", 10) || 0);
   const rows = await database(c.env)
@@ -235,7 +238,7 @@ contributionRoutes.post("/:id/pay", async (c) => {
   );
   const form = firstRow(
     await db.execute<{ fields: Form["fields"]; price: number; service_fee_kobo: number }>(
-      sql`select f.fields,f.price,coalesce(o.service_fee_kobo,case when e.id is null then f.price else 0 end) service_fee_kobo
+      sql`select f.fields,f.price,coalesce(o.service_fee_kobo,f.price * 5) service_fee_kobo
         from app_private.collections f
         left join app_private.campus_events e on e.collection_id=f.id
         left join app_private.contribution_orders o on o.collection_id=f.id and o.payer=${u.id}::uuid and o.provider_mode=${mode(c.env)}
@@ -267,7 +270,7 @@ contributionRoutes.post("/:id/pay", async (c) => {
  from app_private.collections f left join app_private.campus_events e on e.collection_id=f.id
  left join app_private.contribution_orders prior on prior.collection_id=f.id and prior.payer=${u.id}::uuid and prior.provider_mode=${mode(c.env)}
  where f.id=${key}::uuid and not f.closed and f.price=${v.price} and (e.id is null or e.starts_at>now())
- and ${serviceFee}=coalesce(prior.service_fee_kobo,case when e.id is null then f.price else 0 end)
+ and ${serviceFee}=coalesce(prior.service_fee_kobo,f.price * 5)
  on conflict(collection_id,payer) do update set amount=contribution_orders.amount
  where contribution_orders.answers=excluded.answers and contribution_orders.amount=excluded.amount
  and contribution_orders.service_fee_kobo=excluded.service_fee_kobo and contribution_orders.provider_mode=excluded.provider_mode returning *`),
@@ -387,7 +390,7 @@ export async function reconcileContribution(env: Bindings, ref?: string, checkou
   where o.reference=${order.reference} and o.checkout_id=${order.checkout_id} and o.review_reference is null
   and o.provider_mode=${mode(env)} and o.amount=${order.amount} and o.service_fee_kobo=${order.service_fee_kobo}
   and o.amount=f.price*100+o.service_fee_kobo
-  and (o.service_fee_kobo=0 or (o.service_fee_kobo=f.price and not exists(select 1 from app_private.campus_events where collection_id=f.id)))
+  and (o.service_fee_kobo=0 or o.service_fee_kobo=f.price*5 or (o.service_fee_kobo=f.price and not exists(select 1 from app_private.campus_events where collection_id=f.id)))
   on conflict(reference) do nothing`,
     client`select payment_id from app_private.contribution_receipts where reference=${order.reference}`,
   ]);

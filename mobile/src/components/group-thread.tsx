@@ -1,3 +1,4 @@
+import {useKeyboardViewport} from "./keyboard-viewport";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AppState,
@@ -26,7 +27,11 @@ import { reconcileRows } from "@/src/lib/chat-layout";
 import { VoiceCallAction } from "./voice-calls";
 import { SkeletonBlock } from "./skeleton";
 import { useToast } from "@/src/components/toast";
-import { BulkConfirmation, useBulkSelection } from "@/src/components/bulk-selection";
+import { MessageDelete } from "./message-delete";
+import { getDeviceCacheRevision } from "@/src/lib/device-cache";
+import { groupPreviewId, removedText } from "@/src/lib/inbox-projection";
+import { inboxPreview } from "@/src/lib/inbox-session";
+import { useBulkSelection } from "@/src/components/bulk-selection";
 import { HeaderMenu } from "@/src/components/header-menu";
 import { useReducedMotionPreference } from "@/src/components/visual-system";
 import { api, ApiError } from "@/src/lib/api";
@@ -61,6 +66,7 @@ export function Thread({
   byInvite: boolean;
   legacy?: boolean;
 }) {
+  const {keyboardVisible}=useKeyboardViewport();
   const { user } = useAuth(),
     { t, label, sub, ink, clay, line, pale, d } = useCampus(),
     toast = useToast(),
@@ -97,7 +103,7 @@ export function Thread({
     base = groupBase(g?.id || target, legacy),
     pending = (g?.pending_requests ?? 0) + (data?.requests.length ?? 0);
   const needsRefresh = useRef(false);
-  const focusedMessage = menu && posts.find((item) => item.id === menu.id);
+  const focusedMessage = menu && posts.find((item) => item.id === menu.id && !item.removed);
   const atBottom = useRef(true);
   const lastMessage = useRef("");
   const load = useCallback(
@@ -119,12 +125,21 @@ export function Thread({
         if (!active.current || token !== version.current) return;
         if (r.group.state === "joined") known.current = r.group.id;
         report("");
+        const withdrawn = new Set(r.posts.filter(row => row.removed).map(row => row.id));
+        if (withdrawn.size) {
+          quote(prev => prev && withdrawn.has(prev.id) ? undefined : prev);
+          edit(prev => prev && withdrawn.has(prev.id) ? undefined : prev);
+          openComments(prev => prev && withdrawn.has(prev.id) ? undefined : prev);
+          present(prev => prev && withdrawn.has(prev.id) ? undefined : prev);
+          chooseMessage(prev => prev && withdrawn.has(prev.id) ? undefined : prev);
+        }
         if (before || reset || r.posts.length < 60) history(r.posts.length === 60);
         set((prev) => {
           if (!prev || reset || r.group.state !== "joined") return r;
           if (before)
             return {
               ...r,
+              events: Array.from(new Map([...(r.events ?? []), ...(prev.events ?? [])].map(e => [e.id,e])).values()),
               posts: Array.from(new Map([...r.posts, ...prev.posts].map((p) => [p.id, p])).values()),
             };
           // Refresh replaces the overlapping page so other people's deletions disappear.
@@ -135,6 +150,7 @@ export function Thread({
           );
           if (
             posts === prev.posts &&
+            JSON.stringify(r.events) === JSON.stringify(prev.events) &&
             JSON.stringify(r.group) === JSON.stringify(prev.group) &&
             JSON.stringify(r.requests) === JSON.stringify(prev.requests)
           )
@@ -187,7 +203,7 @@ export function Thread({
     )
       return;
     const ids = items
-      .filter((p) => !p.sending && p.author !== user?.id && !seen.current.has(p.id))
+      .filter((p) => !p.sending && !p.removed && !p.event && p.author !== user?.id && !seen.current.has(p.id))
       .map((p) => p.id)
       .slice(0, 60);
     if (!ids.length) return;
@@ -231,18 +247,33 @@ export function Thread({
       };
     }, [load]),
   );
+  const selectable = posts.filter(p => !p.removed);
   const selection = useBulkSelection(
-    posts.map((p) => p.id),
+    selectable.map((p) => p.id),
     async (ids) => {
       for (let i = 0; i < ids.length; i += 500) {
         const batch = ids.slice(i, i + 500);
+        const revision = getDeviceCacheRevision();
         const result = await groupAction<{ deleted: number }>(base, "/delete", {
           ids: batch,
           scope: scope.current,
         });
         if (result.deleted !== batch.length) throw Error("Couldn’t confirm deletion. Refresh to check.");
+        // A completed removal must reach the inbox even if the chat has unmounted.
+        const last = posts.at(-1);
+        if (!thread && g && last && batch.includes(last.id) && revision === getDeviceCacheRevision()) {
+          const id = groupPreviewId(g.id,g.kind,legacy);
+          const key = "delete:" + last.id;
+          const prior = [...posts].reverse().find(p => !ids.includes(p.id));
+          inboxPreview.stage(id,key,scope.current === "everyone" ? removedText : prior?.body || "",
+            scope.current === "everyone" ? last.created_at : prior?.created_at ?? "");
+          inboxPreview.settle(id,key);
+        }
         set((current) =>
-          current ? { ...current, posts: current.posts.filter((p) => !batch.includes(p.id)) } : current,
+          current ? { ...current, posts: scope.current === "me" ? current.posts.filter((p) => !batch.includes(p.id)) :
+              current.posts.map((p) => batch.includes(p.id) ?
+                {id:p.id,created_at:p.created_at,author:p.author,display_name:"",removed:true,body:p.author!==user?.id?"This message was deleted by an admin":removedText} :
+                p.reply_to && batch.includes(p.reply_to) ? withoutReplyMedia(p) : p) } : current,
         );
         if (reply && batch.includes(reply.id)) quote(undefined);
       }
@@ -251,7 +282,7 @@ export function Thread({
     },
     "messages",
   );
-  const selected = posts.filter((p) => selection.checked.has(p.id)),
+  const selected = selectable.filter((p) => selection.checked.has(p.id)),
     one = selected.length === 1 ? selected[0] : undefined;
   const allowed = selected.length > 0 && (owner || selected.every((p) => p.author === user?.id));
   const current = selection.active;
@@ -430,13 +461,18 @@ export function Thread({
   ) : null;
   const ordered = useMemo(() => {
     const rows = posts.slice().reverse();
+    if (data?.events?.length) {
+      for (const item of data.events) rows.push({...item,author:"",body:item.event === "joined"
+        ? item.display_name+" joined" : item.display_name+" reacted "+(item.emoji ?? "")+" to a message"});
+      rows.sort((a,b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+    }
     for (const pending of optimistic) {
       if (!posts.some(p => p.id === pending.id || (p.author === pending.author && p.request_id === pending.request_id))) {
         rows.unshift(pending);
       }
     }
     return rows;
-  }, [posts, optimistic]);
+  }, [posts, optimistic, data?.events]);
   const newest = ordered[0]?.request_id || ordered[0]?.id;
   useEffect(() => {
     if (!newest) return;
@@ -472,12 +508,13 @@ export function Thread({
   return (
     <ReducedGroupMotion.Provider value={reduced}>
       <PreviewScope.Provider value={[user?.id, user?.universityId, base].join(":")}>
-        <SafeAreaView style={{ flex: 1, backgroundColor: t.canvas }}>
+        <SafeAreaView edges={keyboardVisible?["top","left","right"]:["top","left","right","bottom"]} style={{ flex: 1, backgroundColor: t.canvas }}>
           <KeyboardAvoidingView
             style={{ flex: 1, maxWidth: 650, width: "100%", alignSelf: "center" }}
             behavior={Platform.OS === "ios" ? "padding" : undefined}
           >
             <BlurTargetView style={{flex:1}} ref={blur}>
+            <ChatBackdrop group />
             <View
               style={{
                 ...row,
@@ -506,9 +543,9 @@ export function Thread({
                     {selected.length} selected
                   </Text>
                   <Action
-                    text={selected.length === posts.length ? "Deselect all" : "Select all"}
+                    text={selected.length === selectable.length ? "Deselect all" : "Select all"}
                     variant="link"
-                    disabled={!posts.length || selection.busy}
+                    disabled={!selectable.length || selection.busy}
                     onPress={selection.selectAll}
                   />
                   <HeaderMenu
@@ -535,13 +572,6 @@ export function Thread({
                             },
                           ]
                         : []),
-                      {
-                        label: "Delete for me",
-                        icon: "trash-outline",
-                        destructive: true,
-                        disabled: !selected.length,
-                        onPress: () => askDelete("me"),
-                      },
                       ...(allowed
                         ? [
                             {
@@ -552,6 +582,13 @@ export function Thread({
                             },
                           ]
                         : []),
+                      {
+                        label: "Delete for me",
+                        icon: "trash-outline",
+                        destructive: true,
+                        disabled: !selected.length,
+                        onPress: () => askDelete("me"),
+                      },
                     ]}
                   />
                 </>
@@ -643,7 +680,7 @@ export function Thread({
                           {
                             label: "Select messages",
                             icon: "checkmark-circle-outline",
-                            disabled: !posts.length,
+                            disabled: !selectable.length,
                             onPress: selection.open,
                           },
                           { label: "Refresh", icon: "refresh-outline", onPress: () => void load() },
@@ -681,7 +718,6 @@ export function Thread({
                   </Pressable>
                 )}
                 <View style={{ flex: 1 }}>
-                  <ChatBackdrop group />
                   <FlatList
                     ref={list}
                     onViewableItemsChanged={onVisible}
@@ -745,7 +781,29 @@ export function Thread({
                     }
                     renderItem={({ item, index }) => {
                       const day = dayLabel(item.created_at),
-                        before = ordered[index + 1];
+                        before = ordered[index + 1], after=ordered[index-1];
+                      if (item.removed) return (
+                        <View style={{paddingVertical:4,paddingHorizontal:14}}>
+                          {(!before || dayLabel(before.created_at)!==day) && <Text style={{...sub,textAlign:"center",marginVertical:8}}>{day}</Text>}
+                          <View style={{flexDirection:"row",alignItems:"center",gap:7,
+                            alignSelf:g.kind==="info"?"stretch":item.author===user?.id?"flex-end":"flex-start",
+                            backgroundColor:t.surface,paddingHorizontal:14,paddingVertical:11,borderRadius:18}}>
+                            <Ionicons name="ban-outline" color={t.textMuted} size={15}/>
+                            <Text style={{fontStyle:"italic",fontSize:14,color:t.textMuted,flexShrink:1}}>{item.body==="This message was deleted by an admin"?item.body:removedText}</Text>
+                            <Text style={{...sub,fontSize:11}}>{new Date(item.created_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</Text>
+                          </View>
+                        </View>
+                      );
+                      if (item.event) return (
+                        <View style={{alignItems:"center",paddingVertical:4,paddingHorizontal:16}}>
+                          {(!before || dayLabel(before.created_at)!==day) && <Text style={{...sub,marginVertical:8}}>{day}</Text>}
+                          <View style={{backgroundColor:t.surfaceMuted,paddingHorizontal:12,paddingVertical:6,borderRadius:14}}>
+                            <Text style={{...sub,color:t.textMuted,textAlign:"center",fontSize:12}}>
+                              {item.body}
+                            </Text>
+                          </View>
+                        </View>
+                      );
                       return (
                         <Arrival
                           animate={!reduced && index === 0 && Date.now() - Date.parse(item.created_at) < 4000}
@@ -760,8 +818,11 @@ export function Thread({
                             owner={!item.is_kira && (item.author === g?.owner || !!item.admin)}
                             comments={openComments}
                             group={g!}
+                            continues={!!after && !after.removed && dayLabel(after.created_at)===day && after.author===item.author &&
+                              !after.is_kira && !item.is_kira && !after.reply_to && !after.sending &&
+                              after.kind!=="poll" && item.kind!=="poll" && Date.parse(after.created_at)-Date.parse(item.created_at)<300000}
                             consecutive={
-                              !!before &&
+                              !!before && !before.removed &&
                               dayLabel(before.created_at) === day &&
                               before.author === item.author &&
                               !!before.is_kira === !!item.is_kira &&
@@ -776,7 +837,7 @@ export function Thread({
                             thread={!!thread}
                             vote={(choice) =>
                               void run(async () => {
-                                await groupAction(
+                                const receipt=await groupAction<{correct?:number|null}>(
                                   base,
                                   "/posts/" + item.id + "/vote",
                                   legacy ? { optionIndex: choice } : { choice },
@@ -791,7 +852,7 @@ export function Thread({
                                           if (p.my_vote != null)
                                             votes[p.my_vote] = Math.max(0, (votes[p.my_vote] || 0) - 1);
                                           votes[choice] = (votes[choice] || 0) + 1;
-                                          return { ...p, votes, my_vote: choice };
+                                          return { ...p, votes, my_vote: choice,correct:receipt.correct??null };
                                         }),
                                       }
                                     : prev,
@@ -826,14 +887,20 @@ export function Thread({
                 )
               ) : (
                 <CircleComposer
+                  key={(user?.id ?? "") + "." + g.id}
+                  insideThread={!!thread}
                   group={g}
                   hidden={current}
                   onTyping={onTyping}
                   preview={(post, requestId) => {
                     if (activeThread.current !== thread?.id) return;
                     preview(previous => {
-                      const remaining = previous.filter(p => p.request_id !== requestId);
-                      return post ? [...remaining, post] : remaining;
+                      if (!post) return previous.filter(p => p.request_id !== requestId);
+                      // Acknowledging the first of several queued texts must
+                      // replace its own row, never jump past newer messages.
+                      if (previous.some(p => p.request_id === requestId))
+                        return previous.map(p => p.request_id === requestId ? post : p);
+                      return [...previous, post];
                     });
                     if (post?.sending) bottom();
                   }}
@@ -841,7 +908,7 @@ export function Thread({
                   clear={() => { if (activeThread.current === thread?.id) thread ? switchThread() : quote(undefined); }}
                   sent={async () => {
                     if (activeThread.current !== thread?.id) return;
-                    if (!thread) await load();
+                    await load();
                     bottom();
                   }}
                 />
@@ -852,6 +919,15 @@ export function Thread({
                 key={focusedMessage.id}
                 blurTarget={blur}
                 post={focusedMessage}
+                announcement={g.kind === "info" ? (
+                  <CircleBubble focused post={focusedMessage} group={g} day="" consecutive={false}
+                    selection={selection} busy={busy} mine={focusedMessage.author === user?.id} owner
+                    onActions={() => {}} canReply={!readonly} thread={!!thread} vote={() => {}}
+                    comments={post => { chooseMessage(undefined); openComments(post); }}
+                    reply={() => { chooseMessage(undefined); respond(focusedMessage); }}
+                    replies={() => { chooseMessage(undefined); switchThread(focusedMessage); }}
+                  />
+                ) : undefined}
                 busy={busy}
                 mine={focusedMessage.author === user?.id && !focusedMessage.is_kira}
                 pageY={menu.pageY}
@@ -894,16 +970,6 @@ export function Thread({
                     label: "Select messages",
                     action: () => selection.start(focusedMessage.id),
                   },
-                  {
-                    key: "delete",
-                    icon: "trash-outline",
-                    label: "Delete for me",
-                    danger: true,
-                    action: () => {
-                      scope.current = "me";
-                      selection.requestDeleteOne(focusedMessage.id);
-                    },
-                  },
                   ...(owner || (focusedMessage.author === user?.id && !focusedMessage.is_kira)
                     ? [
                         {
@@ -918,6 +984,16 @@ export function Thread({
                         },
                       ]
                     : []),
+                  {
+                    key: "delete",
+                    icon: "trash-outline",
+                    label: "Delete for me",
+                    danger: true,
+                    action: () => {
+                      scope.current = "me";
+                      selection.requestDeleteOne(focusedMessage.id);
+                    },
+                  },
                 ]}
               />
             )}
@@ -982,7 +1058,7 @@ export function Thread({
                 <View style={{backgroundColor:t.surface,borderRadius:18,padding:15,gap:10}}>
                   <Text style={{...label,color:clay}}>{notice.display_name}</Text>
                   {!!notice.media_id && <GroupFile post={notice} hold={()=>{}}/>}
-                  {!!notice.body && <Text selectable style={{fontFamily:t.font.body,color:ink,fontSize:15,lineHeight:22}}>{notice.body}</Text>}
+                  {!!notice.body && <Text selectable={false} style={{fontFamily:t.font.body,color:ink,fontSize:15,lineHeight:22}}>{notice.body}</Text>}
                   <Text style={sub}>{new Date(notice.created_at).toLocaleString()}</Text>
                 </View>
                 <Action icon="arrow-undo-outline" text={readonly?"Comment":"Reply"} onPress={()=>{
@@ -1051,14 +1127,9 @@ export function Thread({
               </CirclePanel>
             )}
             {selection.confirm && (
-              <BulkConfirmation
-                selection={selection}
-                description={
-                  scope.current === "me"
-                    ? "This removes your copy. Others will still see the messages."
-                    : "Everyone will lose these messages. This cannot be undone."
-                }
-                confirmLabel={scope.current === "me" ? "Delete for me" : "Delete for everyone"}
+              <MessageDelete count={selection.selected.length} everyone={scope.current==="everyone"}
+                busy={selection.busy} error={selection.error} cancel={selection.dismissConfirm}
+                remove={() => void selection.deleteSelected()}
               />
             )}
           </KeyboardAvoidingView>
@@ -1066,4 +1137,9 @@ export function Thread({
       </PreviewScope.Provider>
     </ReducedGroupMotion.Provider>
   );
+}
+
+function withoutReplyMedia(post: CirclePost): CirclePost {
+  const {reply_media_id,reply_media_kind,reply_media_type,comment_quote,...rest}=post;
+  return {...rest,reply_body:"This message was deleted"};
 }

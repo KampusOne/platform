@@ -84,6 +84,7 @@ export async function quotePayout(
   env: Bindings,
   user: AuthenticatedUser,
   data: z.infer<typeof payoutQuoteSchema>,
+  collectionId?: string,
 ) {
   const mode = await requireLedgerPayouts(env);
   await payoutRate(env, user.id, "PAYOUT_QUOTE");
@@ -121,15 +122,15 @@ export async function quotePayout(
       "CONFLICT",
       "Complete bank approval and the campus withdrawal policy before requesting a withdrawal.",
     );
-  if(data.amountKobo<(row.agent_type==='RIDER'?200000:500000))throw new AppError(409,'CONFLICT',row.agent_type==='RIDER'?'The minimum rider withdrawal is ₦2,000.':'The minimum agent withdrawal is ₦5,000.');
+  if(!collectionId && data.amountKobo<150000)throw new AppError(409,'CONFLICT','The minimum withdrawal is ₦1,500.');
   await requireFullKyc(env, row.application_id);
   let costs;
   try {
     costs = payoutCostQuote(data.amountKobo, {
       feeBearer: row.fee_bearer as "PLATFORM" | "PAYEE",
       lowFeeKobo: Number(row.low_fee_kobo), middleFeeKobo: Number(row.middle_fee_kobo), highFeeKobo: Number(row.high_fee_kobo),
-      dutyThresholdKobo: Number(row.duty_threshold_kobo), dutyKobo: Number(row.duty_kobo), minimumWithdrawalKobo: Number(row.minimum_withdrawal_kobo),
-      commissionTiers:row.commission_tiers,
+      dutyThresholdKobo: Number(row.duty_threshold_kobo), dutyKobo: Number(row.duty_kobo), minimumWithdrawalKobo: collectionId ? 1 : Number(row.minimum_withdrawal_kobo),
+      commissionTiers:collectionId ? [] : row.commission_tiers,
     });
   } catch (error) {
     if (error instanceof RangeError) throw new AppError(409, "CONFLICT", error.message);
@@ -139,8 +140,8 @@ export async function quotePayout(
     await database(env).execute<{
       id: string;
       expires_at: string;
-    }>(sql`insert into app_private.agent_payout_quotes(id,user_id,university_id,agent_profile_id,agent_type,policy_id,account_setup_id,recipient_code,provider_mode,amount_kobo,estimated_fee_kobo,fee_allowance_kobo,bank_net_kobo,expected_transfer_fee_kobo,expected_statutory_duty_kobo,transfer_fee_allowance_kobo,statutory_duty_allowance_kobo,minimum_withdrawal_kobo,statutory_duty_policy,payout_commission_kobo,provider,connected_account_id)
- values(${crypto.randomUUID()}::uuid,${user.id}::uuid,${user.universityId}::uuid,${data.agentProfileId}::uuid,${row.agent_type},${row.policy_id}::uuid,${row.setup_id}::uuid,${row.recipient_code},${mode},${data.amountKobo},${costs.expectedTransferFeeKobo + costs.expectedStatutoryDutyKobo},${costs.transferFeeAllowanceKobo},${costs.bankNetKobo},${costs.expectedTransferFeeKobo},${costs.expectedStatutoryDutyKobo},${costs.transferFeeAllowanceKobo},${costs.statutoryDutyAllowanceKobo},${costs.minimumWithdrawalKobo},${costs.statutoryDutyPolicy},${costs.payoutCommissionKobo},${row.provider},${row.connected_account_id}) returning id,expires_at`),
+    }>(sql`insert into app_private.agent_payout_quotes(id,user_id,university_id,agent_profile_id,agent_type,policy_id,account_setup_id,recipient_code,provider_mode,amount_kobo,estimated_fee_kobo,fee_allowance_kobo,bank_net_kobo,expected_transfer_fee_kobo,expected_statutory_duty_kobo,transfer_fee_allowance_kobo,statutory_duty_allowance_kobo,minimum_withdrawal_kobo,statutory_duty_policy,payout_commission_kobo,provider,connected_account_id${collectionId ? sql`,collection_id` : sql``})
+ values(${crypto.randomUUID()}::uuid,${user.id}::uuid,${user.universityId}::uuid,${data.agentProfileId}::uuid,${row.agent_type},${row.policy_id}::uuid,${row.setup_id}::uuid,${row.recipient_code},${mode},${data.amountKobo},${costs.expectedTransferFeeKobo + costs.expectedStatutoryDutyKobo},${costs.transferFeeAllowanceKobo},${costs.bankNetKobo},${costs.expectedTransferFeeKobo},${costs.expectedStatutoryDutyKobo},${costs.transferFeeAllowanceKobo},${costs.statutoryDutyAllowanceKobo},${costs.minimumWithdrawalKobo},${costs.statutoryDutyPolicy},${costs.payoutCommissionKobo},${row.provider},${row.connected_account_id}${collectionId ? sql`,${collectionId}::uuid` : sql``}) returning id,expires_at`),
   );
   return {
     id: quote!.id,

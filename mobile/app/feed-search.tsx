@@ -1,3 +1,4 @@
+import { usePostBookmark } from "@/src/components/post-bookmark";
 import { readMigratedPrivateCache } from "@/src/lib/private-cache-migration";
 import { SearchLoading } from "@/src/components/search-loading";
 import { KeyboardScrollView as ScrollView } from "@/src/components/keyboard-viewport";
@@ -42,6 +43,7 @@ type TrendingPost = { id: string; title: string; author: string; image: string |
 const HISTORY = ".";
 
 export default function FeedSearch() {
+  const saveBookmark = usePostBookmark();
   const { q } = useLocalSearchParams<{ q?: string }>();
   const { state, user } = useAuth(),
     { theme, styles } = useThemeStyles(createStyles),
@@ -210,9 +212,7 @@ export default function FeedSearch() {
       bookmarkLocks.current.add(post.id);
       const currentScope = active.current;
       try {
-        await api(`/v1/student/feed/${post.id}/bookmark`, {
-          method: post.bookmarked ? "DELETE" : "PUT",
-        });
+        await saveBookmark(post.id, !post.bookmarked);
         if (active.current === currentScope)
           setRows((old) =>
             old.map((r) =>
@@ -227,7 +227,7 @@ export default function FeedSearch() {
         bookmarkLocks.current.delete(post.id);
       }
     },
-    [toast],
+    [toast, saveBookmark],
   );
   const render = ({ item }: { item: SearchResult }) => {
     if (item.kind === "POST")
@@ -324,7 +324,7 @@ export default function FeedSearch() {
               autoFocus
               value={query}
               onChangeText={changeQuery}
-              placeholder="Search posts or @username"
+              placeholder="Search"
               onSubmitEditing={() => {
                 remember();
                 setTerm(query.trim());

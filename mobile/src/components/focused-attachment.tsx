@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Image, Linking, Pressable, Text, View, useWindowDimensions } from "react-native";
-import { VideoView, useVideoPlayer } from "expo-video";
-import { useEventListener } from "expo";
+import { MessageVideoPlayer } from "@/src/components/message-video-player";
 import { api, currentApiUrl } from "@/src/lib/api";
 import { warmMediaUri } from "@/src/lib/private-media-cache";
 import { attachmentUri, openAttachment } from "@/src/lib/private-media-download";
@@ -19,12 +18,6 @@ export type FocusFile = {
   local?: string | undefined;
   public?: boolean | undefined;
 };
-
-function FocusVideo({ uri, failed }: { uri: string; failed: () => void }) {
-  const player = useVideoPlayer(uri, player => { player.loop = true; });
-  useEventListener(player, "statusChange", ({ status }) => { if (status === "error") failed(); });
-  return <VideoView player={player} nativeControls surfaceType="textureView" contentFit="contain" style={{ flex: 1 }} />;
-}
 
 // The action menu is a separate rendering surface. Never put access URLs on
 // navigation params or turn a private attachment into a public image request.
@@ -58,7 +51,7 @@ export function FocusedAttachment({ file, mine }: { file: FocusFile; mine: boole
       {error ? <Pressable accessibilityRole="button" onPress={()=>{ setUri(""); setError(false); retry(n=>n+1); }} style={{flex:1,justifyContent:"center", alignItems:"center"}}>
         <Text style={{fontFamily:theme.font.semibold,color:theme.text}}>Tap to try again</Text>
       </Pressable> : !uri ? <SkeletonBlock height={Math.min(252, height * .30)} width="100%" /> :
-        video ? <FocusVideo uri={uri} failed={()=>setError(true)} /> :
+        video ? <MessageVideoPlayer key={uri} uri={uri} onError={()=>setError(true)} /> :
         <Image source={{uri}} accessibilityLabel={name || "Photo"} style={{flex:1}} resizeMode="contain" onError={()=>setError(true)} />}
     </View>
   );

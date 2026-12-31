@@ -78,9 +78,9 @@ const dashboards = [
 export function dashboardLinks(profiles: Capabilities["profiles"]) {
   return dashboards.flatMap((entry) => {
     const profile = profiles.find((p) => p.agent_type === entry.role && (p.status === "ACTIVE" || p.status === "PAUSED"));
-    return profile ? [{
+    return profile || entry.role !== "RIDER" ? [{
       ...entry,
-      detail: profile.status === "PAUSED" ? "Paused · View details" : entry.detail,
+      detail: !profile ? entry.role === "VENDOR" ? "Set up your shop" : "Start teaching" : profile.status === "PAUSED" ? "Paused · View details" : entry.detail,
       href: { pathname: "/agent", params: { role: entry.role } } as const,
     }] : [];
   });
@@ -88,7 +88,7 @@ export function dashboardLinks(profiles: Capabilities["profiles"]) {
 
 export function useDashboardLinks() {
   const { profiles, communities } = useCapabilities();
-  return { dashboards: dashboardLinks(profiles), courseRep: communities.length > 0 };
+  return { hasActiveProfile: profiles.some(p=>p.status==="ACTIVE"||p.status==="PAUSED"), dashboards: dashboardLinks(profiles), courseRep: communities.length > 0 };
 }
 
 export function CourseRepShortcut({ onPress }: { onPress?: () => void }) {

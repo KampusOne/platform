@@ -135,10 +135,10 @@ test('Cloudflare 1010 is a gateway block, preserves the session and never tries 
 });
 test('a gateway block retains a cached view; an actual permission denial removes it',async()=>{
  class ApiError extends Error{constructor(status,code){super(code);this.status=status;this.code=code;}}
- let code='API_GATEWAY_BLOCKED',removed=0,denied=0;
- const read=load('screen-read.ts',{'./device-cache':{getDeviceCacheRevision:()=>0},'./api':{ApiError,api:async()=>{throw new ApiError(403,code);},peekApiCache:()=>undefined},'./secure-snapshots.native-adapter':{secureSnapshots:{read:async()=>({data:{entries:['Last saved']},savedAt:1}),remove:async()=>{removed++;}}},react:{}}).refreshScreenRead;
- const views=[];await assert.rejects(read('/v1/student/timetable',value=>views.push(value),()=>denied++));assert.equal(removed,0);assert.equal(denied,0);assert.equal(views.length,1);
- code='FORBIDDEN';await assert.rejects(read('/v1/student/timetable',()=>{},()=>denied++));assert.equal(removed,1);assert.equal(denied,1);
+ let code='API_GATEWAY_BLOCKED',removed=0,denied=0,invalidated=[];
+ const read=load('screen-read.ts',{'./device-cache':{getDeviceCacheRevision:()=>0},'./api':{ApiError,normalizeCachedRead:value=>value,invalidateApiReads:paths=>{invalidated.push(...paths);},api:async()=>{throw new ApiError(403,code);},peekApiCache:()=>undefined},'./secure-snapshots.native-adapter':{secureSnapshots:{read:async()=>({data:{entries:['Last saved']},savedAt:1}),remove:async()=>{removed++;}}},react:{}}).refreshScreenRead;
+ const views=[];await assert.rejects(read('/v1/student/timetable',value=>views.push(value),()=>denied++));assert.equal(removed,0);assert.equal(denied,0);assert.equal(views.length,1);assert.deepEqual(invalidated,[]);assert.equal(views[0].entries[0],'Last saved');
+ code='FORBIDDEN';await assert.rejects(read('/v1/student/timetable',()=>{},()=>denied++));assert.equal(removed,1);assert.equal(denied,1);assert.deepEqual(invalidated,['/v1/student/timetable']);
 });
 test('late disk or network hydration cannot publish after an A to B to A session change',async()=>{
  class ApiError extends Error{constructor(status,code){super(code);this.status=status;this.code=code;}}

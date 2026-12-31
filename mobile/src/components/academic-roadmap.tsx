@@ -1,3 +1,4 @@
+import {BreakEditor} from "./class-breaks";
 import { selectionAsync } from "@/src/lib/haptics";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, FlatList, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
@@ -699,6 +700,7 @@ export function AcademicRoadmap({ events }: { events: CalendarDate[] }) {
           <Text style={{ flex: 1, color: ink, fontFamily: t.font.displayStrong, fontSize: 21 }}>
             Academic calendar
           </Text>
+          <BreakEditor events={events}/>
         </View>
         <SyncStatus path="/v1/calendar" />
         <View

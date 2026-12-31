@@ -21,19 +21,29 @@ import { useReducedMotionPreference } from "@/src/components/visual-system";
 
 const pages = [
   {
-    title: "Plan your campus day",
-    body: "Keep classes, notes and reminders together.",
-    image: require("@/assets/illustrations/intro-plan-original.png"),
+    title: "Precious just landed",
+    body: "One big leap, a brand new campus and a first lecture in twenty minutes.",
+    image: require("@/assets/illustrations/precious-0.webp"),
   },
   {
-    title: "Find your people",
-    body: "Join conversations and share what matters.",
-    image: require("@/assets/illustrations/intro-people-original.png"),
+    title: "Which way to class?",
+    body: "Precious checks her timetable and finds the hall on her campus map.",
+    image: require("@/assets/illustrations/precious-1.webp"),
   },
   {
-    title: "Make campus life easier",
-    body: "Shop local, learn together and get things delivered.",
-    image: require("@/assets/illustrations/intro-services-original.png"),
+    title: "A notebook for every course",
+    body: "She saves the lecturer’s examples and adds a question to ask Kira after class.",
+    image: require("@/assets/illustrations/precious-2.webp"),
+  },
+  {
+    title: "Two heads, one past paper",
+    body: "Precious and her friend turn their questions into a study timeline and tackle the first topic together.",
+    image: require("@/assets/illustrations/precious-3.webp"),
+  },
+  {
+    title: "Your turn",
+    body: "Meet your coursemates, explore their shops and make campus feel like home.",
+    image: require("@/assets/illustrations/precious-4.webp"),
   },
 ] as const;
 export default function FirstInstallIntro() {

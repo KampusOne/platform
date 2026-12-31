@@ -73,6 +73,8 @@ export type Bindings = import("./lib/kira-inference").InferenceSettings & {
   PAYOUTS_ENABLED?: string;
   /** New Bachs agent transfers remain off until live Connect payout acceptance. */
   BACHS_AGENT_PAYOUTS_ENABLED?: string;
+  /** Optional rolling 24-hour per-user ceiling. Omitted leaves withdrawals in review. */
+  BACHS_AUTOMATIC_PAYOUT_DAILY_LIMIT_KOBO?: string;
   KIRA_SUBSCRIPTIONS_ENABLED?: string;
   AI_ASSISTANT_ENABLED: string;
   DATABASE_URL?: string;

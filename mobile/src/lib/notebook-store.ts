@@ -2,6 +2,7 @@ import { Platform } from "react-native";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { Directory, File, Paths } from "expo-file-system";
+import { recordActivityEvent } from "./activity-events";
 import type { Book } from "./study-notebook";
 import { getDeviceCacheRevision, isDeviceCacheOwner } from "./device-cache";
 
@@ -24,6 +25,23 @@ export function notebookStore(userId: string, campus: string | null) {
     if (!isDeviceCacheOwner(userId) || revision !== getDeviceCacheRevision())
       throw new Error("Sign in again to open these notebooks.");
   }
+  const verifiedFiles=new Map<string,string>();
+  // Keep note IDs in memory only. Analytics sees creation counts, never
+  // the ID, title, text or course. Existing notes and edits do not count.
+  const known = new Map<string, Set<string>>();
+  const noteIds = (book: Book) => new Set(book.sources.filter(s => s.kind === "note" && !s.coursePlan).map(s => s.id));
+  function countSaved(book: Book, isNew: boolean, before = known.get(book.id)) {
+    const after = noteIds(book);
+    known.set(book.id, after);
+    try {
+      if (isNew) recordActivityEvent("feature_completed", { screen: "notebooks", feature: "notebook_created" });
+      if (isNew || before) {
+        for (const id of after) if (!before?.has(id))
+          recordActivityEvent("feature_completed", { screen: "notebooks", feature: "note_created" });
+      }
+    } catch { /* An analytics failure must never invalidate a successful save. */ }
+  }
+  let unreadable=0;
   async function storage() {
     check();
     const hash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, scope);
@@ -74,12 +92,15 @@ export function notebookStore(userId: string, campus: string | null) {
         check();
         return new TextDecoder().decode(decoded);
       }),
+    failures:()=>unreadable,
     list: () =>
       serial(async () => {
         check();
         if (Platform.OS === "web") return web.get(scope) ?? [];
         const { path, key } = await storage();
         const books: Book[] = [];
+        const failed=new Set<string>();
+        unreadable=0;
         const files = path
           .list()
           .filter((f) => f instanceof File && f.name.endsWith(".book"))
@@ -88,6 +109,7 @@ export function notebookStore(userId: string, campus: string | null) {
           if (!(file instanceof File)) continue;
           const id = file.name.split(".")[0]!;
           if (books.some((b) => b.id === id)) continue;
+          try {
           const raw = await Crypto.aesDecryptAsync(
             Crypto.AESSealedData.fromCombined(await file.bytes()),
             key,
@@ -95,9 +117,19 @@ export function notebookStore(userId: string, campus: string | null) {
           );
           const book: Book = JSON.parse(new TextDecoder().decode(raw));
           if (book.id !== id) throw new Error("Unable to restore notebook.");
+          if(!Array.isArray(book.sources)||!Array.isArray(book.outputs)||!Array.isArray(book.chat))throw Error("Invalid notebook.");
+          verifiedFiles.set(id,file.name);
+          known.set(id, noteIds(book));
           books.push(book);
+          } catch {
+            // Isolate interrupted writes. Try the previous encrypted version of this book.
+            check();
+            failed.add(id);
+          }
         }
         check();
+        unreadable=failed.size;
+        if (unreadable && !books.length) throw Error("Could not read your saved notebooks. Unlock your phone and retry. Your files have been kept.");
         return books.sort((a, b) => b.updated - a.updated);
       }),
     save: (book: Book, maximum=Infinity) =>
@@ -112,7 +144,9 @@ export function notebookStore(userId: string, campus: string | null) {
         };
         if (Platform.OS === "web") {
           checkLimit((web.get(scope)??[]).map(b=>b.id));
+          const old = web.get(scope)?.find(b => b.id === book.id);
           web.set(scope, [book, ...(web.get(scope) ?? []).filter((b) => b.id !== book.id)]);
+          countSaved(book, !old, old && noteIds(old));
           return;
         }
         const { path, key } = await storage();
@@ -137,7 +171,10 @@ export function notebookStore(userId: string, campus: string | null) {
           throw new Error("Could not verify your saved notebook. Free some space and retry.");
         check();
         temp.move(new File(path, book.id + "." + version + ".book"));
-        for (const f of old) if (f instanceof File) f.delete();
+        countSaved(book, old.length === 0);
+        const previous=verifiedFiles.get(book.id);
+        verifiedFiles.set(book.id,temp.name);
+        for (const f of old) if (previous && f instanceof File && f.name!==previous) f.delete();
         const chapters = new Set(book.outputs.flatMap(o => o.chapterKeys ?? []));
         for (const f of path.list()) {
           if (f instanceof File && f.name.startsWith(book.id+".") && f.name.endsWith(".lesson") &&

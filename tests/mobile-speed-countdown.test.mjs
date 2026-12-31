@@ -98,6 +98,16 @@ test('typing 60 characters keeps the conversation cell renderer and message arra
   const data = { thread: { status: 'ACCEPTED', initiator_id: 'self', recipient_id: 'peer' }, profile: { user_id: 'peer', display_name: 'Student' }, messages };
   let response = data;
   const modules = {
+    '@/src/lib/open-conversation': {focusConversation:()=>()=>{}},
+    '@/src/lib/conversation-warmth': {previewHeader:()=>undefined, rememberThreadMute:()=>{}},
+    '@/src/components/message-delete': {MessageDelete:'MessageDelete'},
+    '@/src/lib/inbox-session': {inboxPreview:{stage(){},settle(){}},invalidateDirect:()=>{},purgeInboxCopies:async()=>{}},
+    '@/src/lib/inbox-projection': {removedText:()=>'',saveNotificationPreference:async()=>{}},
+    '@/src/lib/chat-nicknames': {useNickname:()=>({name:null})},
+    '@/src/components/chat-ballot': {BallotResults:'BallotResults',DirectBallotDraft:'DirectBallotDraft',readBallot:()=>null},
+    '@/src/components/circle-settings': {CirclePanel:'CirclePanel'},
+    '@/src/components/keyboard-viewport': {useKeyboardViewport:()=>({keyboardVisible:false})},
+    '@/src/components/chat-cards': {Receipt:'Receipt',ReplyCard:'ReplyCard'},
     react: host.react, 'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-native': { FlatList: 'FlatList', TextInput: 'TextInput', Text: 'Text', View: 'View', Pressable: 'Pressable', Image: 'Image', Keyboard: { dismiss() {} }, Platform: { OS: 'android' }, StyleSheet: { create: value => value }, AppState: { currentState:'active', addEventListener: () => ({ remove() {} }) }, useWindowDimensions: () => ({ width: 393, height: 850 }) },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' }, '@expo/vector-icons': { Ionicons: 'Ionicons' }, 'expo-blur': { BlurTargetView: 'BlurTargetView' },
@@ -113,11 +123,15 @@ test('typing 60 characters keeps the conversation cell renderer and message arra
     '@/src/lib/request-policy': { cacheScopeForUser: () => 'scope' }, '@/src/lib/device-cache': { getDeviceCacheRevision: () => 0 },
     '@/src/lib/private-media-cache': {warmMediaUri:()=>''},
     '@/src/components/direct-reactions': {findSticker:()=>undefined},
-    '@/src/lib/chat-layout': layout, '@/src/components/visual-system':{useReducedMotionPreference:()=>false}, '@/src/lib/message-links': {}, '@/src/lib/share-content': {}, '@/src/lib/message-upload': {}, '@/src/lib/private-media-download': {}, '@/src/lib/text-retry-coordinator': {}, '@/src/lib/text-transfer': {}, '@/src/lib/api': {api:async()=>{requests++;return response;}},
+    '@/src/lib/chat-layout': layout, '@/src/components/visual-system':{useReducedMotionPreference:()=>false}, '@/src/lib/message-links': {}, '@/src/lib/share-content': {}, '@/src/lib/message-upload': {}, '@/src/lib/private-media-download': {}, '@/src/lib/text-retry-coordinator': {}, '@/src/lib/text-transfer': {}, '@/src/lib/api': {peekApiCache:()=>undefined,api:async()=>{requests++;return response;}},
     'expo-crypto': {}, 'expo-document-picker': {}, 'expo-image-picker': {}, '@/src/lib/chat-media-editor': {},
   };
   const { default: Screen } = load('mobile/app/conversation.tsx', modules, { setTimeout: time.schedule, clearTimeout: time.cancel });
-  const render = () => host.render(Screen);
+  // ConversationScreen now keys the actual thread by account and cache generation.
+  const render = () => host.render(()=>{
+    const root=Screen();
+    return typeof root.type==='function'?root.type(root.props):root;
+  });
   render(); await flush(); let tree = render();
   const list = nodes(tree).find(node => node.type === 'FlatList');
   assert.equal(list.props.data.length, 50);
@@ -246,7 +260,7 @@ test('agent notice gates the first composer once per account and conversation', 
     'react-native':{Modal:'Modal',View:'View',ScrollView:'ScrollView',Text:'Text',Pressable:'Pressable'},
     'expo-router':{useFocusEffect:fn=>host.react.useEffect(fn,[fn])},
     '@expo/vector-icons':{},'@/src/lib/appearance':{},
-    'expo-linear-gradient':{},'./profile-avatar':{},'./profile-actions':{},'./visual-system':{},
+    './chat-profile':{},'./skeleton':{},'@/src/components/voice-calls':{},'expo-linear-gradient':{},'./profile-avatar':{},'./profile-actions':{},'./visual-system':{},
     '@/src/lib/secure-snapshots.native-adapter':{secureSnapshots:{
       read:async key=>values.get(key),write:async(key,data)=>values.set(key,{data}),
     }},

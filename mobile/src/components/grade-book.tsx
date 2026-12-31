@@ -505,7 +505,7 @@ export function SemesterSheet({
           />
         </View>
       </View>
-      <Text style={styles.meta}>Level</Text>
+      <Text style={[styles.label,{fontSize:18}]}>Level</Text>
       <View style={[styles.grades, { gap: 6 }]}>
         {Array.from(new Set(["100", "200", "300", "400", "500", "600", "700", initial.levelCode])).map(
           (level) => (

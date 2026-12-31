@@ -35,12 +35,14 @@ test("student posts support an ordered X-style slider with at most five images",
   const slider = read("mobile/src/components/post-media-slider.tsx");
   const route = read("server/src/routes/feed-social.ts");
 
-  assert.match(compose, /const maxImages = 5/);
+  assert.match(compose, /const maxAttachments = 5/);
   assert.match(compose, /media: attachments/);
-  assert.match(compose, /swipe to preview/);
+  assert.match(compose, /remaining = maxAttachments - current\.length/);
+  assert.match(compose, /<ScrollView\s+horizontal[\s\S]+snapToInterval=\{multi [\s\S]+media\.map\(/);
+  assert.match(uploads, /orderedSelection: true/);
   assert.match(uploads, /allowsMultipleSelection: true/);
   assert.match(uploads, /Math\.min\(5,/);
-  assert.match(card, /<PostMediaSlider items=\{post\.media\}/);
+  assert.match(card, /<PostMediaSlider onWatch=\{onWatch\} items=\{post\.media\}/);
   assert.match(slider, /horizontal/);
   assert.match(slider, /snapToInterval/);
   assert.match(route, /media: z\.array\(mediaInput\)\.max\(5\)/);
@@ -57,7 +59,7 @@ test("quote composition submits a reference, not copied original text", () => {
 });
 test("quote previews become unavailable when the original is deleted", () => {
   const source = read("mobile/src/components/quoted-post.tsx");
-  assert.match(source, /wasPostDeleted/); assert.match(source, /Original post unavailable/);
+  assert.match(source, /wasPostDeleted/); assert.match(source, /This post is unavailable/);
 });
 
 

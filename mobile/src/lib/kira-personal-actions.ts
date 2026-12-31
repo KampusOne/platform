@@ -5,11 +5,11 @@ import type { Book } from "./study-notebook";
 type AlarmDraft = NonNullable<NonNullable<ReturnType<typeof campusAlarm>>["alarm"]>;
 export type AlarmIntent = { kind: "clarify"; question: string; original: string } |
   { kind: "save"; alarm: AlarmDraft; timeZone: string };
-const command = /\b(?:set|create|add) (?:me )?(?:an? |my )?(?:alarm|reminder)(?: for me)?\b|\bremind me\b|\b(?:set|put) (?:an? )?alarm for me\b/i;
+const command = /\b(?:set|create|add|send|give) (?:me )?(?:an? |my )?(?:alarm|reminder)(?: for me)?\b|\bremind me\b|\b(?:set|put) (?:an? )?alarm for me\b/i;
 const concerning = /\b(?:don't|don’t|do not|no|not|never|avoid|cancel|delete|if|imagine|pretend|example|quote|explain|asked|said|told|says|how|why|whether|and also|or)\b/i;
 const timeOnly = /^(?:at |by |for )?(?:\d{1,2}(?::\d{2})?\s*(?:[ap]\.?\s*m\.?)?|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s+(?:[ap]\.?\s*m\.?|o['’]?clock))?|in \d{1,3} (?:minutes?|mins?|hours?|hrs?))(?:\s+(?:today|tomorrow))?$/i;
 export function explicitAlarm(input: string, now = Date.now(), zone?: string, pending?: string): AlarmIntent | undefined {
-  const raw = everydayClock(input);
+  const raw = everydayClock(input).replace(/\b(?:by|for|after)\s+(?:in\s+)?(\d+)\s*(minutes?|mins?|hours?|hrs?)\b/i,"in $1 $2").replace(/(minutes?|mins?|hours?|hrs?)\s+(?:time|from now)\b/i,"$1");
   // "PM brooo" answers the question Kira just asked about the same alarm.
   const period = pending ? meridiemReply(raw) : undefined;
   const settled = period ? withMeridiem(pending!, period) : undefined;

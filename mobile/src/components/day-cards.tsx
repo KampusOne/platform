@@ -82,6 +82,9 @@ export function DayCards({
   refreshing,
   reduced,
   subject,
+  courseTitle,
+  studyTime,
+  inClass,
   now,
   height,
   gap,
@@ -90,6 +93,9 @@ export function DayCards({
   refreshing: boolean;
   reduced: boolean;
   subject: string;
+  courseTitle?:string;
+  studyTime: string;
+  inClass: boolean;
   now: Date;
   height: number;
   gap: number;
@@ -176,20 +182,15 @@ export function DayCards({
           })}
         </LinearGradient>
       </SlideIn>}
-      {!!subject && <SlideIn reduced={reduced} from={48} delay={210}>
+      {!!studyTime && <SlideIn reduced={reduced} from={48} delay={210}>
         <Pressable
           accessibilityRole="button"
-          accessibilityHint="Open an editable revision question in Kira"
+          accessibilityHint="Choose where to begin in your course notebook"
           onPress={() =>
-            router.push({
-              pathname: "/ai",
-              params: {
-                mode: "study",
-                ...(subject
-                  ? { question: "Help me revise " + subject + ". Ask me one practice question at a time." }
-                  : {}),
-              },
-            })
+            subject ? router.push({
+              pathname: "/notebooks",
+              params:{course:subject,title:courseTitle||subject},
+            }) : router.push("/notebooks")
           }
           style={({ pressed }) => [styles.card, cardStyle, pressed && styles.pressed]}
         >
@@ -206,15 +207,20 @@ export function DayCards({
             <Ionicons name="layers-outline" size={compact ? 20 : 24} color="#FFF" />
           </View>
           <View style={styles.copy}>
-            <Text style={[caption, { color: "#FFF5EA" }]}>Today’s revision</Text>
+            <View style={styles.line}>
+              <Text style={[caption, { color: "#FFF5EA" }]}>{inClass ? "In class now" : "Suggested study"}</Text>
+              <Text style={[caption, { color: "#FFF5EA", fontVariant: ["tabular-nums"] }]}>{studyTime}</Text>
+            </View>
             <Text
               style={[title, { color: "#FFFFFF" }]}
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.82}
             >
-              {compactCourse(subject)}
+              {subject ? compactCourse(subject) : "Choose a course"}
             </Text>
+            {!!subject && !!courseTitle && courseTitle !== compactCourse(subject) &&
+              <Text numberOfLines={1} style={{ fontFamily: theme.font.body, fontSize: 12, color: "#FFF5EA" }}>{courseTitle}</Text>}
           </View>
           <Ionicons name="chevron-forward" color="#FFF" size={19} />
         </Pressable>

@@ -1,3 +1,4 @@
+import { streakMilestones } from "@/src/lib/streak-theme";
 import { useReadingPreferences } from "@/src/lib/reading-preferences";
 import { VerifiedBadge } from "./verified-badge";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
@@ -26,13 +27,9 @@ import { theme } from "@/src/theme";
 type IconName = keyof typeof Ionicons.glyphMap;
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
-const streakTiers = [
-  { days: 1, name: "First spark", outer: "#E9D0C3", middle: "#DFAF99" },
-  { days: 7, name: "Warm ember", outer: "#DFB19B", middle: "#CE8768" },
-  { days: 14, name: "Clay flame", outer: "#CF8769", middle: "#B96345" },
-  { days: 30, name: "Terracotta", outer: "#B65D42", middle: "#91402F" },
-  { days: 60, name: "Deep ember", outer: "#8F3C29", middle: "#6F3025" },
-] as const;
+const streakTiers = streakMilestones.map(({days, label, color})=>({
+  days, name:label, outer:color, middle:color+"CA",
+}));
 
 const streakQuotes = [
   "Show up for the day in front of you.",
@@ -627,7 +624,7 @@ export function FavoriteButton({
         <Ionicons
           name={active ? "heart" : "heart-outline"}
           size={20}
-          color={active ? theme.brand : theme.brandPressed}
+          color={active ? "#E92549" : theme.brandPressed}
         />
       </Animated.View>
     </Pressable>

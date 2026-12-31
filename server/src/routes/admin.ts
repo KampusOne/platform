@@ -336,7 +336,8 @@ adminRoutes.get("/applications", async (context) => {
     from public.agent_applications applications
     join public.users users on users.id = applications.user_id
     left join public.profiles profiles on profiles.user_id = applications.user_id
-    where ${scope}::uuid is null or applications.university_id = ${scope}::uuid
+    where (${scope}::uuid is null or applications.university_id = ${scope}::uuid)
+      and applications.status <> 'DRAFT'
     order by case applications.status when 'SUBMITTED' then 0 when 'IN_REVIEW' then 1 else 2 end,
       applications.submitted_at desc limit 200
   `);

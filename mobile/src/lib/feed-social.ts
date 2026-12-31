@@ -15,6 +15,7 @@ export type SocialFeedPost = FeedPostData & {
   activity?: {venue?:string|null;startsAt?:string|null;deadline?:string|null;registrationUrl?:string|null}|null;
   source_user_id?: string | null; media_type?: string | null; media?: FeedMediaItem[] | null;
   social_enabled?: boolean;
+  watch_enabled?: boolean;
   liked?: boolean;
   like_count?: number;
   visibility?: "PUBLIC" | "CAMPUS";

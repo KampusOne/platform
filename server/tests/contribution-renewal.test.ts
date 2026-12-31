@@ -37,9 +37,9 @@ const env = {
   BACHS_API_KEY: "sk_sandbox_fakesessions",
   BACHS_WEBHOOK_SECRET: "local-test-signature-secret",
 };
-// Event tickets carry no service fee. A class contribution adds 1%, so the payer sees and confirms ₦2,323.
-const intent = { price: 2300, answers: ["Chidi"] };
-const withFee = { ...intent, totalKobo: 232300 };
+// Event tickets and contributions both collect a disclosed 5% charge on top.
+const intent = { price: 2300, answers: ["Chidi"], totalKobo: 241500 };
+const withFee = { ...intent };
 type Session = {
   reference: string;
   checkout_id: string;
@@ -71,7 +71,7 @@ async function bachs(url: string, init: RequestInit) {
     });
   if (pathname === "/v1/checkout-sessions" && init.method === "POST") {
     const request = JSON.parse(String(init.body));
-    expect([{ amount: "2300.00", currency: "NGN" }, { amount: "2323.00", currency: "NGN" }]).toContainEqual(request.pricing);
+    expect([{ amount: "2415.00", currency: "NGN" }]).toContainEqual(request.pricing);
     expect(request.customer.email).toBe("payer@example.invalid");
     expect(request.payment_method_types).toEqual(["NGN_BANK_TRANSFER"]);
     expect(request.expires_in_minutes).toBe(20);
@@ -132,6 +132,9 @@ beforeAll(async () => {
     await db.exec(
       readFileSync(new URL("../../database/neon/migrations/" + migration, import.meta.url), "utf8"),
     );
+  // Isolated contribution fixture has no Kira or payout tables.
+  const prices = readFileSync(new URL("../../database/neon/migrations/20261231140003_creator_prices.sql",import.meta.url),"utf8");
+  await db.exec(prices.slice(prices.indexOf("-- Legacy zero-fee"),prices.indexOf("create or replace function")));
   await db.query("insert into public.universities(id) values($1)", [institution]);
   for (const [i, id] of [owner, payer].entries()) {
     await db.query("insert into public.users(id) values($1)", [id]);
@@ -212,6 +215,13 @@ async function webhook(session: Session, signature = true) {
     env,
   );
 }
+it("rejects a missing or stale service charge before opening checkout", async()=>{
+  const id=await collection();
+  const count=created.length;
+  expect((await post(id,{...intent,totalKobo:undefined})).status).toBe(409);
+  expect((await post(id,{...intent,totalKobo:232300})).status).toBe(409);
+  expect(created).toHaveLength(count);
+});
 it("reuses a live checkout and refuses ambiguous or mismatched expiration evidence", async () => {
   const id = await collection(),
     old = await begin(id, withFee);
@@ -288,7 +298,8 @@ it("rotates a paid event checkout once, archives the former attempt, and verifie
   expect(receipts.rows[0]).toMatchObject({
     receipt_no: 1,
     reference: active.reference,
-    debit_clearing_kobo: 230000,
+    debit_clearing_kobo: 241500,
+    credit_service_fee_kobo: 11500,
     credit_payable_kobo: 230000,
     fee_kobo: 1250,
     beneficiary: owner,

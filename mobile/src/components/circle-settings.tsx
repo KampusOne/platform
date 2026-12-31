@@ -230,14 +230,14 @@ export function CircleDetails({
                 <Ionicons name="chevron-forward" size={16} color={clay} />
               </Pressable>
             ))}
-            {g.kind === "info" && (
+            {g.state === "joined" && (
               <View style={{ ...row, minHeight: 50 }}>
                 <Ionicons name="notifications-outline" size={21} color={clay} />
-                <Text style={{ ...label, flex: 1 }}>Admin post alerts</Text>
+                <Text style={{ ...label, flex: 1 }}>{g.kind === "info" ? "Admin post alerts" : "Message alerts"}</Text>
                 <Switch
-                  accessibilityLabel="Admin post alerts"
+                  accessibilityLabel={g.kind === "info" ? "Admin post alerts" : "Message alerts"}
                   disabled={busy}
-                  value={!!g.notifications_enabled}
+                  value={g.notifications_enabled !== false}
                   onValueChange={notifications}
                   trackColor={{ true: clay, false: line }}
                 />

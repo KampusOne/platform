@@ -1,4 +1,4 @@
-export const MAX_POST_VIDEO_DURATION_MS = 90_000;
+export const MAX_POST_VIDEO_DURATION_MS = 300_000;
 export const MIN_POST_VIDEO_DURATION_MS = 1_000;
 
 export type VideoTrimRange = { startMs: number; endMs: number };

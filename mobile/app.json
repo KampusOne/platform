@@ -2,7 +2,7 @@
   "expo": {
     "name": "KampusOne",
     "slug": "kampusone",
-    "version": "0.3.61",
+    "version": "0.3.67",
     "orientation": "portrait",
     "icon": "./assets/kampusone-app-icon.jpg",
     "scheme": "kampusone",
@@ -23,6 +23,7 @@
       "buildNumber": "67"
     },
     "android": {
+      "allowBackup": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/kampusone-app-icon.jpg",
         "backgroundColor": "#F1DFC7"
@@ -83,7 +84,7 @@
         "android.permission.ACCESS_FINE_LOCATION"
       ],
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 91
+      "versionCode": 97
     },
     "web": {
       "bundler": "metro",

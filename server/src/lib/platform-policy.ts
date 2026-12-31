@@ -1,5 +1,5 @@
 export const COMMISSION_VERSION = "launch-2026-09-13";
-export const MINIMUM_WITHDRAWAL_KOBO = 500_000;
+export const MINIMUM_WITHDRAWAL_KOBO = 150_000;
 export function commissionFor(grossKobo: number) {
   if (!Number.isSafeInteger(grossKobo) || grossKobo < 0)
     throw new RangeError("Invalid money amount");

@@ -61,6 +61,7 @@ function harness(screen,{initialDraft,readFails=false,persistFails=false,clearFa
     '@/src/components/draft-recovery':{DraftRecovery:'DraftRecovery'},'@/src/components/toolkit':{ToolPage:'ToolPage',ToolButton:'ToolButton',ToolField:'ToolField'},'@/src/components/skeleton':{ScreenSkeleton:'ScreenSkeleton',SkeletonBlock:'SkeletonBlock',ListSkeleton:'ListSkeleton'},
     '@/src/components/product-ui':{EmptyResult:'EmptyResult'},'@/src/components/keyboard-viewport':{KeyboardScrollView:'ScrollView',KeyboardModal:'Modal'},
     '@/src/lib/use-active-screen':{useActiveScreen:()=>true},'@/src/lib/digital-billing-policy':{isPlayDistribution:()=>false},'@/src/lib/shared-links':{},'@/src/lib/share-content':{},'expo-clipboard':{},
+    '@/src/components/class-breaks':{BreakEditor:'BreakEditor'},
     '@/src/components/academic-roadmap':{AcademicRoadmap:'AcademicRoadmap'},
     '@/src/lib/alarm-refresh':{markTimetableChanged:async()=>{}},'@/src/lib/screen-read':{refreshScreenRead:async(path,publish)=>{const data=await api(path);publish(data);return data;}},
     '@/src/components/kira-design':{KiraSwitch:'KiraSwitch',TypingBubble:'TypingBubble',WorkStatus:'WorkStatus',HistoryCover:'HistoryCover',Bloom:'Bloom',Welcome:'Welcome',Reveal:'Reveal',useInk:()=>({ink:theme.text,paper:'#fff',clay:theme.brand})},

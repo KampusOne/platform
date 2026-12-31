@@ -10,9 +10,14 @@ import { requestVideoEdit } from "./video-edit-session";
 import { compactPostVideo, getPostVideoDurationMs } from "./post-video-processing";
 import type { PhotoDimensions } from "./photo-crop";
 import { videoDimensions } from "./media-downloads";
-import { uploadMessageFile } from './message-upload';
+import { uploadMessageFile, type UploadStage } from './message-upload';
+
+// Disable new selections independently of in-flight uploads and old drafts.
+export const feedMediaV2 = typeof process === 'undefined' || process.env.EXPO_PUBLIC_MEDIA_V2_ENABLED !== 'false';
+const feedVideoLimitMs = feedMediaV2 ? 300_000 : 90_000;
+
 import { readUploadedDocument } from './document-read-session';
-import { getDeviceCacheRevision } from './device-cache';
+import { currentDeviceCacheOwner, getDeviceCacheRevision } from './device-cache';
 export type UploadedFile = { id: string; url: string; kind: string; private: boolean };
 export type PhotoSource = "library" | "camera";
 export type PhotoKind = "avatar" | "cover" | "product" | "post";
@@ -79,12 +84,15 @@ export async function pickPhoto(kind: PhotoKind, source: PhotoSource = "library"
   return { ...prepared, name: `${kind}.jpg`, type: "image/jpeg", ownerRevision:revision };
 }
 
-async function upload(kind: UploadKind | "message", file: { uri: string; name: string; type: string }, revision=getDeviceCacheRevision(), onProgress:(ratio:number)=>void=()=>{}): Promise<UploadedFile> {
+async function upload(kind: UploadKind | "message", file: { uri: string; name: string; type: string; resumeKey?:string|undefined }, revision=getDeviceCacheRevision(), onProgress:(ratio:number)=>void=()=>{}, onStage?:(stage: UploadStage)=>void): Promise<UploadedFile> {
   requireUploadSession(revision);
   if(kind==='post'&&file.type.startsWith('video/')){
-    const current=await api<{profile:{id:string}}>('/v1/student/me');
+    onStage?.('Starting upload');
+    // The authenticated account already scopes the resume key. The API
+    // independently authorizes each operation using the session token.
+    const owner=currentDeviceCacheOwner?.() || (await api<{profile:{id:string}}>('/v1/student/me')).profile.id;
     requireUploadSession(revision);
-    const id=await uploadMessageFile(current.profile.id,{uri:file.uri,name:file.name,mimeType:file.type},onProgress,'post');
+    const id=await uploadMessageFile(owner,{uri:file.uri,name:file.name,mimeType:file.type,...(file.resumeKey ? {localId:file.resumeKey} : {})},onProgress,'post',undefined,undefined,onStage);
     requireUploadSession(revision);
     invalidateApiReads(["/v1/student/feed", "/v1/student/home"]);return {id,url:`${currentApiUrl()}/v1/media/${id}`,kind:'post',private:false};
   }
@@ -110,9 +118,10 @@ async function upload(kind: UploadKind | "message", file: { uri: string; name: s
   const timeoutMs = file.type.startsWith("video/") ? 180_000 : 60_000;
   let result: UploadedFile;
   try {
+    onStage?.('Uploading');
     result = await api<UploadedFile>(`/v1/media?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(file.name)}`, {
       method: "POST", body, headers: { "Content-Type": file.type }, timeoutMs,
-      ...(kind==="post" && file.type.startsWith("image/") ? {onUploadProgress:onProgress} : {}),
+      ...(kind==="post" && file.type.startsWith("image/") ? {onUploadProgress:(value:number) => { if(value>=1) onStage?.('Checking file'); }} : {}),
     });
   } catch (caught) {
     // Production can temporarily lag the mobile client while guarded Worker
@@ -221,6 +230,8 @@ export async function uploadAttachment(file: StagedAttachment, userId: string, q
 }
 
 export type PostMedia = {
+  resumeKey?: string | undefined;
+  prepared?: boolean | undefined;
   ownerRevision?: number | undefined;
   uri: string;
   name: string;
@@ -271,11 +282,12 @@ async function preparePostVideoAsset(
     name: asset.fileName ?? "post-video.mp4",
     type,
     durationMs,
+    maxDurationMs: feedVideoLimitMs,
     ...await videoDimensions(asset.uri, { width: asset.width, height: asset.height }),
   };
   // The composer already offers Edit. Open it automatically only when the
   // chosen clip requires a cut or conversion to fit the upload contract.
-  return durationMs <= 90_000 && type === "video/mp4" ? clip : requestVideoEdit(clip);
+  return durationMs <= feedVideoLimitMs && (type === "video/mp4" || type === "video/webm") ? clip : requestVideoEdit(clip);
 }
 
 export async function pickPostMedia(
@@ -309,11 +321,8 @@ export async function pickPostMedia(
   return media?{...media,ownerRevision:revision}:null;
 }
 
-/**
- * Pick an ordered group for a post. X-style multi-media posts are image-only;
- * video remains a single attachment so the current trim/transcode path stays
- * deterministic on mid-range Android devices.
- */
+// Consume picker order, never completion order. Preparation is serial to
+// bound native memory and present at most one trim editor at a time.
 export async function pickPostMediaBatch(limit = 5): Promise<PostMedia[]> {
   const revision=getDeviceCacheRevision();
   const selectionLimit = Math.max(1, Math.min(5, Math.trunc(limit)));
@@ -321,6 +330,7 @@ export async function pickPostMediaBatch(limit = 5): Promise<PostMedia[]> {
     mediaTypes: ["images", "videos"],
     allowsEditing: false,
     allowsMultipleSelection: true,
+    orderedSelection: true,
     selectionLimit,
     quality: 1,
   });
@@ -329,22 +339,15 @@ export async function pickPostMediaBatch(limit = 5): Promise<PostMedia[]> {
   requireUploadSession(revision);
   const assets = result.assets.slice(0, selectionLimit);
   if (!assets.length) return [];
-  const videos = assets.filter((asset) => asset.type === "video");
-  if (videos.length) {
-    if (assets.length !== 1)
-      throw new Error(
-        "Choose one video by itself. Multiple attachments can contain up to 5 images.",
-      );
-    const video = await preparePostVideoAsset(videos[0]!);
-    requireUploadSession(revision);
-    return video ? [{...video,ownerRevision:revision}] : [];
-  }
-
+  if (!feedMediaV2 && assets.length > 1 && assets.some(item => item.type === 'video'))
+    throw new Error("Choose a single video or up to five photos.");
   const prepared: PostMedia[] = [];
   for (const asset of assets) {
-    const image = await preparePostImageAsset(asset, false);
+    const item = asset.type === "video" || asset.mimeType?.startsWith("video/")
+      ? await preparePostVideoAsset(asset)
+      : await preparePostImageAsset(asset, false);
     requireUploadSession(revision);
-    if (image) prepared.push({...image,ownerRevision:revision});
+    if (item) prepared.push({...item,ownerRevision:revision});
   }
   return prepared;
 }
@@ -362,6 +365,7 @@ export async function editPostMedia(
       name: file.name,
       type: file.type,
       durationMs,
+      maxDurationMs: feedVideoLimitMs,
       ...await videoDimensions(file.uri, file),
     });
     requireUploadSession(revision);
@@ -389,11 +393,21 @@ export async function editPostMedia(
 export async function uploadPostMedia(
   file: PostMedia,
   onProgress?:(ratio:number)=>void,
+  onStage?:(stage:UploadStage)=>void,
+  onPrepared?:(prepared:PostMedia)=>void,
 ): Promise<UploadedFile> {
   const revision=file.ownerRevision??getDeviceCacheRevision();
   requireUploadSession(revision);
-  const prepared=file.type==="video/mp4"?{...file,uri:await compactPostVideo(file,90_000)}:file;
-  const result=await upload("post", prepared, revision,onProgress);
+  const video = file.type.startsWith("video/");
+  onStage?.(video ? "Preparing video" : "Preparing file");
+  const duration = video ? file.durationMs ?? await getPostVideoDurationMs(file.uri) : 0;
+  if (video && (!Number.isFinite(duration) || duration <= 0)) throw Error("Choose a playable video.");
+  if (duration > feedVideoLimitMs) throw Error(feedMediaV2 ? "Video exceeds five minutes. Trim it to 5:00 or less." : "Trim your video to 90 seconds.");
+  const uri = file.type==="video/mp4" && !file.prepared ? await compactPostVideo(file,feedVideoLimitMs) : file.uri;
+  requireUploadSession(revision);
+  const prepared={...file,uri,prepared:true,resumeKey:file.resumeKey??uri};
+  onPrepared?.(prepared);
+  const result=await upload("post", prepared, revision,onProgress,onStage);
   onProgress?.(1);
   return result;
 }

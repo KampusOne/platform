@@ -10,8 +10,8 @@ import { useAppearance } from "@/src/lib/appearance";
 import { useToast } from "./toast";
 
 const reasons = ["I don’t want to see their posts", "Harassment or bullying", "Spam or misleading content", "Inappropriate content", "Other"];
-export function ProfileActions({ userId, name, canBlock = true, notifications = false, onChanged }: {
-  userId: string; name: string; canBlock?: boolean; notifications?: boolean; onChanged(): void;
+export function ProfileActions({ userId, name, canBlock = true, notifications = false, onNickname,onChanged }: {
+  userId: string; name: string; onNickname?:(()=>void)|undefined;canBlock?: boolean; notifications?: boolean; onChanged(): void;
 }) {
   const { theme } = useAppearance();
   const toast = useToast();
@@ -61,6 +61,7 @@ export function ProfileActions({ userId, name, canBlock = true, notifications = 
         >
           <Text style={{ ...text, fontFamily: theme.font.semibold, fontSize: 19, marginBottom: 14 }}>{action === "menu" ? name : action === "block" ? `Block ${name}?` : `Report ${name}`}</Text>
           {action === "menu" ? <>
+            {!!onNickname&&row("Set nickname","pencil-outline",()=>{close();onNickname();})}
             {row(notifications ? "Turn off post notifications" : "Turn on post notifications", notifications ? "notifications-off-outline" : "notifications-outline", () => void toggleNotifications())}
             {row("Report profile", "flag-outline", () => setAction("report"))}
             {canBlock ? row("Block profile", "ban-outline", () => setAction("block")) : null}

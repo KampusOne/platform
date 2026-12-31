@@ -2,6 +2,7 @@ export type PendingText = {
     id: string;
     body: string;
     replyToMessageId?: string;
+    createdAt?: string;
     retry?: {
         attempts: number;
         nextAttemptAt: number;

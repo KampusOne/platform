@@ -70,7 +70,7 @@ export function GroupTyping({
   kira?: boolean;
 }) {
   const reduced = useContext(ReducedGroupMotion),
-    { sub, muted, pale } = useCampus();
+    { sub, muted } = useCampus();
   const phase = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     if (reduced) return;
@@ -96,9 +96,9 @@ export function GroupTyping({
           ...row,
           borderRadius: 15,
           gap: 4,
-          paddingHorizontal: 10,
+          paddingHorizontal: 3,
           paddingVertical: 10,
-          backgroundColor: pale,
+          backgroundColor: "transparent",
         }}
       >
         {[0, 1, 2].map((i) => (

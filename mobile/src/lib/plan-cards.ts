@@ -27,7 +27,7 @@ export const plans = [
   {
     id: "standard",
     name: "Standard",
-    price: 5500,
+    price: 500,
     discount: 10,
     features: [
       "Everything in Free",
@@ -67,7 +67,12 @@ export function planCards(server?: unknown): PlanCard[] {
   return plans.map((plan) => {
     const own = saved[plan.id] as { name?: unknown; benefits?: unknown } | null | undefined;
     const benefits = Array.isArray(own?.benefits) ? own.benefits.filter((line): line is string => typeof line === "string" && line.trim().length > 0).slice(0, 10) : [];
-    return { ...plan, name: typeof own?.name === "string" && own.name.trim() ? own.name.trim() : plan.name, features: benefits.length ? benefits : plan.features };
+    const [products,lessons,stories,funds,events] = plan.id==="pro" ? [50,24,80,20,12] : plan.id==="standard" ? [25,12,40,10,6] : [10,6,20,5,3];
+    const creator = plan.id==="squad"||plan.id==="premium" ? [] : [
+      `${products} products and ${lessons} teaching posts per week after verification`,
+      `${stories} stories per day, ${funds} active contributions and ${events} active events`,
+    ];
+    return { ...plan, name: typeof own?.name === "string" && own.name.trim() ? own.name.trim() : plan.name, features: [...new Set([...(benefits.length ? benefits : plan.features),...creator])] };
   });
 }
 export function planTotal(p: { price: number; discount: number }, annual: boolean) {
@@ -117,6 +122,7 @@ export function checkoutTier(
   if (!catalogue?.active || !catalogue.available || !catalogue.checkoutEnabled) return;
   const plan = plans.find((p) => p.id === id)!;
   const listed = catalogue.listedAmountKobo;
+  if (id==="standard" && listed!==plan.price*100) return;
   if (catalogue.tier ? catalogue.tier !== id : listed !== plan.price*100) return;
   if (!Number.isSafeInteger(listed) || !Number.isSafeInteger(catalogue.amountKobo) ||
       catalogue.amountKobo<=0 || catalogue.amountKobo>listed) return;

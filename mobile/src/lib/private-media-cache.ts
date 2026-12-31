@@ -111,6 +111,7 @@ async function resolve(
   access: () => Promise<string>,
   streamFallback: boolean,
   expiresAt: number,
+  streamOnMiss = false,
 ) {
   const revision = getDeviceCacheRevision();
   assertActive(revision);
@@ -167,6 +168,7 @@ async function resolve(
   const url = approved ?? (await access());
   assertActive(revision);
   if (!url) throw new Error("This attachment is unavailable.");
+  if (streamOnMiss) return url;
   const checked = Date.now();
   let path = "";
   try {
@@ -213,5 +215,19 @@ export function privateMediaUri(
     if (pending.get(id) === job) pending.delete(id);
   });
   pending.set(id, job);
+  return job;
+}
+
+/** Reuse authorized local bytes first. A cold large clip plays from a
+ * short-lived byte-range grant without waiting for a full export. Keep
+ * stream requests separate so Save never hands a remote URI to the gallery. */
+export function privateVideoStream(id: string, access: () => Promise<string>) {
+  const key = "stream:" + id;
+  const running = pending.get(id) ?? pending.get(key);
+  if (running) return running;
+  const job = resolve(id, "", access, true, Infinity, true).finally(() => {
+    if (pending.get(key) === job) pending.delete(key);
+  });
+  pending.set(key,job);
   return job;
 }

@@ -12,7 +12,7 @@ import com.facebook.react.bridge.*;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 import java.util.ArrayList;
 
-/** On-device dictation only. Never open two recorders or silently switch to a cloud recognizer. */
+/** Offline first. Online recognition is only started by the student's separate opt-in control. */
 public final class KiraDictationModule extends ReactContextBaseJavaModule {
   private final Handler main = new Handler(Looper.getMainLooper());
   private Session session;
@@ -22,15 +22,18 @@ public final class KiraDictationModule extends ReactContextBaseJavaModule {
   @ReactMethod public void addListener(String eventName) {}
   @ReactMethod public void removeListeners(double count) {}
 
-  @ReactMethod public void start(String key, Promise result) {
+  @ReactMethod public void start(String key, Promise result) { begin(key, false, result); }
+  @ReactMethod public void startSystem(String key, Promise result) { begin(key, true, result); }
+  private void begin(String key, boolean system, Promise result) {
     main.post(() -> {
       try {
-        if (session != null || Build.VERSION.SDK_INT < 31 ||
-            !SpeechRecognizer.isOnDeviceRecognitionAvailable(getReactApplicationContext())) {
+        if (session != null || (system ? !SpeechRecognizer.isRecognitionAvailable(getReactApplicationContext())
+            : Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(getReactApplicationContext()))) {
           result.resolve(false);
           return;
         }
-        session = new Session(key, SpeechRecognizer.createOnDeviceSpeechRecognizer(getReactApplicationContext()));
+        session = new Session(key, system ? SpeechRecognizer.createSpeechRecognizer(getReactApplicationContext())
+            : SpeechRecognizer.createOnDeviceSpeechRecognizer(getReactApplicationContext()),system);
         session.listen();
         result.resolve(true);
       } catch (RuntimeException ex) {
@@ -62,9 +65,18 @@ public final class KiraDictationModule extends ReactContextBaseJavaModule {
     private String partial = "";
     private boolean stopping;
     private long lastLevel;
+    private int localeIndex, transientRetries;
+    private final ArrayList<String> languages = new ArrayList<>();
 
-    Session(String key, SpeechRecognizer recognizer) {
+    private final boolean useSystem;
+    Session(String key, SpeechRecognizer recognizer, boolean system) {
+      useSystem=system;
       this.key = key;
+      java.util.Locale preferred = java.util.Locale.getDefault();
+      if ("en".equals(preferred.getLanguage())) languages.add(preferred.toLanguageTag());
+      for(String tag : new String[]{"en-US", "en-GB", "en"}) {
+        if(!languages.contains(tag)) languages.add(tag);
+      }
       this.recognizer = recognizer;
       recognizer.setRecognitionListener(this);
     }
@@ -72,9 +84,9 @@ public final class KiraDictationModule extends ReactContextBaseJavaModule {
       if (session != this || stopping) return;
       Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
       i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US");
+      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, languages.get(localeIndex));
       i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true);
-      i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true);
+      i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,!useSystem);
       recognizer.startListening(i);
     }
     void release() {
@@ -107,7 +119,7 @@ public final class KiraDictationModule extends ReactContextBaseJavaModule {
     }
     @Override public void onResults(Bundle data) {
       String value=phrase(data);
-      if (!value.isEmpty()) partial=value;
+      if (!value.isEmpty()) {partial=value;transientRetries=0;}
       if (!partial.isEmpty()) committed.append(partial).append(' ');
       partial="";
       if (stopping) { complete(false); return; }
@@ -121,9 +133,20 @@ public final class KiraDictationModule extends ReactContextBaseJavaModule {
       if(now-lastLevel>=80 && Float.isFinite(rms)) { lastLevel=now; emit("level",rms); }
     }
     @Override public void onError(int code) {
-      complete(!stopping && code!=SpeechRecognizer.ERROR_NO_MATCH && code!=SpeechRecognizer.ERROR_SPEECH_TIMEOUT);
+      if(session!=this)return;
+      boolean silence=code==SpeechRecognizer.ERROR_NO_MATCH || code==SpeechRecognizer.ERROR_SPEECH_TIMEOUT;
+      boolean language=code==SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || code==SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE;
+      // Try another English locale without changing the selected service. A pause between
+      // phrases or a temporary audio focus loss does not disable dictation.
+      if(!stopping && ((language && ++localeIndex<languages.size()) ||
+           ((silence || code==SpeechRecognizer.ERROR_RECOGNIZER_BUSY) && transientRetries++<2))) {
+        if(!partial.isEmpty()){committed.append(partial).append(' ');partial="";}
+        main.postDelayed(()->{try{listen();}catch(RuntimeException ex){complete(true);}},language?150:380);
+        return;
+      }
+      complete(!stopping && !silence);
     }
-    @Override public void onReadyForSpeech(Bundle params) {}
+    @Override public void onReadyForSpeech(Bundle params) { emit("level",0); }
     @Override public void onBeginningOfSpeech() {}
     @Override public void onBufferReceived(byte[] audio) {}
     @Override public void onEndOfSpeech() {}

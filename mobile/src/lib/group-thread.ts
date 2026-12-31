@@ -62,18 +62,18 @@ function mapLegacy(rows: LegacyPost[]): CirclePost[] {
 export async function readThread(id: string, legacy: boolean, query: ThreadQuery): Promise<CircleData> {
   const base = groupBase(id, legacy);
   const suffix =
-    "?thread=yes" +
+    "?thread=yes&timeline=yes" +
     (query.post ? "&post="+encodeURIComponent(query.post) : "") +
     (query.invite ? "&invite=yes" : "") +
     (query.before ? "&before=" + query.before : "") +
     (query.replies ? "&replies=" + query.replies : "") +
     (query.files ? "&files=yes" : "");
   if (!legacy) return api<CircleData>(base + suffix, { cache: "no-store" });
-  const fetchPosts = () => api<{ posts: LegacyPost[] }>(base + "/posts" + suffix, { cache: "no-store" });
+  const fetchPosts = () => api<{ posts: LegacyPost[]; events?: NonNullable<CircleData["events"]> }>(base + "/posts" + suffix, { cache: "no-store" });
   // Once membership has been confirmed, refresh metadata and history together.
   // A revoked membership is resolved by the metadata before any rows are shown.
   const [detail, feed] = await Promise.all([
-    api(base, { cache: "no-store" }),
+    api<{group?: Pick<CircleGroup,"quiz_enabled" | "admin_assignment">}>(base, { cache: "no-store" }),
     query.knownMember
       ? fetchPosts().then(
           (value) => ({ value }),
@@ -85,6 +85,8 @@ export async function readThread(id: string, legacy: boolean, query: ThreadQuery
   const group: CircleGroup = {
     id: g.id,
     legacy: true,
+    quiz_enabled: detail?.group?.quiz_enabled === true,
+    admin_assignment: detail?.group?.admin_assignment === true,
     owner: g.owner_user_id,
     kind: g.kind === "COMMUNITY" ? "info" : "study",
     name: g.name,
@@ -103,10 +105,8 @@ export async function readThread(id: string, legacy: boolean, query: ThreadQuery
     pending_requests: g.pending_requests,
   };
   if (g.joined_at && feed && "error" in feed) throw feed.error;
-  const posts = g.joined_at
-    ? mapLegacy((feed && "value" in feed ? feed.value : await fetchPosts()).posts)
-    : [];
-  return { group, posts, requests: [] };
+  const page = g.joined_at ? (feed && "value" in feed ? feed.value : await fetchPosts()) : undefined;
+  return { group, posts: page ? mapLegacy(page.posts) : [], events: page?.events ?? [], requests: [] };
 }
 export function groupAction<T>(base: string, path: string, payload: object, method = "POST") {
   return api<T>(base + path, {

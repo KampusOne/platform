@@ -1,3 +1,4 @@
+import {updateSetupNotices} from "@/src/lib/setup-notices";
 import { canReadPhoto, extractTimetable } from "@/src/lib/timetable-photo";
 import { reviewSchedule } from "@/src/lib/study-scan";
 import { markTimetableChanged } from "@/src/lib/alarm-refresh";
@@ -436,7 +437,7 @@ function ImportTimetableForm() {
         method: "POST",
         body: JSON.stringify({ requestId: saveKey.current, entries }),
       });
-      if (!calendar && user) await markTimetableChanged(cacheScopeForUser(user));
+      if (!calendar && user) {updateSetupNotices(user.id);await markTimetableChanged(cacheScopeForUser(user));}
       if (version !== generation.current) return;
       draftSave.discard();
       setStage("completed");

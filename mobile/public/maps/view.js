@@ -109,7 +109,9 @@ function safePadding(padding={top:110,bottom:260,left:24,right:50}){
   const top=Math.min(Math.max(padding.top??110,8),height*.3),bottom=Math.min(Math.max(padding.bottom??260,8),Math.max(8,height-top-140));
   return {top,bottom,left:Math.min(padding.left??24,width*.15),right:Math.min(padding.right??50,width*.2)};
 }
-map.on('load',()=>{
+// Waiting for the raster tiles here would block the offline vectors on a slow network.
+function loadVectors(){
+  if(loaded)return;
   loaded=true;
   map.addImage('walking-direction',routeArrow(),{sdf:true});
   for(const name of ['campus-marker','places','chosen','features','route','approach','position','endpoints','pins'])map.addSource(name,{type:'geojson',data:empty});
@@ -162,7 +164,9 @@ map.on('load',()=>{
   });
   post({type:'ready'});
   if(latest)apply(latest);
-});
+}
+map.on('style.load',loadVectors);
+map.on('load',loadVectors);
 function apply(incoming){
   const payload={...latest,...incoming};latest=payload;if(!loaded)return;
   catalog=createDefaultMapSources(payload.satellite);
@@ -180,7 +184,7 @@ function apply(incoming){
   if(campusId!==payload.campusId){
     const firstLoad=!campusId;
     campusId=payload.campusId;lastRoute='';focusNonce=0;
-    const initial={center:payload.centre,zoom:15.5,pitch:0,bearing:0};
+    const initial={center:payload.centre,zoom:payload.initialZoom??15.5,pitch:0,bearing:0};
     if(firstLoad)map.jumpTo(initial);
     else map.easeTo({...initial,duration:duration()});
   }

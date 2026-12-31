@@ -8,7 +8,7 @@ export async function preparePhoto(file: File) {
     throw new Error("This photo could not be opened. Try a different picture.");
   });
   try {
-    const unit = Math.min(240, Math.floor(picture.width / 4), Math.floor(picture.height / 5));
+    const unit = Math.min(200, Math.floor(picture.width / 4), Math.floor(picture.height / 5));
     if (unit < 40) throw new Error("Choose a photo at least 160 by 200 pixels.");
     const canvas = document.createElement("canvas");
     const sx = Math.min(picture.width, picture.height * 0.8), sy = sx * 1.25;
@@ -20,9 +20,9 @@ export async function preparePhoto(file: File) {
       ctx.fillStyle = "#fbf7f2";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(picture, (picture.width - sx) / 2, (picture.height - sy) * 0.3, sx, sy, 0, 0, canvas.width, canvas.height);
-      for (const quality of [0.88, 0.76, 0.64]) {
+      for (const quality of [0.82, 0.74, 0.65]) {
         const data = canvas.toDataURL("image/jpeg", quality);
-        if (data.startsWith("data:image/jpeg;base64,") && data.length <= 240000) return data.split(",")[1];
+        if (data.startsWith("data:image/jpeg;base64,") && data.length <= 135000) return data.split(",")[1];
       }
     }
     throw new Error("This photo is too large to send. Try a smaller picture.");

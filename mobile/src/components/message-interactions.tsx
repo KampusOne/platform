@@ -1,3 +1,4 @@
+import { StoryQuote } from "./story-quote";
 import { FocusedAttachment, type FocusFile } from "./focused-attachment";
 import { useToast } from "./toast";
 import { startsReplySwipe, completesReplySwipe } from "@/src/lib/swipe-reply";
@@ -172,6 +173,8 @@ export type MessageActionTarget = {
   pinned?: boolean;
   forwarded?: boolean;
   missedCall?: boolean;
+  ballot?:boolean;
+  storyId?: string | null;
   pageY: number;
   createdAt?: string;
 };
@@ -237,7 +240,7 @@ export function MessageActionOverlay({
   }, [target?.id, target?.createdAt]);
   if (!target) return null;
   const menu: ChatAction[] = [
-    ...(target.mine && !target.file && !target.mediaType && !target.forwarded && !target.missedCall && canEditMessage(target.createdAt, Math.max(now, Date.now()))
+    ...(target.mine && !target.file && !target.mediaType && !target.forwarded && !target.missedCall && !target.ballot && canEditMessage(target.createdAt, Math.max(now, Date.now()))
       ? [{ key: "edit", label: "Edit", icon: "create-outline" as const, action: () => onEdit(target) }]
       : []),
     {
@@ -275,8 +278,8 @@ export function MessageActionOverlay({
       ? [
           {
             key: "unsend",
-            label: "Unsend",
-            icon: "arrow-undo-circle-outline" as React.ComponentProps<typeof Ionicons>["name"],
+            label: "Delete for everyone",
+            icon: "trash-outline" as React.ComponentProps<typeof Ionicons>["name"],
             danger: true,
             action: () => onUnsend(target),
           },
@@ -299,7 +302,7 @@ export function MessageActionOverlay({
       blurTarget={blurTarget}
       busy={busy}
       onClose={onClose}
-      menu={menu}
+      menu={target.ballot?menu.filter(option=>option.key!=="forward"):menu}
     >
       <View style={styles.reactionBar}>
         {MESSAGE_REACTIONS.map((reaction) => {
@@ -345,7 +348,9 @@ export function ChatActionPanel({
   onClose,
   menu,
   children,
+  announcement,
 }: {
+  announcement?: ReactNode;
   target: MessageActionTarget;
   peerName: string;
   blurTarget?: RefObject<View | null>;
@@ -357,6 +362,7 @@ export function ChatActionPanel({
   const { theme, styles } = useThemeStyles(createStyles);
   const toast = useToast();
   const commands = [...menu];
+  const tinted = target.mine && !target.file && !target.storyId && !/(?:^|\s)(?:https?:\/\/|www\.)/i.test(target.body);
   if (target.body.trim() && !["Attachment", "Picture", "Voice note", "Video"].includes(target.body)) {
     commands.splice(1, 0, {
       key: "copy",
@@ -452,31 +458,40 @@ export function ChatActionPanel({
         pointerEvents="box-none"
         style={[
           styles.actionCluster,
-          target.mine ? styles.actionClusterMine : styles.actionClusterOther,
+          announcement ? { alignItems: "center", width: "100%", maxWidth:"100%" } :
+            target.mine ? styles.actionClusterMine : styles.actionClusterOther,
           { top: inset, maxHeight: available },
           animatedClusterStyle,
         ]}
       >
-        {children}
-        <View onLayout={event => measure(event.nativeEvent.layout.height)} style={[styles.focusBubble, target.file && { width: "100%", maxWidth: "100%", paddingHorizontal: 10 }, target.mine ? styles.focusBubbleMine : styles.focusBubbleOther]}>
+        {announcement ? <View style={{width:"90%",maxWidth:350}}>{children}</View> : children}
+        {announcement ? (
+          <ScrollView style={{width:"100%",maxHeight:Math.max(100, available * .52)}}
+            onLayout={event => measure(event.nativeEvent.layout.height)}>
+            {announcement}
+          </ScrollView>
+        ) : (
+        <View onLayout={event => measure(event.nativeEvent.layout.height)} style={[styles.focusBubble, target.file && { width: "100%", maxWidth: "100%", paddingHorizontal: 10 }, tinted ? styles.focusBubbleMine : styles.focusBubbleOther]}>
+          {target.storyId && <StoryQuote id={target.storyId} mine={target.mine} />}
           {target.forwarded ? (
             <View style={styles.forwardedLabel}>
-              <Ionicons name="arrow-redo-outline" size={13} color={target.mine ? "#FFFFFF" : theme.textMuted} />
-              <Text style={[styles.forwardedText, target.mine && styles.forwardedTextMine]}>Forwarded</Text>
+              <Ionicons name="arrow-redo-outline" size={13} color={tinted ? "#FFFFFF" : theme.textMuted} />
+              <Text style={[styles.forwardedText, tinted && styles.forwardedTextMine]}>Forwarded</Text>
             </View>
           ) : null}
-          {target.file && <FocusedAttachment key={target.file.id} file={target.file} mine={target.mine} />}
+          {target.file && <FocusedAttachment key={target.file.id} file={target.file} mine={tinted} />}
           {(!target.file || (target.body.trim() && !["Picture", "Video", "Voice note", "Attachment", "Document", target.mediaName].includes(target.body))) ? <Text
             numberOfLines={target.file || height < 500 ? 1 : 3}
-            style={[styles.focusText, target.mine && styles.focusTextMine]}
+            style={[styles.focusText, tinted && styles.focusTextMine]}
           >
             {messagePreview(target)}
           </Text> : null}
-          <Text style={[styles.focusOwner, target.mine && styles.focusTextMine]}>
+          <Text style={[styles.focusOwner, tinted && styles.focusTextMine]}>
             {target.mine ? "You" : peerName}
           </Text>
         </View>
 
+        )}
         <ScrollView
           keyboardShouldPersistTaps="handled"
           style={[styles.actionMenu, { maxHeight: Math.max(55, available - focusHeight - 78) }]}

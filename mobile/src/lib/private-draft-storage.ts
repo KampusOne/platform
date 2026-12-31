@@ -60,6 +60,7 @@ export const privateDraftStorage = {
                 if (record.pendingText && typeof record.pendingText === 'object')
                     delete record.pendingText.retry;
                 delete record.closedTextIds;
+                delete record.textQueue;
                 legacy = JSON.stringify(record);
             }
         }

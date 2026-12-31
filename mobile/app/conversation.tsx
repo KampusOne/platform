@@ -1,3 +1,13 @@
+import {focusConversation} from "@/src/lib/open-conversation";
+import { MessageDelete } from "@/src/components/message-delete";
+import { inboxPreview, invalidateDirect, purgeInboxCopies } from "@/src/lib/inbox-session";
+import { removedText, saveNotificationPreference } from "@/src/lib/inbox-projection";
+import {useNickname} from "@/src/lib/chat-nicknames";
+import { BallotResults, DirectBallotDraft, readBallot, type Ballot } from "@/src/components/chat-ballot";
+import { CirclePanel } from "@/src/components/circle-settings";
+import { useKeyboardViewport } from "@/src/components/keyboard-viewport";
+import { Receipt, ReplyCard } from "@/src/components/chat-cards";
+import { previewHeader, rememberThreadMute } from "@/src/lib/conversation-warmth";
 import { warmMediaUri } from "@/src/lib/private-media-cache";
 import { DirectSelectionBar, selectDirectItem } from "@/src/components/direct-selection";
 import { DirectHeader, DirectTyping, AgentNotice, useAgentNotice } from "@/src/components/direct-header";
@@ -58,31 +68,32 @@ import {
 } from "@/src/components/message-interactions";
 import { ProfileAvatar } from "@/src/components/profile-avatar";
 import { SkeletonBlock } from "@/src/components/skeleton";
-import { api, ApiError } from "@/src/lib/api";
+import { api, ApiError, peekApiCache } from "@/src/lib/api";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { useAuth } from "@/src/auth/auth-context";
 import { messageDestination, messageTextParts } from "@/src/lib/message-links";
 import { readConversationDraft, saveConversationDraft, type ConversationDraft, type DraftReply, type VoiceDraft } from "@/src/lib/message-drafts";
 import {acknowledgePendingText,updatePendingTextRetry,onPendingTextChange,onTextDelivered,readPendingText,restoreBlockedText} from '@/src/lib/message-drafts';
-import {retryableTextError,type PendingText} from '@/src/lib/text-retry-coordinator';
+import type {PendingText} from '@/src/lib/text-retry-coordinator';
 import { RetryIconButton } from '@/src/components/retry-icon-button';
 import {cacheScopeForUser} from '@/src/lib/request-policy';
-import {transferTextOnce} from '@/src/lib/text-transfer';
 import {getDeviceCacheRevision} from '@/src/lib/device-cache';
 
 type ReactionSummary = { reaction: MessageReaction; count: number };
 
 function MessageBody({ body, mine }: { body: string; mine: boolean }) {
   const { theme, styles } = useThemeStyles(createStyles);
-  if (richMessage(body)) return <StudyAnswer value={body} compact color={mine ? "#FFFFFF" : theme.text} />;
+  if (richMessage(body)) return <StudyAnswer selectable={false} value={body} compact color={mine ? "#FFFFFF" : theme.text} />;
   return <Text selectable={false} style={[styles.messageText, mine && styles.messageTextMine]}>{messageTextParts(body).map((part, index) => part.url ? <Text key={index} accessibilityRole="link" style={{ color: mine ? '#fff' : theme.brand, textDecorationLine: 'underline' }} onPress={() => { const target = messageDestination(part.url!); if (target) router.push(target); else void Linking.openURL(part.url!).catch(() => Alert.alert('Could not open link', 'Try again when you are online.')); }}>{part.text}</Text> : part.text)}</Text>;
 }
 
 type Message = {
+  ballot?:Ballot|undefined;
   id: string;
   sender_id: string;
   body: string;
   read_at: string | null;
+  delivered_at?: string | null;
   story_id?: string | null;
   edited_at?: string | null;
   size_bytes?: number;
@@ -119,6 +130,8 @@ type PinnedMessage = {
 };
 type Data = {
   thread: {
+    muted?: boolean;
+    ballots?:boolean;
     padi_waiting: boolean;
     request_sent: boolean;
     contactPolicy?:{restricted:boolean;suspended_until:string|null}|undefined;
@@ -169,9 +182,11 @@ function normalizeMessage(value: unknown): Message | null {
       : null;
   return {
     id: raw.id,
+    ballot:readBallot(raw.ballot),
     sender_id: typeof raw.sender_id === "string" ? raw.sender_id : "",
     body: typeof raw.body === "string" ? raw.body : "",
     read_at: nullableString(raw.read_at),
+    delivered_at: nullableString(raw.delivered_at),
     story_id: nullableString(raw.story_id),
     edited_at: nullableString(raw.edited_at),
     size_bytes: Number(raw.size_bytes) || 0,
@@ -227,6 +242,8 @@ function normalizeConversationData(value: unknown): Data {
   return {
     thread: {
       ...(typeof thread.kind === "string" ? { kind: thread.kind } : {}),
+      ballots:thread.ballots===true,
+      muted:thread.muted===true,
       padi_waiting: thread.padi_waiting === true,
       request_sent: thread.request_sent === true,
       contactPolicy:thread.contactPolicy as Data["thread"]["contactPolicy"],
@@ -284,7 +301,6 @@ type DraftMedia = {
 };
 
 type PendingMediaItem = DraftMedia & {
-  uploadProgress?: number;
   messageId: string;
   mediaId?: string;
   sent: boolean;
@@ -310,7 +326,7 @@ function mediaLabel(type?: string | null, name?: string | null) {
 }
 
 function messagePreview(message: Pick<Message, "body" | "media_id" | "media_type" | "media_name" | "unsent_at"> | PinnedMessage) {
-  if (message.unsent_at) return "Message unsent";
+  if (message.unsent_at) return "This message was deleted";
   const body = message.body?.trim() || "";
   const fallback = message.media_id ? mediaLabel(message.media_type, message.media_name) : "";
   if (message.media_id && (!body || body === "Attachment" || body === fallback)) return fallback;
@@ -386,6 +402,7 @@ function MessageMedia({ message, mine, onLongPress, local }: { local: string | u
         pathname: "/message-media",
         params: {
           mediaId: message.media_id,
+          bytes: String(message.size_bytes ?? 0),
           type: message.media_type || "",
           name: message.media_name || label,
         },
@@ -575,6 +592,32 @@ function SelectedMediaPreview({
   );
 }
 
+function outgoingText(message: PendingText, senderId: string, replySnapshot?: DraftReply | null): Message {
+    return {
+      id: message.id,
+      sender_id: senderId,
+      body: message.body,
+      read_at: null,
+      created_at: message.createdAt ?? new Date().toISOString(),
+      media_id: null,
+      media_type: null,
+      media_name: null,
+      reply_to_message_id: message.replyToMessageId ?? null,
+      reply_sender_id: replySnapshot?.sender_id ?? null,
+      reply_body: replySnapshot?.body ?? null,
+      reply_media_id: replySnapshot?.media_id ?? null,
+      reply_media_type: replySnapshot?.media_type ?? null,
+      reply_media_name: replySnapshot?.media_name ?? null,
+      reply_unsent_at: replySnapshot?.unsent_at ?? null,
+      forwarded_from_message_id: null,
+      unsent_at: null,
+      unsent_by: null,
+      pinned: false,
+      reactions: [],
+      my_reaction: null,
+    };
+}
+
 function PendingMediaBubble({
   batch,
   onRetry,
@@ -587,19 +630,17 @@ function PendingMediaBubble({
   const remaining = batch.items.filter(item=>!item.sent);
   const single = batch.items.length === 1 ? remaining[0] : undefined;
   const previewWidth = chatMediaWidth(width, single?.mimeType);
-  const sentCount = batch.items.length - remaining.length;
   if (!remaining.length && batch.status==="sending") return null;
   return (
     <View style={styles.pendingRow}>
       <View style={[styles.pendingBubble, single && { maxWidth: previewWidth + 16, minWidth: 0 }]}>
-        {batch.caption && !batch.items[0]?.sent ? <Text style={styles.pendingCaption}>{batch.caption}</Text> : null}
         {single ? (
-          <View style={[styles.pictureCard, { width: previewWidth }, single.kind === "document" && styles.mediaCardMine]}>
+          <View style={[styles.pictureCard, { width: previewWidth }]}>
             {single.kind === "image" ? (
               <ChatPhoto uri={single.uri} name={single.name} width={previewWidth} gif={single.mimeType === "image/gif"} />
             ) : single.kind === "video" ? (
               <MessageVideoPreview url={single.uri} width={previewWidth} />
-            ) : <ChatDocument name={single.name} size={single.size} mine pending />}
+            ) : <ChatDocument name={single.name} size={single.size} pending />}
           </View>
         ) : <View style={styles.pendingGrid}>
           {remaining.slice(0, 4).map((item, index) => (
@@ -618,13 +659,11 @@ function PendingMediaBubble({
             </View>
           ))}
         </View>}
+        {batch.caption && !batch.items[0]?.sent ? <Text style={styles.pendingCaption}>{batch.caption}</Text> : null}
       </View>
       <View style={styles.pendingStatusRow}>
         {batch.status === "sending" ? (
-          <>
-            <Ionicons name="cloud-upload-outline" size={13} color={theme.textMuted} />
-            {remaining.every(item => item.mediaId) ? <Text style={styles.pendingStatus}>Confirming delivery…</Text> : <Text style={styles.pendingStatus}>Sending {Math.min(sentCount + 1, batch.items.length)} of {batch.items.length} · {Math.round(100*batch.items.reduce((sum,item)=>sum+(item.mediaId?1:item.uploadProgress??0),0)/Math.max(1,batch.items.length))}%</Text>}
-          </>
+          <Receipt pending />
         ) : (
           <>
             <Ionicons name="alert-circle-outline" size={14} color={theme.error} />
@@ -640,11 +679,34 @@ function PendingMediaBubble({
 
 export default function ConversationScreen() {
   const { id } = useLocalSearchParams<{ id:string }>();
+  useFocusEffect(useCallback(()=>focusConversation(id),[id]));
+  const { user } = useAuth();
+  const scope = `${user?cacheScopeForUser(user):'anonymous'}:${getDeviceCacheRevision()}:${id}`;
+  return <ConversationThread key={scope} id={id} scope={scope} />;
+}
+
+function ConversationThread({id, scope}: {id: string; scope: string}) {
   const { user } = useAuth();
   const { theme, styles } = useThemeStyles(createStyles);
-  const [data, setData] = useState<Data | null>(null);
+  const [header] = useState(() => previewHeader(user ? user.id + "." + user.universityId : "", id));
+  const [data, setData] = useState<Data | null>(() => {
+    if (!user || !id) return null;
+    const saved = peekApiCache<Data>("/v1/messages/threads/" + id, { allowStale: true });
+    return saved ? normalizeConversationData(saved) : null;
+  });
+  const [deleting, setDeleting] = useState<string>();
+  function stagePreview(intent:string, body:string, when = new Date().toISOString()) {
+    if (!data || !currentConversation()) return;
+    inboxPreview.stage(id, intent, body, when, {
+      id, user_id:data.profile.user_id, display_name:data.profile.display_name,
+      profile_image_url:data.profile.profile_image_url ?? null, status:data.thread.status,
+    });
+  }
   const [draft, setDraft] = useState("");
   const [composerHeight, resizeComposer] = useState(44);
+  const {keyboardVisible}=useKeyboardViewport();
+  const [ballotMode,createBallot]=useState<"poll"|"quiz">();
+  const voting=useRef(new Set<string>());
   const [editing, edit] = useState<Message>();
   const reduced = useReducedMotionPreference();
   const [error, setError] = useState("");
@@ -656,6 +718,9 @@ export default function ConversationScreen() {
   const [showLatest, setShowLatest] = useState(false);
   const [pendingMedia, setPendingMedia] = useState<PendingMediaBatch[]>([]);
   const [voiceActive, setVoiceActive] = useState(false);
+  const [muteBusy, setMuteBusy] = useState(false);
+  const [muteRetry, retryMute] = useState<{enabled:boolean;message:string}>();
+  const changingMute = useRef(false);
   const [replyingTo, setReplyingTo] = useState<DraftReply | null>(null);
   const [voiceDraft, setVoiceDraft] = useState<VoiceDraft | null>(null);
   const [voiceSending,setVoiceSending]=useState(false);
@@ -675,6 +740,8 @@ export default function ConversationScreen() {
   const [reportTarget, setReportTarget] = useState<Message | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const pending = useRef<PendingText | null>(null);
+  const [outgoing, setOutgoing] = useState<PendingText[]>([]);
+  const pendingIds = useMemo(() => new Set(outgoing.map(message => message.id)), [outgoing]);
   const [pendingTextState,setPendingTextState]=useState<PendingText|null>(null);
   const listRef = useRef<FlatList<Message>>(null);
   const inputRef = useRef<TextInput>(null);
@@ -693,10 +760,12 @@ export default function ConversationScreen() {
   const focused = useRef(false);
   const readBoundary = useRef("");
   const requestNumber = useRef(0);
-  const scope = `${user?cacheScopeForUser(user):'anonymous'}:${getDeviceCacheRevision()}:${id}`;
   // This map is scoped to the open thread and only stores local URIs from its own sends.
   const localPreviews = useMemo(()=>new Map<string,string>(), [scope]);
-  const activeScope = useRef(scope); activeScope.current = scope;
+  // A queued send may finish after navigating away. Device cache revision
+  // changes still stop it on logout, and a new thread gets its own keyed view.
+  const activeScope = useRef(scope);
+  activeScope.current = scope;
   const draftChannel = useMemo(() => ({ ready: false, revision:getDeviceCacheRevision(), value: { text: "", media: [], reply: null, voice: null, batches: [], pendingText: null } as ConversationDraft }), [scope]);
   const activeDraftChannel=useRef(draftChannel);activeDraftChannel.current=draftChannel;
   const saveScopedConversationDraft=(account:string,thread:string,value:ConversationDraft)=>saveConversationDraft(account,thread,value,draftChannel.revision);
@@ -709,10 +778,11 @@ export default function ConversationScreen() {
     initialScrollDone.current = false; atBottom.current = true;
     readBoundary.current = "";
     setSelected(new Set());
-    setDraftReady(false); setShowLatest(false); setPickerOpen(false); setDraftWarning(""); setData(null); setDraft(""); setSelectedMedia([]); setReplyingTo(null); setVoiceDraft(null); setVoiceSending(false); setVoiceActive(false); setSending(false); setPendingMedia([]); pending.current = null;setPendingTextState(null);
+    setDraftReady(false); setShowLatest(false); setPickerOpen(false); setDraftWarning(""); setDraft(""); setSelectedMedia([]); setReplyingTo(null); setVoiceDraft(null); setVoiceSending(false); setVoiceActive(false); setSending(false); setPendingMedia([]); setOutgoing([]); pending.current = null;setPendingTextState(null);
     if (!user?.id || !id) return;
     void readConversationDraft(user.id, id).then(saved => {
       if (!active) return;
+      if (saved?.pendingText?.retry) setOutgoing([saved.pendingText, ...(saved.textQueue ?? [])]);
       if (saved) { setDraft(saved.pendingText?.retry?saved.text:saved.pendingText?.body ?? saved.text); setSelectedMedia(saved.media); setReplyingTo(saved.reply); setVoiceDraft(saved.voice); setPendingMedia(saved.batches); pending.current = saved.pendingText;setPendingTextState(saved.pendingText); if (saved.recoveryMessage) setDraftWarning(saved.recoveryMessage); }
       draftChannel.ready = true; setDraftReady(true);
     }).catch(() => { if (active) setDraftWarning("Your saved draft could not be restored. Reopen this conversation to try again."); });
@@ -729,7 +799,16 @@ export default function ConversationScreen() {
   useEffect(()=>{
     if(!user?.id||!id)return;let active=true;
     const changed=onPendingTextChange(account=>{if(account!==user.id||activeScope.current!==scope)return;void readPendingText(user.id,id).then(value=>{if(active&&activeScope.current===scope){pending.current=value;setPendingTextState(value);}}).catch(()=>undefined);});
-    const delivered=onTextDelivered((account,thread,messageId)=>{if(!active||account!==user.id||thread!==id||activeScope.current!==scope)return;if(pending.current?.id===messageId)pending.current=null;setPendingTextState(current=>current?.id===messageId?null:current);});
+    const delivered=onTextDelivered((account,thread,messageId,rejected)=>{
+      if (!active || account!==user.id || thread!==id || activeScope.current!==scope) return;
+      setOutgoing(current => current.filter(item => item.id !== messageId));
+      if (pending.current?.id===messageId) pending.current=null;
+      setPendingTextState(current=>current?.id===messageId?null:current);
+      if (rejected) {
+        setData(current => current ? { ...current, messages:current.messages.filter(item=>item.id!==messageId) } : current);
+        if (focused.current) Alert.alert("Message removed",rejected);
+      }
+    });
     return()=>{active=false;changed();delivered();};
   },[scope,user?.id,id]);
   const handleVoiceDraft = useCallback((voice: VoiceDraft | null) => {
@@ -757,6 +836,8 @@ export default function ConversationScreen() {
       const publish = (value: Data) => {
       const result = normalizeConversationData(value);
       if (!currentRead()) return;
+      if (!before && user?.id && typeof value?.thread?.muted === "boolean") rememberThreadMute(user.id, id, value.thread.muted);
+      setReplyingTo(reply => reply && result.messages.some(m => m.id === reply.id && m.unsent_at) ? null : reply);
       setData((previous) => {
         if (previous && previous.profile.history_version !== result.profile.history_version) return before ? previous : result;
         const all = new Map((previous?.messages ?? []).map((message) => [message.id, message]));
@@ -840,7 +921,7 @@ export default function ConversationScreen() {
     const message=pending.current;if(!message||!user?.id||actionBusy)return;
     setActionBusy(true);
     try{
-      if(!message.retry&&draft===message.body){setDraft('');draftChannel.value={...draftChannel.value,text:''};await saveScopedConversationDraft(user.id,id,draftChannel.value);}
+      if(!message.retry&&draft===message.body){setOutgoing(current => [...current, message]);setDraft('');draftChannel.value={...draftChannel.value,text:''};await saveScopedConversationDraft(user.id,id,draftChannel.value);}
       await updatePendingTextRetry(user.id,id,message.id,{attempts:0,nextAttemptAt:Date.now(),blocked:false});
     }catch(error){if(activeDraftChannel.current===draftChannel)setError(error instanceof Error?error.message:'Could not retry. Your text is kept.');}
     finally{if(activeDraftChannel.current===draftChannel)setActionBusy(false);}
@@ -853,6 +934,7 @@ export default function ConversationScreen() {
         await saveScopedConversationDraft(user.id,id,{...draftChannel.value,text:expected});
         const text=await restoreBlockedText(user.id,id,message.id,expected);
         if(activeDraftChannel.current!==draftChannel)return;
+        setOutgoing(current => current.filter(item => item.id !== message.id));
         pending.current=null;setPendingTextState(null);setDraft(text);setReplyingTo(null);setData(current=>current?{...current,messages:current.messages.filter(value=>value.id!==message.id)}:current);
         draftChannel.value={...draftChannel.value,text,pendingText:null,reply:null};setError('');if(message.replyToMessageId)setDraftWarning('Choose your reply again before sending the edited message.');
       }catch(error){if(activeDraftChannel.current===draftChannel)setError(error instanceof Error?error.message:'Could not restore this text. Your drafts are kept.');}
@@ -875,6 +957,31 @@ export default function ConversationScreen() {
 
   function currentConversation() {
     return activeScope.current === scope && getDeviceCacheRevision() === draftChannel.revision;
+  }
+
+  async function updateNotifications(enabled:boolean) {
+    if (changingMute.current || !data || !user?.id || !currentConversation()) return;
+    changingMute.current=true;
+    setMuteBusy(true);
+    retryMute(undefined);
+    try {
+      await saveNotificationPreference(enabled, desired=>api<{enabled:boolean}>(`/v1/messages/threads/${id}/notifications`, {
+        method:"PUT", body:JSON.stringify({enabled:desired}),timeoutMs:7000,
+      }),currentConversation);
+      if (!currentConversation()) return;
+      requestNumber.current++;
+      rememberThreadMute(user.id,id,!enabled);
+      setData(prev=>prev && {...prev,thread:{...prev.thread,muted:!enabled}});
+    } catch (caught) {
+      if (!currentConversation()) return;
+      const message=caught instanceof ApiError && caught.status===404 ? "This chat is unavailable."
+        : caught instanceof ApiError && caught.code==="NETWORK_UNAVAILABLE" ? "Reconnect to change chat notifications."
+        : "Chat notifications weren’t changed.";
+      retryMute({enabled,message});
+    } finally {
+      changingMute.current=false;
+      if (currentConversation()) setMuteBusy(false);
+    }
   }
 
   function addSelectedMedia(items: DraftMedia[]) {
@@ -1015,7 +1122,7 @@ export default function ConversationScreen() {
   async function uploadMedia(item: PendingMediaItem) {
     if (item.mediaId) return item.mediaId;
     if(!user?.id)throw new Error('Sign in again to send this file.');
-    return uploadMessageFile(user.id,item,progress=>setPendingMedia(current=>current.map(batch=>({...batch,items:batch.items.map(part=>part.localId===item.localId?{...part,uploadProgress:progress}:part)}))));
+    return uploadMessageFile(user.id, item, () => {});
   }
 
   async function processMediaBatch(initialBatch: PendingMediaBatch) {
@@ -1084,11 +1191,13 @@ export default function ConversationScreen() {
           await commitBatch();
         }
       }
+      inboxPreview.settle(id, working.id);
       void sync();
       setPendingMedia((current) => current.filter((batch) => batch.id !== working.id));
       requestAnimationFrame(latest);
     } catch (caught) {
       if (!active()) return;
+      inboxPreview.settle(id, working.id, true);
       if(caught instanceof ApiError&&caught.details?.reason==='CHAT_CONTACT_BLOCKED'){
         setPendingMedia(current=>current.filter(batch=>batch.id!==working.id));
         Alert.alert("Message removed",caught.message);void sync();return;
@@ -1123,6 +1232,8 @@ export default function ConversationScreen() {
           sent: false,
         })),
       };
+      const last = batch.items.at(-1)!;
+      stagePreview(batch.id, batch.items.length === 1 && caption ? caption : mediaLabel(last.mimeType, last.name));
       const originalDraft = { text: draft, media: selectedMedia, reply: replyingTo };
       setDraft(""); setSelectedMedia([]); setPickerOpen(false); setReplyingTo(null);
       setPendingMedia(current => [...current, batch]);
@@ -1131,6 +1242,7 @@ export default function ConversationScreen() {
         draftChannel.value = { ...draftChannel.value, text: "", media: [], reply: null, batches: [...draftChannel.value.batches, batch] };
         await saveScopedConversationDraft(user.id, id, draftChannel.value);
       } catch {
+        inboxPreview.settle(id, batch.id, true);
         setDraft(originalDraft.text); setSelectedMedia(originalDraft.media); setReplyingTo(originalDraft.reply);
         setPendingMedia(current => current.filter(value => value.id !== batch.id));
         setSending(false);
@@ -1143,113 +1255,42 @@ export default function ConversationScreen() {
       return;
     }
 
-    if(pending.current&&(pending.current.body!==caption||pending.current.replyToMessageId!==replyingTo?.id)){setError('A text message is waiting for confirmation. Finish its retry before sending the next text. Your new draft is kept.');return;}
-    setSending(true);
+    if (!user?.id || !currentConversation() || draftChannel.value.text !== draft) return;
+    if (pending.current && !pending.current.retry) {
+      setError("Retry the recovered message before sending another.");
+      return;
+    }
     setError("");
-    const replyToMessageId = replyingTo?.id;
-    const candidate =
-      pending.current?.body === caption &&
-      pending.current?.replyToMessageId === replyToMessageId
-        ? pending.current
-        : {
-            id: Crypto.randomUUID(),
-            body: caption,
-            ...(replyToMessageId ? { replyToMessageId } : {}),
-          };
-    const message:PendingText={...candidate,retry:{attempts:0,nextAttemptAt:Date.now()+16_000,blocked:false}};
-    pending.current = message;setPendingTextState(message);
     const replySnapshot = replyingTo;
-    const optimistic: Message = {
-      id: message.id,
-      sender_id: user?.id ?? "",
-      body: message.body,
-      read_at: null,
-      created_at: new Date().toISOString(),
-      media_id: null,
-      media_type: null,
-      media_name: null,
-      reply_to_message_id: replySnapshot?.id ?? null,
-      reply_sender_id: replySnapshot?.sender_id ?? null,
-      reply_body: replySnapshot?.body ?? null,
-      reply_media_id: replySnapshot?.media_id ?? null,
-      reply_media_type: replySnapshot?.media_type ?? null,
-      reply_media_name: replySnapshot?.media_name ?? null,
-      reply_unsent_at: replySnapshot?.unsent_at ?? null,
-      forwarded_from_message_id: null,
-      unsent_at: null,
-      unsent_by: null,
-      pinned: false,
-      reactions: [],
-      my_reaction: null,
+    const message: PendingText = {
+      id: Crypto.randomUUID(),
+      body: caption,
+      createdAt: new Date().toISOString(),
+      ...(replySnapshot ? { replyToMessageId: replySnapshot.id } : {}),
+      retry: { attempts: 0, nextAttemptAt: Date.now(), blocked: false },
     };
+    // Consume this exact intent synchronously. A second tap on the same render
+    // sees an empty channel, and a late receipt cannot clear a newer draft.
+    draftChannel.value = { ...draftChannel.value, text: "", reply: null };
     setDraft("");
     setReplyingTo(null);
-    setData((current) => {
-      if (!current || current.messages.some((item) => item.id === optimistic.id))
-        return current;
-      return { ...current, messages: [...current.messages, optimistic] };
-    });
+    setOutgoing(current => [...current, message]);
+    stagePreview(message.id, message.body, message.createdAt);
+    const optimistic = outgoingText(message, user.id, replySnapshot);
+    setData(current => current ? { ...current, messages: [...current.messages, optimistic] } : current);
     requestAnimationFrame(latest);
-    let durable=false;
-    try {
-      if (!user?.id) throw new Error("Sign in again before sending this draft.");
-      draftChannel.value = {
-        ...draftChannel.value,
-        text: "",
-        reply: null,
-        pendingText: message,
-      };
-      await transferTextOnce(user.id,id,message,async checkScope=>{
-        await saveScopedConversationDraft(user.id, id, draftChannel.value);
-        durable=true;checkScope();
-        const payload={id:message.id,body:message.body,...(message.replyToMessageId?{replyToMessageId:message.replyToMessageId}:{})};
-        const receipt=await api<{message:{id:string}}>(`/v1/messages/threads/${id}/messages`, {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
-        checkScope();
-        if(receipt?.message?.id!==message.id)throw new Error('Message confirmation was incomplete. Your pending text is kept.');
-        await acknowledgePendingText(user.id,id,message.id);
-      });
-      if(activeDraftChannel.current!==draftChannel||activeScope.current!==scope)return;
-      pending.current = null;setPendingTextState(null);
-      draftChannel.value = { ...draftChannel.value, pendingText: null };
-      void saveScopedConversationDraft(user.id, id, draftChannel.value).catch(() => undefined);
-      void sync();
-    } catch (caught) {
-      if(activeDraftChannel.current!==draftChannel||activeScope.current!==scope)return;
-      if(caught instanceof ApiError && caught.details?.reason==='CHAT_CONTACT_BLOCKED') {
-        pending.current=null;setPendingTextState(null);setDraft('');setReplyingTo(null);
-        draftChannel.value={...draftChannel.value,text:'',reply:null,pendingText:null};
-        if(user?.id) { await acknowledgePendingText(user.id,id,message.id).catch(()=>undefined);await saveScopedConversationDraft(user.id,id,draftChannel.value).catch(()=>undefined); }
-        setData(current=>current?{...current,messages:current.messages.filter(item=>item.id!==message.id)}:current);
-        Alert.alert("Message removed",caught.message);void sync();return;
-      }
-      if(caught instanceof ApiError && caught.details?.reason==="CHAT_CONTACT_SUSPENDED") {
-        Alert.alert("Conversation paused",caught.message);
-      }
-      if(durable&&user?.id){
-        const retry={attempts:0,nextAttemptAt:Date.now()+2000,blocked:!retryableTextError(caught),error:caught instanceof Error?caught.message:'Message confirmation failed.'};
-        await updatePendingTextRetry(user.id,id,message.id,retry).catch(()=>undefined);
-        if(activeScope.current===scope){pending.current={...message,retry};setPendingTextState({...message,retry});setError(retry.blocked?retry.error:'Message saved. It will retry when connected.');void load();}
-        return;
-      }
-      pending.current=null;setPendingTextState(null);
-      setData((current) =>
-        current
-          ? { ...current, messages: current.messages.filter((item) => item.id !== message.id) }
-          : current,
-      );
-      setDraft((current) => current || caption);
-      setReplyingTo((current) => current ?? replySnapshot);
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "Message not sent. Your draft is kept.",
-      );
-    } finally {
-      if(activeDraftChannel.current===draftChannel&&activeScope.current===scope)setSending(false);
-    }
+    // LiveUpdates owns the actual transport and retries. Don't wait for disk
+    // or the network before accepting the next distinct text intent.
+    void saveConversationDraft(user.id, id, draftChannel.value, draftChannel.revision, message).catch(caught => {
+      if (!currentConversation()) return;
+      inboxPreview.settle(id, message.id, true);
+      if (activeDraftChannel.current !== draftChannel) return;
+      setOutgoing(current => current.filter(item => item.id !== message.id));
+      setData(current => current ? { ...current, messages: current.messages.filter(item => item.id !== message.id) } : current);
+      setDraft(current => current ? caption + "\n" + current : caption);
+      setReplyingTo(current => current ?? replySnapshot);
+      setError(caught instanceof Error ? caught.message : "Message not sent. Your draft is kept.");
+    });
   }
 
   async function sendVoice(mediaId: string) {
@@ -1266,6 +1307,7 @@ export default function ConversationScreen() {
     };
     try {
       if (!user?.id || !retainedVoice) throw new Error("Your voice recording could not be saved. Record it again.");
+      stagePreview(message.id,"Voice note");
       const nextVoice = { ...retainedVoice, mediaId, messageId: message.id, ...(replyToMessageId ? { replyToMessageId } : {}) };
       draftChannel.value = { ...draftChannel.value, voice: nextVoice };
       if (activeScope.current === scope) setVoiceDraft(nextVoice);
@@ -1274,6 +1316,7 @@ export default function ConversationScreen() {
       const result = await api<{ message: Record<string, unknown> }>(`/v1/messages/threads/${id}/messages`, { method: "POST", body: JSON.stringify(message) });
       confirmedVoiceNote(result, message.id);
       if (!currentConversation()) return;
+      inboxPreview.settle(id, message.id);
       if (Platform.OS !== "web" && !retainedVoice.uri.includes("/message-drafts/")) {
         localPreviews.set(mediaId, retainedVoice.uri);
       }
@@ -1304,6 +1347,7 @@ export default function ConversationScreen() {
         requestAnimationFrame(latest);
       }
     } catch (caught) {
+      if (currentConversation()) inboxPreview.settle(id,message.id,true);
       const messageText = caught instanceof ApiError ? caught.message : "Voice note not sent. Your recording is kept. Try again.";
       if (activeScope.current === scope) setError(messageText);
       throw caught instanceof ApiError ? caught : new Error(messageText);
@@ -1327,6 +1371,7 @@ export default function ConversationScreen() {
       id: message.id,
       mine,
       body: message.body,
+      storyId: message.story_id ?? null,
       mediaType: message.media_type,
       mediaName: message.media_name,
       file: message.media_id ? {id: message.media_id, mime: message.media_type || "application/octet-stream", name: message.media_name, size: message.size_bytes, local: localPreviews.get(message.media_id)} : undefined,
@@ -1334,6 +1379,7 @@ export default function ConversationScreen() {
       pinned: message.pinned,
       forwarded: Boolean(message.forwarded_from_message_id),
       missedCall: Boolean(message.missed_call_id),
+      ballot: Boolean(message.ballot),
       createdAt: message.created_at,
       pageY,
     });
@@ -1387,28 +1433,40 @@ export default function ConversationScreen() {
   function unsend(target: MessageActionTarget) {
     if (target.missedCall) return;
     setActionTarget(null);
-    Alert.alert("Unsend message?", "This removes the message for everyone in this chat.", [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Unsend for everyone",
-        style: "destructive",
-        onPress: () => {
-          void (async () => {
-            if (messageActionBusy) return;
-            setMessageActionBusy(true);
-            try {
-              await api(`/v1/messages/threads/${id}/messages/${target.id}`, { method: "DELETE" });
-              if (replyingTo?.id === target.id) setReplyingTo(null);
-              await load();
-            } catch (caught) {
-              setError(caught instanceof Error ? caught.message : "Message could not be unsent.");
-            } finally {
-              setMessageActionBusy(false);
-            }
-          })();
-        },
-      },
-    ]);
+    setDeleting(target.id);
+  }
+
+  async function confirmUnsend(target:string) {
+    if (messageActionBusy || !currentConversation()) return;
+    setMessageActionBusy(true);
+    try {
+      await api(`/v1/messages/threads/${id}/messages/${target}`, { method:"DELETE" });
+      if (!currentConversation()) return;
+      purgeInboxCopies();
+      void secureSnapshots.remove("snapshot./v1/messages/threads/" + id).catch(()=>undefined);
+      const last = data?.messages.at(-1);
+      if (last?.id === target) {
+        const key = "delete." + target;
+        stagePreview(key, removedText, last.created_at);
+        inboxPreview.settle(id,key);
+      }
+      if (replyingTo?.id === target) setReplyingTo(null);
+      setData(previous => previous && ({ ...previous,
+        pinnedMessage:previous.pinnedMessage?.id === target ? null : previous.pinnedMessage,
+        messages:previous.messages.map(row => row.id === target
+          ? normalizeMessage({id:row.id, created_at:row.created_at, sender_id:row.sender_id, body:removedText,
+            unsent_at:new Date().toISOString(), unsent_by:user?.id})!
+          : row.reply_to_message_id === target ? {...row,reply_body:removedText,reply_unsent_at:new Date().toISOString(),
+              reply_media_id:null,reply_media_type:null,reply_media_name:null} : row),
+      }));
+      setDeleting(undefined);
+      await load(undefined,true);
+    } catch (caught) {
+      setDeleting(undefined);
+      setError(caught instanceof Error ? caught.message : "Couldn’t delete this message.");
+    } finally {
+      setMessageActionBusy(false);
+    }
   }
 
   async function shareMessage(target: MessageActionTarget) {
@@ -1494,8 +1552,8 @@ export default function ConversationScreen() {
   const acknowledged = useAgentNotice(user?.id,id, Boolean(canSend && data?.thread.contactPolicy?.restricted), setAgentReminder);
   const {typing,onTyping} = useTypingPulse(id, 'direct', Boolean(data && !selecting && data.thread.status!=="DECLINED"), sync);
   const locked = !acknowledged || sending || voiceSending || actionBusy || messageActionBusy || !draftReady;
-  const peerName = data?.profile?.display_name || "Conversation";
-  const peerUserId = data?.profile?.user_id;
+  const peerUserId = data?.profile?.user_id || (!error ? header?.user_id : undefined);
+  const peerName = useNickname(peerUserId).name || data?.profile?.display_name || (!error && header?.display_name) || "Conversation";
   const handleVoiceActive = useCallback((active: boolean) => {
     if (activeScope.current !== scope) return;
     setVoiceActive(active);
@@ -1507,7 +1565,18 @@ export default function ConversationScreen() {
     if (active) requestAnimationFrame(latest);
   }, [scope, latest]);
 
-  const messageRows = data?.messages ?? EMPTY_MESSAGES;
+  const messageRows = useMemo(() => {
+    if (!data) return EMPTY_MESSAGES;
+    if (!outgoing.length) return data.messages;
+    // Server timestamps may differ from device time. Keep pending rows in
+    // tap order and reuse the same IDs when the live thread returns.
+    const rows = new Map(data.messages.map(message => [message.id, message]));
+    return [
+      ...data.messages.filter(message => !pendingIds.has(message.id)),
+      ...outgoing.map(message => rows.get(message.id) ?? outgoingText(message, user?.id ?? "",
+        message.replyToMessageId ? rows.get(message.replyToMessageId) : undefined)),
+    ];
+  }, [data, outgoing, pendingIds, user?.id]);
   // The newest item mounts first, even when older media has not measured its height.
   const {newestFirst, albums} = useMemo(() => {
     const albums = new Map<string, Message[]>();
@@ -1534,6 +1603,13 @@ export default function ConversationScreen() {
   function messagesDeleted(ids: Set<string>) {
     if (activeScope.current !== scope) return;
     setReplyingTo(reply => reply && ids.has(reply.id) ? null : reply);
+    if (data && ids.has(data.messages.at(-1)?.id ?? "")) {
+      invalidateDirect();
+      const previous = data.messages.filter(message => !ids.has(message.id)).at(-1);
+      const key = "hide." + (data.messages.at(-1)?.id ?? "");
+      stagePreview(key,previous ? messagePreview(previous) : "",previous?.created_at);
+      inboxPreview.settle(id,key);
+    }
     setData(current => current && ({
       ...current,
       messages: current.messages.filter(message => !ids.has(message.id)).map(message =>
@@ -1544,11 +1620,36 @@ export default function ConversationScreen() {
     }));
     void load();
   }
+  const vote = useCallback(async (messageId:string,choice:number) => {
+    if (!canSend || !canAttach || voting.current.has(messageId)) return;
+    voting.current.add(messageId);
+    const revision=getDeviceCacheRevision();
+    try {
+      const receipt=await api<{choice:number;correct:number|null}>(
+        `/v1/messages/threads/${id}/messages/${messageId}/vote`,
+        {method:"POST",body:JSON.stringify({choice})});
+      if (activeScope.current!==scope || revision!==getDeviceCacheRevision()) return;
+      if (receipt.choice!==choice) throw Error("Your vote was not confirmed.");
+      setData(current=>current && ({...current,messages:current.messages.map(m=>{
+        if(m.id!==messageId||!m.ballot)return m;
+        const previous=m.ballot.my_vote, votes={...m.ballot.votes};
+        if(previous!=null) votes[previous]=Math.max(0,(votes[previous]||0)-1);
+        votes[choice]=(votes[choice]||0)+1;
+        return {...m,ballot:{...m.ballot,votes,my_vote:choice,correct:receipt.correct}};
+      })}));
+      void sync();
+    } catch(e) {
+      if(activeScope.current===scope && revision===getDeviceCacheRevision()) {
+        setError(e instanceof Error ? e.message:"Couldn’t confirm your choice. Try again.");
+        void sync();
+      }
+    } finally {voting.current.delete(messageId);}
+  },[id,scope,sync,canSend,canAttach]);
   // Keep FlatList cells untouched while the composer text changes.
   const renderMessage = useCallback(({ item, index: position }: { item: Message; index: number }) => {
     const hold = (message: Message, y: number) => {
       if (selecting || message.unsent_at) holdMessage(message.id);
-      else if (pendingTextState?.id !== message.id) openActions(message, message.sender_id === user?.id, y);
+      else if (!pendingIds.has(message.id)) openActions(message, message.sender_id === user?.id, y);
     };
     const mine = item.sender_id === user?.id;
     if (item.unsent_at) {
@@ -1558,7 +1659,7 @@ export default function ConversationScreen() {
           {selecting ? <Ionicons name={selected.has(item.id) ? "checkmark-circle" : "ellipse-outline"} size={20} color={theme.brand} /> : null}
           <Ionicons name="arrow-undo-circle-outline" size={14} color={theme.textFaint} />
           <Text style={styles.unsentText}>
-            {mine ? "You unsent a message." : `${peerName} unsent a message.`}
+            This message was deleted
           </Text>
           <Text style={styles.unsentTime}>{formatMessageTime(item.created_at)}</Text>
         </Pressable>
@@ -1570,20 +1671,27 @@ export default function ConversationScreen() {
     const groupedPictures = pictureGroup.length > 1;
     const metaMessage = pictureGroup[pictureGroup.length - 1] || item;
     const showBody = shouldShowBody(item);
-    const sticker = !item.media_id && showBody ? findSticker(item.body) : undefined;
+    const sticker = !item.ballot && !item.media_id && showBody ? findSticker(item.body) : undefined;
     const visual = item.media_type?.startsWith("image/") || item.media_type?.startsWith("video/");
+    const neutral = !!item.ballot || !!visual || !!item.media_id || /(?:^|\s)(?:https?:\/\/|www\.)/i.test(item.body);
+    const tinted = mine && !neutral;
     const time = new Date(item.created_at);
     const lastTime = previous && new Date(previous.created_at);
     const breakTime = !lastTime || time.toDateString() !== lastTime.toDateString() || +time - +lastTime >= 30 * 60000;
     const next = newestFirst[position-1];
-    const endGroup = !next || next.sender_id !== item.sender_id || next.unsent_at ||
+    const startsGroup = !previous || breakTime || previous.sender_id!==item.sender_id ||
+      !!previous.unsent_at || !!item.reply_to_message_id || !!item.story_id || !!item.ballot ||
+      !!previous.ballot || +time-Date.parse(previous.created_at)>180000;
+    const endGroup = !next || next.sender_id !== item.sender_id || !!next.unsent_at ||
+      !!next.reply_to_message_id || !!next.story_id || !!item.ballot || !!next.ballot ||
+      pendingIds.has(next.id) || new Date(next.created_at).toDateString()!==time.toDateString() ||
       Date.parse(next.created_at) - Date.parse(metaMessage.created_at) > 180000;
     const replyOwner = item.reply_sender_id === user?.id ? "You" : peerName;
     const replyFallback = item.reply_media_id
       ? mediaLabel(item.reply_media_type, item.reply_media_name)
       : "";
     const replyText = item.reply_unsent_at
-      ? "Message unsent"
+      ? "This message was deleted"
       : item.reply_body &&
           item.reply_body !== "Attachment" &&
           item.reply_body !== replyFallback
@@ -1595,7 +1703,7 @@ export default function ConversationScreen() {
       <SwipeReplyMessage
         reduceMotion={reduced}
         mine={mine}
-        disabled={messageActionBusy || selecting || pendingTextState?.id === item.id}
+        disabled={messageActionBusy || selecting || pendingIds.has(item.id)}
         selecting={selecting}
         selected={selected.has(item.id)}
         onSelect={() => selectDirectItem(setSelected, item.id)}
@@ -1609,38 +1717,52 @@ export default function ConversationScreen() {
         <View style={[styles.messageRow, mine ? styles.messageRowMine : styles.messageRowOther]}>
           {item.story_id && !item.unsent_at ? <StoryQuote id={item.story_id} mine={mine} /> : null}
           {item.reply_to_message_id ? (
-            <View style={[styles.replyContext, mine && styles.messageRowMine]}>
-              <View style={styles.replyLabel}>
-                <Ionicons name="arrow-undo-outline" size={13} color={theme.textMuted} />
-                <Text numberOfLines={1} style={styles.replyAuthor}>
-                  {mine ? "You replied to " : peerName + " replied to "}{item.reply_sender_id === item.sender_id ? mine ? "yourself" : "themselves" : replyOwner === "You" ? "you" : replyOwner}
-                </Text>
-              </View>
-              <View style={styles.replyQuote}><Text numberOfLines={2} style={styles.replyText}>{replyText}</Text></View>
+            <View style={{ maxWidth: 268 }}>
+              <ReplyCard
+                author={item.reply_sender_id === item.sender_id ? (mine ? "You" : peerName) : replyOwner}
+                body={replyText}
+                mediaId={item.reply_unsent_at ? null : item.reply_media_id}
+                mime={item.reply_media_type}
+                local={item.reply_media_id ? localPreviews.get(item.reply_media_id) : undefined}
+              />
             </View>
           ) : null}
           <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleOther,
-            visual && styles.mediaBubble, sticker && !item.forwarded_from_message_id && styles.stickerBubble]}>
+            !startsGroup && (mine ? {borderTopRightRadius:6}:{borderTopLeftRadius:6}),
+            endGroup && (mine ? {borderBottomRightRadius:16}:{borderBottomLeftRadius:16}),
+            !!item.ballot && {width:294,gap:9},
+            neutral && { backgroundColor: theme.surface },
+            visual && styles.mediaBubble,
+            visual && !showBody && !item.forwarded_from_message_id && styles.bareMedia,
+            sticker && !item.forwarded_from_message_id && styles.stickerBubble]}>
             {item.forwarded_from_message_id ? (
               <View style={styles.forwardedLine}>
-                <Ionicons name="arrow-redo-outline" size={12} color={mine ? "rgba(255,255,255,0.75)" : theme.textMuted} />
-                <Text style={[styles.forwardedText, mine && styles.forwardedTextMine]}>Forwarded</Text>
+                <Ionicons name="arrow-redo-outline" size={12} color={tinted ? "rgba(255,255,255,0.75)" : theme.textMuted} />
+                <Text style={[styles.forwardedText, tinted && styles.forwardedTextMine]}>Forwarded</Text>
               </View>
             ) : null}
             {groupedPictures ? (
-              <PictureGroup previews={localPreviews} onSelect={hold} messages={pictureGroup} mine={mine} />
+              <PictureGroup previews={localPreviews} onSelect={hold} messages={pictureGroup} mine={tinted} />
             ) : item.media_id && item.media_type ? (
-              <MessageMedia local={item.media_id ? localPreviews.get(item.media_id) : undefined} message={item} mine={mine} onLongPress={event => hold(item, event.nativeEvent.pageY)} />
+              <MessageMedia local={item.media_id ? localPreviews.get(item.media_id) : undefined} message={item} mine={tinted} onLongPress={event => hold(item, event.nativeEvent.pageY)} />
             ) : null}
-            {item.missed_call_id ? (
+            {item.ballot ? <>
+              <View style={{flexDirection:"row",alignItems:"center",gap:6}}>
+                <Ionicons name={item.ballot.quiz?"help-circle-outline":"stats-chart-outline"} size={17} color={theme.accentText}/>
+                <Text style={{fontFamily:theme.font.semibold,fontSize:12,color:theme.accentText}}>{item.ballot.quiz?"Quiz":"Poll"}</Text>
+              </View>
+              <Text style={{fontSize:16,lineHeight:22,fontFamily:theme.font.semibold,color:theme.text}}>{item.body}</Text>
+              <BallotResults item={item.ballot} disabled={selecting||!canSend||!canAttach}
+                vote={choice=>void vote(item.id,choice)} hold={event=>hold(item,event.nativeEvent.pageY)}/>
+            </> : item.missed_call_id ? (
               <View style={{ flexDirection: "row", gap: 9, alignItems: "center" }}>
-                <Ionicons name="call-outline" size={19} color={mine ? "#fff" : theme.error} />
+                <Ionicons name="call-outline" size={19} color={tinted ? "#fff" : theme.error} />
                 <Text style={{ fontFamily: theme.font.semibold, color: mine ? "#fff" : theme.text }}>
                   {mine ? "No answer" : "Missed voice call"}
                 </Text>
               </View>
             ) : sticker ? <DirectSticker sticker={sticker} /> : showBody ? (
-              <View style={visual ? styles.mediaBody : null}><MessageBody body={item.body} mine={mine} /><LinkPreview text={item.body} mine={mine} /></View>
+              <View style={visual ? styles.mediaBody : null}><MessageBody body={item.body} mine={tinted} /><LinkPreview text={item.body} mine={tinted} /></View>
             ) : null}
           </View>
           {item.reactions?.length ? (
@@ -1653,29 +1775,41 @@ export default function ConversationScreen() {
               ))}
             </Pressable>
           ) : null}
-          {endGroup || item.edited_at || item.pinned || pendingTextState?.id === item.id ? <View style={[styles.messageMeta, mine && styles.messageMetaMine]}>
+          {endGroup || item.edited_at || item.pinned || pendingIds.has(item.id) ? <View style={[styles.messageMeta, mine && styles.messageMetaMine]}>
             {item.pinned ? <Ionicons name="pin" size={11} color={theme.textFaint} /> : null}
             <Text style={styles.messageTime}>{item.edited_at ? "Edited · " : ""}{formatMessageTime(metaMessage.created_at)}</Text>
-            {mine ? <Ionicons name={pendingTextState?.id===metaMessage.id?'time-outline':metaMessage.read_at ? "checkmark-done" : "checkmark"} size={14} color={metaMessage.read_at ? theme.deepBrand : theme.textFaint} /> : null}
+            {mine ? <Receipt pending={pendingIds.has(metaMessage.id)} readAt={metaMessage.read_at} deliveredAt={metaMessage.delivered_at} /> : null}
           </View> : null}
         </View>
       </SwipeReplyMessage>
       </Arrival>
     );
-  }, [newestFirst, albums, localPreviews, reduced, user?.id, messageActionBusy, openActions, peerName, pendingTextState?.id, styles, theme, beginReply, holdMessage, selecting, selected]);
+  }, [newestFirst, albums, localPreviews, reduced, vote,canSend,canAttach, user?.id, messageActionBusy, openActions, peerName, pendingIds, styles, theme, beginReply, holdMessage, selecting, selected]);
 
 
   return (
-    <SafeAreaView edges={["top", "bottom"]} style={styles.screen}>
+    <SafeAreaView edges={keyboardVisible?["top"]:["top","bottom"]} style={styles.screen}>
       <BlurTargetView ref={blurTargetRef} style={styles.screen}>
       <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={0}>
         <View style={styles.shell}>
+          <ChatBackdrop />
           {selecting ? <DirectSelectionBar selected={selected} setSelected={setSelected} items={messageRows}
             threadId={id} onDeleted={messagesDeleted}
             onActions={single && !single.unsent_at ? () => openActions(single, single.sender_id === user?.id, 240) : undefined} />
-          : <DirectHeader threadId={canSend && canAttach ? id : undefined} name={peerName} userId={peerUserId} imageUrl={data?.profile?.profile_image_url}
+          : <DirectHeader threadId={canSend && canAttach ? id : undefined} name={peerName} userId={peerUserId} imageUrl={data ? data.profile.profile_image_url : !error ? header?.profile_image_url : null}
+              loading={!data && !header && !error}
+              muted={!!data?.thread.muted} muteBusy={muteBusy} toggleMute={()=>void updateNotifications(!!data?.thread.muted)}
               compact={compact} incoming={incoming} onChanged={()=>void load()}/>}
 
+          {muteRetry && <View style={styles.errorBar}>
+            <Text accessibilityRole="alert" style={styles.errorText}>{muteRetry.message}</Text>
+            <Pressable accessibilityRole="button" style={styles.errorAction} onPress={()=>void updateNotifications(muteRetry.enabled)}>
+              <Text style={{fontFamily:theme.font.semibold,color:theme.deepBrand}}>Retry</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Dismiss" style={styles.errorAction} onPress={()=>retryMute(undefined)}>
+              <Ionicons name="close" size={18} color={theme.deepBrand}/>
+            </Pressable>
+          </View>}
           {error ? (
             <View style={styles.errorBar}>
               <Text accessibilityRole="alert" numberOfLines={2} style={styles.errorText}>{error}</Text>
@@ -1687,7 +1821,6 @@ export default function ConversationScreen() {
 
           {!data ? <ConversationSkeleton /> : (
             <View style={{ flex: 1 }}>
-            <ChatBackdrop />
             <FlatList
               inverted
               ref={listRef}
@@ -1745,13 +1878,18 @@ export default function ConversationScreen() {
               )}
               ListHeaderComponent={pendingMedia.length || voiceSending || pendingTextState ? (
                 <View style={styles.pendingList}>
-                  {pendingTextState&&!sending?<View style={{alignSelf:'flex-end',maxWidth:300,gap:4}}>
-                    {!data?.messages.some(message=>message.id===pendingTextState.id)?<Text style={{fontFamily:theme.font.body,color:theme.text}}>{pendingTextState.body}</Text>:null}
+                  {pendingTextState && (!pendingTextState.retry || pendingTextState.retry.blocked || pendingTextState.retry.attempts > 0) && !sending ? <View style={{alignSelf:'flex-end',maxWidth:300,gap:4}}>
+                    {!pendingIds.has(pendingTextState.id) && !data?.messages.some(message=>message.id===pendingTextState.id)?<Text style={{fontFamily:theme.font.body,color:theme.text}}>{pendingTextState.body}</Text>:null}
                     <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Text accessibilityLiveRegion="polite" style={{flex:1,fontFamily:theme.font.body,color:theme.textMuted,fontSize:12}}>{pendingTextState.retry&&!pendingTextState.retry.blocked?'Waiting for confirmation':'Message needs attention'}</Text><RetryIconButton label="Retry sending message" busy={actionBusy} onPress={()=>void retryPendingText()} /></View>
                     {pendingTextState.retry?.blocked&&pendingTextState.retry.error?<Text style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:12}}>{pendingTextState.retry.error}</Text>:null}
                     {pendingTextState.retry?.blocked?<Pressable accessibilityRole="button" disabled={actionBusy} onPress={editPendingText} style={{minHeight:44,justifyContent:'center'}}><Text style={{fontFamily:theme.font.semibold,color:theme.deepBrand}}>Edit as new draft</Text></Pressable>:null}
                   </View>:null}
-                  {voiceSending&&voiceDraft&&!data?.messages.some(message=>message.id===voiceDraft.messageId)?<View style={{alignSelf:'flex-end',width:240,borderRadius:18,padding:12,backgroundColor:theme.deepBrand}}><VoicePlayback uri={voiceDraft.uri} compact mine/><Text accessibilityLiveRegion="polite" style={{color:'#FFFFFF',fontFamily:theme.font.body,fontSize:11,marginTop:4}}>Sending voice note…</Text></View>:null}
+                  {voiceSending && voiceDraft && !data?.messages.some(message=>message.id===voiceDraft.messageId) ? (
+                    <View style={{alignSelf:"flex-end",width:248,borderRadius:18,padding:10,backgroundColor:theme.surface}}>
+                      <VoicePlayback uri={voiceDraft.uri} compact />
+                      <View style={{alignSelf:"flex-end"}}><Receipt pending /></View>
+                    </View>
+                  ) : null}
                   {pendingMedia.map((batch) => (
                     <PendingMediaBubble key={batch.id} batch={batch} onRetry={() => void processMediaBatch(batch)} />
                   ))}
@@ -1791,22 +1929,13 @@ export default function ConversationScreen() {
               {draftWarning ? <Text accessibilityRole="alert" style={{ color: theme.error, fontFamily: theme.font.body, fontSize: 12, padding: 10 }}>{draftWarning}</Text> : null}
               {!draftReady && draftWarning ? <Pressable accessibilityRole="button" onPress={() => setDraftRetry(value => value + 1)} style={{ padding: 12 }}><Text style={{ color: theme.accentText }}>Retry draft recovery</Text></Pressable> : null}
               {replyingTo ? (
-                <View style={styles.replyDraft}>
-                  <View style={styles.replyDraftAccent} />
-                  <View style={styles.replyDraftCopy}>
-                    <Text style={styles.replyDraftTitle}>Replying to {replyingTo.sender_id === user?.id ? "yourself" : peerName}</Text>
-                    <Text numberOfLines={1} style={styles.replyDraftText}>{messagePreview(replyingTo)}</Text>
-                  </View>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Cancel reply"
-                    disabled={sending}
-                    onPress={() => setReplyingTo(null)}
-                    style={styles.replyDraftClose}
-                  >
-                    <Ionicons name="close" size={19} color={theme.textMuted} />
-                  </Pressable>
-                </View>
+                <ReplyCard
+                  author={"Replying to " + (replyingTo.sender_id === user?.id ? "yourself" : peerName)}
+                  body={messagePreview(replyingTo)} mime={replyingTo.media_type}
+                  mediaId={replyingTo.unsent_at ? null : replyingTo.media_id}
+                  local={replyingTo.media_id ? localPreviews.get(replyingTo.media_id) : undefined}
+                  disabled={sending} clear={() => setReplyingTo(null)}
+                />
               ) : null}
               <SelectedMediaPreview
                 items={selectedMedia}
@@ -1814,6 +1943,15 @@ export default function ConversationScreen() {
               />
               {pickerOpen && !voiceActive ? (
                 <ScrollView style={styles.pickerMenu} keyboardShouldPersistTaps="handled">
+                  {data?.thread.ballots && <View style={{flexDirection:"row",gap:6,paddingHorizontal:7,paddingTop:6}}>
+                    {(["poll","quiz"] as const).map(mode=>
+                      <Pressable key={mode} accessibilityRole="button" disabled={locked}
+                        onPress={()=>{setPickerOpen(false);createBallot(mode);}}
+                        style={({pressed})=>[styles.pickerAction,{backgroundColor:theme.surfaceTint,minHeight:46},pressed&&styles.pressed]}>
+                        <Ionicons name={mode==="quiz"?"help-circle-outline":"stats-chart-outline"} color={theme.accentText} size={20}/>
+                        <Text style={styles.pickerActionTitle}>{mode==="quiz"?"Quiz":"Poll"}</Text>
+                      </Pressable>)}
+                  </View>}
                   <ReactionTray onSticker={text => {
                     setDraft(old => (old ? old + " " : "") + text);
                     setPickerOpen(false);
@@ -1837,7 +1975,7 @@ export default function ConversationScreen() {
                 {!voiceActive ? (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={pickerOpen ? "Close media menu" : "Add a sticker, GIF, picture, video or document"}
+                    accessibilityLabel={pickerOpen ? "Close media menu" : "Add a file, poll, quiz, sticker or GIF"}
                     disabled={!canAttach || actionBusy}
                     onPress={() => { Keyboard.dismiss(); setPickerOpen((value) => !value); }}
                     style={({ pressed }) => [styles.plusButton, (!canAttach || actionBusy) && styles.disabled, pressed && styles.pressed]}
@@ -1915,6 +2053,23 @@ export default function ConversationScreen() {
           void sync();
         }} />}
       {reactors && data?.messages.some(m=>m.id===reactors&&!m.unsent_at) && <ReactionPeople key={reactors} path={`/v1/messages/threads/${id}/messages/${reactors}/reactions`} close={()=>seeReactions(undefined)}/>}
+      {ballotMode && canSend && data?.thread.ballots && <DirectBallotDraft quiz={ballotMode==="quiz"}
+        panel={(children,busy)=><CirclePanel busy={busy} title={ballotMode==="quiz"?"Create quiz":"Create poll"}
+          close={()=>createBallot(undefined)}>{children}</CirclePanel>}
+        send={async payload=>{
+          if(locked||!canAttach) throw Error("The conversation is unavailable.");
+          const revision=getDeviceCacheRevision();
+          const receipt=await api<{message:{id:string}}>(`/v1/messages/threads/${id}/messages`,{
+            method:"POST",body:JSON.stringify({...payload,replyToMessageId:replyingTo?.id})});
+          if(receipt.message.id!==payload.id)throw Error("Send again to check delivery.");
+          if(activeScope.current!==scope||revision!==getDeviceCacheRevision())return;
+          createBallot(undefined);setReplyingTo(null);atBottom.current=true;
+          await load(undefined,true);
+          requestAnimationFrame(latest);
+        }}/>}
+      {deleting && <MessageDelete count={1} everyone busy={messageActionBusy}
+        cancel={() => { if (!messageActionBusy) setDeleting(undefined); }}
+        remove={() => void confirmUnsend(deleting)} />}
       <MessageActionOverlay
         target={actionTarget && data?.messages.some(m => m.id === actionTarget.id && !m.unsent_at) ? actionTarget : null}
         peerName={peerName}
@@ -1928,7 +2083,7 @@ export default function ConversationScreen() {
         onSelect={target => { setActionTarget(null); setSelected(new Set([target.id])); }}
         onEdit={target => {
           setActionTarget(null);
-          if (target.missedCall || target.file || target.mediaType) return;
+          if (target.ballot || target.missedCall || target.file || target.mediaType) return;
           if (canSend && canAttach) edit(messageRows.find(message => message.id === target.id));
           else setError("Editing is unavailable until this chat is active.");
         }}
@@ -2049,7 +2204,7 @@ const createStyles = (theme: Theme) => StyleSheet.create({
   errorBar: { marginHorizontal: 12, marginTop: 8, minHeight: 44, borderRadius: 12, paddingLeft: 12, flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: theme.surfaceMuted },
   errorText: { flex: 1, color: theme.error, fontFamily: theme.font.body, fontSize: 12, lineHeight: 17 },
   errorAction: { width: 42, height: 42, alignItems: "center", justifyContent: "center" },
-  messages: { paddingHorizontal: 12, paddingVertical: 12, gap: 6 },
+  messages: { paddingHorizontal: 12, paddingVertical: 12, gap: 3 },
   messagesEmpty: { flexGrow: 1 },
   topNotices: { gap: 10, alignItems: "center", marginBottom: 4 },
   earlierButton: { minHeight: 38, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 12, borderRadius: 19, backgroundColor: theme.surfaceMuted },
@@ -2062,21 +2217,20 @@ const createStyles = (theme: Theme) => StyleSheet.create({
   emptyBody: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 13, lineHeight: 20, textAlign: "center" },
   dateDivider: { alignSelf: "center", paddingVertical: 5, marginVertical: 12, paddingHorizontal: 12, borderRadius: 12, backgroundColor: theme.surface, color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 12 },
   jump: { position: "absolute", right: 14, bottom: 12, width: 44, height: 44, borderRadius: 22, borderWidth: 1, borderColor: theme.border, backgroundColor: theme.surface, alignItems: "center", justifyContent: "center" },
-  mediaBubble: { padding: 2, paddingHorizontal: 2, paddingVertical: 2, overflow: "hidden" },
+  mediaBubble: { paddingHorizontal: 4, paddingVertical: 4, overflow: "hidden" },
+  bareMedia: { paddingHorizontal: 0, paddingVertical: 0, backgroundColor: "transparent" },
   mediaBody: { paddingHorizontal: 12, paddingVertical: 8 },
   stickerBubble: { paddingHorizontal: 0, paddingVertical: 0, backgroundColor: "transparent" },
   inputPill: { flex: 1, minHeight: 44, flexDirection: "row", alignItems: "flex-end", borderRadius: 22, borderColor: theme.border, borderWidth: 1, backgroundColor: theme.surface, paddingRight: 3 },
-  replyContext: { gap: 4, marginTop: 4, marginBottom: -3 },
-  replyLabel: { flexDirection: "row", alignItems: "center", gap: 4, marginHorizontal: 4 },
   messageRow: { maxWidth: "84%", gap: 3 },
   messageRowMine: { alignSelf: "flex-end", alignItems: "flex-end" },
   messageRowOther: { alignSelf: "flex-start", alignItems: "flex-start" },
-  bubble: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 19, minHeight: 40, maxWidth: "100%" },
+  bubble: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 18, minHeight: 36, maxWidth: "100%" },
   bubbleMine: { backgroundColor: theme.deepBrand, borderBottomRightRadius: 6 },
   bubbleOther: { backgroundColor: theme.surfaceRaised, borderBottomLeftRadius: 6 },
   messageText: { color: theme.text, fontFamily: theme.font.body, fontSize: 14.5, lineHeight: 20, flexShrink: 1, maxWidth: "100%" },
   messageTextMine: { color: "#FFFFFF" },
-  messageMeta: { flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 3 },
+  messageMeta: { flexDirection: "row", alignItems: "center", gap: 2, paddingHorizontal: 3, marginBottom:4 },
   messageMetaMine: { justifyContent: "flex-end" },
   messageTime: { color: theme.textFaint, fontFamily: theme.font.body, fontSize: 10 },
   pictureGroup: { width: 230, flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 5 },
@@ -2098,8 +2252,8 @@ const createStyles = (theme: Theme) => StyleSheet.create({
   mediaErrorMine: { color: "#FFE5DC" },
   pendingList: { gap: 12, paddingTop: 4 },
   pendingRow: { alignSelf: "flex-end", maxWidth: "82%", alignItems: "flex-end", gap: 4 },
-  pendingBubble: { minWidth: 190, maxWidth: 250, padding: 8, borderRadius: 18, borderBottomRightRadius: 6, backgroundColor: theme.deepBrand, gap: 7 },
-  pendingCaption: { color: "#FFFFFF", fontFamily: theme.font.body, fontSize: 14, lineHeight: 20 },
+  pendingBubble: { minWidth: 190, maxWidth: 250, padding: 4, borderRadius: 18, backgroundColor: theme.surface, gap: 7 },
+  pendingCaption: { color: theme.text, paddingHorizontal: 8, paddingBottom: 5, fontFamily: theme.font.body, fontSize: 14, lineHeight: 20 },
   pendingGrid: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
   pendingTile: { width: 108, height: 86, borderRadius: 10, overflow: "hidden", backgroundColor: theme.surfaceMuted },
   pendingImage: { width: "100%", height: "100%" },
@@ -2108,9 +2262,8 @@ const createStyles = (theme: Theme) => StyleSheet.create({
   pendingMore: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.52)" },
   pendingMoreText: { color: "#FFFFFF", fontFamily: theme.font.bold, fontSize: 22 },
   pendingStatusRow: { flexDirection: "row", alignItems: "center", gap: 4, maxWidth: 250, paddingHorizontal: 3 },
-  pendingStatus: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 10 },
   pendingError: { flex: 1, color: theme.error, fontFamily: theme.font.body, fontSize: 10 },
-  composerDock: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border, paddingHorizontal: 10, paddingTop: 8, paddingBottom: 6, backgroundColor: theme.canvas, gap: 7 },
+  composerDock: { paddingHorizontal: 10, paddingTop: 8, paddingBottom: 6, backgroundColor: "transparent", gap: 7 },
   pickerMenu: { maxHeight: 284, borderRadius: 20, padding: 10, backgroundColor: theme.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.border },
   pickerAction: { flex: 1, minHeight: 56, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, borderRadius: 14 },
   pickerActionTitle: { color: theme.text, fontFamily: theme.font.semibold, fontSize: 13 },
@@ -2150,21 +2303,12 @@ const createStyles = (theme: Theme) => StyleSheet.create({
   forwardedLine: { flexDirection: "row", alignItems: "center", gap: 4, marginBottom: 4 },
   forwardedText: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 10 },
   forwardedTextMine: { color: "rgba(255,255,255,0.74)" },
-  replyQuote: { maxWidth: 248, borderRadius: 19, paddingHorizontal: 13, paddingVertical: 9, backgroundColor: theme.surfaceMuted },
-  replyAuthor: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 12, flexShrink: 1 },
-  replyText: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 14, lineHeight: 18 },
   reactionSummary: { flexDirection: "row", alignItems: "center", gap: 3, marginTop: -2 },
   reactionSummaryMine: { justifyContent: "flex-end" },
   reactionChip: { minHeight: 24, flexDirection: "row", alignItems: "center", gap: 2, paddingHorizontal: 6, borderRadius: 12, backgroundColor: theme.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.border },
   reactionChipMine: { borderColor: theme.deepBrand },
   reactionChipEmoji: { fontSize: 13 },
   reactionCount: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 9 },
-  replyDraft: { minHeight: 48, flexDirection: "row", alignItems: "stretch", gap: 8, borderRadius: 12, paddingLeft: 9, backgroundColor: theme.surfaceMuted, overflow: "hidden" },
-  replyDraftAccent: { width: 3, backgroundColor: theme.deepBrand, borderRadius: 2, marginVertical: 8 },
-  replyDraftCopy: { flex: 1, minWidth: 0, justifyContent: "center", gap: 1, paddingVertical: 6 },
-  replyDraftTitle: { color: theme.deepBrand, fontFamily: theme.font.semibold, fontSize: 11 },
-  replyDraftText: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 11 },
-  replyDraftClose: { width: 42, alignItems: "center", justifyContent: "center" },
   modalBackdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.34)" },
   modalSheet: { maxHeight: "72%", borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 16, paddingBottom: 18, backgroundColor: theme.canvas },
   reportSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 16, paddingBottom: 24, backgroundColor: theme.canvas },

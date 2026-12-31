@@ -1,3 +1,4 @@
+import {redactPost,groupEvents} from "../lib/group-history";
 import { inboxTag, mentionedMember } from "../lib/group-mentions";
 import { closedGroupsSoon, openGroupsOnly, withoutClosed } from "../lib/closed-groups";
 import { groupEngagementRoutes, engagementFields,validQuote } from "./group-engagement";
@@ -22,8 +23,8 @@ const fields = sql`g.id,g.name,g.owner,g.description,g.guidelines,g.kind,g.priva
  case when not g.private or m.state='joined' then g.cover_media_id end cover_media_id,
  (select count(*)::int from app_private.circle_members n where n.circle_id=g.id and n.state='joined') members`;
 const validJoin = z.object({ invite: z.string().uuid().optional() }).strict();
-const visible = (me: string, alias: SQL = sql`a`) =>
-  sql`${alias}.deleted_at is null and not exists(
+const visible = (me: string, alias: SQL = sql`a`,history=false) =>
+  sql`${history?sql``:sql`${alias}.deleted_at is null and`} not exists(
     select 1 from public.user_blocks b where (b.blocker_id=${me}::uuid and b.blocked_id=${alias}.author)
       or (b.blocked_id=${me}::uuid and b.blocker_id=${alias}.author))
     and not exists(select 1 from app_private.circle_hidden h where h.message_id=${alias}.id and h.user_id=${me}::uuid)`;
@@ -93,8 +94,9 @@ circleRoutes.get("/:id", async (c) => {
   const focus = c.req.query("post") ? id(c.req.query("post")!) : null;
   const before = c.req.query("before") ? id(c.req.query("before")!) : null;
   const thread = c.req.query("replies") ? id(c.req.query("replies")!) : null;
+  const history=c.req.query("timeline")==="yes" && c.req.query("files")!=="yes";
   const posts = await db.execute(sql`
-    select ${c.req.query("thread")==="yes"?engagementFields(false,u.id):sql``} ${groupQuiz(false,u.id)} case when a.author=${u.id}::uuid then a.request_id end request_id,a.id,a.author,a.created_at,a.edited_at,a.body,a.is_kira,case when a.is_kira then 'Kira' else p.display_name end display_name,case when not a.is_kira then p.profile_image_url end avatar,a.kind,a.answer,a.options,
+    select a.deleted_at is not null as removed, a.by_admin, ${c.req.query("thread")==="yes"?engagementFields(false,u.id):sql``} ${groupQuiz(false,u.id)} case when a.author=${u.id}::uuid then a.request_id end request_id,a.id,a.author,a.created_at,a.edited_at,a.body,a.is_kira,case when a.is_kira then 'Kira' else p.display_name end display_name,case when not a.is_kira then p.profile_image_url end avatar,a.kind,a.answer,a.options,
       f.id media_id,f.content_type,f.original_name,f.size_bytes,
       r.id reply_to,left(r.body,160) reply_body,rf.id reply_media_id,rf.content_type reply_media_type,case when r.is_kira then 'Kira' else rp.display_name end reply_author,
       (select count(*)::int from app_private.circle_messages z where z.circle_id=a.circle_id and z.reply_to=a.id and ${visible(u.id, sql`z`)}) replies,
@@ -108,7 +110,7 @@ circleRoutes.get("/:id", async (c) => {
     left join app_private.circle_messages r on r.id=a.reply_to and r.circle_id=a.circle_id and ${visible(u.id, sql`r`)}
     left join public.media_objects rf on rf.id=r.media_id and rf.owner_user_id=r.author and rf.institution_id=g.institution_id and rf.kind='message' and rf.deleted_at is null
     left join public.profiles rp on rp.user_id=r.author and rp.deleted_at is null and rp.university_id=g.institution_id
-    where a.circle_id=${group.id}::uuid and ${visible(u.id)} and (${focus}::uuid is null or a.id=${focus}::uuid)
+    where a.circle_id=${group.id}::uuid and ${visible(u.id,sql`a`,history)} and (${focus}::uuid is null or a.id=${focus}::uuid)
       and (not ${c.req.query("files") === "yes"} or f.id is not null) and (${thread}::uuid is null or r.id=${thread}::uuid)
       and (${before}::uuid is null or (a.created_at,a.id)<(select b.created_at,b.id from app_private.circle_messages b where b.id=${before}::uuid and b.circle_id=a.circle_id))
     order by a.created_at desc,a.id desc limit 60`);
@@ -120,7 +122,8 @@ circleRoutes.get("/:id", async (c) => {
           )
         ).rows
       : [];
-  return c.json({ group: { ...group, quiz_enabled: true, admin_assignment: true }, posts: posts.rows.reverse(), requests });
+  const events=history&&!focus&&!thread?await groupEvents(c.env,false,group.id,u.id,u.universityId!,posts.rows,before):[];
+  return c.json({ group: { ...group, quiz_enabled: true, admin_assignment: true }, events, posts: posts.rows.map(row=>redactPost(row,false)).reverse(), requests });
 });
 circleRoutes.post("/:id/settings", async (c) => {
   const u = currentUser(c),
@@ -338,7 +341,7 @@ circleRoutes.post("/:id/delete", async (c) => {
   audit as (insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome,metadata)
    select ${u.id}::uuid,institution_id,'circle.messages.deleted','circle',${target},'succeeded',jsonb_build_object('messages',jsonb_agg(id))
    from permitted group by institution_id)
- update app_private.circle_messages a set body='',kind='message',media_id=null,reply_to=null,answer=null,options='[]',deleted_at=now()
+ update app_private.circle_messages a set by_admin=a.author<>${u.id}::uuid,body='',kind='message',media_id=null,reply_to=null,answer=null,options='[]',deleted_at=now()
  from permitted p where a.id=p.id returning a.id`,
     ),
   );

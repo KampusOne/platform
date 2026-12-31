@@ -105,10 +105,15 @@ describe("website team directory", () => {
     expect(publicList.members[1]).not.toHaveProperty("published");
     const picture = await get("team/photo/" + member.photo);
     expect(picture.headers.get("Content-Type")).toBe("image/jpeg");
-    expect(picture.headers.get("Cache-Control")).toContain("no-store");
+    expect(picture.headers.get("Cache-Control")).toContain("must-revalidate");
+    const validatePhoto = () => app.request("/v1/website/team/photo/" + member.photo, {
+      headers: { "If-None-Match": picture.headers.get("ETag")! }
+    }, env);
+    expect((await validatePhoto()).status).toBe(304);
     expect((await picture.arrayBuffer()).byteLength).toBe(atob(jpeg).length);
     const next = await read();
     expect((await write({ revision: next.revision, id: member.id }, "DELETE")).status).toBe(200);
+    expect((await validatePhoto()).status).toBe(404);
     expect((await get("team/photo/" + member.photo)).status).toBe(404);
     expect(files.size).toBe(1);
     expect(state.audit).toHaveBeenCalledTimes(3);

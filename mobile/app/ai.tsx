@@ -350,6 +350,10 @@ function AccountAI() {
       setNow(Date.now());
       setStatusMisses(0);
       setStatus(result);
+      if(user?.id){
+        const paid=currentPlan(result.subscription,Date.now());
+        void writeCache("kira-plans."+user.id+".badge",paid==="pro"?"Pro":paid==="standard"?"Standard":"",300000).catch(()=>undefined);
+      }
       if(!tierChosen.current||result.tier!=="pro")setTier(result.tier);
       setLimit(previous=>{
         if(!previous)return;
@@ -804,7 +808,7 @@ function AccountAI() {
   const feedbackButton=(name:ComponentProps<typeof Ionicons>['name'],label:string,onPress:()=>void)=>(
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
       style={({pressed})=>({height:44,width:44,alignItems:'center',justifyContent:'center',opacity:pressed?0.45:1})}>
-      <Ionicons name={name} size={15} color={name.endsWith('-outline') ? theme.textMuted : clay}/>
+      <Ionicons name={name} size={/happy|sad/.test(name)?19:15} color={name.endsWith('-outline') ? theme.textMuted : clay}/>
     </Pressable>
   );
   const renderUser=(question:string,file?:StagedAttachment,isPending=false)=><View style={{alignSelf:'flex-end',...(file?{width:'90%' as const}:{}),maxWidth:'90%',marginTop:22,marginBottom:18}}>{file?<AttachmentPreview file={file} variant="message" uploading={isPending&&requestStage==='uploading'} onOpen={()=>void openFile(file)}/>:null}{question?<View style={{backgroundColor:theme.sand,borderRadius:19,borderBottomRightRadius:5,paddingHorizontal:16,paddingVertical:12}}><Text selectable style={text}>{question}</Text></View>:null}</View>;
@@ -815,7 +819,7 @@ function AccountAI() {
         {iconButton('arrow-back','Go back',()=>router.canGoBack()?router.back():router.replace('/(tabs)'))}
         <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={{color:theme.text,fontFamily:theme.font.displayStrong,fontSize:23,flex:1}}>Kira</Text>
         {loaded&&(turns.length>0||pending)?iconButton(workspace==='ask'?'book-outline':'chatbubble-outline',workspace==='ask'?'Switch to Study':'Switch to Chat',()=>void switchWorkspace(workspace==='ask'?'study':'ask'),busy):null}
-        <Pressable accessibilityRole="button" accessibilityLabel={`Kira mode: ${tier==='pro'?'Pro':'Standard'}`} onPress={()=>setSheet('plans')} disabled={busy} style={{flexDirection:'row',alignItems:'center',padding:12,gap:5}}><Text style={{...muted,color:theme.text}}>{tier==='pro'?'Pro':'Standard'}</Text><Ionicons name="chevron-down" size={14} color={theme.textMuted}/></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Kira mode: ${status||tier==='pro'?(tier==='pro'?'Pro':'Standard'):'Kira'}`} onPress={()=>setSheet('plans')} disabled={busy} style={{flexDirection:'row',alignItems:'center',padding:12,gap:5}}><Text style={{...muted,color:theme.text}}>{status||tier==='pro'?(tier==='pro'?'Pro':'Standard'):'Kira'}</Text><Ionicons name="chevron-down" size={14} color={theme.textMuted}/></Pressable>
         {iconButton('time-outline','Conversation history',()=>{setSearch("");setSheet('history');void loadHistory('',0);},busy)}
         {iconButton('create-outline','New conversation',newConversation,busy||!loaded)}
       </View>
@@ -841,7 +845,7 @@ function AccountAI() {
             {turn.personal==="alarm" && smallButton("View alarms",()=>router.push("/alarms"))}
             {turn.personal==="class" && smallButton("View timetable",()=>router.push("/(tabs)/timetable"))}
             {turn.notebookId && smallButton("Open note",()=>router.push({pathname:"/notebooks",params:{book:turn.notebookId}}))}
-            {!turn.quick && !turn.personal && <View style={{alignSelf:'flex-start',marginTop:0,marginLeft:-12,flexDirection:'row'}}>{feedbackButton('copy-outline','Copy answer',()=>void copy(turn.text))}{(status?.narrationEnabled||Platform.OS==="android"||browserSpeaks())&&feedbackButton(reading===turn.requestId?'stop-circle-outline':'volume-medium-outline',reading===turn.requestId?'Stop reading':'Read aloud',()=>setReading(current=>current===turn.requestId?"":turn.requestId))}{feedbackButton('share-outline','Share answer',()=>void share(turn.text))}{feedbackButton(turn.feedback?.rating==='like'?'thumbs-up':'thumbs-up-outline','Helpful answer',()=>void rate(turn,'like'))}{feedbackButton(turn.feedback?.rating==='dislike'?'thumbs-down':'thumbs-down-outline','Unhelpful answer',()=>void rate(turn,'dislike'))}</View>}
+            {!!turn.text && <View style={{alignSelf:'flex-start',marginTop:0,marginLeft:-4,flexDirection:'row',alignItems:'center'}}>{feedbackButton('copy-outline','Copy answer',()=>void copy(turn.text))}{(status?.narrationEnabled||Platform.OS==="android"||browserSpeaks())&&feedbackButton(reading===turn.requestId?'stop-circle-outline':'volume-medium-outline',reading===turn.requestId?'Stop reading':'Read aloud',()=>setReading(current=>current===turn.requestId?"":turn.requestId))}{feedbackButton('share-outline','Share answer',()=>void share(turn.text))}{!turn.quick&&!turn.personal&&<View style={{backgroundColor:theme.surfaceMuted,borderRadius:24,flexDirection:'row',marginLeft:6}}>{feedbackButton(turn.feedback?.rating==='like'?'happy':'happy-outline','Helpful answer',()=>void rate(turn,'like'))}{feedbackButton(turn.feedback?.rating==='dislike'?'sad':'sad-outline','Unhelpful answer',()=>void rate(turn,'dislike'))}</View>}</View>}
             {reading===turn.requestId&&<Narration text={turn.text} available={!!status?.narrationEnabled}/>}
           </Reveal>;
         }):null}

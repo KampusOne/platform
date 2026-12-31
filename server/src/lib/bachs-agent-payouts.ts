@@ -18,6 +18,7 @@ type Settlement = {
     status: string;
     setup_id: string;
     bank_details_envelope: BankEnvelope;
+    expected_transfer_fee_kobo: number | null;
     funding_amount_kobo: number | null;
     funding_transfer_id: string | null;
     funding_journal_id: string | null;
@@ -28,7 +29,7 @@ type Settlement = {
     recovery_journal_id: string | null;
 };
 async function settlement(env: Bindings, payoutId: string) {
-    const row = firstRow(await database(env).execute<Settlement>(sql `select s.*,p.status,q.account_setup_id as setup_id,a.bank_details_envelope,b.funding_amount_kobo,b.funding_transfer_id,b.funding_journal_id,b.provider_payout_id,b.actual_fee_kobo,b.recovery_transfer_id,b.recovery_amount_kobo,b.recovery_journal_id
+    const row = firstRow(await database(env).execute<Settlement>(sql `select s.*,p.status,q.account_setup_id as setup_id,q.expected_transfer_fee_kobo,a.bank_details_envelope,b.funding_amount_kobo,b.funding_transfer_id,b.funding_journal_id,b.provider_payout_id,b.actual_fee_kobo,b.recovery_transfer_id,b.recovery_amount_kobo,b.recovery_journal_id
  from app_private.agent_payout_settlements s join public.payout_requests p on p.id=s.payout_id join app_private.agent_payout_quotes q on q.id=s.quote_id join app_private.payout_account_setups a on a.id=q.account_setup_id left join app_private.bachs_payout_bridges b on b.payout_id=s.payout_id
  where s.payout_id=${payoutId}::uuid and s.provider='BACHS'`));
     if (!row || row.provider_mode !== bachsPayoutMode(env))
@@ -60,10 +61,13 @@ function fundingAmount(row: Settlement) {
     const gross = Number(row.amount_kobo), net = Number(row.bank_net_kobo);
     if (!Number.isSafeInteger(gross) || gross < net || gross <= 0 || gross > 1000000000)
         throw new AppError(409, 'CONFLICT', 'The approved funding amount does not match this withdrawal.');
-    // NGN payouts do not use the FX quote endpoint. Fund the sealed gross
-    // withdrawal, send the exact net to the bank, and recover the commission
-    // remainder after Bachs reports its actual fee. No invented transfer charge.
-    return gross;
+    // For organizer proceeds, gross and net are identical. Fund the transfer
+    // cost from the approved platform policy. The verified fee is reconciled
+    // independently and the unused balance is recovered after settlement.
+    const fee = Number(row.expected_transfer_fee_kobo ?? 0);
+    if (!Number.isSafeInteger(fee) || fee < 0 || fee > 1_000_000)
+        throw new AppError(409, 'CONFLICT', 'The approved transfer fee needs review.');
+    return Math.max(gross, net + fee);
 }
 export async function sendBachsAgentPayout(env: Bindings, payoutId: string) {
     if(env.BACHS_AGENT_PAYOUTS_ENABLED!=='true')throw new AppError(503,'FEATURE_DISABLED','Agent payouts are awaiting activation and bank-transfer verification. Your saved request remains pending.');

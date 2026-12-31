@@ -5,7 +5,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { api } from "@/src/lib/api";
 import { useLiveRefresh } from "@/src/lib/live-updates";
 import { getDeviceCacheRevision } from "@/src/lib/device-cache";
-import { inboxGroupsFromSources, inboxDay, isUpwardDrag, type JoinedGroup } from "@/src/lib/inbox-groups";
+import { inboxPreview, rememberJoined, peekJoined } from "@/src/lib/inbox-session";
+import { joinedSources, inboxDay, isUpwardDrag, type JoinedGroup } from "@/src/lib/inbox-groups";
 import { useReducedMotionPreference } from "./visual-system";
 
 const seen = new Map<string, string>();
@@ -68,19 +69,26 @@ export function useInboxGreeting(scope: string) {
 
 export function useInboxGroups(scope: string) {
   const token = useRef(0);
-  const [state, setState] = useState<{scope: string; groups: JoinedGroup[]; error: boolean}>();
+  const [state, setState] = useState<{scope: string; groups: JoinedGroup[]; error: boolean} | undefined>(() => {
+    const groups = peekJoined(scope);
+    return groups ? {scope, groups, error:false} : undefined;
+  });
   const refresh = useCallback(async () => {
     if (!scope) return;
     const request = ++token.current;
     const revision = getDeviceCacheRevision();
-    const options = { cache: "no-store" } as const;
+    const started = inboxPreview.revision();
+    const options = { cache: "no-store", timeoutMs: 8500 } as const;
     const parts = await Promise.allSettled([
       api<{groups: JoinedGroup[]}>("/v1/campus/circles?chat=false", options).then(r => r.groups),
       api<{groups: JoinedGroup[]}>("/v1/campus/circles?chat=true", options).then(r => r.groups),
-      api<{rows: JoinedGroup[]}>("/v1/communities", options).then(r => r.rows),
+      api<{rows: JoinedGroup[]}>("/v1/communities?timeline=yes", options).then(r => r.rows),
     ]);
     if (request !== token.current || revision !== getDeviceCacheRevision()) return;
-    setState({ scope, ...inboxGroupsFromSources(parts) });
+    const {groups, error, fresh} = joinedSources(parts, peekJoined(scope) ?? []);
+    inboxPreview.reconcile(started, id => id.startsWith("group:") && fresh.has(id.split(":")[1] ?? ""));
+    rememberJoined(scope, groups);
+    setState({scope, groups, error});
   }, [scope]);
   useFocusEffect(useCallback(() => {
     void refresh();

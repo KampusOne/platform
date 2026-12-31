@@ -7,11 +7,11 @@ import { useAppearance } from "@/src/lib/appearance";
 import {inlineRuns, parseBarChart, tableAt, type BarChart} from "@/src/lib/kira-blocks";
 import { equationRows, splitMath, mathToPlain } from "@/src/lib/kira-math";
 
-function MathBlock({ value }: { value: string }) {
-  return <View>{equationRows(value).map((row, i) => <Equation value={row} key={i} />)}</View>;
+function MathBlock({ value, selectable }: { value: string; selectable: boolean }) {
+  return <View>{equationRows(value).map((row, i) => <Equation selectable={selectable} value={row} key={i} />)}</View>;
 }
 
-function Equation({ value }: { value: string }) {
+function Equation({ value, selectable }: { value: string; selectable: boolean }) {
   const { theme } = useAppearance();
   const segments = splitMath(value);
   const mathText = {
@@ -47,16 +47,16 @@ function Equation({ value }: { value: string }) {
               justifyContent: "center",
             }}
           >
-            <Text selectable style={{ ...mathText, textAlign: "center", fontSize: 15 }}>
+            <Text selectable={selectable} style={{ ...mathText, textAlign: "center", fontSize: 15 }}>
               {segment.numerator}
             </Text>
             <View style={{ height: 1, backgroundColor: theme.text, marginVertical: 2 }} />
-            <Text selectable style={{ ...mathText, textAlign: "center", fontSize: 15 }}>
+            <Text selectable={selectable} style={{ ...mathText, textAlign: "center", fontSize: 15 }}>
               {segment.denominator}
             </Text>
           </View>
         ) : (
-          <Text key={"math-" + index} selectable style={mathText}>
+          <Text key={"math-" + index} selectable={selectable} style={mathText}>
             {segment.value}
           </Text>
         ),
@@ -87,7 +87,7 @@ function AnswerChart({chart}:{chart:BarChart}) {
 }
 
 /** Text formatting and validated HTTP(S) links; never render model HTML. */
-export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, color }: { value?: string | null; compact?:boolean; color?:string | undefined }) {
+export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, color, selectable=true }: { selectable?: boolean; value?: string | null; compact?:boolean; color?:string | undefined }) {
   const { theme } = useAppearance();
   const answer = typeof value === "string" ? value : "";
   const toast = useToast();
@@ -140,7 +140,7 @@ export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, col
   const flushMath = (key: string) => {
     if (!math) return;
     const expression = math.join(" ").trim();
-    if (expression) blocks.push(<MathBlock key={key} value={expression} />);
+    if (expression) blocks.push(<MathBlock selectable={selectable} key={key} value={expression} />);
     math = null;
   };
 
@@ -155,7 +155,7 @@ export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, col
           style={{maxWidth:"100%",marginVertical:10}} contentContainerStyle={{paddingBottom:6}}>
           <View style={{borderColor:theme.border,borderWidth:1,borderRadius:12,overflow:"hidden",backgroundColor:theme.surface}}>
             {table.rows.map((row,i)=><View key={i} style={{flexDirection:"row",backgroundColor:i===0?theme.surfaceMuted:theme.surface,borderTopWidth:i?1:0,borderColor:theme.border}}>
-              {row.map((cell,j)=><Text key={j} selectable style={{...base,color:theme.text,width:row.length===2?148:126,fontSize:14,lineHeight:21,padding:10,fontFamily:i?theme.font.body:theme.font.bold}}>{inline(cell)}</Text>)}
+              {row.map((cell,j)=><Text key={j} selectable={selectable} style={{...base,color:theme.text,width:row.length===2?148:126,fontSize:14,lineHeight:21,padding:10,fontFamily:i?theme.font.body:theme.font.bold}}>{inline(cell)}</Text>)}
             </View>)}
           </View>
         </ScrollView>);
@@ -176,7 +176,7 @@ export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, col
             style={{ padding: 14, backgroundColor: theme.surfaceMuted, borderRadius: 10, marginVertical: 10 }}
           >
             <Text
-              selectable
+              selectable={selectable}
               style={{
                 ...base,
                 fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
@@ -202,7 +202,7 @@ export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, col
     }
 
     if (!math && /^\\\(.*\\\)[.,;:]?$/.test(trimmed) && /\\[dt]?frac/.test(trimmed)) {
-      blocks.push(<MathBlock key={"inline-equation-" + index} value={trimmed.slice(2).replace(/\\\)[.,;:]?$/, "")} />);
+      blocks.push(<MathBlock selectable={selectable} key={"inline-equation-" + index} value={trimmed.slice(2).replace(/\\\)[.,;:]?$/, "")} />);
       continue;
     }
 
@@ -211,7 +211,7 @@ export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, col
     if (sameLineDollar || sameLineBracket) {
       if (math) flushMath("math-before-inline-" + index);
       blocks.push(
-        <MathBlock key={"math-inline-" + index} value={(sameLineDollar?.[1] ?? sameLineBracket?.[1] ?? "").trim()} />,
+        <MathBlock selectable={selectable} key={"math-inline-" + index} value={(sameLineDollar?.[1] ?? sameLineBracket?.[1] ?? "").trim()} />,
       );
       continue;
     }
@@ -237,7 +237,7 @@ export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, col
     }
 
     if (/^\\(?:frac|sqrt|int|sum|lim|begin|dfrac|tfrac|boxed|prod|vec|Delta)\b/.test(trimmed)) {
-      blocks.push(<MathBlock key={"expression-"+index} value={trimmed}/>);
+      blocks.push(<MathBlock selectable={selectable} key={"expression-"+index} value={trimmed}/>);
       continue;
     }
     if (/^(?:---+|\*\*\*+)$/.test(trimmed)) {
@@ -256,7 +256,7 @@ export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, col
       blocks.push(
         <Text
           key={index}
-          selectable
+          selectable={selectable}
           style={{
             ...base,
             fontFamily: theme.font.semibold,
@@ -276,7 +276,7 @@ export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, col
       blocks.push(
         <View key={index} style={{ flexDirection: "row", gap: 10, marginVertical: 3 }}>
           <Text style={{ ...base, color: theme.brand, minWidth: 17 }}>{list[1] ? list[1] + "." : "•"}</Text>
-          <Text selectable style={{ ...base, flex: 1 }}>
+          <Text selectable={selectable} style={{ ...base, flex: 1 }}>
             {inline(list[2] ?? "")}
           </Text>
         </View>,
@@ -285,7 +285,7 @@ export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, col
     }
 
     blocks.push(
-      <Text key={index} selectable style={base}>
+      <Text key={index} selectable={selectable} style={base}>
         {inline(line)}
       </Text>,
     );
@@ -294,7 +294,7 @@ export const StudyAnswer = memo(function StudyAnswer({ value, compact=false, col
   if (math) flushMath("unfinished-math");
   if (code) {
     blocks.push(
-      <Text key="unfinished-code" selectable style={base}>
+      <Text key="unfinished-code" selectable={selectable} style={base}>
         {code.join("\n")}
       </Text>,
     );

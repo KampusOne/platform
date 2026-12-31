@@ -1,5 +1,6 @@
+import { useReducedMotionPreference } from "./visual-system";
 import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
-import { AppState, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
+import { Animated, AppState, Easing, Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import {
   AudioModule,
@@ -14,6 +15,7 @@ import { File } from "expo-file-system";
 import * as Crypto from "expo-crypto";
 import type { VoiceDraft } from "@/src/lib/message-drafts";
 import { ToolButton } from "./toolkit";
+import { useToast } from "./toast";
 import { api, ApiError } from "@/src/lib/api";
 import { createVoiceUploadQueue } from "@/src/lib/voice-upload";
 import { getDeviceCacheRevision, onDeviceCacheReset } from "@/src/lib/device-cache";
@@ -22,6 +24,26 @@ import { createVoicePlaybackSession } from "@/src/lib/voice-playback";
 import { recordActivityEvent } from "@/src/lib/activity-events";
 import { renderFailureFingerprint } from "@/src/lib/render-diagnostics";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
+
+// The play button retains its footprint and remains tappable while buffering.
+function VoiceBuffer({ color }: { color: string }) {
+  const phase = useRef(new Animated.Value(0)).current;
+  const reduced = useReducedMotionPreference();
+  useEffect(() => {
+    if (reduced) return;
+    const spin = Animated.loop(Animated.timing(phase, {
+      toValue: 1, duration: 780, easing: Easing.linear, useNativeDriver: true, isInteraction: false,
+    }));
+    spin.start();
+    return () => spin.stop();
+  }, [phase, reduced]);
+  return <Animated.View style={{
+    width: 18, height: 18, borderRadius: 9, borderColor: color, borderWidth: 2,
+    borderTopColor: "transparent", transform: [{rotate: phase.interpolate({
+      inputRange: [0,1], outputRange: ["0deg","360deg"],
+    })}],
+  }} />;
+}
 
 const playbackListeners = new Set<(owner: object) => void>();
 
@@ -63,13 +85,22 @@ function Waveform({
   levels?: number[];
 }) {
   const { theme, styles } = useThemeStyles(createStyles);
-  const activeCount = recording
-    ? (levels?.length ?? WAVE_BARS.length)
-    : Math.round(Math.max(0, Math.min(1, progress)) * WAVE_BARS.length);
-
+  const [width,resize] = useState(160);
+  // Fill the measured scrubber. A stopped recording keeps its real peaks.
+  // Older clips lack metering data, so only those use the neutral waveform.
+  const count=Math.min(128,Math.max(12,Math.floor(width/4.3)));
+  const source=levels?.length ? levels : WAVE_BARS;
+  const activeCount=recording?count:Math.round(Math.max(0,Math.min(1,progress))*count);
+  const bars=Array.from({length:count},(_,i)=>{
+    if (recording) return levels?.[levels.length-count+i]??3;
+    const start=Math.floor(i*source.length/count);
+    const end=Math.max(start+1,Math.floor((i+1)*source.length/count));
+    return Math.max(3,...source.slice(start,end));
+  });
   return (
-    <View pointerEvents="none" style={[styles.waveform,levels && {flex:1,minWidth:0}]}>
-      {(levels ? Array.from({length:48},(_,index)=>levels[index]??3) : WAVE_BARS).map((height, index) => (
+    <View pointerEvents="none" onLayout={e=>resize(e.nativeEvent.layout.width)}
+      style={[styles.waveform,recording && {flex:1,minWidth:0}]}>
+      {bars.map((height, index) => (
         <View
           key={index}
           style={[
@@ -151,11 +182,16 @@ function ActiveMessageVoice({
   useEffect(() => { if (startOnMount) void startRecording(); }, []);
   const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [previewSpeed, setPreviewSpeed] = useState<PlaybackSpeed>(1);
   const [error, setError] = useState("");
   const { theme, styles } = useThemeStyles(createStyles);
   const active = state.isRecording || paused || recordingPending.current || Boolean(uri);
+  const notify = useToast();
+  useEffect(() => {
+    // Before recording starts only the mic button is visible. Permission and
+    // hardware failures need feedback outside the compact recording bar.
+    if (compact && !active && error) notify(error, "error");
+  }, [active,compact,error,notify]);
 
   const owner = useRef(getDeviceCacheRevision());
   const requireOwner = () => {
@@ -236,7 +272,7 @@ function ActiveMessageVoice({
         const db = status.metering;
         if (db != null && Number.isFinite(db)) {
           const height = Math.max(2, Math.min(32, (db + 54) * 0.72));
-          setLevels(previous => [...previous.slice(-47), height]);
+          setLevels(previous => [...previous.slice(-1799), height]);
         }
       }
       catch {
@@ -259,11 +295,12 @@ function ActiveMessageVoice({
     operationPending.current = true;
     setBusy(true);
     setError("");
-    setSettingsOpen(false);
     try {
       const permission = await AudioModule.requestRecordingPermissionsAsync();
       if (!mounted.current) return;
-      if (!permission.granted) throw new VoiceInputError("Allow microphone access to record a voice note.");
+      if (!permission.granted) throw new VoiceInputError(permission.canAskAgain
+        ? "Allow microphone access to record a voice note."
+        : "Allow microphone access for KampusOne in your device settings.");
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       if (!mounted.current) return;
       let recorder = recorderRef.current;
@@ -302,10 +339,16 @@ function ActiveMessageVoice({
       recordingPending.current = false;
       setRecorderState(current => ({ ...current, isRecording: false }));
       setRecordedDuration(durationRef.current);
-      setUri(recorder.uri ?? ""); publishDraft(recorder.uri ?? undefined);
+      const local=recorder.uri;
+      if(!local)throw new VoiceInputError("No audio was saved. Try recording again.");
+      setUri(local); publishDraft(local);
       setPaused(false);
       await setAudioModeAsync({ allowsRecording: false });
     } catch (caught) {
+      if (!recordingPending.current) {
+        setPaused(false);
+        await setAudioModeAsync({ allowsRecording:false }).catch(()=>undefined);
+      }
       setError(voiceErrorMessage(caught, "Recording could not be saved. Try recording again."));
     } finally {
       operationPending.current = false;
@@ -345,14 +388,8 @@ function ActiveMessageVoice({
       setUri(""); publishDraft();
       setRecordedDuration(0);
       setPaused(false);
-      setSettingsOpen(false);
       await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
     }
-  }
-
-  async function rerecord() {
-    await cancelRecording();
-    await startRecording();
   }
 
   async function attach() {
@@ -368,7 +405,6 @@ function ActiveMessageVoice({
       await onReady(mediaId, "Voice note", recording);
       setUri(""); publishDraft();
       setRecordedDuration(0);
-      setSettingsOpen(false);
     } catch (caught) {
       setError(voiceErrorMessage(caught, "Voice note could not be sent. Your recording is kept. Try again."));
     } finally {
@@ -395,65 +431,19 @@ function ActiveMessageVoice({
 
     return (
       <View style={styles.compactWrapActive}>
-        {settingsOpen && uri ? (
-          <View style={styles.settingsSheet}>
-            <View style={styles.settingsHeader}>
-              <View>
-                <Text style={styles.settingsTitle}>Voice note settings</Text>
-                <Text style={styles.settingsSubtitle}>Preview and playback controls</Text>
-              </View>
-              <Pressable accessibilityRole="button" accessibilityLabel="Close voice note settings" onPress={() => setSettingsOpen(false)} style={styles.actionIcon}>
-                <Ionicons name="close" size={19} color={theme.text} />
-              </Pressable>
-            </View>
-            <Text style={styles.settingsLabel}>Playback speed</Text>
-            <View style={styles.speedOptions}>
-              {SPEEDS.map((speed) => (
-                <Pressable
-                  key={speed}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: previewSpeed === speed }}
-                  onPress={() => setPreviewSpeed(speed)}
-                  style={[styles.speedOption, previewSpeed === speed && styles.speedOptionSelected]}
-                >
-                  <Text style={[styles.speedOptionText, previewSpeed === speed && styles.speedOptionTextSelected]}>{speed}x</Text>
-                </Pressable>
-              ))}
-            </View>
-            <View style={styles.qualityRow}>
-              <View style={styles.qualityIcon}><Ionicons name="sparkles-outline" size={16} color={theme.deepBrand} /></View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.qualityTitle}>Recording quality</Text>
-                <Text style={styles.qualityText}>Clear speech · smaller upload</Text>
-              </View>
-              <Ionicons name="checkmark-circle" size={20} color={theme.deepBrand} />
-            </View>
-          </View>
-        ) : null}
-
         {uri ? (
-          <View style={{gap:4}}>
-            <View style={styles.voiceDraft}>
-              <View style={styles.voicePreview}>
-                <VoicePlayback uri={uri} compact speed={previewSpeed} onSpeedChange={setPreviewSpeed} />
-              </View>
-              <Pressable accessibilityRole="button" accessibilityLabel="Send voice note" disabled={disabled || busy}
-                onPress={() => void attach()} style={({pressed})=>[styles.sendVoice,(pressed||disabled||busy)&&styles.disabled]}>
-                <Ionicons name={busy ? "cloud-upload-outline" : "arrow-up"} size={21} color="#FFFFFF" />
-              </Pressable>
+          <View style={styles.voiceDraft}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Discard voice note" disabled={busy}
+              onPress={()=>void cancelRecording()} style={styles.actionIcon}>
+              <Ionicons name="trash-outline" color={theme.error} size={19}/>
+            </Pressable>
+            <View style={styles.voicePreview}>
+              <VoicePlayback uri={uri} compact peaks={levels} durationMs={recordedDuration} speed={previewSpeed} onSpeedChange={setPreviewSpeed}/>
             </View>
-            <View style={{flexDirection:"row",alignItems:"center",paddingHorizontal:4,gap:8}}>
-              <Pressable accessibilityRole="button" accessibilityLabel="Discard voice note" disabled={busy} onPress={()=>void cancelRecording()} style={styles.actionIcon}>
-                <Ionicons name="trash-outline" color={theme.error} size={19}/>
-              </Pressable>
-              <Text style={{fontSize:12,fontFamily:theme.font.medium,color:theme.textMuted,flex:1}}>{formatDuration(recordedDuration/1000)}</Text>
-              <Pressable accessibilityRole="button" accessibilityLabel="Record voice note again" disabled={busy} onPress={()=>void rerecord()} style={styles.actionIcon}>
-                <Ionicons name="refresh-outline" color={theme.text} size={20}/>
-              </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel="Voice note settings" onPress={()=>setSettingsOpen(value=>!value)} style={styles.actionIcon}>
-                <Ionicons name="options-outline" color={theme.text} size={20}/>
-              </Pressable>
-            </View>
+            <Pressable accessibilityRole="button" accessibilityLabel="Send voice note" disabled={disabled || busy}
+              onPress={() => void attach()} style={({pressed})=>[styles.sendVoice,(pressed||disabled||busy)&&styles.disabled]}>
+              {busy?<VoiceBuffer color="#fff"/>:<Ionicons name="arrow-up" size={21} color="#FFFFFF" />}
+            </Pressable>
           </View>
         ) : (
           <View style={styles.recordingBar}>
@@ -490,7 +480,7 @@ function ActiveMessageVoice({
       {uri ? (
         <>
           <VoicePlayback uri={uri} speed={previewSpeed} onSpeedChange={setPreviewSpeed} />
-          <ToolButton disabled={disabled || busy} secondary label={busy ? "Sending voice note…" : "Send voice note"} onPress={() => void attach()} />
+          <ToolButton disabled={disabled || busy} secondary label={busy ? "Sending…" : "Send voice note"} onPress={() => void attach()} />
           <ToolButton secondary disabled={busy} label="Discard recording" onPress={() => void cancelRecording()} />
         </>
       ) : null}
@@ -501,6 +491,7 @@ function ActiveMessageVoice({
 
 export function VoicePlayback({
   uri = "",
+  peaks,durationMs,
   mediaId,
   mimeType,
   loadUri,
@@ -511,6 +502,8 @@ export function VoicePlayback({
   onLongPress,
 }: {
   uri?: string | undefined;
+  peaks?:number[];
+  durationMs?:number;
   mediaId?: string;
   mimeType?: string | null;
   loadUri?: () => Promise<string>;
@@ -593,7 +586,9 @@ export function VoicePlayback({
   const playerUi = (
     <View style={[styles.playbackShell, compact && styles.playbackShellCompact]}>
       <Pressable accessibilityRole="button" accessibilityLabel={wantPlay || state.isBuffering ? "Loading voice note" : state.playing ? "Pause voice note" : "Play voice note"} onLongPress={onLongPress} delayLongPress={350} onPress={toggle} style={styles.playButton}>
-        <Ionicons name={wantPlay || state.isBuffering ? "hourglass-outline" : state.playing ? "pause" : "play"} size={compact ? 17 : 19} color={theme.deepBrand} />
+        {wantPlay || state.isBuffering
+          ? <VoiceBuffer color={theme.deepBrand} />
+          : <Ionicons name={state.playing ? "pause" : "play"} size={compact ? 17 : 19} color={theme.deepBrand} />}
       </Pressable>
       <View style={styles.playbackMiddle}>
         <View
@@ -611,9 +606,9 @@ export function VoicePlayback({
           onResponderTerminate={()=>{if(scrubHold.current)clearTimeout(scrubHold.current);}}
           style={styles.scrubber}
         >
-          <Waveform progress={progress} light={mine} />
+          <Waveform progress={progress} light={mine} {...(peaks?{levels:peaks}:{})} />
         </View>
-        <Text style={[styles.playbackTime, mine && {color:"#fff"}]}>{wantPlay || state.isBuffering ? "···" : formatDuration(state.playing || current > 0 ? current : duration)}</Text>
+        <Text style={[styles.playbackTime, mine && {color:"#fff"}]}>{wantPlay || state.isBuffering ? "···" : formatDuration(state.playing || current > 0 ? current : duration || (durationMs??0)/1000)}</Text>
       </View>
       <Pressable accessibilityRole="button" accessibilityLabel={`Playback speed ${speed}x`} onPress={cycleSpeed} onLongPress={onLongPress} delayLongPress={350} style={styles.speedButton}>
         <Text style={styles.speedText}>{speed}x</Text>
@@ -633,33 +628,18 @@ const createStyles = (theme: Theme) => StyleSheet.create({
   recordingTime: { color: "#FFFFFF", fontVariant:["tabular-nums"], fontFamily: theme.font.semibold, fontSize: 12, minWidth: 34, textAlign: "right" },
   recordControl: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: theme.deepBrand },
   stopButton: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: theme.deepBrand },
-  voiceDraft: { minHeight: 58, flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 20, paddingHorizontal: 5, paddingVertical: 5, backgroundColor: theme.surfaceMuted },
+  voiceDraft: { minHeight: 52, flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 20, paddingHorizontal: 5, paddingVertical: 5, backgroundColor: theme.surfaceMuted },
   voicePreview: { flex: 1, minWidth: 0 },
-  settingsButton: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", backgroundColor: theme.deepBrand },
   actionIcon: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center" },
   sendVoice: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center", backgroundColor: theme.deepBrand },
-  settingsSheet: { position: "absolute", left: 0, right: 0, bottom: 66, zIndex: 20, borderRadius: 18, padding: 14, gap: 11, backgroundColor: theme.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.border },
-  settingsHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
-  settingsTitle: { color: theme.text, fontFamily: theme.font.semibold, fontSize: 14 },
-  settingsSubtitle: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 11, marginTop: 2 },
-  settingsLabel: { color: theme.text, fontFamily: theme.font.medium, fontSize: 12 },
-  speedOptions: { flexDirection: "row", gap: 6 },
-  speedOption: { flex: 1, minHeight: 36, alignItems: "center", justifyContent: "center", borderRadius: 12, backgroundColor: theme.surfaceMuted },
-  speedOptionSelected: { backgroundColor: theme.deepBrand },
-  speedOptionText: { color: theme.textMuted, fontFamily: theme.font.semibold, fontSize: 12 },
-  speedOptionTextSelected: { color: "#FFFFFF" },
-  qualityRow: { flexDirection: "row", alignItems: "center", gap: 9, paddingTop: 2 },
-  qualityIcon: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: theme.surfaceMuted },
-  qualityTitle: { color: theme.text, fontFamily: theme.font.medium, fontSize: 12 },
-  qualityText: { color: theme.textMuted, fontFamily: theme.font.body, fontSize: 10, marginTop: 1 },
   playbackShell: { minWidth: 220, minHeight: 50, flexDirection: "row", alignItems: "center", gap: 7, borderRadius: 18, paddingHorizontal: 6, paddingVertical: 5, backgroundColor: theme.surfaceMuted },
   playbackShellCompact: { minWidth: 0, width: "100%", backgroundColor: "transparent", paddingHorizontal: 0, paddingVertical: 0 },
   fullPlayback: { alignSelf: "stretch" },
   playButton: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center", backgroundColor: theme.surface },
   playbackMiddle: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 },
-  scrubber: { flex: 1, minWidth: 72, minHeight: 34, justifyContent: "center" },
+  scrubber: { flex: 1, minWidth: 24, minHeight: 34, justifyContent: "center" },
   waveform: { height: 32, flexDirection: "row", alignItems: "center", gap: 1.5, overflow: "hidden" },
-  waveBar: { flex: 1, minWidth: 0, maxWidth: 4, maxHeight: 28, borderRadius: 2, backgroundColor: theme.textFaint, opacity: 0.6 },
+  waveBar: { flex: 1, minWidth: 0, maxWidth: 6, maxHeight: 28, borderRadius: 2, backgroundColor: theme.textFaint, opacity: 0.6 },
   playbackTime: { minWidth: 30, color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 11, fontVariant: ["tabular-nums"], textAlign: "right" },
   speedButton: { minWidth: 36, height: 28, paddingHorizontal: 6, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: theme.surface },
   speedText: { color: theme.deepBrand, fontFamily: theme.font.bold, fontSize: 10 },

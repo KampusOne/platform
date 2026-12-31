@@ -1,3 +1,4 @@
+import {StoryCaption} from "./story-caption";
 import { randomUUID } from "expo-crypto";
 import { useReplayUri } from "@/src/lib/media-replay";
 import { FAST_VIDEO_BUFFER_OPTIONS } from "@/src/lib/video-source";
@@ -6,7 +7,7 @@ import { StoryMusic, textFaces } from "./story-style";
 import { storyCanvas, storyFontSize } from "@/src/lib/story-appearance";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Animated,
+  PanResponder, Animated,
   Easing,
   Image,
   Pressable,
@@ -93,7 +94,7 @@ export function StoryViewer({
   mine,
   index,
   count,
-  go,
+  go, jump,
   deleted,
   markSeen,
 }: {
@@ -102,6 +103,7 @@ export function StoryViewer({
   mine: boolean;
   index: number;
   count: number;
+  jump:(dir: 1 | -1)=>void;
   go: (i: number) => void;
   deleted: () => void;
   markSeen: (liked?: boolean) => void;
@@ -117,7 +119,7 @@ export function StoryViewer({
   const [typing, setTyping] = useState(false);
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
-  const [muted, setMuted] = useState(false);
+
   const [likesOnly, setLikesOnly] = useState(false);
   const intent = useRef({ body: "", id: "" });
   const lock = useRef(false);
@@ -240,11 +242,17 @@ export function StoryViewer({
 
   const ready = storyReady({ shown, verified, detail, expires, source, decodedUri, textLaidOut, error });
   const paused = down || !!sheet || !!error || typing || sending || !!reply;
+  const move=useRef(jump); move.current=jump;
+  const swipe=useRef(PanResponder.create({
+    onMoveShouldSetPanResponderCapture:(_,g)=>Math.abs(g.dx)>12 && Math.abs(g.dx)>1.4*Math.abs(g.dy),
+    onPanResponderGrant:()=>setDown(true), onPanResponderTerminate:()=>setDown(false),
+    onPanResponderRelease:(_,g)=>{setDown(false);if(Math.abs(g.dx)>44)move.current(g.dx>0?1:-1);}
+  })).current;
   async function sendReply() {
     const body = reply.trim();
     if (!body || !ready || !detail || mine || lock.current || revision !== getDeviceCacheRevision()) return;
     lock.current = true;
-    setSending(true);
+    setSending(true); setReply(""); Keyboard.dismiss();
     setSent(false);
     setNotice("");
     try {
@@ -267,6 +275,7 @@ export function StoryViewer({
       setSent(true);
       Keyboard.dismiss();
     } catch (error) {
+      if(active.current)setReply(body);
       if (active.current) setNotice(error instanceof Error ? error.message : "Couldn't send this reply. Try again.");
     } finally {
       lock.current = false;
@@ -355,15 +364,16 @@ export function StoryViewer({
       colors={background} start={{x:0,y:0}} end={{x:1,y:1}}
       style={s.full}
     >
-      {(detail?.song || detail?.soundtrack) && <StoryMusic song={detail.song} track={detail.soundtrack} paused={paused || !ready || muted} />}
+      {(detail?.song || detail?.soundtrack) && <StoryMusic song={detail.song} track={detail.soundtrack} paused={paused || !ready} />}
       {media && !error && (
-        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { top: 98, bottom: 96 }]}>
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          {!videoMs && image && <Image source={{uri:image}} blurRadius={22} resizeMode="cover" style={[StyleSheet.absoluteFill,{opacity:.55}]}/>}
           {videoMs ? (
             <StoryVideo
               key={media}
               uri={media}
               paused={paused || !shown || !detail}
-              muted={!!detail?.song || !!detail?.soundtrack || muted}
+              muted={!!detail?.song || !!detail?.soundtrack}
               started={onReady}
               failed={failed}
               ended={() => next.current()}
@@ -385,6 +395,7 @@ export function StoryViewer({
           ) : null}
         </View>
       )}
+      {hasMedia && <LinearGradient pointerEvents="none" colors={dark?["#100903DB","transparent","transparent","#100903DB"]:["#FFFFFFED","transparent","transparent","#FFFFFFED"]} locations={[0,.25,.78,1]} style={StyleSheet.absoluteFill}/>}
       <KeyboardAvoidingView style={s.full} behavior={Platform.OS === "ios" ? "padding" : undefined}>
       <SafeAreaView style={s.full} pointerEvents="box-none">
         <View style={s.tracks}>
@@ -418,13 +429,10 @@ export function StoryViewer({
             </Text>
             {detail?.song ? (
               <Text numberOfLines={1} style={[s.sub, { color: secondary }]}>
-                {detail.song.title}, {detail.song.artist}
+                ♫ {detail.song.title} · {detail.song.artist}
               </Text>
             ) : null}
           </View>
-          {(detail?.song || detail?.soundtrack || !!videoMs) && <Pressable accessibilityRole="button" accessibilityLabel={muted ? "Unmute story" : "Mute story"} style={s.icon} onPress={() => setMuted(value => !value)}>
-            <Ionicons name={muted ? "volume-mute-outline" : detail?.song || detail?.soundtrack ? "musical-notes-outline" : "volume-high-outline"} size={21} color={ink} />
-          </Pressable>}
           {mine && (
             <Pressable
               accessibilityRole="button"
@@ -446,7 +454,7 @@ export function StoryViewer({
         </View>
         <View style={s.full}>
           {!error && !!detail?.body && (
-            <View pointerEvents="none" style={[s.copy,{justifyContent:position,paddingVertical:16}]}>
+            <StoryCaption value={style}>
               {milestone && !hasMedia && <Ionicons name="trophy-outline" color={ink} size={37} />}
               <Text
                 onLayout={() => setTextLaidOut(true)}
@@ -459,9 +467,9 @@ export function StoryViewer({
               >
                 {detail.body}
               </Text>
-            </View>
+            </StoryCaption>
           )}
-          <View style={[StyleSheet.absoluteFill, { flexDirection: "row" }]}>
+          <View {...swipe.panHandlers} style={[StyleSheet.absoluteFill, { flexDirection: "row" }]}>
             {[-1, 1].map((step) => (
               <Pressable
                 key={step}

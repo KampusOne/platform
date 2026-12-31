@@ -1,11 +1,16 @@
+import {isOffline} from "./network-state";
+import {readingConversation} from "./open-conversation";
+import {alarmsForPhone} from "./offline-alarms";
+import {currentDeviceCacheOwner,isDeviceCacheOwner,readCache} from "./device-cache";
+import {breakKey,withBreaks,calendarBreaks,type ClassBreak} from "./class-breaks";
+import type {CalendarDate} from "./calendar-recovery";
 import {api} from "./api";
 import { syncWebAlarms, stopWebAlarms } from "./web-alarms";
 import { Platform } from "react-native";
-import { isAlarmCategory, notificationBehavior } from "./notification-routing";
+import { isAlarmCategory, notificationData, notificationBehavior } from "./notification-routing";
 import { router } from "expo-router";
 import { nativeAlarms } from "./native-alarms";
-import { alarmsForPhone } from "./offline-alarms";
-import {alarmFollowupKind,campusDateKey,prepareClassAlarms,classSoundAt} from "./alarm-followup";
+import {classHoliday,alarmFollowupKind,campusDateKey,prepareClassAlarms,classSoundAt} from "./alarm-followup";
 
 import * as Notifications from "expo-notifications";
 export type Alarm = {
@@ -33,6 +38,7 @@ export type Alarm = {
   assessment_kind?: "TEST" | "EXAM" | null;
   exam_id?: string | null;
   exam_lead_minutes?: number | null;
+  holiday_ranges?: { start:string; finish:string }[];
   pause_from?: string | null;
   pause_until?: string | null;
   muted_on?: string | null;
@@ -62,6 +68,9 @@ export function normalizeAlarm(value: unknown): Alarm | null {
     assessment_kind:raw.assessment_kind==="TEST"?"TEST":raw.assessment_kind==="EXAM"?"EXAM":null,
     exam_id:typeof raw.exam_id==="string"?raw.exam_id:null,
     exam_lead_minutes:Number.isFinite(Number(raw.exam_lead_minutes))?Number(raw.exam_lead_minutes):null,
+    holiday_ranges: Array.isArray(raw.holiday_ranges) && raw.timetable_entry_id
+      ? raw.holiday_ranges.filter(r => typeof r?.start === "string" && typeof r?.finish === "string" &&
+          /^\d{4}-\d{2}-\d{2}$/.test(r.start) && /^\d{4}-\d{2}-\d{2}$/.test(r.finish) && r.start<=r.finish) : [],
     pause_from:typeof raw.pause_from==="string"?raw.pause_from:null,
     pause_until:typeof raw.pause_until==="string"?raw.pause_until:null,
     muted_on:typeof raw.muted_on==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(raw.muted_on)?raw.muted_on:null,
@@ -100,15 +109,43 @@ export function normalizeAlarms(value: unknown): Alarm[] {
     .filter((alarm): alarm is Alarm => Boolean(alarm));
 }
 let queue: Promise<unknown> = Promise.resolve();
+let toneJobs:Promise<void>=Promise.resolve();
+let toneGeneration=0;
+let alarmRevision=0;
+export function alarmWriteRevision(){return alarmRevision;}
+// No download belongs on the critical path to setting an alarm. The native
+// service uses the phone's alarm tone until a custom recording is ready.
+function warmAlarmTones(rows:Alarm[],current:()=>boolean) {
+  const generation=++toneGeneration;
+  toneJobs=toneJobs.catch(()=>undefined).then(async()=>{
+    for(const item of rows) {
+      if(!current() || generation!==toneGeneration || !nativeAlarms) return;
+      if(item.enabled && item.sound.startsWith("media:") && item.sound_url) {
+        await nativeAlarms.cacheAlarmSound(item.id,item.sound_url).catch(()=>undefined);
+      }
+    }
+  });
+}
+
 export async function syncAlarms(
   alarms: Alarm[],
   requestPermission = false,
   requiredExactAlarmId?: string,
   current: () => boolean = () => true,
 ): Promise<boolean> {
-  // Alarms that were added without a network ring too, whoever asks for this sync.
+  if (requestPermission || requiredExactAlarmId) alarmRevision++;
+  const revision=alarmRevision;
+  const valid=current;
+  current=()=>valid() && revision===alarmRevision;
   alarms = prepareClassAlarms(await alarmsForPhone(normalizeAlarms(alarms)));
-  try{const runtime=await api<{policy:{alarms_enabled:boolean}}>("/v1/notifications/runtime");if(runtime?.policy?.alarms_enabled===false)alarms=alarms.map(alarm=>({...alarm,enabled:false}));}catch{/* Keep the last known local schedule available offline. */}
+  const owner=currentDeviceCacheOwner();
+  if(owner&&alarms.some(a=>a.timetable_entry_id)){
+    const [mine,dates]=await Promise.all([readCache<ClassBreak[]>(breakKey(owner)),readCache<{events:CalendarDate[]}>("snapshot./v1/calendar")]);
+    if(!current()||!isDeviceCacheOwner(owner))return false;
+    const ranges=[...mine??[],...calendarBreaks(dates?.events??[])];
+    alarms=alarms.map(alarm=>withBreaks(alarm,ranges));
+  }
+  try{if(!isOffline()){const runtime=await api<{policy:{alarms_enabled:boolean}}>("/v1/notifications/runtime",{timeoutMs:3000});if(runtime?.policy?.alarms_enabled===false)alarms=alarms.map(alarm=>({...alarm,enabled:false}));}}catch{/* Keep the last known local schedule available offline. */}
   if (!current()) return false;
   const exactTarget = requiredExactAlarmId ? alarms.find(alarm=>alarm.id===requiredExactAlarmId &&
     alarm.enabled && !alarm.days.length && alarm.fires_at && Date.parse(alarm.fires_at)>Date.now()) : undefined;
@@ -121,7 +158,7 @@ export async function syncAlarms(
     .catch(() => undefined)
     .then(async () => {
       if (!current()) return false;
-      if (Platform.OS === "android")
+      if (Platform.OS === "android" && !nativeAlarms)
         for (const sound of ["default", "silent"])
           for (const vibration of [true, false])
             await Notifications.setNotificationChannelAsync(
@@ -139,26 +176,31 @@ export async function syncAlarms(
         permissions = await Notifications.requestPermissionsAsync();
       if (!current()) return false;
       if (nativeAlarms) {
-        if (requestPermission) await nativeAlarms.requestExactPermission();
-        for (const alarm of alarms) {
-          if (alarm.enabled && alarm.sound.startsWith("media:") && alarm.sound_url) {
-            try {
-              await nativeAlarms.cacheAlarmSound(alarm.id, alarm.sound_url);
-            } catch {
-              // Reliability first: the native service falls back to the device alarm tone
-              // if this particular custom sound cannot be cached.
-            }
-          }
+        // A legacy bridge opens the full-screen settings panel if exact
+        // access is already granted. Only an explicit Settings action may do that.
+        if (requestPermission && permissions.granted && nativeAlarms.deviceAccess) {
+          const access=await nativeAlarms.deviceAccess().catch(()=>undefined);
+          if (access?.exact===false && current()) await nativeAlarms.requestExactPermission().catch(()=>false);
         }
         if (!current()) return false;
-        const nativeScheduled = await nativeAlarms.sync(JSON.stringify(alarms));
-        const nativeReady = await nativeAlarms.status();
-        if (nativeScheduled && nativeReady && permissions.granted) {
-          for (const item of await Notifications.getAllScheduledNotificationsAsync())
+        const targeted = !!requiredExactAlarmId && !!nativeAlarms.syncWithReceipt;
+        const nativeScheduled = targeted
+          ? await nativeAlarms.syncWithReceipt!(JSON.stringify(alarms),requiredExactAlarmId!)
+          : await nativeAlarms.sync(JSON.stringify(alarms));
+        if (!current()) return false;
+        warmAlarmTones(alarms,current);
+        const nativeReady = targeted || await nativeAlarms.status().catch(()=>false);
+        // A denied full-screen prompt is not a failed alarm registration.
+        // The native bridge already sets an inexact wake-up if exact access
+        // is missing. Installing a second Expo schedule can ring twice.
+        if (nativeScheduled) {
+          const old=await Notifications.getAllScheduledNotificationsAsync().catch(()=>[]);
+          for (const item of old)
             if (item.identifier.startsWith("k1-alarm-") || item.identifier.startsWith("k1-snooze-"))
-              await Notifications.cancelScheduledNotificationAsync(item.identifier);
-          return true;
+              await Notifications.cancelScheduledNotificationAsync(item.identifier).catch(()=>undefined);
         }
+        return !!(nativeScheduled && nativeReady && permissions.granted && current() &&
+          (!requiredExactAlarmId || (targeted && Date.parse(exactTarget?.fires_at ?? "")>Date.now())));
       }
       if (!permissions.granted || !current()) return false;
       await Notifications.setNotificationCategoryAsync("k1-alarm", [
@@ -179,18 +221,22 @@ export async function syncAlarms(
       const scheduled = await Notifications.getAllScheduledNotificationsAsync();
       const expected = new Map<string, { alarm: Alarm; day: number; date?:Date }>();
       for (const alarm of alarms.filter((a) => a.enabled)) {
-        if(alarm.days.length&&alarm.classSounds&&(alarm.muted_on||(alarm.pause_from&&alarm.pause_until)||Object.keys(alarm.classSounds).some(key=>key.length===10))){
+        if(nativeAlarms && alarm.sound==="silent" && alarm.vibration)continue;
+        if(alarm.days.length&&(alarm.holiday_ranges?.length||alarm.classSounds&&(alarm.muted_on||(alarm.pause_from&&alarm.pause_until)||Object.keys(alarm.classSounds).some(key=>key.length===10)))){
           const campusNow=new Date(Date.now()+3600000),[hour,minute]=alarm.time.split(':').map(Number);
           for(let offset=0;offset<56;offset++){
             const date=new Date(Date.UTC(campusNow.getUTCFullYear(),campusNow.getUTCMonth(),campusNow.getUTCDate()+offset,hour!-1,minute!));
             const localDay=new Date(date.getTime()+3600000),key=localDay.toISOString().slice(0,10);
             const inExamPeriod=Boolean(alarm.pause_from&&alarm.pause_until&&key>=alarm.pause_from&&key<=alarm.pause_until);
-            if(date.getTime()<=Date.now()||!alarm.days.includes(localDay.getUTCDay())||inExamPeriod||key===alarm.muted_on)continue;
+            if(date.getTime()<=Date.now()||!alarm.days.includes(localDay.getUTCDay())||inExamPeriod||classHoliday(alarm,key)||key===alarm.muted_on)continue;
             expected.set(`k1-alarm-${alarm.id}-${key}`,{alarm,day:-1,date});
           }
           continue;
         }
-        if(!alarm.days.length&&alarm.muted_on&&alarm.fires_at&&campusDateKey(Date.parse(alarm.fires_at))===alarm.muted_on)continue;
+        if(!alarm.days.length && alarm.fires_at && Number.isFinite(Date.parse(alarm.fires_at))){
+          const day=campusDateKey(Date.parse(alarm.fires_at));
+          if(day===alarm.muted_on || classHoliday(alarm,day)) continue;
+        }
         for (const day of alarm.days.length
           ? alarm.days
           : alarm.fires_at && Date.parse(alarm.fires_at) > Date.now()
@@ -204,7 +250,7 @@ export async function syncAlarms(
       }
       const signatures = new Map(scheduled.map(entry=>[entry.identifier,entry.content.data?.alarmSignature]));
       // Preserve unchanged reminders so a refresh cannot cancel an imminent alarm.
-      const mutedIds=new Set(alarms.filter(alarm=>alarm.muted_on===campusDateKey()).map(alarm=>alarm.id));
+      const mutedIds=new Set(alarms.filter(alarm=>alarm.muted_on===campusDateKey()||classHoliday(alarm,campusDateKey())).map(alarm=>alarm.id));
       for (const entry of scheduled)
         if(entry.identifier.startsWith("k1-snooze-") && mutedIds.has(String(entry.content.data?.alarmId??"")))
           await Notifications.cancelScheduledNotificationAsync(entry.identifier);
@@ -288,6 +334,7 @@ export async function syncAlarms(
   return operation;
 }
 export async function clearScheduledAlarms() {
+  toneGeneration++; alarmRevision++;
   const operation=queue.catch(()=>undefined).then(async()=>{
     if (Platform.OS === "web") { stopWebAlarms(); return; }
     if (nativeAlarms) { const active=await nativeAlarms.active(); if(active)await nativeAlarms.dismiss(JSON.parse(active).id); await nativeAlarms.sync("[]"); }
@@ -314,7 +361,9 @@ export function listenForSnooze() {
   // Expo only supports one global presentation handler. Keep it mounted even
   // before the session restores and preserve silent reminders.
   Notifications.setNotificationHandler({handleNotification: async n => ({
-    ...notificationBehavior(n.request.content),
+    ...(readingConversation(String(notificationData(n.request.content.data??{}).path??"").match(/^\/conversation\?id=([^&]+)/)?.[1])
+      ? {shouldPlaySound:false,shouldSetBadge:false,shouldShowList:false,shouldShowBanner:false,shouldShowAlert:false}
+      : notificationBehavior(n.request.content)),
     priority: Notifications.AndroidNotificationPriority.HIGH,
   })});
   let disposed=false;

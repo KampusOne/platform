@@ -22,6 +22,8 @@ import javax.net.ssl.HttpsURLConnection
 
 internal object CallEvents {
     val pending = AtomicReference<String?>(null)
+    val returnAfter = AtomicReference<String?>(null)
+    @Volatile var appVisible: (() -> Boolean)? = null
     @Volatile var listener: ((String) -> Unit)? = null
     fun emit(kind: String) { listener?.invoke(kind) }
     fun account(context: Context) = context.getSharedPreferences("voice", Context.MODE_PRIVATE)
@@ -132,6 +134,7 @@ class VoiceMessaging : ExpoFirebaseMessagingService() {
 // Only explicit immutable PendingIntents can request an answer. Never accept calls via an exported link.
 class IncomingActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
+    private var fromOutside = false
     private val room get()=intent.getStringExtra("room").orEmpty()
     private val user get()=intent.getStringExtra("recipient").orEmpty()
     private val expiry get()=intent.getLongExtra("expires",0L)
@@ -145,6 +148,7 @@ class IncomingActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        fromOutside=CallEvents.appVisible?.invoke()!=true
         val action=intent.action
         if (room.isBlank() || user.isBlank()) { finish(); return }
         if (action=="return" || action=="leave") { forward(action); return }
@@ -214,7 +218,11 @@ class IncomingActivity : Activity() {
         if (CallEvents.account(this).getString("user",null)==user) {
             if (action=="decline" || action=="accept") VoiceNotifications.dismiss(this,room)
             if (action=="leave") VoiceService.current?.takeIf {it.id==room}?.stopSelf()
+            if (fromOutside && (action=="accept" || action=="decline" || action=="leave")) CallEvents.returnAfter.set(room)
             CallEvents.set(this,action,room,intent.getStringExtra("thread").orEmpty(),user)
+            // An existing call service and its JS bridge can process notification actions
+            // without bringing the application to the front.
+            if (fromOutside && action=="leave" && CallEvents.listener!=null) { finish();return }
             packageManager.getLaunchIntentForPackage(packageName)?.let {
                 startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP))
             }

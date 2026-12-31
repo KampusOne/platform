@@ -16,7 +16,7 @@ vi.mock('../src/services/community-push',()=>({deliverCommunityPush:async()=>({}
 const app=new Hono().route('/communities',communityRoutes).route('/groups',studentGroupRoutes).route('/calendar',calendarRoutes).route('/learning',learningRoutes).route('/student',studentRoutes);
 app.onError((e,c)=>c.json({error:e.message},e instanceof AppError?e.status:500));
 const req=(path:string,method='GET',body?:unknown,user=owner)=>app.request(path,{method,headers:{'x-user':user,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
-beforeAll(async()=>{db=await createTestDatabase();for(const file of ["20261217183000_campus_tools.sql","20261217224001_circle_threads.sql","20261218090001_group_study.sql", "20261218150001_announcement_threads.sql", "20261219020000_chat_edits.sql", "20261219170100_study_presence.sql", "20261222090002_group_quizzes_and_admin_cap.sql"])await db.exec(readFileSync(new URL("../../database/neon/migrations/"+file,import.meta.url),"utf8"));for(const [i,uni] of [campus,otherCampus].entries())await db.query("insert into public.universities(id,name,slug,updated_at) values($1,$2,$3,now())",[uni,'Group campus '+i,'group-campus-'+i]);for(const [i,user] of [owner,member,nonmember,foreign].entries()){await db.query("insert into public.users(id,email,password_hash,updated_at) values($1,$2,'test-only',now())",[user,'groups'+i+'@example.invalid']);await db.query("insert into public.profiles(id,user_id,university_id,username,display_name,updated_at) values(gen_random_uuid(),$1,$2,$3,$4,now())",[user,user===foreign?otherCampus:campus,'groupuser'+i,'Group person '+i]);}},60000);
+beforeAll(async()=>{db=await createTestDatabase();for(const file of ["20261217183000_campus_tools.sql","20261217224001_circle_threads.sql","20261218090001_group_study.sql", "20261218150001_announcement_threads.sql", "20261219020000_chat_edits.sql", "20261219170100_study_presence.sql", "20261222090002_group_quizzes_and_admin_cap.sql","20261231142500_message_history.sql"])await db.exec(readFileSync(new URL("../../database/neon/migrations/"+file,import.meta.url),"utf8"));for(const [i,uni] of [campus,otherCampus].entries())await db.query("insert into public.universities(id,name,slug,updated_at) values($1,$2,$3,now())",[uni,'Group campus '+i,'group-campus-'+i]);for(const [i,user] of [owner,member,nonmember,foreign].entries()){await db.query("insert into public.users(id,email,password_hash,updated_at) values($1,$2,'test-only',now())",[user,'groups'+i+'@example.invalid']);await db.query("insert into public.profiles(id,user_id,university_id,username,display_name,updated_at) values(gen_random_uuid(),$1,$2,$3,$4,now())",[user,user===foreign?otherCampus:campus,'groupuser'+i,'Group person '+i]);}},60000);
 afterAll(async()=>db?.close());
 describe('student communities and private study groups',()=>{
  it('creates creator admin idempotently, enforces membership/tenant and permits study members to post',async()=>{
@@ -138,6 +138,13 @@ describe('student communities and private study groups',()=>{
   expect((await req('/groups/'+group.id+'/posts/'+post.id+'/comments/'+memberReplyId,'DELETE',{},owner)).status).toBe(200);
   expect((await req('/groups/'+group.id+'/posts/'+post.id,'DELETE',{},owner)).status).toBe(200);
   expect((await req('/groups/'+group.id+'/posts/'+post.id,'DELETE',{},owner)).status).toBe(404);
+  const timeline=await req('/groups/'+group.id+'/posts?timeline=yes&thread=yes','GET',undefined,member);
+  expect(timeline.status).toBe(200);
+  const deleted=(await timeline.json()).posts.find((p:any)=>p.id===post.id);
+  expect(deleted?.body).toBe('This message was deleted by an admin');
+  expect(deleted?.removed).toBe(true);
+  expect(deleted?.media_id).toBeUndefined();
+  expect(deleted?.display_name).toBe('');
  });
  it('keeps class alarms fifteen minutes early including midnight and scopes batch removal',async()=>{
   const draft={title:'Midnight lab',courseCode:'CPE100',dayOfWeek:1,startsAt:'00:10',endsAt:'01:10',reminderMinutes:0,reminderEnabled:true};

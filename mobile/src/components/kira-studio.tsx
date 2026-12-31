@@ -1,3 +1,4 @@
+import {CourseTimeline} from "./course-timeline";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Animated, NativeModules, Platform, Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -15,6 +16,7 @@ const tools: Record<Kind, [Glyph, string, string, string]> = {
   cards: ["albums-outline", "Flip to review", "#ffe5d2", "#9c4322"],
   summary: ["reader-outline", "Key ideas", "#e4eee8", "#255443"],
   report: ["newspaper-outline", "Detailed analysis", "#e5eaf5", "#345076"],
+  timeline: ["git-branch-outline", "Your course roadmap", "#FBE7D7","#763816"],
   quiz: ["help-circle-outline", "Test yourself", "#f9edd0", "#714919"],
 };
 export function Studio({
@@ -138,7 +140,7 @@ export function Studio({
         </Text>
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
-        {(["cards", "summary", "report", "quiz"] as const).map((kind, i) => {
+        {(["cards", "summary", "report", "quiz", "timeline"] as const).map((kind, i) => {
           const [icon, description, bg, fg] = tools[kind];
           return (
             <Reveal key={kind} delay={i * 40} style={{ flexBasis: "45%", flexGrow: 1 }}>
@@ -475,6 +477,7 @@ export function Creation({
       </View>
     );
   }
+  if (o.kind==="timeline") return <CourseTimeline key={o.id} id={o.id} text={o.text}/>;
   if (o.kind === "quiz") return <Quiz text={o.text} />;
   return <StudyAnswer value={o.text} />;
 }

@@ -13,7 +13,7 @@ const code = ts.transpileModule(
 async function fixture(start) {
   const host = hookRenderer(), clock = virtualClock(), calls = [], opened = [];
   const form = {id:'admission',owner:'organiser',title:'Concert admission',event_id:'ticket',
-    fields:[{label:'Name',type:'text',options:[]}],price:2300,answers:['Chidi'],reference:'previous',
+    fields:[{label:'Name',type:'text',options:[]}],price:2300,total_kobo:241500,service_fee_kobo:11500,answers:['Chidi'],reference:'previous',
     has_checkout:true, checkout_url:'https://checkout.bachs.io/stale'};
   let status=start, onState, tree;
   const campus=async (url,body)=>{
@@ -60,7 +60,7 @@ test('expired event checkout requires explicit confirmation and submits the chec
   await h.settle();
   const sent=h.calls.filter(c=>c.url.endsWith('/pay'));
   assert.equal(sent.length,1);
-  assert.deepEqual(JSON.parse(JSON.stringify(sent[0].body)),{price:2300,answers:['Chidi'],replaceExpired:'previous'});
+  assert.deepEqual(JSON.parse(JSON.stringify(sent[0].body)),{price:2300,totalKobo:241500,answers:['Chidi'],replaceExpired:'previous'});
   assert.deepEqual(h.opened,['https://checkout.bachs.io/confirmed']);
   assert.equal(h.button('Start new checkout'),undefined);
   assert.ok(h.button('Resume checkout'));

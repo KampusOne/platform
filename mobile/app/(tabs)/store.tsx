@@ -1,3 +1,4 @@
+import { WorkspaceButton } from "@/src/components/creator-access";
 import { PopularShops, type FeaturedBrand } from "@/src/components/popular-shops";
 import { Pagination } from '@/src/components/pagination';
 import { MARKETPLACE_PAGE_SIZE, type PageInfo } from '@/src/lib/pagination';
@@ -98,6 +99,8 @@ type CheckoutQuote = {
     payableKobo: number;
     totalKobo: number;
     visibleProcessingKobo?: number;
+    serviceChargeKobo?: number;
+    deliveryCreditKobo?: number;
     pricingAdjustmentKobo?: number;
     pricingNotice?: string;
   };
@@ -459,6 +462,9 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
   // Quotes take precedence over the catalogue estimate, including old saved
   // quotes. During a staged rollout old servers may not advertise a flat fee.
   const deliveryFee = effectiveMode === "RIDER" ? validQuote?.pricing.fareKobo ?? riderDeliveryKobo : 0;
+  const deliveryCredit = Number(validQuote?.pricing.deliveryCreditKobo ?? 0);
+  const discountedFare = deliveryFee == null ? null : Math.max(0,deliveryFee-deliveryCredit);
+  const savings = Math.max(0,Number(validQuote?.pricing.discountKobo ?? 0)-deliveryCredit);
   const total = validQuote?.pricing.totalKobo ?? (deliveryFee == null ? null : subtotal + deliveryFee);
   const featureDisabled = catalogIssue?.code === "FEATURE_DISABLED";
 
@@ -879,14 +885,21 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                     <View style={styles.totalRow}>
                       <Text style={styles.totalLabel}>Delivery</Text>
                       <Text style={styles.totalValue}>
-                        {deliveryFee == null ? "Review for price" : deliveryFee === 0 ? "Free" : naira(deliveryFee)}
+                        {discountedFare == null ? "Review for price" : discountedFare === 0 ? "Free" : naira(discountedFare)}
                       </Text>
                     </View>
-                    {Number(validQuote?.pricing.discountKobo) > 0 ? (
+                    {deliveryCredit > 0 && <Text style={styles.totalLabel}>Delivery code saved {naira(deliveryCredit)}</Text>}
+                    {Number(validQuote?.pricing.serviceChargeKobo) > 0 && (
+                      <View style={styles.totalRow}>
+                        <Text style={styles.totalLabel}>Service charge (included)</Text>
+                        <Text style={styles.totalValue}>{naira(validQuote!.pricing.serviceChargeKobo!)}</Text>
+                      </View>
+                    )}
+                    {savings > 0 ? (
                       <View style={styles.totalRow}>
                         <Text style={styles.totalLabel}>Checkout savings</Text>
                         <Text style={styles.totalValue}>
-                          −{naira(validQuote!.pricing.discountKobo)}
+                          −{naira(savings)}
                         </Text>
                       </View>
                     ) : null}
@@ -1100,6 +1113,7 @@ function OwnedStoreScreen({checkoutScreen=false}:{checkoutScreen?:boolean}) {
                 ) : null}
 
                 {!featureDisabled && <OngoingOrdersButton/>}
+                {!featureDisabled && <WorkspaceButton role="VENDOR"/>}
                 <Pressable
                   accessibilityLabel={
                     cartCount

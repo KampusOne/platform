@@ -1,4 +1,4 @@
-export type Kind = "summary" | "report" | "cards" | "audio" | "quiz";
+export type Kind = "summary" | "report" | "cards" | "audio" | "quiz" | "timeline";
 export type Source = {
   id: string;
   name: string;
@@ -84,6 +84,7 @@ export const labels: Record<Kind, string> = {
   report: "Report",
   cards: "Flashcards",
   audio: "Audio overview",
+  timeline: "Get a timeline",
   quiz: "Practice quiz",
 };
 
@@ -94,6 +95,7 @@ const directions: Record<Kind, string> = {
     "Write a structured academic report with a descriptive title, introduction, analysis, evidence, limitations, and conclusion. Reference the numbered sources. Do not invent references.",
   audio:
     "Write a conversational audio lesson of 210 to 280 words. Give only the spoken narration in plain text with natural pauses between paragraphs. No headings, citations, markup, speaker labels or stage directions. Explain a concrete example and finish with one revision question.",
+  timeline: "Build an ordered course roadmap from these sources. For a past paper, work backwards from its printed questions to the skills required. Order foundations before dependent topics. Group related questions. Each stage starts with TOPIC | short title followed by one or more STEP | short subtopic and its source [1] with printed question number when available. Put each on a separate line. Return only these two line types. No solutions, invented questions or unrelated syllabus topics. If evidence is missing explain what source is needed instead.",
   quiz: "Prepare five practice questions. Put the answer key and worked explanations in a separate final section headed Answer key.",
   cards:
     "Return only six short study flashcards in exactly this plain text format. Use two lines per card. No JSON or markdown. Each question must be specific and each answer must be self-contained.\nQ: What ...?\nA: ...\nQ: Why ...?\nA: ...",

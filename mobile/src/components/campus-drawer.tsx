@@ -1,3 +1,6 @@
+import {api} from "@/src/lib/api";
+import {readCache,writeCache} from "@/src/lib/device-cache";
+import {currentPlan,type SubscriptionAccess} from "@/src/lib/plan-cards";
 import { KiraMark } from "@/src/components/kira-mark";
 import { ProfileAvatar } from "./profile-avatar";
 import { useAuth } from "@/src/auth/auth-context";
@@ -5,7 +8,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { CourseRepShortcut } from "./agent-shortcuts";
 import { Ionicons } from "@expo/vector-icons";
 import { router, type Href } from "expo-router";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useEffect, useCallback, useMemo, useRef, useState } from "react";
 import {
   Animated,
   Easing,
@@ -32,6 +35,7 @@ const links = [
   ["Personal reminders", "alarm-outline", { pathname: "/alarms", params: { group: "REGULAR" } }],
   ["Plagiarism test", "create-outline", "/writing-review"],
   ["Tutors & materials", "library-outline", "/tutorials", "CAMPUS LIFE"],
+  ["Notebooks", "book-outline", "/notebooks"],
   ["Study history", "time-outline", "/study-history"],
   ["Communities", "people-outline", "/communities"],
   ["Padi", "bed-outline", "/padi"],
@@ -43,11 +47,28 @@ const links = [
 ] as const;
 
 export function CampusDrawer({ color, reduced, courseRep }: { color: string; reduced: boolean; courseRep: boolean }) {
-  const { profile } = useAuth();
+  const { profile,user } = useAuth();
   const { theme, isDark } = useAppearance();
   const insets = useSafeAreaInsets();
   const width = Math.min(344, useWindowDimensions().width * 0.83);
   const [visible, setVisible] = useState(false);
+  const [badge,showBadge]=useState<{id:string;label:string}>();
+  useEffect(()=>{
+    let active=true;
+    if(!user?.id)return;
+    const key="kira-plans."+user.id+".badge";
+    const show=(label:string)=>{if(active)showBadge({id:user.id,label})};
+    let fresh=false;
+    void readCache<string>(key).then(label=>{if(!fresh&&label)show(label)}).catch(()=>undefined);
+    if(visible)void api<{subscription:SubscriptionAccess}>("/v1/ai/status",{timeoutMs:8000}).then(view=>{
+      if(!active||!view.subscription)return;
+      const plan=currentPlan(view.subscription,Date.now());
+      const label=plan==="pro"?"Pro":plan==="standard"?"Standard":"";
+      fresh=true;show(label);
+      void writeCache(key,label,300000).catch(()=>undefined);
+    }).catch(()=>undefined);
+    return ()=>{active=false};
+  },[visible,user?.id]);
   const progress = useRef(new Animated.Value(0)).current;
   const closing = useRef(false);
 
@@ -159,7 +180,7 @@ export function CampusDrawer({ color, reduced, courseRep }: { color: string; red
                       {profile?.display_name || "Student"}
                     </Text>
                     <Text style={{ fontFamily: theme.font.body, color: theme.textMuted, fontSize: 12 }}>
-                      View profile
+                      View profile{badge?.id===user?.id&&badge?.label?"  ·  "+badge.label:""}
                     </Text>
                   </View>
                 </Pressable>

@@ -12,10 +12,58 @@ type Waiting = { id: string; kind: string; title: string; body: string; path: st
 const marks: Record<string, string> = { PAYMENT: ":moneybag:", SUBSCRIPTION: ":star:", SIGNUP: ":wave:", REPORT: ":triangular_flag_on_post:", CONTENT: ":warning:", APPLICATION: ":briefcase:", SUPPORT: ":speech_balloon:", PAYOUT: ":bank:", SYSTEM: ":rotating_light:", DIGEST: ":bar_chart:", STAFF: ":busts_in_silhouette:", SECURITY: ":shield:", NEWS: ":newspaper:" };
 const escape = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+/** The existing support relay covers group/account appeals. Feed appeals use
+ * a separate review table. Only counts, IDs and links enter the shared queue.
+ * A report spike is a review request, never an automatic takedown. */
+export async function queueModerationAlerts(env: Bindings) {
+  const rows=await database(env).execute(sql`
+    with limits as (
+      select alerts_since, greatest(alerts_since, now()-interval '24 hours') since
+      from app_private.noah_settings where singleton
+    ), reported as (
+      select 'post' kind, r.post_id target, r.institution_id campus, r.reporter_user_id reporter
+      from public.feed_reports r join public.feed_posts p on p.id=r.post_id and p.university_id=r.institution_id
+      cross join limits l where p.status in ('PUBLISHED','CORRECTED')
+        and r.status='OPEN' and r.created_at>=l.since
+      union all
+      select 'profile',p.user_id,p.university_id,e.actor_user_id
+      from app_private.audit_events e join public.profiles p on e.target_id=p.user_id::text and p.deleted_at is null
+      cross join limits l
+      where e.action='profile.reported' and e.outcome='succeeded' and e.target_type='profile'
+        and e.occurred_at>=l.since and p.university_id is not distinct from e.university_id
+    ), spikes as (
+      select kind,target,campus,count(distinct reporter) people from reported
+      group by kind,target,campus having count(distinct reporter)>=3
+    ), found as (
+      select r.institution_id campus,'A student appealed a post removal' title,
+        'Open the post to read the appeal and review the original decision.' body,
+        '/admin/content/feed?post='||r.post_id as path,jsonb_build_object('postId',r.post_id,'revision',r.revision) data,
+        'feed-appeal:'||r.post_id||':'||r.revision as key
+      from app_private.feed_cases r join public.feed_posts p on p.id=r.post_id and p.university_id=r.institution_id
+      cross join limits l where r.state='APPEALED' and r.updated_at>=l.alerts_since and p.status='ARCHIVED' and p.updated_at=r.held_at
+      union all
+      select campus,people||' people reported the same '||kind,
+        'These reports arrived in the last 24 hours. Check for coordinated reporting before taking action.',
+        case kind when 'post' then '/admin/content/feed?post=' else '/admin/people?person=' end||target,
+        jsonb_build_object('kind',kind,'target',target,'reporters',people),
+        'report-spike:'||kind||':'||target||':'||(now() at time zone 'Africa/Lagos')::date::text
+      from spikes s where not exists (
+        select 1 from app_private.noah_alerts a where a.dedupe_key like 'report-spike:'||s.kind||':'||s.target||':%'
+          and a.created_at>now()-interval '24 hours'
+      )
+    )
+    insert into app_private.noah_alerts(kind,institution_id,title,body,path,data,dedupe_key)
+    select 'REPORT',campus,title,body,path,data,key from found
+    on conflict(dedupe_key) do nothing returning id`);
+  return rows.rows.length;
+}
+
 /** Runs every minute: finds new events, then sends what is waiting as one Slack message. */
 export async function sendAlerts(env: Bindings) {
   const db = database(env);
   await db.execute(sql`select app_private.collect_noah_alerts()`);
+  // An older deployment without review tables must still deliver its queue.
+  await queueModerationAlerts(env).catch(()=>console.warn(JSON.stringify({level:"warn",event:"noah.moderation_collection_failed"})));
   // A person asking for help gets a full report and a thread of their own, not a line in the list.
   const relayed = await noahSettings(env).then((settings) => relaySupport(env, settings)).catch((error) => { console.warn(JSON.stringify({ level: "warn", event: "noah.support_relay_failed", message: error instanceof Error ? error.message.slice(0, 120) : "unknown" })); return 0; });
   const waiting = await db.execute<Waiting>(sql`select a.id::text,a.kind,a.title,a.body,a.path,u.name school from app_private.noah_alerts a left join public.universities u on u.id=a.institution_id where a.slack_state='WAITING' order by a.id limit 12`);

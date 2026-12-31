@@ -84,7 +84,8 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
       },
       (e) => {
         if (!active) return;
-        if (browserSpeaks()) setOwn(true);
+        if (remote && Platform.OS==="android") setRemote(false);
+        else if (browserSpeaks()) setOwn(true);
         else fail(e instanceof Error ? e.message : "Could not prepare this part.");
       },
     );
@@ -93,7 +94,7 @@ export function Narration({ text, available, podcast = false, chapters, lessonId
     return () => {
       active = false;
     };
-  }, [queue, selection, paused, closed, own, parts]);
+  }, [queue, selection, paused, closed, own, parts,remote]);
 
   if (closed) return null;
   const index = selection?.part ?? 0;

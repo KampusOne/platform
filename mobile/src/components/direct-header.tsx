@@ -1,3 +1,5 @@
+import { ChatProfile } from "./chat-profile";
+import { SkeletonBlock } from "./skeleton";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Modal, ScrollView, Animated, Easing, Pressable, Text, View } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
@@ -20,8 +22,12 @@ export function DirectHeader({
   incoming,
   onChanged,
   threadId,
+  muted, muteBusy, toggleMute,
+  loading,
 }: Person & {
   threadId?: string | undefined;
+  muted?: boolean; muteBusy?: boolean; toggleMute?: () => void;
+  loading?: boolean;
   userId: string | undefined;
   compact: boolean;
   incoming: boolean;
@@ -29,6 +35,7 @@ export function DirectHeader({
 }) {
   const { theme } = useAppearance();
   const motion = useRef(new Animated.Value(compact ? 1 : 0)).current;
+  const [preview, open] = useState(false);
   const [width, setWidth] = useState(0);
   const reduced = useReducedMotionPreference();
   useEffect(() => {
@@ -48,7 +55,7 @@ export function DirectHeader({
   }, [motion, compact, reduced]);
   const interpolate = (start: number, end: number) =>
     motion.interpolate({ inputRange: [0, 1], outputRange: [start, end] });
-  const title = (
+  const title = loading ? <SkeletonBlock width={96} height={14} /> : (
     <>
       <Text numberOfLines={1} style={{ fontFamily: theme.font.bold, fontSize: 16, color: theme.text }}>
         {name}
@@ -93,7 +100,7 @@ export function DirectHeader({
         disabled={!userId}
         onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
         onPress={() => {
-          if (userId) router.push({ pathname: "/student-profile", params: { id: userId } });
+          if (userId) open(true);
         }}
         style={{ flex: 1, minWidth: 0 }}
       >
@@ -107,7 +114,7 @@ export function DirectHeader({
             transform: [{ translateX: interpolate(0, 18 - width / 2 - (threadId ? 24 : 0)) }, { scale: interpolate(1, 0.69) }],
           }}
         >
-          <ProfileAvatar name={name} imageUrl={imageUrl} size={52} />
+          {loading ? <SkeletonBlock width={52} height={52} radius={26}/> : <ProfileAvatar name={name} imageUrl={imageUrl} size={52} />}
         </Animated.View>
         <Animated.View
           pointerEvents="none"
@@ -137,6 +144,14 @@ export function DirectHeader({
           {title}
         </Animated.View>
       </Pressable>
+      {preview && userId && <ChatProfile resume key={userId} id={userId} name={name} imageUrl={imageUrl} close={() => open(false)} />}
+      {threadId && toggleMute && <Pressable
+        accessibilityRole="switch" accessibilityLabel="Chat notifications"
+        accessibilityState={{checked: !muted, disabled: !!muteBusy}}
+        disabled={muteBusy} onPress={toggleMute}
+        style={{marginTop:8,width:40,height:42,alignItems:"center",justifyContent:"center",opacity:muteBusy?0.45:1}}>
+        <Ionicons name={muted ? "notifications-off-outline" : "notifications-outline"} color={muted ? theme.textMuted : theme.text} size={20}/>
+      </Pressable>}
       {threadId && <View style={{ marginTop: 8, width: 42 }}>
         <VoiceCallAction kind="direct" threadId={threadId} imageUrl={imageUrl} />
       </View>}
@@ -186,7 +201,7 @@ export function DirectTyping({ name, imageUrl }: Person) {
           paddingVertical: 11,
           paddingHorizontal: 13,
           borderRadius: 18,
-          backgroundColor: theme.surfaceMuted,
+          backgroundColor: "transparent",
         }}
       >
         {[0, 1, 2].map((index) => {

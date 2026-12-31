@@ -7,6 +7,7 @@ import {
   Pressable,
   ScrollView,
   Linking,
+  Alert,
   Platform,
   useWindowDimensions,
 } from "react-native";
@@ -38,7 +39,7 @@ import {
   type EventDraft,
   type TicketState,
 } from "@/src/lib/event-planning";
-import { csv, receiptTable, type Receipt } from "@/src/lib/contribution-file";
+import { csv, excel, receiptTable, type Receipt } from "@/src/lib/contribution-file";
 import { useOwnedDraftSave } from "@/src/lib/use-owned-draft-save";
 import { useOwnedDraftRestore } from "@/src/lib/use-owned-draft-restore";
 import { restoreCampusDraft } from "@/src/lib/form-drafts";
@@ -50,7 +51,7 @@ import { queuePublication } from "@/src/lib/publishing";
 import { selectionAsync } from "@/src/lib/haptics";
 
 type Likes = { liked: boolean; likes: number; wishlisted?: boolean };
-type EventRow = TicketState &
+type EventRow = TicketState & { ended?: boolean } &
   Likes & {
     id: string;
     title: string;
@@ -585,7 +586,7 @@ function EventDetail({ id }: { id: string }) {
           <View style={{gap: 8}}>
             <View style={{...row, justifyContent:"space-between",flexWrap:"wrap"}}>
               <Text style={{...sub,color:clay,fontFamily:t.font.bold,letterSpacing:1}}>
-                {event.started ? "STARTED" : event.collection_id ? "TICKETS" : "CAMPUS EVENT"}
+                {event.ended ? "ENDED" : event.started ? "STARTED" : event.collection_id ? "TICKETS" : "CAMPUS EVENT"}
               </Text>
               {!!event.price && <Text style={{...label,color:clay}}>{money(event.price)} · {event.sold} sold</Text>}
             </View>
@@ -623,6 +624,14 @@ function EventDetail({ id }: { id: string }) {
           {event.pending && (
             <Hint>Waiting for payment confirmation. Check your payment to see your ticket.</Hint>
           )}
+          {event.mine && !event.started && <Action text="End event" variant="soft" disabled={busy}
+            onPress={()=>Alert.alert("End this event?", "New registrations and ticket sales will stop. Your records and existing tickets stay available in History.",[
+              {text:"Keep open",style:"cancel"},
+              {text:"End event",style:"destructive",onPress:()=>void run(async ()=>{
+                await api("/v1/events/"+id+"/end",{method:"POST",body:"{}"});
+                refreshPage();
+              })}
+            ])}/>}
           {event.mine && event.collection_id && (
             <Sales event={event} collection={event.collection_id} key={refresh} />
           )}
@@ -662,7 +671,7 @@ function Sales({ event, collection }: { event: Details; collection: string }) {
     }, [collection, event.sold, retry]),
   );
 
-  async function exportTickets() {
+  async function exportTickets(format: "csv" | "xlsx") {
     const revision = getDeviceCacheRevision();
     const all: Receipt[] = [];
     let after = 0;
@@ -679,10 +688,12 @@ function Sales({ event, collection }: { event: Details; collection: string }) {
     }
     if (!all.length || all.length < event.sold)
       throw Error("Couldn’t confirm all ticket buyers. Refresh and retry.");
-    const data = csv(receiptTable([{ label: "Ticket holder", type: "text", options: [] }], all));
-    const filename = "Tickets-" + event.id.slice(0, 8) + "-" + randomUUID().slice(0, 8) + ".csv";
+    const table = receiptTable([{ label: "Ticket holder", type: "text", options: [] }], all);
+    const data = format === "xlsx" ? excel(table) : csv(table);
+    const mime = format === "xlsx" ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "text/csv";
+    const filename = "Tickets-" + event.id.slice(0, 8) + "-" + randomUUID().slice(0, 8) + "." + format;
     if (Platform.OS === "web") {
-      const url = URL.createObjectURL(new Blob([data], { type: "text/csv;charset=utf-8" }));
+      const url = URL.createObjectURL(new Blob([typeof data === "string" ? data : new Uint8Array(data).buffer], { type: mime }));
       const download = document.createElement("a");
       download.href = url;
       download.download = filename;
@@ -696,7 +707,7 @@ function Sales({ event, collection }: { event: Details; collection: string }) {
     try {
       file.create();
       file.write(data);
-      await Sharing.shareAsync(file.uri, { mimeType: "text/csv", dialogTitle: "Export ticket buyers" });
+      await Sharing.shareAsync(file.uri, { mimeType: mime, dialogTitle: "Export ticket buyers" });
     } finally {
       if (file.exists) file.delete();
     }
@@ -743,9 +754,16 @@ function Sales({ event, collection }: { event: Details; collection: string }) {
           text="Buyers CSV"
           icon="download-outline"
           disabled={busy || !event.sold}
-          onPress={() => void run(exportTickets)}
+          onPress={() => void run(() => exportTickets("csv"))}
         />
-        <Action text="Manage sales" variant="link" onPress={() => checkout(collection)} />
+        <Action
+          text="Buyers Excel"
+          icon="download-outline"
+          variant="soft"
+          disabled={busy || !event.sold}
+          onPress={() => void run(() => exportTickets("xlsx"))}
+        />
+        <Action text="Withdraw & manage sales" variant="link" onPress={() => checkout(collection)} />
       </View>
       {status}
     </View>
@@ -1005,15 +1023,17 @@ function Editor({ owner }: { owner: string }) {
           onChange={(time) => edit({ time })}
         />
         {draft.ticketed ? (
-          <Field
+          <><Field
             title="Price per ticket (₦)"
+            secureTextEntry={false} autoComplete="off" importantForAutofill="no" inputMode="numeric"
             value={draft.price}
             keyboardType="number-pad"
-            placeholder="100 to 500,000"
+            placeholder="e.g. 1500"
             maxLength={6}
             editable={!disabled}
             onChangeText={(v) => edit({ price: v.replace(/\D/g, "") })}
           />
+          <Hint>{Number(draft.price)>=100 ? "Buyer pays "+money(Number(draft.price)*105/100)+" including a 5% service charge." : "₦100 to ₦500,000 per ticket. Buyers pay a 5% service charge."}</Hint></>
         ) : (
           <Field
             title="Registration link (optional)"

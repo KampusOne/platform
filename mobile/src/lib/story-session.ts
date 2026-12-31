@@ -5,7 +5,9 @@ import type { Story } from "@/src/components/direct-stories";
 
 export type Viewer = { viewer_id: string; display_name: string; profile_image_url: string | null; liked: boolean };
 export type Activity = { views: number; likes: number; people: Viewer[]; nextCursor?: string | null };
+export type StoryTrack = { id: string; title: string; artist: string; url: string };
 export type StoryDetail = {
+  music?: StoryTrack | null;
   body: string;
   photoUrl: string | null;
   video?: boolean;

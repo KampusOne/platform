@@ -49,6 +49,8 @@ type VideoProps = {
   onPlaybackHandle?: ((handle: MediaPlaybackHandle | null) => void) | undefined;
   suspended: boolean;
   playbackKey?: string | undefined;
+  frameHeight?: number | undefined;
+  onWatch?: ((seconds:number, duration:number) => void) | undefined;
   onOpen?: ((state: { position: number; muted: boolean }) => void) | undefined;
 };
 
@@ -115,7 +117,7 @@ function ManagedVideo(props: VideoProps) {
           });
           else setActivated(true);
         }}
-        style={[styles.videoShell, { aspectRatio: aspect, maxHeight: 440, backgroundColor: '#080808', justifyContent: 'center', alignItems: 'center' }]}>
+        style={[styles.videoShell, props.frameHeight ? {height:props.frameHeight} : { aspectRatio: aspect }, { maxHeight: 440, backgroundColor: '#080808', justifyContent: 'center', alignItems: 'center' }]}>
         <Ionicons name="play" size={30} color="#FFFFFF" />
       </Pressable>}
   </View>;
@@ -131,6 +133,8 @@ function Video({
   onPlaybackHandle,
   suspended,
   playbackKey,
+  frameHeight,
+  onWatch,
   onOpen,
 }: VideoProps) {
   const { theme } = useAppearance();
@@ -157,7 +161,7 @@ function Video({
   const signedSource=useSignedMedia(url);
   const player = useVideoPlayer(signedSource?cachedVideoSource(signedSource):null, (instance) => {
     instance.loop = playbackMode === "feed-autoplay" || Boolean(onOpen);
-    instance.playbackRate = 1;
+    instance.preservesPitch = true; instance.playbackRate = 1;
     instance.bufferOptions = FAST_VIDEO_BUFFER_OPTIONS;
     if (playbackMode === "feed-autoplay") instance.muted = isFeedMuted();
   });
@@ -181,6 +185,30 @@ function Video({
   const managed = playbackMode !== "unmanaged";
   const feed = playbackMode === "feed-autoplay";
   const poster = playbackMode === "unmanaged" && !!onOpen;
+
+  // Measure only forward playback while the foreground player is visible.
+  // Fast seeks, stalls, loops and off-screen time never count as completion.
+  const watch = useRef({key: playbackKey, seconds: 0, highWater: 0});
+  useEffect(() => {
+    if (!onWatch || !isPlaying || !isViewportVisible || suspended || !lifetime.isActive()) return;
+    if (watch.current.key !== playbackKey) watch.current = {key: playbackKey, seconds: 0, highWater: 0};
+    let previous = Number(player.currentTime), at = Date.now();
+    const timer = setInterval(() => {
+      if (!lifetime.isActive() || !viewportVisibleRef.current || suspendedRef.current || !player.playing) return;
+      const now = Date.now(), elapsed = (now - at) / 1000;
+      const current = Number(player.currentTime), length = Number(player.duration);
+      const delta = current - previous;
+      const unseen = current - Math.max(previous, watch.current.highWater);
+      previous = current;
+      at = now;
+      if (!Number.isFinite(current + delta + length) || length <= 0 || elapsed <= 0 || elapsed > 2 ||
+        unseen <= 0 || delta > elapsed * Math.max(1, player.playbackRate) + 0.2) return;
+      watch.current.seconds = Math.min(length, watch.current.seconds + unseen);
+      watch.current.highWater = current;
+      onWatch(watch.current.seconds, length);
+    }, 500);
+    return () => clearInterval(timer);
+  }, [onWatch,isPlaying,isViewportVisible,suspended,lifetime,player,playbackKey]);
 
   const setViewportVisible = useCallback((visible: boolean) => {
     if (!lifetime.isActive()) return;
@@ -345,7 +373,7 @@ function Video({
     if (!lifetime.isActive()) return;
     const index = playbackSpeeds.indexOf(speed);
     const next = playbackSpeeds[(index + 1) % playbackSpeeds.length] ?? 1;
-    player.playbackRate = next;
+    player.preservesPitch = true; player.playbackRate = next;
     setSpeed(next);
   }
 
@@ -363,13 +391,13 @@ function Video({
         nativeControls={false}
         contentFit={feed || poster ? "cover" : "contain"}
         surfaceType="textureView"
-        style={[styles.video, { aspectRatio: postPreviewAspect(aspect), maxHeight: 440 }]}
+        style={[styles.video, frameHeight ? {height:frameHeight} : { aspectRatio: postPreviewAspect(aspect), maxHeight: 440 }]}
       />
 
-      {feed ? <LessonGestures position={position} duration={duration} rate={speed} playing={isPlaying}
+      {feed ? <LessonGestures allowParentScroll position={position} duration={duration} rate={speed} playing={isPlaying}
         sample={() => lifetime.run(() => ({position:player.currentTime, duration:player.duration})) ?? {position:0,duration:0}}
         onSeek={next => lifetime.run(() => { player.currentTime=next; })}
-        onRate={rate => lifetime.run(() => { player.playbackRate=rate; })}
+        onRate={rate => lifetime.run(() => { player.preservesPitch = true; player.playbackRate =rate; })}
         onTap={() => { if (feedRouteActiveRef.current) openViewer(); }}
       /> : <View style={styles.seekZones}>
         <Pressable accessible={false} onPress={(event) => { event.stopPropagation(); if (!openViewer()) doubleTap(-1); }} style={{ flex: 1 }} />
@@ -515,6 +543,8 @@ export function MediaPreview({
   onPlaybackHandle,
   suspended = false,
   playbackKey,
+  frameHeight,
+  onWatch,
   onOpen,
 }: {
   url: string;
@@ -526,13 +556,15 @@ export function MediaPreview({
   onPlaybackHandle?: ((handle: MediaPlaybackHandle | null) => void) | undefined;
   suspended?: boolean;
   playbackKey?: string | undefined;
+  frameHeight?: number | undefined;
+  onWatch?: ((seconds:number, duration:number) => void) | undefined;
   onOpen?: ((state: { position: number; muted: boolean }) => void) | undefined;
 }) {
   const { theme } = useAppearance();
   const [error, setError] = useState(false);
 
   return (
-    <View style={{ marginVertical: 10 }}>
+    <View style={{ marginVertical: frameHeight ? 0 : 10 }}>
       {video ? (
         <ManagedVideo
           key={url}
@@ -543,6 +575,8 @@ export function MediaPreview({
           onPlaybackHandle={onPlaybackHandle}
           suspended={suspended}
           playbackKey={playbackKey}
+          frameHeight={frameHeight}
+          onWatch={onWatch}
           onOpen={onOpen}
           {...(watermark ? { watermark } : {})}
         />

@@ -16,11 +16,11 @@ test("KampusOne prices apply yearly savings to all twelve months", () => {
   );
   assert.deepEqual(
     plans.map((p) => planTotal(p, false)),
-    [0, 2000, 5500, 12000, 19000],
+    [0, 2000, 500, 12000, 19000],
   );
   assert.deepEqual(
     plans.map((p) => planTotal(p, true)),
-    [0, 24000, 59400, 122400, 152760],
+    [0, 24000, 5400, 122400, 152760],
   );
 });
 

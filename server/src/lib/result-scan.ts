@@ -17,7 +17,7 @@ export const photoInput = z
   })
   .strict();
 /** The text of a PDF, or of a page read on the phone. Nothing leaves our own server to read it. */
-export const textInput = z.object({ text: z.string().trim().min(20).max(40_000), row: z.number().int().min(1).max(999999).nullable().default(null) }).strict();
+export const textInput = z.object({ text: z.string().trim().min(5).max(40_000), row: z.number().int().min(1).max(999999).nullable().default(null) }).strict();
 
 export const unreadable = (row: number | null) => new AppError(400, "BAD_REQUEST", row === null
   ? "No courses could be read here. Keep the course codes, units and grades in the picture, or enter your printed serial number for a class list."

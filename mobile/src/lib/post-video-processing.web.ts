@@ -161,8 +161,8 @@ export async function trimPostVideo(
   const blob = new Blob(chunks, { type: recorder.mimeType || mimeType });
   if (!blob.size)
     throw new Error("The trimmed video was empty. Try a slightly longer selection.");
-  if (blob.size > 10 * 1024 * 1024)
-    throw new Error("The trimmed video is still larger than 10 MB. Choose a shorter section.");
+  if (blob.size > 50 * 1024 * 1024)
+    throw new Error("The trimmed video is still larger than 50 MB. Choose a shorter section.");
   return {
     uri: URL.createObjectURL(blob),
     name: "post-trimmed.webm",

@@ -479,8 +479,12 @@ export async function transcribeAI(env: AIEnvironment, audio: Uint8Array, mimeTy
   const timeoutMs = tier === "pro" ? 150000 : 90000;
   const attempts: SpeechAttempt[] = [];
   const finishBy = Date.now() + timeoutMs - 8000;
-  // Short recordings go to the nearest reader first. Longer ones skip it.
-  if (config.workerConfigured && audio.length <= 1_500_000) {
+  // Use the full-size speech reader for Pro dictation if configured. Only the fallback
+  // reader is called on a failed attempt. A recording cannot consume two Groq calls.
+  const highFidelity=tier==="pro" && config.groqConfigured;
+  if(highFidelity)attempts.push(await transcribeWithGroq(config,audio,mime,Math.min(60000,timeoutMs),fetcher));
+  // Short recordings may use the nearby reader. Longer ones skip it.
+  if (!attempts.at(-1)?.ok && config.workerConfigured && audio.length <= 1_500_000) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const result = await Promise.race([
@@ -498,7 +502,7 @@ export async function transcribeAI(env: AIEnvironment, audio: Uint8Array, mimeTy
   const remaining = () => Math.min(config.workerConfigured ? 30000 : timeoutMs, Math.max(1, finishBy - Date.now()));
   // Long-form-capable paths come first so a 1-5 minute recording is not sent to
   // a short-window model and rejected before a more suitable provider is tried.
-  if (!attempts.at(-1)?.ok && config.groqConfigured) attempts.push(await transcribeWithGroq(config, audio, mime, remaining(), fetcher));
+  if (!highFidelity && !attempts.at(-1)?.ok && config.groqConfigured) attempts.push(await transcribeWithGroq(config, audio, mime, remaining(), fetcher));
   if (!attempts.at(-1)?.ok && config.geminiConfigured) attempts.push(await transcribeWithGemini(config, audio, mime, remaining(), fetcher));
   if (!attempts.at(-1)?.ok && config.hfConfigured) attempts.push(await transcribeWithHF(config, audio, mime, remaining(), fetcher));
 

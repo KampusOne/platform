@@ -97,9 +97,11 @@ export const storeQuoteSchema = storeOrderSchema.and(
   z.object({ requestId: z.string().uuid(),discountCode:z.string().trim().toUpperCase().max(32).optional() }),
 );
 export function publicQuotePricing(p: unknown) {
-  const v = p as ReturnType<typeof checkoutPrice>;
+  const v = p as ReturnType<typeof checkoutPrice> & {couponScope?:string;couponKobo?:number};
   return {
     listedItemsKobo: v.listedItemsKobo,
+    serviceChargeKobo: v.buyerComponentKobo ?? 0,
+    deliveryCreditKobo: v.couponScope==="RIDER" ? v.couponKobo??0 : 0,
     discountKobo: v.discountKobo,
     fareKobo: v.fareKobo,
     payableKobo: v.payableKobo,

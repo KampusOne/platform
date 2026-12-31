@@ -188,11 +188,17 @@ export async function startNews(env: Bindings, order: { by: string | null; query
 async function runNews(env: Bindings, order: { by: string | null; query?: string | null }) {
   try { await finishNews(env, order, await gatherNews(env, order)); } catch (error) { await newsFailed(env, error); }
 }
-/** Called every five minutes. It begins a round in the first five minutes of a chosen hour, Nigerian time. */
+/** Automatic mode checks every five minutes. Manual review keeps the chosen times. */
 export async function newsHour(env: Bindings, now: number) {
   const clock = new Date(now + 3_600_000);
-  if (clock.getUTCMinutes() >= 5) return;
+
   const { settings, state } = await newsroomState(env);
+  if(settings.on&&settings.auto&&settings.autoBy){
+    if(state.at&&now-Date.parse(state.at)<(state.problem?30:4)*60000)return;
+    await startNews(env,{by:null});
+    return;
+  }
+  if(clock.getUTCMinutes()>=5)return;
   const hour = clock.getUTCHours(), due = settings.hours.includes(hour) || state.again === true && settings.hours.length > 0 && hour >= 7 && hour <= 21;
   if (!settings.on || !due || state.at && now - Date.parse(state.at) < 50 * 60_000) return;
   await startNews(env, { by: null });

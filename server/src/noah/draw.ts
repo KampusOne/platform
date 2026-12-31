@@ -16,8 +16,25 @@ const unfit = /\b(?:nudes?|naked|nudity|topless|lingerie|bikini|erotic|porn\w*|s
 const bytesOf = (picture: string) => { const raw = atob(picture.replace(/^data:[^,]*,/, "")), bytes = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i); return bytes; };
 const kindOf = (bytes: Uint8Array) => bytes[0] === 0xff && bytes[1] === 0xd8 ? "image/jpeg" : bytes[0] === 0x89 && bytes[1] === 0x50 ? "image/png" : null;
 
+/** Give the painter concrete direction for the requested medium, rather
+ * than adding the same generic poster treatment to every scene. */
+export function artDirection(scene:string){
+  const brief=scene.replace(/\s+/g," ").trim();
+  const illustration=/\b(?:illustrat\w*|paint\w*|gouache|watercolou?r|cartoon|sketch|ink|pencil|collage|printmaking)\b/i.test(brief);
+  const abstract=/\b(?:abstract|pattern|texture|gradient|geometric)\b/i.test(brief);
+  const banner=/\b(?:poster|flyer|banner|cover|header)\b/i.test(brief);
+  const human=/\b(?:students?|people|woman|man|friends?|classmates?|tutors?|riders?|vendors?)\b/i.test(brief);
+  const style=illustration?"Editorial illustration, expressive silhouettes, tactile edges, varied line weight, foreground and background connected by light."
+    :abstract?"Vary the scale and rhythm. Keep the palette disciplined and the surface texture subtle."
+    :"Candid editorial photography. A clear focal point, believable perspective and light falling naturally across materials.";
+  return [brief,style,
+    human?"Distinct adult faces, natural hands and relaxed gestures. Capture a specific moment in the activity.":"",
+    banner?"Leave one calm area for the editor to add the headline. Keep faces inside the crop.":"",
+    "No text, no letters, no logo."].filter(Boolean).join(" ");
+}
+
 export const drawTools: Tool[] = [
-  tool("draw_picture", "Draw a new picture and show it in this chat, in about five seconds. Use it when he asks you to draw, generate, make or design an image, picture, illustration, background or flyer art. Describe the whole scene yourself in English: who and what is seen, the place, the light, the colours, the style. The painter cannot write, so leave words, logos and numbers out and tell him so when he wanted some. Never a person who exists, a brand, a logo or a known character, nothing sexual, no blood.", { scene: text("The whole scene in one to four sentences"), title: text("Two to eight words that say what it shows") }, ["scene", "title"],
+  tool("draw_picture", "Draw a new picture and show it in this chat, in about five seconds. Use it when he asks you to draw, generate, make or design an image, picture, illustration, background or flyer art. Describe the scene in English. Choose one moment, one viewpoint and details specific to the actual subject. For Nigerian campus scenes use local architecture and ordinary student life. Vary the composition. Respect the requested medium. The painter cannot write, so leave words, logos and numbers out and tell him so when he wanted some. Never a person who exists, a brand, a logo or a known character, nothing sexual, no blood.", { scene: text("The whole scene in one to four sentences"), title: text("Two to eight words that say what it shows") }, ["scene", "title"],
     z.object({ scene: z.string().trim().min(8).max(1500), title: z.string().trim().min(2).max(140) }), async (turn, value) => {
       const { env, staff } = turn;
       if (unfit.test(value.scene + " " + value.title) || phraseSignal(value.scene)) return { error: "That is nothing you draw. Say so in one friendly sentence and offer another scene." };
@@ -26,7 +43,7 @@ export const drawTools: Tool[] = [
       if (drawn >= DAILY) return { error: `You drew ${DAILY} pictures in the last 24 hours, and that is the most for one day: every picture uses the free AI allowance that Kira's students need too.` };
       let bytes: Uint8Array;
       try {
-        const made = await env.AI.run(PAINTER, { prompt: value.scene.replace(/\s+/g, " ") + " No text, no letters, no logo.", steps: 4 }, { signal: AbortSignal.timeout(30_000) }) as { image?: unknown } | undefined;
+        const made = await env.AI.run(PAINTER, { prompt: artDirection(value.scene), steps: 4 }, { signal: AbortSignal.timeout(30_000) }) as { image?: unknown } | undefined;
         if (typeof made?.image !== "string" || made.image.length < 2000) throw new Error("EMPTY");
         bytes = bytesOf(made.image);
       } catch (error) {

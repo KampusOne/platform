@@ -164,7 +164,7 @@ export async function deliverCommunityPush(env: Bindings, only?: string) {
   const results = await sendDevicePushes(env, leaving.map(({ row, notice, category, device, attempt }) => ({
     device: { expoToken: device.token, nativeToken: device.native_token, platform: device.platform },
     message: {
-      title: row.subject, createdAt: new Date(row.created_at).toISOString(), body: row.body, path: notice?.path ?? "/notifications", id: attempt.id, preferenceCategory: category,
+      title: row.subject, createdAt: new Date(row.created_at).toISOString(), body: row.body, path: notice?.id && row.dedupe_key.startsWith("notice:") ? "/notice?id="+notice.id : notice?.path ?? "/notifications", id: attempt.id, preferenceCategory: category,
       ...(notice?.id ? { notificationId: notice.id } : {}), ...(row.dedupe_key.startsWith("message:") ? { messageId: row.dedupe_key.split(":")[1]! } : {}),
       ...(notice?.actor_user_id && !row.dedupe_key.startsWith("padi-message:") ? { actorUserId: notice.actor_user_id, actorName: notice.actor_name ?? "KampusOne user", actorImageUrl: notice.actor_profile_image_url ?? "" } : {}),
     },

@@ -7,7 +7,7 @@ import { PostMediaSlider } from "./post-media-slider";
 import { PostText } from "./post-text";
 import { Ionicons } from "@expo/vector-icons";
 import { router, usePathname } from "expo-router";
-import { memo, useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import type { FeedPostData } from "@/src/lib/feed-posts";
@@ -237,10 +237,18 @@ export const FeedPost = memo(function FeedPost({ post: unsafePost, onBookmark, o
           (post.media_type === "video" || post.media_type?.startsWith("video/"))
         ? post.image_url
         : "";
+  const sampled = useRef({ postId: "", step: 0 });
+  const onWatch = useCallback((seconds:number,duration:number)=>{
+    if (!post.watch_enabled || post.can_delete || !Number.isFinite(seconds+duration) || duration<=0 || seconds<=0) return;
+    const step = seconds/duration>=0.9 ? 3 : seconds/duration>=0.5 ? 2 : seconds>=Math.min(3,duration*0.25) ? 1 : 0;
+    if (!step || (sampled.current.postId===post.id && sampled.current.step>=step)) return;
+    sampled.current={postId:post.id,step};
+    void api('/v1/student/feed/'+post.id+'/watch',{method:'PUT',body:JSON.stringify({seconds,duration})}).catch(()=>{});
+  },[post.id,post.watch_enabled,post.can_delete]);
   const setVideoHandle = useCallback((handle: MediaPlaybackHandle | null) => {
     onVideoHandle?.(post.id, handle);
   }, [onVideoHandle, post.id]);
-  const openVideo = useCallback((state: { position: number; muted: boolean }) => {
+  const openVideo = useCallback((state: { position: number; muted: boolean; mediaIndex?:number }) => {
     trackContentAction("open_post_video", {
       screen,
       component: "post_media",
@@ -252,7 +260,8 @@ export const FeedPost = memo(function FeedPost({ post: unsafePost, onBookmark, o
         id: post.id,
         position: String(state.position),
         muted: state.muted ? "1" : "0",
-        url: videoUrl,
+        url: state.mediaIndex === undefined ? videoUrl : post.media?.[state.mediaIndex]?.url ?? "",
+        ...(state.mediaIndex === undefined ? {} : {mediaIndex:String(state.mediaIndex)}),
       },
     });
   }, [post, videoUrl, screen]);
@@ -293,7 +302,7 @@ export const FeedPost = memo(function FeedPost({ post: unsafePost, onBookmark, o
     onShare(target);
   };
   const copy = text.title || text.paragraphs.length ? <PostText key={post.id} {...text} detail={detail} style={[styles.postText, detail && styles.detailText,readingStyle]} titleStyle={[styles.postTitle, detail && styles.detailText,readingStyle]} onError={onFeedback} /> : null;
-  return <View style={styles.post}>
+  return <Pressable accessible={false} disabled={detail} onPress={openPost} style={styles.post}>
     {post.repost_by ? <View style={styles.repostedBy}><RepostIcon size={16} color={theme.textMuted} /><Text numberOfLines={1} style={styles.repostedText}>{post.repost_by.name || "A KampusOne user"} reposted</Text></View> : null}
     {/* Keep avatar, content and action buttons in separate hit regions. */}
     <View style={styles.contentRegion}>
@@ -315,7 +324,11 @@ export const FeedPost = memo(function FeedPost({ post: unsafePost, onBookmark, o
           <LinkPreview text={[text.title,...text.paragraphs].filter(Boolean).join("\n")} />
           {post.urgent ? <Text style={styles.urgent}>Urgent campus update</Text> : null}
           {post.trending && !post.urgent ? <Text style={styles.trending}>Trending on your campus</Text> : null}
-          {post.media && post.media.length > 1 ? <PostMediaSlider items={post.media} /> : post.media?.length === 1 ? (post.media[0]!.type?.startsWith("video/") ? <MediaPreview url={post.media[0]!.url} video label="Post video" initialAspect={post.media[0]!.width&&post.media[0]!.height?post.media[0]!.width!/post.media[0]!.height!:undefined} playbackMode={videoAutoPlay ? "feed-autoplay" : onVideoHandle ? "manual-managed" : "unmanaged"} onPlaybackHandle={onVideoHandle ? setVideoHandle : undefined} suspended={replyOpen} playbackKey={post.id} onOpen={openVideo} {...(post.source_username ? { watermark: post.source_username } : {})} /> : <PostImage initialAspect={post.media[0]!.width&&post.media[0]!.height?post.media[0]!.width!/post.media[0]!.height!:undefined} uri={post.media[0]!.url} />) : post.image_url ? (post.media_type === "video" || post.media_type?.startsWith("video/")) ? <MediaPreview url={post.image_url} video label="Post video" initialAspect={post.media_width&&post.media_height?post.media_width/post.media_height:undefined} playbackMode={videoAutoPlay ? "feed-autoplay" : onVideoHandle ? "manual-managed" : "unmanaged"} onPlaybackHandle={onVideoHandle ? setVideoHandle : undefined} suspended={replyOpen} playbackKey={post.id} onOpen={openVideo} {...(post.source_username ? { watermark: post.source_username } : {})} /> : <PostImage initialAspect={post.media_width&&post.media_height?post.media_width/post.media_height:undefined} uri={post.image_url} /> : null}
+          {post.media && post.media.length > 1 ? <PostMediaSlider onWatch={onWatch} items={post.media} postId={post.id}
+            onOpen={openVideo} suspended={replyOpen}
+            playbackMode={videoAutoPlay ? "feed-autoplay" : onVideoHandle ? "manual-managed" : "unmanaged"}
+            onPlaybackHandle={onVideoHandle ? setVideoHandle : undefined}
+            watermark={post.source_username || undefined} /> : post.media?.length === 1 ? (post.media[0]!.type?.startsWith("video/") ? <MediaPreview onWatch={onWatch} url={post.media[0]!.url} video label="Post video" initialAspect={post.media[0]!.width&&post.media[0]!.height?post.media[0]!.width!/post.media[0]!.height!:undefined} playbackMode={videoAutoPlay ? "feed-autoplay" : onVideoHandle ? "manual-managed" : "unmanaged"} onPlaybackHandle={onVideoHandle ? setVideoHandle : undefined} suspended={replyOpen} playbackKey={post.id} onOpen={openVideo} {...(post.source_username ? { watermark: post.source_username } : {})} /> : <PostImage initialAspect={post.media[0]!.width&&post.media[0]!.height?post.media[0]!.width!/post.media[0]!.height!:undefined} uri={post.media[0]!.url} />) : post.image_url ? (post.media_type === "video" || post.media_type?.startsWith("video/")) ? <MediaPreview onWatch={onWatch} url={post.image_url} video label="Post video" initialAspect={post.media_width&&post.media_height?post.media_width/post.media_height:undefined} playbackMode={videoAutoPlay ? "feed-autoplay" : onVideoHandle ? "manual-managed" : "unmanaged"} onPlaybackHandle={onVideoHandle ? setVideoHandle : undefined} suspended={replyOpen} playbackKey={post.id} onOpen={openVideo} {...(post.source_username ? { watermark: post.source_username } : {})} /> : <PostImage initialAspect={post.media_width&&post.media_height?post.media_width/post.media_height:undefined} uri={post.image_url} /> : null}
           {post.publishing?.format === "POLL" ? <InlinePoll post={post} onChanged={onChanged} onFeedback={onFeedback} /> : null}
           {post.quoted_post_id ? <QuotedPostPreview post={post.quoted_post ?? null} /> : null}
           {post.correction_note ? <View accessibilityRole="alert" style={styles.correction}><Ionicons color={theme.statusAttention} name="information-circle-outline" size={17} /><Text style={styles.correctionText}>Correction: {post.correction_note}</Text></View> : null}
@@ -341,7 +354,7 @@ export const FeedPost = memo(function FeedPost({ post: unsafePost, onBookmark, o
       onChanged?.({ ...post, comment_count: safeCount(post.comment_count) + 1 });
       onFeedback("Reply posted.");
     }} /> : null}
-  </View>;
+  </Pressable>;
 });
 const createStyles = (theme: Theme) => StyleSheet.create({
   post: { borderBottomColor: theme.border, borderBottomWidth: StyleSheet.hairlineWidth, paddingTop: 10, paddingBottom: 3 }, contentRegion: { position: "relative" }, postContent: { width: "100%" },

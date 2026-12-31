@@ -1,3 +1,4 @@
+import { ShareDeliveryPin } from "@/src/components/share-delivery-pin";
 import { AppState, Platform, Share } from "react-native";
 import { setStringAsync } from "expo-clipboard";
 import { useAuth } from "@/src/auth/auth-context";
@@ -185,6 +186,9 @@ function BuyerOrder({id, review}: {id: string; review: string | undefined}) {
             {pickup && data.order.pickup_instructions ? <Text style={styles.small}>{data.order.pickup_instructions}</Text> : null}
           </View>
         </View>
+        {data.order.fulfilment_mode === "RIDER" && ["READY", "IN_DELIVERY"].includes(data.order.status) ? (
+          <ShareDeliveryPin key={data.order.status} orderId={id} />
+        ) : null}
         {data.order.created_at ? <Text style={styles.small}>Placed {orderDate(data.order.created_at)}</Text> : null}
       </View>
       {data.order.delivery_code && canShowHandoff(data.order.status, data.order.fulfilment_mode) ? <ContentReveal style={styles.confirmation}>

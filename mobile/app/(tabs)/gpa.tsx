@@ -382,7 +382,7 @@ function GpaRecord({ owner, level }: { owner: string; level: string }) {
           {!selection.active && (
             <View style={styles.row}>
               <IconButton
-                label="Scan results"
+                label="Add results"
                 icon="scan-outline"
                 disabled={blocked || courses.length >= 40}
                 onPress={() => {
@@ -503,7 +503,7 @@ function GpaRecord({ owner, level }: { owner: string; level: string }) {
               <Action
                 primary
                 icon="scan-outline"
-                label="Scan a result photo"
+                label="Calculate CGPA"
                 disabled={blocked}
                 onPress={() => setMenu("scanTerm")}
               />
@@ -631,7 +631,7 @@ function GpaRecord({ owner, level }: { owner: string; level: string }) {
         <SemesterSheet
           allowCombined
           initial={draft ?? defaultSemester(level)}
-          submit={menu === "scanTerm" ? "Choose photo" : draft ? "Apply" : "Open semester"}
+          submit={menu === "scanTerm" ? "Add results" : draft ? "Apply" : "Open semester"}
           locked={!!existing}
           close={() => setMenu(null)}
           onApply={(term) => {

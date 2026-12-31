@@ -1,5 +1,10 @@
+import {ChatName} from "@/src/lib/chat-nicknames";
+import { BallotResults } from "./chat-ballot";
+import { FocusedAttachment } from "./focused-attachment";
+import { ChatProfile } from "./chat-profile";
+import { Receipt, ReplyCard } from "./chat-cards";
 import { warmMediaUri } from "@/src/lib/private-media-cache";
-import { getMembers } from "@/src/lib/group-thread";
+import { getMembers, type Member } from "@/src/lib/group-thread";
 import { groupBase } from "@/src/lib/group-study";
 import { router } from "expo-router";
 import { StudyAnswer } from "./study-answer";
@@ -15,7 +20,7 @@ import { VoicePlayback } from "./message-voice";
 import { attachmentUri, openAttachment } from "@/src/lib/private-media-download";
 import { ChatDocument, ChatPhoto } from "./chat-attachment";
 import { DirectSticker, findSticker } from "./direct-reactions";
-import { Image, Linking, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { Image, Linking, Modal, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { api, currentApiUrl } from "@/src/lib/api";
 import { useGroupPreview, trackGroupFile, PreviewScope } from "./group-previews";
@@ -27,6 +32,9 @@ import { ImageViewer } from "./image-viewer";
 import { SelectionMark, type BulkSelectionState } from "./bulk-selection";
 
 export type CirclePost = {
+  removed?: boolean;
+  event?: "joined" | "reacted";
+  emoji?: string | null;
   id: string;
   author: string;
   display_name: string;
@@ -51,10 +59,15 @@ export type CirclePost = {
   options?: string[];
   answer?: string;
   votes?: Record<number, number>;
+  quiz?:boolean;
+  correct?:number|null;
   my_vote?: number | null;
   replies?: number;
   reply_to?: string;
   reply_body?: string;
+  reply_media_id?: string;
+  reply_media_kind?: string;
+  reply_media_type?: string;
   reply_author?: string;
   media_id?: string;
   original_name?: string;
@@ -77,6 +90,8 @@ export type CircleGroup = GroupArt & {
   kind: "info" | "study" | "chat";
   manual: boolean;
   legacy?: boolean;
+  quiz_enabled?: boolean;
+  admin_assignment?: boolean;
   admin?: boolean;
   notifications_enabled?: boolean;
   guidelines_version?: number;
@@ -87,6 +102,7 @@ export type CircleGroup = GroupArt & {
   guidelines?: string;
 };
 export type CircleData = {
+  events?: Pick<CirclePost,"id"|"created_at"|"display_name"|"event"|"emoji">[];
   group: CircleGroup;
   posts: CirclePost[];
   requests: { user_id: string; display_name: string; avatar?: string }[];
@@ -279,7 +295,7 @@ export function GroupFile({ post, hold }: { post: CirclePost; hold: () => void }
         if (post.content_type && (video || photo))
           router.push({
             pathname: "/message-media",
-            params: { mediaId: post.media_id, type: post.content_type, name: filename },
+            params: { mediaId: post.media_id, type: post.content_type, name: filename, bytes: String(size) },
           });
         else {
           trackGroupFile(scope, post.media_id);
@@ -359,9 +375,11 @@ export function dayLabel(value: string) {
 }
 export function CircleBubble({
   post: p,
+  focused = false,
   onActions,
   group,
   consecutive,
+  continues=false,
   comments,
   mine,
   owner,
@@ -375,9 +393,11 @@ export function CircleBubble({
   thread,
 }: {
   post: CirclePost;
+  focused?: boolean;
   onActions: (pageY: number) => void;
   group: CircleGroup;
   consecutive: boolean;
+  continues?:boolean;
   comments: (p: CirclePost) => void;
   mine: boolean;
   owner: boolean;
@@ -394,9 +414,13 @@ export function CircleBubble({
     { width } = useWindowDimensions(),
     toast = useToast();
   const [reactors, people] = useState(false);
+  const [profile, showProfile] = useState(false);
+  const [mentioned, setMentioned] = useState<Member | "kira">();
+  const visual = /^(image|video)\//.test(p.content_type || "");
+  const withoutCaption = visual && !p.body && !p.reply_to;
+  const neutral = !!p.media_id || !!p.localAttachment || /(?:^|\s)(?:https?:\/\/|www\.)/i.test(p.body);
   const [shown, reveal] = useState(false),
     [long, expand] = useState(false);
-  const total = Object.values(p.votes || {}).reduce((a, b) => a + b, 0);
   const question = p.kind === "question",
     poll = p.kind === "poll",
     checked = s.checked.has(p.id);
@@ -422,7 +446,7 @@ export function CircleBubble({
     const name = token.slice(1).toLowerCase();
     if (name === "all") { toast(countLabel(group.members, "member"), "info"); return; }
     if (name === "kira" && group.kind === "study") {
-      router.push("/ai");
+      setMentioned("kira");
       return;
     }
     try {
@@ -432,7 +456,7 @@ export function CircleBubble({
         toast("This member is unavailable.", "info");
         return;
       }
-      router.push({ pathname: "/student-profile", params: { id: person.user_id } });
+      setMentioned(person);
     } catch {
       toast("Couldn’t find this member.", "error");
     }
@@ -457,7 +481,7 @@ export function CircleBubble({
           {day}
         </Text>
       )}
-      <SwipeReply disabled={s.active || !!p.sending} onReply={() => (info && !canReply ? comments(p) : reply())}>
+      <SwipeReply disabled={focused || s.active || !!p.sending} onReply={() => (info && !canReply ? comments(p) : reply())}>
         <Pressable
           accessibilityRole={s.active ? "checkbox" : "button"}
           accessibilityState={{ checked }}
@@ -486,7 +510,9 @@ export function CircleBubble({
             <View style={{ width: 28, marginTop: 2 }}>
               {showAuthor &&
                 (p.is_kira ? (
-                  <GroupKiraAvatar />
+                  <Pressable accessibilityRole="button" accessibilityLabel="About Kira" onPress={() => setMentioned("kira")}>
+                    <GroupKiraAvatar />
+                  </Pressable>
                 ) : (
                   <Pressable
                     accessibilityLabel={"View " + p.display_name}
@@ -495,7 +521,7 @@ export function CircleBubble({
                     onPress={() =>
                       s.active
                         ? s.toggle(p.id)
-                        : router.push({ pathname: "/student-profile", params: { id: p.author } })
+                        : showProfile(true)
                     }
                   >
                     <ProfileAvatar name={p.display_name} imageUrl={p.avatar} size={28} />
@@ -525,12 +551,14 @@ export function CircleBubble({
                           ? Math.min(360, width * 0.76)
                           : undefined,
                       borderRadius: 17,
-                      borderTopLeftRadius: mine || consecutive ? 17 : 5,
-                      borderTopRightRadius: mine && !consecutive ? 5 : 17,
-                      paddingHorizontal: 12,
-                      paddingVertical: 9,
+                      borderTopLeftRadius: !mine && consecutive ? 6 : 17,
+                      borderTopRightRadius: mine && consecutive ? 6 : 17,
+                      borderBottomLeftRadius: !mine && continues ? 6 : 17,
+                      borderBottomRightRadius: mine && continues ? 6 : 17,
+                      paddingHorizontal: withoutCaption && !showAuthor ? 0 : visual ? 6 : 12,
+                      paddingVertical: visual ? 6 : 9,
                       gap: 5,
-                      backgroundColor: mine ? (d ? "#582d21" : "#ffdecd") : d ? "#242323" : t.surface,
+                      backgroundColor: withoutCaption ? "transparent" : neutral ? t.surface : mine ? (d ? "#582d21" : "#ffdecd") : d ? "#242323" : t.surface,
                     }),
               }}
             >
@@ -539,7 +567,7 @@ export function CircleBubble({
                   accessibilityRole="button"
                   accessibilityLabel={"View " + p.display_name}
                   onLongPress={hold}
-                  onPress={() => router.push({ pathname: "/student-profile", params: { id: p.author } })}
+                  onPress={() => showProfile(true)}
                   style={{ ...row, gap: 9 }}
                 >
                   <ProfileAvatar name={p.display_name} imageUrl={p.avatar} size={33} />
@@ -548,7 +576,7 @@ export function CircleBubble({
                       style={{ ...label, fontSize: 13, lineHeight: 18, color: adminTint }}
                       numberOfLines={1}
                     >
-                      {p.display_name}
+                      <ChatName peer={p.author} fallback={p.display_name}/>
                     </Text>
                     <Text style={{ ...sub, fontSize: 11, lineHeight: 15 }}>Community admin</Text>
                   </View>
@@ -558,9 +586,10 @@ export function CircleBubble({
                 <View style={{ ...row, gap: 6, flexWrap: "wrap" }}>
                   <Text
                     numberOfLines={1}
+                    onPress={!p.is_kira ? ()=>showProfile(true):()=>setMentioned("kira")}
                     style={{ ...label, color: authorColor, fontSize: 12, lineHeight: 16, flexShrink: 1 }}
                   >
-                    {p.display_name}
+                    {p.is_kira?p.display_name:<ChatName peer={p.author} fallback={p.display_name}/>}
                   </Text>
                   {(owner || p.is_kira) && (
                     <Text style={{ ...sub, fontSize: 10, lineHeight: 14 }}>
@@ -571,33 +600,26 @@ export function CircleBubble({
               )}
               {p.legacyPost?.urgent && <Text style={{ ...label, color: clay, fontSize: 12 }}>Urgent</Text>}
               {p.reply_to && !thread && (
-                <View
-                  style={{
-                    borderLeftWidth: 3,
-                    borderLeftColor: clay,
-                    backgroundColor: soft,
-                    padding: 7,
-                    borderRadius: 6,
-                  }}
-                >
-                  <Text style={{ ...sub, color: clay, fontFamily: t.font.semibold }} numberOfLines={1}>
-                    {p.comment_quote?.author || p.reply_author || "Reply"}
-                  </Text>
-                  <Text style={sub} numberOfLines={2}>
-                    {p.comment_quote?.body || p.reply_body || "Attachment"}
-                  </Text>
-                </View>
+                <ReplyCard author={p.comment_quote?.author || p.reply_author || "Reply"}
+                  body={p.comment_quote?.body || p.reply_body}
+                  mediaId={p.comment_quote ? null : p.reply_media_id}
+                  mime={p.reply_media_type} publicFile={p.reply_media_kind === "post"} />
               )}
-              {!!(p.media_id || p.localAttachment) && <GroupFile post={p} hold={hold} />}
+              {focused && p.media_id ? (
+                <FocusedAttachment mine={false} file={{
+                  id:p.media_id, mime:p.content_type || "image/jpeg", name:p.original_name,
+                  public:p.public_media, size:p.size_bytes, local:p.localAttachment,
+                }}/>
+              ) : !!(p.media_id || p.localAttachment) && <GroupFile post={p} hold={hold} />}
               {(question || poll) && (
                 <View style={{ ...row, gap: 6 }}>
                   <Ionicons
-                    name={question ? "chatbubbles-outline" : "stats-chart-outline"}
+                    name={question ? "chatbubbles-outline" : p.quiz ? "help-circle-outline" : "stats-chart-outline"}
                     size={16}
                     color={clay}
                   />
                   <Text style={{ ...sub, color: clay, fontFamily: t.font.semibold }}>
-                    {question ? "Q&A" : "Poll · Choose one"}
+                    {question ? "Q&A" : p.quiz ? "Quiz · Choose one" : "Poll · Choose one"}
                   </Text>
                 </View>
               )}
@@ -608,8 +630,8 @@ export function CircleBubble({
               )}
               {!!p.body &&
                 !sticker &&
-                (p.is_kira || richMessage(p.body) ? (
-                  <StudyAnswer value={p.body} compact color={ink} />
+                (p.is_kira || (richMessage(p.body) && !/(^|\s)@[\w.]+/.test(p.body)) ? (
+                  <StudyAnswer selectable={false} value={p.body} compact color={ink} />
                 ) : (
                   <Text
                     style={{
@@ -660,54 +682,7 @@ export function CircleBubble({
                   {long ? "Show less" : "Read more"}
                 </Text>
               )}
-              {poll &&
-                p.options?.map((o, i) => {
-                  const count = Number(p.votes?.[i] || 0),
-                    chosen = i === p.my_vote;
-                  return (
-                    <Pressable
-                      key={i}
-                      accessibilityRole="radio"
-                      accessibilityState={{ checked: chosen, disabled: busy }}
-                      disabled={busy}
-                      onPress={() => vote(i)}
-                      onLongPress={hold}
-                      style={{
-                        ...row,
-                        gap: 7,
-                        borderRadius: 10,
-                        backgroundColor: soft,
-                        minHeight: 44,
-                        padding: 9,
-                        overflow: "hidden",
-                      }}
-                    >
-                      <View
-                        style={{
-                          position: "absolute",
-                          left: 0,
-                          top: 0,
-                          bottom: 0,
-                          width: total ? ((Math.round((count / total) * 100) + "%") as `${number}%`) : 0,
-                          backgroundColor: clay + "20",
-                        }}
-                      />
-                      <Ionicons
-                        name={chosen ? "checkmark-circle" : "ellipse-outline"}
-                        size={18}
-                        color={chosen ? clay : ink}
-                      />
-                      <Text style={{ ...copy, flex: 1 }}>{o}</Text>
-                      <Text style={label}>{count}</Text>
-                    </Pressable>
-                  );
-                })}
-              {poll && (
-                <Text style={sub}>
-                  {countLabel(total, "vote")}
-                  {p.my_vote != null ? " · Tap to change" : ""}
-                </Text>
-              )}
+              {poll && <BallotResults item={p} vote={vote} disabled={busy||!!p.sending||focused} hold={hold}/>}
               {question && !!p.answer && (
                 <Pressable
                   onPress={() => reveal(!shown)}
@@ -717,11 +692,12 @@ export function CircleBubble({
                   style={{ padding: 10, backgroundColor: soft, borderRadius: 9, gap: 5 }}
                 >
                   <Text style={{ ...label, color: clay }}>{shown ? "Hide answer" : "Show answer"}</Text>
-                  {shown && <StudyAnswer value={p.answer} compact color={ink} />}
+                  {shown && <StudyAnswer selectable={false} value={p.answer} compact color={ink} />}
                 </Pressable>
               )}
-              <View style={{ ...row, justifyContent: "flex-end", gap: 7, flexWrap: "wrap" }}>
-                {p.sending && <Ionicons name="time-outline" size={12} color={clay} />}
+              {(!continues || info || p.sending || question || p.edited_at || focused) &&
+              <View style={{ ...row, justifyContent: "flex-end", gap: 5, flexWrap: "wrap" }}>
+                {mine && <Receipt pending={!!p.sending} />}
                 {info && mine && p.views != null && (
                   <View style={{ ...row, gap: 3 }} accessibilityLabel={countLabel(p.views, "view")} accessible>
                     <Ionicons name="eye-outline" size={14} color={sub.color} />
@@ -742,7 +718,7 @@ export function CircleBubble({
                   {p.edited_at ? "Edited · " : ""}
                   {new Date(p.created_at).toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit" })}
                 </Text>
-              </View>
+              </View>}
             </View>
             {!p.sending && (info || reactionEntries.length > 0) && (
               <View style={{ ...row, flexWrap: "wrap", gap: 4, marginTop: 3 }}>
@@ -822,6 +798,31 @@ export function CircleBubble({
           </View>
         </Pressable>
       </SwipeReply>
+      {mentioned === "kira" ? (
+        <Modal transparent animationType="none" onRequestClose={() => setMentioned(undefined)}>
+          <View style={{flex:1,backgroundColor:"#160C0880",justifyContent:"flex-end",alignItems:"center"}}>
+            <Pressable accessibilityLabel="Close assistant profile" accessibilityRole="button" style={{flex:1,width:"100%"}} onPress={() => setMentioned(undefined)} />
+            <View style={{backgroundColor:t.surface,width:"100%",maxWidth:520,borderTopLeftRadius:26,borderTopRightRadius:26,padding:24,paddingBottom:40,gap:17}}>
+              <View style={{...row,gap:12}}>
+                <View style={{backgroundColor:pale,borderRadius:25,padding:12}}><Ionicons name="sparkles-outline" size={26} color={clay}/></View>
+                <View style={{flex:1}}>
+                  <Text style={{...label,fontSize:19,lineHeight:25}}>Kira</Text>
+                  <Text style={sub}>Your AI study assistant</Text>
+                </View>
+                <Pressable accessibilityLabel="Close" accessibilityRole="button" hitSlop={12} onPress={() => setMentioned(undefined)}>
+                  <Ionicons name="close" size={23} color={ink} />
+                </Pressable>
+              </View>
+              <Text style={copy}>Mention @Kira here to explain a topic or walk the group through a problem.</Text>
+              <Pressable accessibilityRole="button" onPress={() => {setMentioned(undefined);router.push("/ai");}}
+                style={{backgroundColor:t.deepBrand,alignItems:"center",padding:14,borderRadius:15}}>
+                <Text style={{...label,color:"#fff"}}>Chat with Kira</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
+      ) : mentioned ? <ChatProfile key={mentioned.user_id} id={mentioned.user_id} name={mentioned.display_name} imageUrl={mentioned.avatar_url} close={() => setMentioned(undefined)} /> : null}
+      {profile && <ChatProfile key={p.author} id={p.author} name={p.display_name} imageUrl={p.avatar} close={() => showProfile(false)} />}
       {reactors && <ReactionPeople path={groupBase(group.id,group.legacy)+"/posts/"+p.id+"/reactions"} close={()=>people(false)}/>}
     </View>
   );

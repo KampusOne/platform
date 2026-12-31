@@ -97,7 +97,7 @@ export async function notifyProfilePostPublished(
         `
       : sql``;
 
-    const title = `${post.author_name} posted`;
+    const title = newsletter&&post.title?post.title.trim().slice(0,110):`${post.author_name} posted`;
     const body =
       (post.body || post.title || "Tap to view the new post.")
         .replace(/\s+/g, " ")

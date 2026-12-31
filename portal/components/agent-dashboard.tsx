@@ -1629,17 +1629,17 @@ function EarningsWorkspace({ profiles }: { profiles: AgentProfile[] }) {
             </label>
             <label>
               Amount (₦)
-              <input name="amount" type="number" min="5000" step="1" required disabled={busy} />
+              <input name="amount" type="number" min="1500" step="1" required disabled={busy} />
             </label>
             <p className="field-help">
-              Minimum withdrawal is ₦5,000. Review your approved bank destination
+              Minimum withdrawal is ₦1,500. Review your approved bank destination
               and the amount you will receive before confirming.
             </p>
             {notice && <p className="form-notice">{notice}</p>}
             {formError && <p className="form-error">{formError}</p>}
             <button
               className="button button--primary"
-              disabled={busy || available < 500_000 || !data?.withdrawalsEnabled}
+              disabled={busy || available < 150_000 || !data?.withdrawalsEnabled}
             >
               {busy ? "Preparing…" : "Review withdrawal"}
             </button>

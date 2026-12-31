@@ -1,3 +1,4 @@
+import * as resultMerge from "../mobile/src/lib/result-merge.ts";
 import * as studyScan from "../mobile/src/lib/study-scan.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -39,6 +40,7 @@ function photoSheet({ pdfType = "application/pdf" } = {}) {
       TextInput: "TextInput",
       Platform: { OS: "android" },
     },
+    "@/src/components/responsive-input": {ResponsiveInput:"TextInput"},
     "expo-crypto": { randomUUID },
     "expo-file-system": {
       File: class {
@@ -76,6 +78,7 @@ function photoSheet({ pdfType = "application/pdf" } = {}) {
       readDeviceText: async () => "EEE211 Circuits 3 B\nMTH 201 Calculus 2 A",
     },
     "@/src/lib/study-scan": studyScan,
+    "@/src/lib/result-merge":resultMerge,
     "@/src/auth/auth-context": { useAuth: () => ({ user: { id: "student" } }) },
     "@/src/lib/uploads": {
       pickAttachment: async () => ({ uri: "local.pdf", name: "result.pdf", type: pdfType }),
@@ -136,10 +139,10 @@ test("class list requires a serial before sending, ignores duplicate taps and re
   sheet.find("Gallery").onPress();
   await settle();
   sheet.find("Class list").onPress();
-  assert.equal(sheet.find("Send to Kira").disabled, true);
+  assert.equal(sheet.find("Calculate CGPA").disabled, true);
   assert.equal(sheet.calls.length, 0);
   sheet.find("Result serial number").onChangeText("No. 64");
-  const send = sheet.find("Send to Kira");
+  const send = sheet.find("Calculate CGPA");
   assert.equal(send.disabled, false);
   send.onPress();
   send.onPress();
@@ -160,7 +163,7 @@ test("a late result is ignored after cancellation or a session change", async ()
     const sheet = photoSheet();
     sheet.find("Gallery").onPress();
     await settle();
-    sheet.find("Send to Kira").onPress();
+    sheet.find("Calculate CGPA").onPress();
     await settle();
     assert.equal(sheet.calls[0].input.row, null);
     sheet[action]();
@@ -171,22 +174,18 @@ test("a late result is ignored after cancellation or a session change", async ()
   }
 });
 
-test("local result review needs an explicit tap and does not silently skip unmatched grades", async () => {
-  const sheet = photoSheet();
-  sheet.find("Gallery").onPress();
+test("pasted results wait for the calculation button and produce a review draft", async () => {
+  const sheet=photoSheet();
+  sheet.find("Paste your results").onChangeText("MTH 110 | 3 | B");
   await settle();
-  sheet.find("Read on this phone").onPress();
+  assert.equal(sheet.calls.length,0);
+  sheet.find("Calculate CGPA").onPress();
   await settle();
-  assert.equal(sheet.draft.length, 0);
-  assert.equal(sheet.find("Send to Kira"), undefined);
-  const field = sheet.find("Scanned result text");
-  field.onChangeText(field.value + "\nECP 281 Computing 75%");
-  assert.equal(sheet.find("Review courses").disabled, true);
-  field.onChangeText(field.value);
-  sheet.find("Review courses").onPress();
-  assert.equal(sheet.draft[0].courses.length, 2);
-  assert.equal(sheet.draft[0].courses[1].course_code, "MTH201");
-  assert.equal(sheet.calls.length, 0);
+  assert.equal(sheet.calls[0].path,"/v1/learning/grade-plans/read");
+  assert.equal(sheet.calls[0].input.text,"MTH 110 | 3 | B");
+  sheet.finish(null);
+  await settle();
+  assert.equal(sheet.draft[0].courses.length,1);
 });
 test("a class list cannot be parsed as a personal record", async () => {
   const sheet = photoSheet();
@@ -206,13 +205,13 @@ test("a page with two semesters shows the worked out CGPA and adds only the chos
   const sheet = photoSheet();
   sheet.find("Gallery").onPress();
   await settle();
-  sheet.find("Send to Kira").onPress();
+  sheet.find("Calculate CGPA").onPress();
   await settle();
   sheet.finish(null, semesters);
   await settle();
   assert.equal(sheet.draft.length, 0);
   assert.match(sheet.text(), /CGPA\s+3\.50/);
-  assert.equal(sheet.find("Send to Kira"), undefined);
+  assert.equal(sheet.find("Calculate CGPA"), undefined);
   sheet.find("Use 2022/2023, Second semester, 100 level").onPress();
   assert.equal(sheet.draft[0].courses.length, 1);
   assert.deepEqual({ ...sheet.draft[0].courses[0] }, { course_code: "MTH 125", title: "MTH 125", units: 3, grade: "C" });
@@ -227,6 +226,8 @@ test("a PDF is read by rule from its text, and a photo is not taken for a PDF", 
   const sheet = photoSheet();
   sheet.find("PDF").onPress();
   await settle();
+  assert.equal(sheet.calls.length,0);
+  sheet.find("Calculate CGPA").onPress();
   await settle();
   assert.equal(sheet.calls[0].path, "/v1/learning/grade-plans/read");
   assert.deepEqual({ ...sheet.calls[0].input }, { text: "MTH 110 | ALGEBRA | 3 | B", row: null });

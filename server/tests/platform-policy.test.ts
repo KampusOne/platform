@@ -26,8 +26,8 @@ describe("launch policies", () => {
   it.each([-1, 0.01, NaN, Infinity])("rejects invalid money %s", (value) =>
     expect(() => commissionFor(value)).toThrow(),
   );
-  it("requires a 5000 naira minimum withdrawal", () =>
-    expect(MINIMUM_WITHDRAWAL_KOBO).toBe(500000));
+  it("requires a 1500 naira minimum withdrawal", () =>
+    expect(MINIMUM_WITHDRAWAL_KOBO).toBe(150000));
   it("turns 16 at midnight in Lagos, not UTC", () => {
     expect(
       allowedAgentAge("2010-09-14", new Date("2026-09-13T22:59:59Z")),

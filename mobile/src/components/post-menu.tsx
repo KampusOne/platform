@@ -1,3 +1,4 @@
+import { router } from "expo-router";
 import { InlineLoading } from "@/src/components/skeleton";
 import { Ionicons } from "@expo/vector-icons";
 import { useRef, useState } from "react";
@@ -152,6 +153,7 @@ export function PostMenu({ post, onBookmark, onShare, onDeleted, onFeedback }: P
                   {row("share-social-outline", "Share post", share)}
                   {row("link-outline", "Copy link", () => void copy())}
                   {row(post.bookmarked ? "bookmark" : "bookmark-outline", post.bookmarked ? "Unsave post" : "Save post", () => { close(); onBookmark(post); })}
+                  {canDelete && post.review_enabled ? row("shield-checkmark-outline", "Feed decisions", () => { close(); router.push("/feed-appeals"); }) : null}
                   {canDelete ? row("trash-outline", "Delete post", () => { setError(""); setConfirm(true); }, true) : null}
                   {row("close-outline", "Cancel", close)}
                 </>

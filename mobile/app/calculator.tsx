@@ -6,14 +6,28 @@ import { StatusBar } from "expo-status-bar";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  CalculatorTools,
+  calculatorModes,
+  OptionStrip,
+  type CalculatorMode,
+} from "@/src/components/calculator-tools";
+import { Converter, Fractions, shortcuts, type QuickMode } from "@/src/components/calculator-converters";
+import { KeyboardScrollView } from "@/src/components/keyboard-viewport";
 import { useToast } from "@/src/components/toast";
 import { useReducedMotionPreference } from "@/src/components/visual-system";
 import { useAppearance } from "@/src/lib/appearance";
-import { calculate, displayNumber, type AngleUnit } from "@/src/lib/calculator";
+import { calculate, displayNumber, type AngleUnit, type NumberNotation } from "@/src/lib/calculator";
 import { selectionAsync } from "@/src/lib/haptics";
 import { theme } from "@/src/theme";
 
-type RecordEntry = { inputs: string[]; value: number; angle: AngleUnit };
+type RecordEntry = {
+  impliedFirst: boolean;
+  relativePercent: boolean;
+  inputs: string[];
+  value: number;
+  angle: AngleUnit;
+};
 type Key = readonly [string, string?, string?];
 const functions: Key[][] = [
   [
@@ -70,6 +84,10 @@ const angles = [
 ] as const;
 const help = [
   [
+    "Choose a mode",
+    "Find real and complex roots in Quadratic. Binomial expands powers and finds exact or cumulative probabilities. Matrix handles square arrays and simultaneous equations. Equation finds one root between two bounds. Physics solves for one missing value in SI units. Tap the three dots for fractions, unit conversions and daily currency rates.",
+  ],
+  [
     "SHIFT and ALPHA",
     "Tap SHIFT for additional functions, or ALPHA for variables and rounding. The keys show the new symbols until you choose one. Tap hyp before sin, cos or tan for hyperbolic functions.",
   ],
@@ -118,13 +136,18 @@ export default function Calculator() {
     insets = useSafeAreaInsets();
   const toast = useToast();
 
+  const [quick, setQuick] = useState<QuickMode>("Scientific");
+  const [mode, setMode] = useState<CalculatorMode>("Standard");
+  const [notation, setNotation] = useState<NumberNotation>("Auto");
+  const [impliedFirst, setImpliedFirst] = useState(false);
+  const [relativePercent, setRelativePercent] = useState(true);
   const [inputs, setInputs] = useState<string[]>([]);
   const [cursor, setCursor] = useState(0);
   const [angle, setAngle] = useState<AngleUnit>("DEG");
   const [modifier, setModifier] = useState<0 | 1 | 2>(0);
   const [hyper, setHyper] = useState(false);
   const [panel, setPanel] = useState<
-    "Angle unit" | "History" | "Calculator guide" | "Store result" | "Recall variable" | null
+    "Calculator tools" | "Settings" | "Angle unit" | "History" | "Calculator guide" | "Store result" | "Recall variable" | null
   >(null);
   const [values, setValues] = useState<Record<string, number>>({});
   const [answer, setAnswer] = useState<number | null>(null);
@@ -143,14 +166,18 @@ export default function Calculator() {
     if (answer !== null || !expression || error || expression.length > 100 || /∫|Σ|diff/.test(expression))
       return "";
     try {
-      const result = displayNumber(calculate(expression, { angle, values }), fraction);
+      const result = displayNumber(
+        calculate(expression, { angle, values, impliedFirst, relativePercent }),
+        fraction,
+        notation,
+      );
       return result === expression ? "" : result;
     } catch {
       return "";
     }
-  }, [angle, answer, error, expression, values, fraction]);
+  }, [angle, answer, error, expression, values, fraction, notation, impliedFirst, relativePercent]);
   const heightAvailable = height - insets.top - insets.bottom - 10;
-  const keyHeight = Math.max(44, Math.min(80, Math.floor((heightAvailable - 252) / 8)));
+  const keyHeight = Math.max(44, Math.min(80, Math.floor((heightAvailable - 301) / 9)));
   const small = width < 355;
   const display = useRef<ScrollView>(null);
   const [caretX, setCaretX] = useState(0);
@@ -159,6 +186,10 @@ export default function Calculator() {
     display.current?.scrollTo({ x: Math.max(0, caretX - displayWidth + 24), animated: false });
   }, [caretX, displayWidth, cursor]);
   function recall(entry: RecordEntry, index: number) {
+    setQuick("Scientific");
+    setMode("Standard");
+    setImpliedFirst(entry.impliedFirst);
+    setRelativePercent(entry.relativePercent);
     setInputs(entry.inputs);
     setCursor(entry.inputs.length);
     setAngle(entry.angle);
@@ -169,9 +200,11 @@ export default function Calculator() {
   }
   function result() {
     const complete = inputs;
-    const number = answer ?? calculate(complete.join(""), { angle, values });
+    const number = answer ?? calculate(complete.join(""), { angle, values, impliedFirst, relativePercent });
     if (answer === null) {
-      setHistory((prev) => [{ inputs: complete, value: number, angle }, ...prev].slice(0, 50));
+      setHistory((prev) =>
+        [{ inputs: complete, value: number, angle, impliedFirst, relativePercent }, ...prev].slice(0, 50),
+      );
       setAnswer(number);
       setValues((v) => ({ ...v, Ans: number }));
     }
@@ -197,7 +230,7 @@ export default function Calculator() {
       setCursor(0);
       setAnswer(null);
       setPosition(-1);
-      setFraction(false);
+      // Preserve the preferred result format across clears.
       return;
     }
     if (key === "←" || key === "→") {
@@ -268,6 +301,12 @@ export default function Calculator() {
     setAnswer(null);
     setPosition(-1);
   }
+  function insertValue(text: string) {
+    setMode("Standard");
+    setQuick("Scientific");
+    setFraction(quick === "Fractions");
+    press(text);
+  }
   function control(name: keyof typeof Ionicons.glyphMap, label: string, action: () => void, color = fg) {
     return (
       <Pressable
@@ -277,6 +316,20 @@ export default function Calculator() {
         style={({ pressed }) => [s.control, pressed && s.dim]}
       >
         <Ionicons name={name} color={color} size={21} />
+      </Pressable>
+    );
+  }
+  function direction(key: string, label: string, icon: keyof typeof Ionicons.glyphMap, disabled: boolean) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ disabled }}
+        disabled={disabled}
+        accessibilityLabel={label}
+        onPress={() => press(key)}
+        style={({ pressed }) => [s.key, (disabled || pressed) && s.dim]}
+      >
+        <Ionicons name={icon} size={22} color={fg} />
       </Pressable>
     );
   }
@@ -313,11 +366,31 @@ export default function Calculator() {
                   {
                     backgroundColor: bgKey,
                     borderColor: fn || operator || action ? "transparent" : palette.border,
-                    borderRadius: fn ? 14 : 18,
+                    borderRadius: fn ? 10 : 13,
                   },
                   pressed && (reduced ? s.dim : s.down),
                 ]}
               >
+                {fn && (
+                  <View style={s.legend} accessible={false} importantForAccessibility="no-hide-descendants">
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      maxFontSizeMultiplier={1.2}
+                      style={[s.legendLabel, { color: highlight ? "white" : accent }]}
+                    >
+                      {modifier === 1 ? base : shift}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      maxFontSizeMultiplier={1.2}
+                      style={[s.legendLabel, { color: highlight ? "white" : palette.info }]}
+                    >
+                      {modifier === 2 ? base : alpha}
+                    </Text>
+                  </View>
+                )}
                 <Text
                   adjustsFontSizeToFit
                   numberOfLines={1}
@@ -342,7 +415,7 @@ export default function Calculator() {
   return (
     <SafeAreaView style={[s.page, { backgroundColor: bg }]}>
       <StatusBar style={dark ? "light" : "dark"} />
-      <ScrollView
+      <KeyboardScrollView
         bounces={false}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ flexGrow: 1 }}
@@ -352,133 +425,215 @@ export default function Calculator() {
             {control("arrow-back", "Go back", () =>
               router.canGoBack() ? router.back() : router.replace("/(tabs)"),
             )}
+            {control("ellipsis-vertical", "Calculator tools", () => setPanel("Calculator tools"))}
             <Text
               accessibilityRole="header"
               adjustsFontSizeToFit
               numberOfLines={1}
               style={[s.panelTitle, { color: fg, flex: 1 }]}
             >
-              Scientific calculator
+              {quick === "Scientific" ? "Scientific calculator" : quick}
             </Text>
+            {control("options-outline", "Calculator settings", () => setPanel("Settings"))}
             {control("time-outline", "Calculation history", () => setPanel("History"))}
           </View>
-          <LinearGradient
-            colors={dark ? ["#492A20", "#261913"] : ["#FAD7BF", "#FCEDE1"]}
-            start={{ x: 1, y: 0 }}
-            end={{ x: 0, y: 1 }}
-            style={[s.lcd, { minHeight: 126 }]}
-          >
-            <View style={s.bar}>
-              <Pressable
-                accessibilityLabel="Angle unit"
-                accessibilityRole="button"
-                onPress={() => setPanel("Angle unit")}
-                style={s.indicator}
-              >
-                <Text style={[s.text, { color: screen }]}>{angle}</Text>
-                <Ionicons name="chevron-down" size={13} color={screen} />
+          {quick !== "Scientific" ? (
+            <View>
+              <Pressable accessibilityRole="button" onPress={() => setQuick("Scientific")}
+                style={[s.indicator, {alignSelf:"flex-start", gap:8}]}>
+                <Ionicons name="calculator-outline" size={18} color={accent}/>
+                <Text style={[s.text,{color:accent}]}>Back to calculator</Text>
               </Pressable>
-              <Pressable
-                accessibilityLabel="Fraction or decimal"
-                accessibilityRole="button"
-                onPress={() => setFraction(!fraction)}
-                style={s.indicator}
-              >
-                <Text style={[s.text, { color: screen }]}>{fraction ? "FRAC" : "S⇄D"}</Text>
-              </Pressable>
-              <Text numberOfLines={1} style={{ fontFamily: mono, color: screen }}>
-                {values.M ? "M " : ""}
-                {hyper ? "HYP" : ""}
-              </Text>
-
-              <View style={s.fill} />
-              {control(
-                "copy-outline",
-                "Copy answer",
-                () =>
-                  void setStringAsync(answer === null ? expression : String(answer))
-                    .then(() => toast("Copied"))
-                    .catch(() => toast("Could not copy", "error")),
-                screen,
-              )}
-              {control("help-circle-outline", "Calculator guide", () => setPanel("Calculator guide"), screen)}
+              {quick === "Fractions" ? <Fractions insert={insertValue}/> :
+                <Converter key={quick} currency={quick==="Currency"} insert={insertValue}/>}
             </View>
-            <View style={s.fill} />
-            <ScrollView
-              ref={display}
-              horizontal
-              style={{ flexGrow: 0 }}
-              onLayout={(e) => setDisplayWidth(e.nativeEvent.layout.width)}
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={s.expression}
-            >
-              <Text style={[s.input, { color: screen, fontSize: 22 }]}>
-                {inputs.slice(0, cursor).join("")}
-              </Text>
-              <View
-                onLayout={(e) => setCaretX(e.nativeEvent.layout.x)}
-                style={[s.caret, { backgroundColor: answer === null ? accent : "transparent" }]}
-              />
-              <Text style={[s.input, { color: screen, fontSize: 22 }]}>{inputs.slice(cursor).join("")}</Text>
-            </ScrollView>
-            {!!error ? (
-              <Text accessibilityRole="alert" style={[s.error, { color: palette.error }]}>
-                {error}
-              </Text>
-            ) : (
-              <Text
-                accessibilityLiveRegion="polite"
-                selectable
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                style={[
-                  s.answer,
-                  { color: answer === null && expression ? palette.textMuted : screen, fontSize: 36 },
-                ]}
+          ) : <>
+          <OptionStrip
+            choices={calculatorModes}
+            wrap
+            selected={mode}
+            onChange={(v) => {
+              setMode(v);
+              void selectionAsync();
+            }}
+          />
+          {mode !== "Standard" ? (
+            <CalculatorTools
+              key={mode}
+              mode={mode}
+              scope={{ angle, values, impliedFirst, relativePercent }}
+              fraction={fraction}
+              notation={notation}
+            />
+          ) : (
+            <>
+              <LinearGradient
+                colors={dark ? ["#273E38", "#1A2A28"] : ["#DBEAE6", "#EFF5EF"]}
+                start={{ x: 1, y: 0 }}
+                end={{ x: 0, y: 1 }}
+                style={[s.lcd, { minHeight: 126 }]}
               >
-                {answer === null ? (expression ? preview : "0") : displayNumber(answer, fraction)}
-              </Text>
-            )}
-          </LinearGradient>
+                <View style={s.bar}>
+                  <Pressable
+                    accessibilityLabel="Angle unit"
+                    accessibilityRole="button"
+                    onPress={() => setPanel("Angle unit")}
+                    style={s.indicator}
+                  >
+                    <Text style={[s.text, { color: screen }]}>{angle}</Text>
+                    <Ionicons name="chevron-down" size={13} color={screen} />
+                  </Pressable>
+                  <Pressable
+                    accessibilityLabel="Calculate with fractions"
+                    accessibilityRole="button"
+                    onPress={() => setQuick("Fractions")}
+                    style={s.indicator}
+                  >
+                    <Text style={[s.text, { color: accent }]}>a/b</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityLabel="Fraction or decimal"
+                    accessibilityRole="button"
+                    onPress={() => setFraction(!fraction)}
+                    style={s.indicator}
+                  >
+                    <Text style={[s.text, { color: screen }]}>{fraction ? "FRAC" : "S⇄D"}</Text>
+                  </Pressable>
+                  <Text numberOfLines={1} style={{ fontFamily: mono, color: screen, flexShrink: 1 }}>
+                    {values.M ? "M " : ""}
+                    {hyper ? "HYP" : notation !== "Auto" ? notation : ""}
+                  </Text>
 
-          <View style={[s.keyRow, { height: keyHeight }]}>
-            {["SHIFT", "ALPHA", "←", "→", "↑", "↓"].map((key, i) => (
-              <Pressable
-                key={key}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  ["Shift", "Alpha", "Move left", "Move right", "Previous expression", "Next expression"][i]!
-                }
-                style={({ pressed }) => [
-                  s.key,
-                  s.raised,
-                  {
-                    backgroundColor:
-                      modifier === i + 1 ? palette.deepBrand : i < 2 ? palette.surfaceTint : palette.surface,
-                    flex: i < 2 ? 1.35 : 1,
-                  },
-                  { borderColor: i < 2 ? "transparent" : palette.border },
-                  pressed && (reduced ? s.dim : s.down),
-                ]}
-                onPress={() => press(key)}
-              >
-                <Text
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
+                  <View style={s.fill} />
+                  {control(
+                    "copy-outline",
+                    "Copy answer",
+                    () =>
+                      void setStringAsync(answer === null ? expression : String(answer))
+                        .then(() => toast("Copied"))
+                        .catch(() => toast("Could not copy", "error")),
+                    screen,
+                  )}
+                  {control(
+                    "help-circle-outline",
+                    "Calculator guide",
+                    () => setPanel("Calculator guide"),
+                    screen,
+                  )}
+                </View>
+                <View style={s.fill} />
+                <ScrollView
+                  ref={display}
+                  horizontal
+                  style={{ flexGrow: 0 }}
+                  onLayout={(e) => setDisplayWidth(e.nativeEvent.layout.width)}
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={s.expression}
+                >
+                  <Text style={[s.input, { color: screen, fontSize: 22 }]}>
+                    {inputs.slice(0, cursor).join("")}
+                  </Text>
+                  <View
+                    onLayout={(e) => setCaretX(e.nativeEvent.layout.x)}
+                    style={[s.caret, { backgroundColor: answer === null ? accent : "transparent" }]}
+                  />
+                  <Text style={[s.input, { color: screen, fontSize: 22 }]}>
+                    {inputs.slice(cursor).join("")}
+                  </Text>
+                </ScrollView>
+                {!!error ? (
+                  <Text accessibilityRole="alert" style={[s.error, { color: palette.error }]}>
+                    {error}
+                  </Text>
+                ) : (
+                  <Text
+                    accessibilityLiveRegion="polite"
+                    selectable
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    style={[
+                      s.answer,
+                      { color: answer === null && expression ? palette.textMuted : screen, fontSize: 36 },
+                    ]}
+                  >
+                    {answer === null
+                      ? expression
+                        ? preview
+                        : "0"
+                      : displayNumber(answer, fraction, notation)}
+                  </Text>
+                )}
+              </LinearGradient>
+
+              <View style={[s.keyRow, { height: keyHeight * 2 + 6, gap: 7 }]}>
+                <View style={[s.digits, s.fill]}>
+                  {["SHIFT", "ALPHA"].map((label, i) => {
+                    const active = modifier === i + 1;
+                    const tint = i === 0 ? accent : palette.info;
+                    return (
+                      <Pressable
+                        key={label}
+                        accessibilityRole="button"
+                        accessibilityLabel={i ? "Alpha" : "Shift"}
+                        accessibilityState={{ selected: active }}
+                        onPress={() => press(label)}
+                        style={({ pressed }) => [
+                          s.key,
+                          s.raised,
+                          { backgroundColor: active ? tint : palette.surface, borderColor: tint },
+                          pressed && s.dim,
+                        ]}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          style={[s.text, { color: active ? bg : tint, fontSize: 13 }]}
+                        >
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <View
                   style={[
-                    s.text,
-                    { color: modifier === i + 1 ? "white" : i < 2 ? accent : fg, fontSize: i < 2 ? 12 : 20 },
+                    s.navigation,
+                    { backgroundColor: palette.surfaceMuted, borderColor: palette.border },
                   ]}
                 >
-                  {key}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-          <View style={s.digits}>{keypad(functions, true)}</View>
-          <View style={s.digits}>{keypad(numbers)}</View>
+                  {direction("←", "Move left", "chevron-back", cursor === 0)}
+                  <View style={{ flex: 1 }}>
+                    {direction("↑", "Previous expression", "chevron-up", !history.length)}
+                    {direction("↓", "Next expression", "chevron-down", !history.length)}
+                  </View>
+                  {direction("→", "Move right", "chevron-forward", cursor >= inputs.length)}
+                </View>
+                <View style={[s.digits, s.fill]}>
+                  {["∫", "Σ"].map((symbol, i) => (
+                    <Pressable
+                      key={symbol}
+                      accessibilityRole="button"
+                      accessibilityLabel={i ? "Sum" : "Integral"}
+                      style={({ pressed }) => [
+                        s.key,
+                        s.raised,
+                        { backgroundColor: palette.surfaceTint, borderColor: "transparent" },
+                        pressed && s.dim,
+                      ]}
+                      onPress={() => press(symbol)}
+                    >
+                      <Text style={[s.text, { color: accent, fontSize: 18 }]}>{i ? "Σ" : "∫ dx"}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+              <View style={s.digits}>{keypad(functions, true)}</View>
+              <View style={s.digits}>{keypad(numbers)}</View>
+            </>
+          )}
+          </>}
         </View>
-      </ScrollView>
+      </KeyboardScrollView>
       {!!panel && (
         <Modal
           transparent
@@ -499,7 +654,83 @@ export default function Calculator() {
                 {control("close-circle-outline", "Close", () => setPanel(null))}
               </View>
               <ScrollView showsVerticalScrollIndicator={false}>
-                {panel === "History" ? (
+                {panel === "Calculator tools" ? shortcuts.map(([key, icon, detail]) => (
+                  <Pressable key={key} accessibilityRole="radio" accessibilityState={{checked:key===quick}}
+                    onPress={() => {setQuick(key);setPanel(null);void selectionAsync();}}
+                    style={[s.item, {flexDirection:"row",alignItems:"center",gap:14}]}>
+                    <View style={[s.control,{backgroundColor:palette.surfaceMuted,borderRadius:15}]}>
+                      <Ionicons name={icon} size={21} color={accent}/>
+                    </View>
+                    <View style={{flex:1,gap:3}}>
+                      <Text style={[s.text,{color:key===quick?accent:fg}]}>{key}</Text>
+                      <Text style={[s.detail,{color:palette.textMuted}]}>{detail}</Text>
+                    </View>
+                    <Ionicons name={key===quick?"checkmark-circle":"chevron-forward"} size={19}
+                      color={key===quick?accent:palette.textMuted}/>
+                  </Pressable>
+                )) : panel === "Settings" ? (
+                  <>
+                    <View style={s.item}>
+                      <Text style={[s.text, { color: fg }]}>Angle unit</Text>
+                      <OptionStrip
+                        choices={["DEG", "RAD", "GRA"] as const}
+                        selected={angle}
+                        onChange={(v) => {
+                          setAngle(v);
+                          setAnswer(null);
+                          setError("");
+                        }}
+                      />
+                    </View>
+                    <View style={s.item}>
+                      <Text style={[s.text, { color: fg }]}>Output</Text>
+                      <OptionStrip
+                        choices={["Decimal", "Fraction"]}
+                        selected={fraction ? "Fraction" : "Decimal"}
+                        onChange={(v) => setFraction(v === "Fraction")}
+                      />
+                      <OptionStrip
+                        choices={["Auto", "SCI", "ENG"] as const}
+                        selected={notation}
+                        onChange={setNotation}
+                      />
+                      <Text style={[s.detail, { color: palette.textMuted }]}>
+                        SCI uses scientific notation. ENG uses powers of 1,000. A simple fraction takes
+                        priority when selected.
+                      </Text>
+                    </View>
+                    <View style={s.item}>
+                      <Text style={[s.text, { color: fg }]}>Implied multiplication</Text>
+                      <OptionStrip
+                        choices={["Left to right", "Group first"]}
+                        selected={impliedFirst ? "Group first" : "Left to right"}
+                        onChange={(v) => {
+                          setImpliedFirst(v === "Group first");
+                          setAnswer(null);
+                          setError("");
+                        }}
+                      />
+                      <Text style={[s.detail, { color: fg }]}>
+                        {impliedFirst ? "1 ÷ 2π = 1 ÷ (2 × π)" : "1 ÷ 2π = (1 ÷ 2) × π"}
+                      </Text>
+                    </View>
+                    <View style={s.item}>
+                      <Text style={[s.text, { color: fg }]}>Adding a percentage</Text>
+                      <OptionStrip
+                        choices={["Relative", "Literal"]}
+                        selected={relativePercent ? "Relative" : "Literal"}
+                        onChange={(v) => {
+                          setRelativePercent(v === "Relative");
+                          setAnswer(null);
+                          setError("");
+                        }}
+                      />
+                      <Text style={[s.detail, { color: fg }]}>
+                        {relativePercent ? "100 + 20% = 120" : "100 + 20% = 100.2"}
+                      </Text>
+                    </View>
+                  </>
+                ) : panel === "History" ? (
                   <>
                     {!history.length && (
                       <Text style={[s.detail, { color: fg }]}>Your calculations will appear here.</Text>
@@ -605,7 +836,7 @@ const s = StyleSheet.create({
   },
   text: { fontFamily: theme.font.semibold, fontSize: 14 },
   dim: { opacity: 0.6 },
-  lcd: { flexGrow: 1, borderRadius: 23, paddingHorizontal: 14, paddingBottom: 10, overflow: "hidden" },
+  lcd: { flexGrow: 1, borderRadius: 16, paddingHorizontal: 14, paddingBottom: 10, overflow: "hidden" },
   input: { fontFamily: mono },
   expression: { alignItems: "center", flexGrow: 1 },
   caret: { width: 2, height: 26 },
@@ -626,7 +857,17 @@ const s = StyleSheet.create({
     paddingVertical: 3,
   },
   keyRow: { flexDirection: "row", alignItems: "stretch", gap: 5 },
+  navigation: { flex: 1.8, flexDirection: "row", borderRadius: 22, borderWidth: 1, minWidth: 132 },
   keyCell: { flex: 1, minWidth: 0 },
+  legend: {
+    alignSelf: "stretch",
+    alignItems: "center",
+    justifyContent: "space-between",
+    flexDirection: "row",
+    paddingHorizontal: 2,
+    marginBottom: 2,
+  },
+  legendLabel: { fontFamily: theme.font.semibold, fontSize: 10, flexShrink: 1 },
   key: { flex: 1, alignItems: "center", justifyContent: "center", minWidth: 0, paddingHorizontal: 3 },
   raised: {
     borderRadius: 14,

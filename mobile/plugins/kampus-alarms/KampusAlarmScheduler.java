@@ -9,15 +9,25 @@ import java.io.*;
 import java.net.*;
 class KampusAlarmScheduler {
   static SharedPreferences prefs(Context c) { return c.getSharedPreferences("kampus-alarms-v1",Context.MODE_PRIVATE); }
-  static boolean canSchedule(Context c) { return Build.VERSION.SDK_INT<31 || ((AlarmManager)c.getSystemService(Context.ALARM_SERVICE)).canScheduleExactAlarms(); }
+  static boolean canSchedule(Context c) {
+    try {return Build.VERSION.SDK_INT<31 || ((AlarmManager)c.getSystemService(Context.ALARM_SERVICE)).canScheduleExactAlarms();}
+    catch(RuntimeException unavailable){return false;}
+  }
   static PendingIntent pending(Context c,String id) { Intent intent=new Intent(c,KampusAlarmReceiver.class).setAction("kampusone.ALARM").setData(Uri.parse("kampusone://scheduled-alarm/"+id)).putExtra("alarmId",id);return PendingIntent.getBroadcast(c,0,intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE); }
-  static PendingIntent open(Context c,String id) { Intent intent=new Intent(Intent.ACTION_VIEW,Uri.parse("kampusone://alarm-ring?alarmId="+Uri.encode(id))).setPackage(c.getPackageName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP); return PendingIntent.getActivity(c,id.hashCode(),intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE); }
+  static PendingIntent open(Context c,String id) { Intent intent=new Intent(Intent.ACTION_VIEW,Uri.parse((c.getPackageName().endsWith(".staging") ? "kampusone-staging" : "kampusone")+"://alarm-ring?alarmId="+Uri.encode(id))).setPackage(c.getPackageName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP); return PendingIntent.getActivity(c,id.hashCode(),intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE); }
   static boolean mutedForDay(JSONObject alarm,long instant) {
     String muted=alarm.optString("muted_on","");
-    if(muted.isEmpty() || "null".equals(muted))return false;
+    JSONArray holidays=alarm.isNull("timetable_entry_id") ? null : alarm.optJSONArray("holiday_ranges");
+    if((muted.isEmpty() || "null".equals(muted)) && (holidays==null || holidays.length()==0))return false;
     java.text.SimpleDateFormat day=new java.text.SimpleDateFormat("yyyy-MM-dd",Locale.US);
     day.setTimeZone(TimeZone.getTimeZone("Africa/Lagos"));
-    return muted.equals(day.format(new Date(instant)));
+    String key=day.format(new Date(instant));
+    if (muted.equals(key)) return true;
+    if (holidays!=null) for (int i=0; i<holidays.length(); i++) {
+      JSONObject range=holidays.optJSONObject(i);
+      if (range!=null && key.compareTo(range.optString("start"))>=0 && key.compareTo(range.optString("finish"))<=0) return true;
+    }
+    return false;
   }
   static long next(JSONObject alarm,long now) throws Exception {
     JSONArray days=alarm.optJSONArray("days");
@@ -26,13 +36,15 @@ class KampusAlarmScheduler {
     java.text.SimpleDateFormat dayFormat=new java.text.SimpleDateFormat("yyyy-MM-dd",Locale.US);dayFormat.setTimeZone(TimeZone.getTimeZone("Africa/Lagos"));
     for(int offset=0;offset<=730;offset++){String campusDay=dayFormat.format(date.getTime());boolean paused=mutedForDay(alarm,date.getTimeInMillis())||!alarm.optString("pause_from").isEmpty()&&!alarm.optString("pause_until").isEmpty()&&campusDay.compareTo(alarm.optString("pause_from"))>=0&&campusDay.compareTo(alarm.optString("pause_until"))<=0;int day=date.get(Calendar.DAY_OF_WEEK)-1;for(int i=0;i<days.length();i++)if(!paused&&days.getInt(i)==day&&date.getTimeInMillis()>now)return date.getTimeInMillis();date.add(Calendar.DATE,1);}return -1;
   }
-  static boolean schedule(Context c,String id,long when) {
+  static boolean schedule(Context c,String id,long when) { return schedule(c,id,when,null); }
+  private static boolean schedule(Context c,String id,long when,boolean[] exact) {
     if(when<=System.currentTimeMillis())return false;
     AlarmManager manager=(AlarmManager)c.getSystemService(Context.ALARM_SERVICE);
     PendingIntent alarmIntent=pending(c,id);
     try {
       if(canSchedule(c)){
         manager.setAlarmClock(new AlarmManager.AlarmClockInfo(when,open(c,id)),alarmIntent);
+        if(exact!=null)exact[0]=when>System.currentTimeMillis();
         android.util.Log.i("KampusAlarms","Scheduled exact alarm "+id+" at "+when);
       } else {
         // Android 14+ denies SCHEDULE_EXACT_ALARM by default on many fresh installs.
@@ -59,7 +71,9 @@ class KampusAlarmScheduler {
       return false;
     }
   }
-  static synchronized boolean sync(Context c,JSONArray alarms) throws Exception {
+  static boolean sync(Context c,JSONArray alarms) throws Exception {return sync(c,alarms,null);}
+  static synchronized boolean sync(Context c,JSONArray alarms,String receiptId) throws Exception {
+    boolean[] exact={false};
     if(alarms.length()>500)throw new IllegalArgumentException("Too many alarms");
     JSONObject previous=new JSONObject(prefs(c).getString("alarms","{}")),next=new JSONObject();
     for(int i=0;i<alarms.length();i++){JSONObject item=alarms.getJSONObject(i);if(item.optBoolean("enabled"))next.put(item.getString("id"),item);}
@@ -85,11 +99,14 @@ class KampusAlarmScheduler {
         if(id.equals(prefs(c).getString("snoozeId",null)))prefs(c).edit().remove("snoozeAt").remove("snoozeId").apply();
       }
       long when=next(item,System.currentTimeMillis());
-      if(when>System.currentTimeMillis()&&!schedule(c,id,when))scheduled=false;
+      if(when>System.currentTimeMillis()&&!schedule(c,id,when,id.equals(receiptId)?exact:null))scheduled=false;
     }
-    return scheduled;
+    if(receiptId==null)return scheduled;
+    JSONObject target=next.optJSONObject(receiptId);
+    return exact[0] && target!=null && canSchedule(c) && next(target,System.currentTimeMillis())>System.currentTimeMillis()
+      && KampusAlarmService.canDeliver(c,target);
   }
-  static void restore(Context c) throws Exception { JSONObject alarms=new JSONObject(prefs(c).getString("alarms","{}"));Iterator<String> keys=alarms.keys();while(keys.hasNext()){String id=keys.next();schedule(c,id,next(alarms.getJSONObject(id),System.currentTimeMillis()));}long snooze=prefs(c).getLong("snoozeAt",0);String id=prefs(c).getString("snoozeId",null);if(id!=null&&alarms.has(id))schedule(c,id+"~snooze",snooze); }
+  static synchronized void restore(Context c) throws Exception { JSONObject alarms=new JSONObject(prefs(c).getString("alarms","{}"));Iterator<String> keys=alarms.keys();while(keys.hasNext()){String id=keys.next();schedule(c,id,next(alarms.getJSONObject(id),System.currentTimeMillis()));}long snooze=prefs(c).getLong("snoozeAt",0);String id=prefs(c).getString("snoozeId",null);if(id!=null&&alarms.has(id))schedule(c,id+"~snooze",snooze); }
   static JSONObject alarm(Context c,String id) throws Exception { return new JSONObject(prefs(c).getString("alarms","{}")).optJSONObject(id.replace("~snooze","")); }
   static synchronized void record(Context c,JSONObject alarm,String kind,long firedAt){try{JSONArray all=new JSONArray(prefs(c).getString("events","[]")),out=new JSONArray();for(int i=Math.max(0,all.length()-99);i<all.length();i++)out.put(all.getJSONObject(i));out.put(new JSONObject().put("id",UUID.randomUUID().toString()).put("alarmId",alarm.getString("id")).put("kind",kind).put("firedAt",iso(firedAt)));prefs(c).edit().putString("events",out.toString()).apply();}catch(Exception ignored){}}
   static String iso(long time){java.text.SimpleDateFormat format=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",Locale.US);format.setTimeZone(TimeZone.getTimeZone("UTC"));return format.format(new Date(time));}

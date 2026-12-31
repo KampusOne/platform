@@ -1,3 +1,4 @@
+import { WorkspaceAccess } from "@/src/components/creator-access";
 import { CatalogueFilter } from "@/src/components/catalogue-filter";
 import {VendorAnalytics} from "@/src/components/vendor-analytics";
 import { useLiveRefresh } from "@/src/lib/live-updates";
@@ -256,7 +257,7 @@ function AccountAgentDashboard() {
         {label:online?'Go offline':'Go online for deliveries',icon:'bicycle-outline',disabled:busy||temporarilySuspended,onPress:()=>void availability(!online)},
         {label:'Refresh delivery location',icon:'locate-outline',disabled:busy||temporarilySuspended,onPress:()=>void refreshPosition()},
         {label:'Refresh available rides',icon:'refresh-outline',onPress:()=>void load().catch(e=>setLoadError(e.message))},
-      ]}/>:seller ? <HeaderMenu label="Seller dashboard options" items={[
+      ]}/>:seller && profile ? <HeaderMenu label="Seller dashboard options" items={[
         { label: "Refresh dashboard", icon: "refresh-outline", onPress: () => void load().catch(e => setLoadError(e.message)), disabled: !profile || busy },
         { label: "Store settings", icon: "storefront-outline", onPress: () => router.push("/store-settings"), disabled: !profile || temporarilySuspended },
         { label: "Edit business profile", icon: "create-outline", onPress: () => router.push({ pathname:"/business-profile-edit",params:{id:profile!.id} }), disabled: !profile || temporarilySuspended },
@@ -370,11 +371,14 @@ function AccountAgentDashboard() {
         </View>
       )}
       {caps.ready && !role && !caps.error && (
-        <EmptyResult
-          title="No approved role yet"
-          body="Your workspaces appear here once your agent application is approved."
-        />
+        <View style={{gap:16,paddingTop:24}}>
+          <Text style={{color:theme.accentText,fontFamily:theme.font.semibold,letterSpacing:1.8,fontSize:11}}>KAMPUSONE  /  {requested==="TUTOR"?"TEACH":requested==="RIDER"?"DELIVER":"SELL"}</Text>
+          <Text style={{fontFamily:theme.font.displayStrong,fontSize:30,color:theme.text}}>{requested==="TUTOR"?"Make a lesson your own.":requested==="RIDER"?"Deliver on campus.":"Open your campus shop."}</Text>
+          <Text style={{fontFamily:theme.font.body,color:theme.textMuted,fontSize:16,lineHeight:24}}>{requested==="RIDER"?"Send in an application and track its review.":"Choose a name and photo just for this profile. Start with five "+(requested==="TUTOR"?"lessons or materials":"products")+", then verify your identity to publish more."}</Text>
+          <ToolButton label="Get started" onPress={()=>router.push({pathname:"/agent-join",params:{role:requested??"VENDOR"}})} />
+        </View>
       )}
+      {(role==="VENDOR"||role==="TUTOR") && profile && !temporarilySuspended && <WorkspaceAccess role={role}/> }
       {(role==="VENDOR"||role==="TUTOR") && profile && <VendorAnalytics key={profile.id} tutor={role==="TUTOR"}/>}
       {role === "RIDER" && ridesSuspended ? (
         <View style={{ paddingVertical: 16 }}>
@@ -570,6 +574,10 @@ function AccountAgentDashboard() {
               <Ionicons name="navigate-outline" size={17} color={theme.brandPressed}/>
               <Text style={{color:theme.brandPressed,fontFamily:theme.font.semibold,fontSize:13}}>Review pickup route</Text>
             </Pressable>}
+            {role === "RIDER" && ["RESERVED", "PICKED_UP"].includes(item.status) ? (
+              <ToolButton secondary label="Customer location" disabled={busy || temporarilySuspended}
+                onPress={() => router.push({pathname:"/customer-pin",params:{jobId:item.id}})} />
+            ) : null}
             {role === "RIDER" && item.commission_kobo != null ? (
               <Text style={{ color: theme.textMuted }}>
                 Fare {money(item.fare_kobo ?? 0)} ·{" "}

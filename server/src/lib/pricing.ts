@@ -333,8 +333,8 @@ export function checkoutPrice(
 }
 export function kiraSubscriptionPrice(listedAmountKobo: number, discountPercent: number, policy: CollectionFees) {
   money(listedAmountKobo);
-  if (listedAmountKobo < 100000 || listedAmountKobo > 100000000)
-    throw new RangeError("Set a monthly price between ₦1,000 and ₦1,000,000.");
+  if (listedAmountKobo < 50000 || listedAmountKobo > 100000000)
+    throw new RangeError("Set a monthly price between ₦500 and ₦1,000,000.");
   if (!Number.isInteger(discountPercent) || discountPercent < 0 || discountPercent > 90)
     throw new RangeError("Set a whole-number discount between 0% and 90%.");
   const discountKobo = percentageKobo(listedAmountKobo, discountPercent * 100);

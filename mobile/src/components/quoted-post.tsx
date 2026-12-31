@@ -26,7 +26,7 @@ export function QuotedPostPreview({
   if (!post || unavailable || wasPostDeleted(post.id))
     return (
       <View style={styles.card}>
-        <Text style={styles.muted}>Original post unavailable</Text>
+        <Text style={styles.muted}>This post is unavailable</Text>
       </View>
     );
   const text = getFeedPostText(post);

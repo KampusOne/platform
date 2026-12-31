@@ -22,6 +22,7 @@ function noteDraftWrite(key: string) {
 let activeScope: string | null = null;
 let activeOwner = "";
 export const getDeviceCacheRevision=()=>generation;
+export const currentDeviceCacheOwner = () => activeScope ? activeOwner : "";
 export const hasDeviceCacheSession=()=>Boolean(activeScope && activeOwner);
 const resetListeners = new Set<() => void>();
 export function onDeviceCacheReset(listener: () => void) {
@@ -46,7 +47,7 @@ let storageQueue: Promise<void> = Promise.resolve();
 // Persist only non-content bookkeeping. Profiles, last-session and unknown
 // future payloads stay in RAM instead of unencrypted shared device storage.
 const diskSafe = (key: string) => /^(?:streak\.open\.|push-device\.)[0-9a-f-]{36}$/i.test(key);
-const ownerKey = /^(?:media-index|profile|settings|home|payment-draft|padi-draft|grade-plans|plan-preview|timetable-draft|exam-draft|kira-draft|kira-plans|ai-draft|ai-workspace-v3|publishing-draft|publisher-draft|listing-draft|campus-activity-draft|answer-draft|message-draft|cart|search-recents|onboarding|calendar-editor-draft|business-profile-draft|calendar-local|alarm-outbox|telemetry)\./;
+const ownerKey = /^(?:timeline|story-seen|media-index|profile|settings|home|payment-draft|padi-draft|grade-plans|plan-preview|timetable-draft|exam-draft|kira-draft|kira-plans|ai-draft|ai-workspace-v3|publishing-draft|publisher-draft|listing-draft|campus-activity-draft|answer-draft|message-draft|cart|search-recents|onboarding|calendar-editor-draft|business-profile-draft|calendar-local|alarm-outbox|telemetry)\./;
 const permittedOwner = (key:string) => !ownerKey.test(key) || Boolean(activeScope && activeOwner && key.includes(activeOwner));
 function storageOperation(operation: () => Promise<void>): Promise<void> {
   const next = storageQueue.then(operation, operation);

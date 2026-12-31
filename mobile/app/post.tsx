@@ -1,3 +1,4 @@
+import { usePostBookmark } from "@/src/components/post-bookmark";
 import { InlineLoading, FeedSkeleton } from "@/src/components/skeleton";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
@@ -18,6 +19,7 @@ import type { FeedComment, SocialFeedPost } from "@/src/lib/feed-social";
 import { pickAndUpload, type PhotoSource, type UploadedFile } from "@/src/lib/uploads";
 
 export default function PostScreen() {
+  const saveBookmark = usePostBookmark();
   const { theme, styles } = useThemeStyles(createStyles);
   const { id, comments } = useLocalSearchParams<{ id?: string | string[]; comments?: string }>();
   const { state, user, profile, sessionRestoreError, retrySessionRestore } = useAuth();
@@ -86,7 +88,7 @@ export default function PostScreen() {
     bookmarking.current = true;
     const next = !current.bookmarked;
     setSnapshot((value) => value?.key === key ? { ...value, post: { ...value.post, bookmarked: next } } : value);
-    try { await api(`/v1/student/feed/${current.id}/bookmark`, { method: next ? "PUT" : "DELETE" }); }
+    try { await saveBookmark(current.id, next); }
     catch { setSnapshot((value) => value?.key === key ? { ...value, post: { ...value.post, bookmarked: !next } } : value); setFeedback("Saved posts could not be updated. Your previous state was restored."); }
     finally { bookmarking.current = false; }
   }

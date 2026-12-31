@@ -1,3 +1,5 @@
+import { purgeInboxCopies } from "@/src/lib/inbox-session";
+import { DeletePrompt } from "./message-delete";
 import { useCallback, useState, type Dispatch, type SetStateAction } from "react";
 import { BackHandler, Keyboard, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { useFocusEffect } from "expo-router";
@@ -62,6 +64,7 @@ export function DirectSelectionBar({ selected, setSelected, items, threadId, onD
         if (revision !== getDeviceCacheRevision()) return;
         if (response.hidden !== batch.length) throw new Error("Could not confirm deletion. Try again.");
         updateUnreadCount("messages", response.unreadCount, revision);
+        purgeInboxCopies();
         await Promise.all((threadId ? [threadId] : batch).map(id =>
           secureSnapshots.remove("snapshot./v1/messages/threads/" + id).catch(() => undefined)));
         if (revision !== getDeviceCacheRevision()) return;
@@ -95,9 +98,12 @@ export function DirectSelectionBar({ selected, setSelected, items, threadId, onD
     <Modal visible={Boolean(menu)} transparent animationType="none" onRequestClose={() => { if (!busy) setMenu(null); }}>
       <View style={styles.backdrop}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close options" style={StyleSheet.absoluteFill} disabled={busy} onPress={() => setMenu(null)} />
+        {menu === "confirm" ?
+          <DeletePrompt count={selected.size} everyone={false} conversations={!threadId} busy={busy} error={error}
+            cancel={() => { if (!busy) setMenu(null); }} remove={() => void remove()}/> :
         <View style={styles.sheet}>
           <Text accessibilityRole="header" style={styles.title}>
-            {menu === "confirm" ? `Delete ${selected.size} ${noun} for me?` : `${selected.size} ${noun} selected`}
+            {`${selected.size} ${noun} selected`}
           </Text>
           {menu === "actions" && onActions ? (
             <Pressable accessibilityRole="button" style={styles.row} onPress={() => { setMenu(null); cancel(); onActions(); }}>
@@ -105,19 +111,15 @@ export function DirectSelectionBar({ selected, setSelected, items, threadId, onD
               <Text style={styles.action}>Message actions</Text>
             </Pressable>
           ) : null}
-          {menu === "confirm" ? <Text style={styles.help}>
-            {threadId ? "Only your copy will disappear. The other person keeps theirs." :
-              "Only your chat history will disappear. New messages will bring the conversation back. Saved drafts stay on your device."}
-          </Text> : null}
           {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-          <Pressable accessibilityRole="button" disabled={busy} style={styles.row} onPress={() => menu === "confirm" ? void remove() : setMenu("confirm")}>
+          <Pressable accessibilityRole="button" disabled={busy} style={styles.row} onPress={() => setMenu("confirm")}>
             <Ionicons name="trash-outline" size={21} color={theme.error} />
             <Text style={[styles.action, { color: theme.error }]}>{busy ? "Deleting…" : "Delete for me"}</Text>
           </Pressable>
           <Pressable accessibilityRole="button" disabled={busy} style={styles.row} onPress={() => setMenu(null)}>
             <Text style={styles.action}>Cancel</Text>
           </Pressable>
-        </View>
+        </View>}
       </View>
     </Modal>
   </View>;

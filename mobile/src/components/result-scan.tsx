@@ -4,14 +4,14 @@ import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import * as Picker from "expo-image-picker";
 import { useEffect, useRef, useState } from "react";
 import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
-import { Animated, Image, Platform, Pressable, Text, View } from "react-native";
+import { Alert, Animated, Image, Platform, Pressable, Text, View } from "react-native";
 import { api } from "@/src/lib/api";
 import { getDeviceCacheRevision } from "@/src/lib/device-cache";
 import { type Course, type GradingScale, termLabel, type Semester } from "@/src/lib/grade-record";
 import { withRequestDeadline } from "@/src/lib/request-deadline";
 import { Action, Sheet, useGradeStyles } from "./grade-book";
 import { deviceOcrAvailable, readDeviceText } from "@/src/lib/device-ocr";
-import { reviewResultText } from "@/src/lib/study-scan";
+import { mergeResults } from "@/src/lib/result-merge";
 import { SkeletonBlock } from "./skeleton";
 import { useReducedMotionPreference } from "./product-ui";
 import { pickAttachment, uploadAttachment } from "@/src/lib/uploads";
@@ -75,7 +75,12 @@ export function ResultScan({
   onRead: (courses: Course[], row: number | null, note?: string) => void;
 }) {
   const { theme, styles } = useGradeStyles();
-  const [asset, setAsset] = useState<Picker.ImagePickerAsset | null>(null);
+  const [pages,setPages]=useState<{asset:Picker.ImagePickerAsset;key:string}[]>([]);
+  const asset=pages[0]?.asset;
+  const [paste,setPaste]=useState("");
+  const [documents,setDocuments]=useState<{name:string;text:string}[]>([]);
+  const count=pages.length+documents.length+(paste.trim()?1:0);
+  const receipts=useRef(new Map<string,ScanReply>());
   const [row, setRow] = useState(""),
     [group, setGroup] = useState(false);
   const [stage, setStage] = useState(""),
@@ -86,10 +91,10 @@ export function ResultScan({
   const reduced = useReducedMotionPreference();
   const busy = !!stage;
   const { user } = useAuth();
-  const [reading, setReading] = useState<string | null>(null);
+
   const [found, setFound] = useState<Found | null>(() => lastScan?.revision === session ? lastScan.found : null);
-  const preview = reading === null ? null : reviewResultText(reading, scale);
-  const local = !!asset && !group && deviceOcrAvailable();
+
+
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
     if (!busy || reduced) return;
@@ -115,7 +120,13 @@ export function ResultScan({
     try {
       await work(operation.signal);
     } catch (e) {
-      if (!operation.signal.aborted) setError(e instanceof Error ? e.message : "Please try again.");
+      if (!operation.signal.aborted){
+        const reason=e instanceof Error?e.message:"Please try again.";
+        if(!group&&/this is a class list|appears to be a class list|^enter your (printed )?serial number/i.test(reason)){
+          setGroup(true); Alert.alert("What number are you on the class list?","Enter the printed serial number below to read only your row.");
+        }
+        setError(reason);
+      }
     } finally {
       if (!operation.signal.aborted) setStage("");
       active.current = null;
@@ -131,51 +142,68 @@ export function ResultScan({
         throw Error("Allow camera access or pick a photo from your gallery.");
       const result = await (camera ? Picker.launchCameraAsync : Picker.launchImageLibraryAsync)({
         mediaTypes: ["images"],
-        quality: 1,
+        quality: 1, allowsMultipleSelection:!camera, selectionLimit: Math.max(1,5-count),
         // The native editor can force a square crop and cut off a class list.
         allowsEditing: false,
       });
       check(signal);
       if (result.canceled) return;
-      const picked = result.assets[0];
-      if (!picked || (picked.fileSize ?? 0) > 15 * 1024 * 1024)
+      if(result.assets.length+count>5)throw Error("Choose up to five sources.");
+      if (result.assets.some(a=>(a.fileSize??0)>15*1024*1024))
         throw Error("Select a result photo under 15 MB.");
-      setReading(null);
       setFound(null);
-      setAsset(picked);
+      setPages(prev=>[...prev,...result.assets.map(asset=>({asset,key:randomUUID()}))]);
     });
   }
-  function readHere() {
-    if (!local || !asset || busy) return;
-    void run(async (signal) => {
-      check(signal);
-      setStage("Reading on this phone…");
-      const result = await readDeviceText(asset.uri, signal);
-      check(signal);
-      if (!result) throw Error("No clear text found. Try a closer photo in good light.");
-      if (result.length > 5000) throw Error("Crop the photo to your results table and try again.");
-      setReading(result);
-    });
-  }
-  function scan() {
-    if (!asset || busy || (group && !Number(row))) return;
-    void run(async (signal) => {
-      setStage("Preparing image…");
-      const image = await withRequestDeadline(() => jpeg(asset), 30000, signal);
-      check(signal);
-      const serial = group ? Number(row) : null;
-      setStage(serial ? "Reading row " + serial + "…" : "Reading your courses…");
-      const result = await api<ScanReply>("/v1/learning/grade-plans/scan", {
-        method: "POST",
-        timeoutMs: 85000,
-        signal,
-        body: JSON.stringify({ requestId: randomUUID(), image, consent: true, row: serial }),
+  function scan(){
+    if(!count||busy||count>5||(group&&!Number(row)))return;
+    void run(async signal=>{
+      const serial=group?Number(row):null, results:ScanReply[]=[];
+      const texts=[...documents.map(d=>d.text),...(paste.trim()?[paste.trim()]:[])];
+      const parse=(text:string)=>api<ScanReply>("/v1/learning/grade-plans/read",{
+        method:"POST",timeoutMs:25000,signal,body:JSON.stringify({text,row:serial})
       });
+      for(const text of texts){
+        setStage("Reading text…");
+        const result=await parse(text);
+        check(signal);
+        if(result.row!==serial)throw Error("Check your class list number.");
+        results.push(result);
+      }
+      for(const {asset,key} of pages){
+        check(signal);
+        const id=key+"."+serial;
+        setStage("Reading source "+(results.length+1)+" of "+count+"…");
+        let result=receipts.current.get(id);
+        if(!result){
+          const image=await withRequestDeadline(()=>jpeg(asset),30000,signal);
+          check(signal);
+          try{
+            result=await api<ScanReply>("/v1/learning/grade-plans/scan",{method:"POST",timeoutMs:85000,signal,
+              body:JSON.stringify({image,requestId:serial?rowKey(key,serial):key,consent:true,row:serial})});
+          }catch(e){
+            if(serial || !deviceOcrAvailable() || !(e instanceof Error) || !/no courses|unreadable/i.test(e.message))throw e;
+            const text=await readDeviceText(asset.uri,signal);
+            if(!text)throw e;
+            result=await parse(text);
+          }
+          check(signal);
+          if(result.row!==serial)throw Error("Check your class list number.");
+          receipts.current.set(id,result);
+        }
+        results.push(result);
+      }
       check(signal);
-      if (result.row !== serial || !result.courses?.length)
-        throw Error("Check the row number and try a clearer crop.");
-      take(result);
+      if(results.length===1){take(results[0]!);return;}
+      const merged=mergeResults(results);
+      onRead(merged.courses,serial,merged.note);
     });
+  }
+  const keys=useRef(new Map<string,string>());
+  function rowKey(key:string,serial:number){
+    const id=key+"."+serial;
+    if(!keys.current.has(id))keys.current.set(id,randomUUID());
+    return keys.current.get(id)!;
   }
   /** One semester goes straight into the draft. With several, the owner says which one belongs here. */
   function take(result: ScanReply) {
@@ -194,26 +222,18 @@ export function ResultScan({
       check(signal);
       if (!file) return;
       if (file.type !== "application/pdf") throw Error("Choose a PDF here. Use Gallery for a photo or screenshot.");
-      const serial = group && Number(row) ? Number(row) : null;
-      if (group && !serial) throw Error("Enter your serial number first.");
-      setAsset(null);
-      setReading(null);
       setStage("Opening your PDF…");
       const { sourceText } = await uploadAttachment(file, user.id, "", "standard", () => undefined, {
         signal, onReadProgress: (label) => { if (!signal.aborted) setStage(label); },
       });
       check(signal);
       if (!sourceText?.trim()) throw Error("No text was found in this PDF. Take a screenshot of the table and scan that.");
-      setStage("Working out your courses…");
-      const result = await api<ScanReply>("/v1/learning/grade-plans/read", {
-        method: "POST", timeoutMs: 20000, signal, body: JSON.stringify({ text: sourceText.slice(0, 40_000), row: serial }),
-      });
-      check(signal);
-      take(result);
+      if(sourceText.length>40000)throw Error("Choose a shorter PDF of up to 40,000 characters.");
+      setDocuments(prev=>[...prev,{name:file.name,text:sourceText}]);
     });
   }
   return (
-    <Sheet title="Scan results" close={dismiss}>
+    <Sheet title="Calculate CGPA" close={dismiss}>
       <View style={styles.row}>
         <Text style={[styles.meta, styles.flex]}>{termLabel(semester)}</Text>
       </View>
@@ -257,7 +277,7 @@ export function ResultScan({
               {found.insight.map((line) => <Text key={line} style={styles.meta}>{line}</Text>)}
             </View>
           )}
-          <Action label="Scan another page" onPress={() => { lastScan = null; setFound(null); setAsset(null); }} />
+          <Action label="Scan another page" onPress={() => { lastScan = null; setFound(null); setPages([]); setDocuments([]); setPaste(""); }} />
         </View>
       ) : asset || busy ? (
         <View style={{ borderRadius: 18, overflow: "hidden", backgroundColor: theme.surfaceMuted, minHeight: 176 }}>
@@ -294,15 +314,14 @@ export function ResultScan({
         </View>
       ) : (
         <Text style={styles.body}>
-          Any school’s result works: a photo, a screenshot or a PDF. Keep the course codes, units and grades
-          in view. For a class list, keep your serial number and the column headings visible.
+          Add grades and course units together or on separate pages for one semester. Keep course codes visible on each page.
         </Text>
       )}
       {!busy && !found && (
         <View style={styles.row}>
-          <Action icon="camera-outline" label="Camera" onPress={() => pick(true)} />
-          <Action icon="images-outline" label="Gallery" onPress={() => pick(false)} />
-          <Action icon="document-outline" label="PDF" onPress={pdf} />
+          <Action disabled={count>=5} icon="camera-outline" label="Camera" onPress={() => pick(true)} />
+          <Action disabled={count>=5} icon="images-outline" label="Gallery" onPress={() => pick(false)} />
+          <Action disabled={count>=5} icon="document-outline" label="PDF" onPress={pdf} />
         </View>
       )}
       {!found && <View style={[styles.row, { padding: 4, backgroundColor: theme.surfaceMuted, borderRadius: 16 }]}>
@@ -313,7 +332,7 @@ export function ResultScan({
             onPress={() => {
               if (group !== !!i) {
                 setGroup(!!i);
-                setReading(null);
+
                 setError("");
               }
             }}
@@ -330,7 +349,7 @@ export function ResultScan({
         ))}
       </View>}
       {group && !found && (
-        <TextInput
+        <TextInput autoFocus
           accessibilityLabel="Result serial number"
           editable={!busy}
           keyboardType="number-pad"
@@ -351,94 +370,25 @@ export function ResultScan({
           ]}
         />
       )}
-      {local &&
-        !busy &&
-        (preview && reading !== null ? (
-          <View style={{ gap: 12 }}>
-            <Text style={styles.label}>Check your rows</Text>
-            <Text style={styles.meta}>
-              Keep one course per line, for example MTH201 Calculus 3 B. Remove headings and check every
-              unit and grade.
-            </Text>
-            <TextInput
-              multiline
-              scrollEnabled
-              accessibilityLabel="Scanned result text"
-              value={reading}
-              maxLength={5000}
-              autoCorrect={false}
-              onChangeText={setReading}
-              style={[
-                styles.body,
-                {
-                  height: 158,
-                  textAlignVertical: "top",
-                  padding: 14,
-                  backgroundColor: theme.surfaceMuted,
-                  borderRadius: 14,
-                },
-              ]}
-            />
-            {preview.check.length > 0 && (
-              <Text accessibilityRole="alert" style={styles.error}>
-                Check lines {preview.check.slice(0, 8).join(", ")}
-                {preview.check.length > 8 ? "…" : ""}. Remove duplicates and check the format.
-              </Text>
-            )}
-            {preview.courses.length > 40 && (
-              <Text style={styles.error}>A result can contain up to 40 courses.</Text>
-            )}
-            {preview.courses.slice(0, 40).map((c) => (
-              <View key={c.course_code} style={styles.row}>
-                <View style={styles.flex}>
-                  <Text style={styles.label}>{c.course_code}</Text>
-                  <Text style={styles.meta}>{c.title}</Text>
-                </View>
-                <Text style={styles.body}>{c.units} units</Text>
-                <Text style={styles.label}>{c.grade}</Text>
-              </View>
-            ))}
-            <Action
-              primary
-              label="Review courses"
-              icon="checkmark-outline"
-              disabled={!preview.courses.length || preview.courses.length > 40 || !!preview.check.length}
-              onPress={() => {
-                if (session === getDeviceCacheRevision()) onRead(preview.courses, null);
-                else setError("Your session changed. Choose the photo again.");
-              }}
-            />
-            <Action label="Discard scanned text" onPress={() => setReading(null)} />
-          </View>
-        ) : (
-          null
-        ))}
-      {reading === null && !found && !!asset && (
-        <Text style={styles.meta}>
-          Sending shares this image with Kira’s AI provider for one image import. She reads the units and
-          grades and works out the GPA herself. Check the courses before saving.
-        </Text>
-      )}
-      {!!error && (
-        <Text accessibilityRole="alert" style={styles.error}>
-          {error}
-        </Text>
-      )}
-      {reading === null && !found && (
-        <Action
-          primary
-          icon="scan-outline"
-          label={stage || "Send to Kira"}
-          onPress={scan}
-          disabled={!asset || busy || (group && !Number(row))}
-        />
-      )}
-      {local && !busy && !found && reading === null && (
-        <>
-          <Action label="Read on this phone" icon="phone-portrait-outline" onPress={readHere} />
-          <Text style={styles.meta}>Keeps the photo on this phone. Works best with one course on each line.</Text>
-        </>
-      )}
+      {!found && !busy && <>
+        <Text style={styles.label}>Sources · {count} of 5</Text>
+        {pages.map(({asset,key},i)=><View key={key} style={styles.row}>
+          <Image source={{uri:asset.uri}} style={{width:46,height:46,borderRadius:8}}/>
+          <Text numberOfLines={1} style={[styles.meta,styles.flex]}>{asset.fileName||"Page "+(i+1)}</Text>
+          <Action label="Remove" onPress={()=>setPages(prev=>prev.filter(item=>item.key!==key))}/>
+        </View>)}
+        {documents.map((pdf,i)=><View key={i} style={styles.row}>
+          <Text style={[styles.meta,styles.flex]} numberOfLines={1}>{pdf.name}</Text>
+          <Action label="Remove" onPress={()=>setDocuments(prev=>prev.filter((_,n)=>n!==i))}/>
+        </View>)}
+        {(!!paste||count<5)&&<TextInput value={paste} onChangeText={setPaste} multiline scrollEnabled autoCorrect={false}
+          maxLength={40000} accessibilityLabel="Paste your results" placeholder="Paste results or course units here" placeholderTextColor={theme.textMuted}
+          style={[styles.body,{minHeight:95,maxHeight:176,textAlignVertical:"top",padding:14,borderRadius:14,backgroundColor:theme.surfaceMuted}]}/>}
+        {!!asset && <Text style={styles.meta}>Each image goes to Kira’s AI provider for one import. Check all courses before you save.</Text>}
+      </>}
+      {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+      {!found && <Action primary icon="calculator-outline" label={stage||"Calculate CGPA"} onPress={scan}
+        disabled={!count||count>5||busy||(group&&!Number(row))}/>}
     </Sheet>
   );
 }

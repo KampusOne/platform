@@ -6,7 +6,7 @@ import { typescript as ts } from "../../tests/helpers/typescript.mjs";
 import { nativeTransport } from "../../tests/helpers/native-transport.mjs";
 import { initialVideoTrimRange, setVideoTrimEnd } from "../src/lib/video-trim-range.ts";
 
-function harness(send) {
+function harness(send, disk = {}) {
   let revision = 1,
     now = 200;
   const transfers = [],
@@ -21,7 +21,13 @@ function harness(send) {
       },
       invalidateApiReads() {},
     },
-    "./device-cache": { getDeviceCacheRevision: () => revision, isDeviceCacheOwner: (owner) => owner === "user" },
+    "./device-cache": {
+      getDeviceCacheRevision: () => revision, isDeviceCacheOwner: (owner) => owner === "user",
+      readOwnedDraft: async key => disk[key],
+      saveOwnedDraft: async (key,value) => { disk[key] = structuredClone(value); },
+      onDeviceCacheReset: () => {},
+    },
+    "./feed-draft-files": {stageFeedDraft:async()=>"file:///private/copy",discardFeedDraft:async()=>{}},
     "./uploads": {
       uploadPostMedia: (file, progress) =>
         new Promise((resolve, reject) => transfers.push({ file, progress, resolve, reject })),
@@ -191,7 +197,7 @@ test("stories use a one-minute trim window while regular videos retain their own
   const range = initialVideoTrimRange(140000, 60000);
   assert.equal(range.endMs, 60000);
   assert.deepEqual(setVideoTrimEnd(range, 90000, 140000, 60000), { startMs: 30000, endMs: 90000 });
-  assert.equal(initialVideoTrimRange(140000).endMs, 90000);
+  assert.equal(initialVideoTrimRange(301000).endMs, 300000);
 });
 
 test("large clips use the native encoder once, preserve a compatible original on failure and never silently truncate", async () => {
@@ -232,4 +238,26 @@ test("large clips use the native encoder once, preserve a compatible original on
   assert.equal(await exports.compactPostVideo({ ...file }, 60000), file.uri);
   await assert.rejects(exports.compactPostVideo({ ...file, uri: "file:///large" }, 60000), /50 MB/);
   await assert.rejects(exports.compactPostVideo({ ...file, durationMs: 60100 }, 60000), /60 seconds/);
+});
+
+
+test("a restarted account shows a paused post, keeps the media receipt and reuses its publication ID",async()=>{
+  const disk={};
+  const a=harness(()=>{throw Error("Network unavailable");},disk);
+  a.queuePost(a.post);
+  a.transfers[0].resolve({id:"accepted"});
+  await tick();
+  const b=harness(undefined,disk);
+  await b.restorePostOutbox("other");
+  assert.equal(b.getPostOutbox().length,0);
+  await b.restorePostOutbox("user");
+  assert.equal(b.getPostOutbox()[0].state,"failed");
+  assert.equal(b.calls.length,0);
+  b.retryPost("request-1");
+  await tick();
+  assert.equal(b.transfers.length,0);
+  assert.equal(b.calls[0].body.media[0].mediaId,"accepted");
+  assert.equal(b.calls[0].body.requestId,"request-1");
+  assert.equal(b.getPostOutbox()[0].state,"published");
+  assert.equal(Object.values(disk)[0],null);
 });

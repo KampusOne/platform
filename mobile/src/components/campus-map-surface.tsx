@@ -1,12 +1,13 @@
 import {createElement,useEffect,useRef,useState} from 'react';
 import {Platform,View,Text,StyleSheet} from 'react-native';
 import {WebView} from 'react-native-webview';
-import Constants from 'expo-constants';
+import {mapHtml} from '../lib/campus-viewer.generated';
 export type MapCoordinate=[number,number];
 export type MapPayload={
   satellite?:{url:string;attribution:string}|null;
   campusId:string;
   campusLabel?:string;
+  initialZoom?:number;
   centre:MapCoordinate;
   places:unknown[];
   features:unknown;
@@ -27,8 +28,7 @@ export type MapPayload={
   focus?:{coordinate:MapCoordinate;nonce:number;zoom?:number}|null|undefined;
 };
 const productionViewer='https://mobile.kampusone.app/maps/view';
-const page=Constants.expoConfig?.extra?.campusMapPage;
-const nativeSource=typeof page==='string'&&page.length?{html:page,baseUrl:productionViewer}:{uri:productionViewer};
+const nativeSource={html:mapHtml,baseUrl:productionViewer};
 export function CampusMapSurface({payload,onPick,onError,onPoint,safeInsets}:{
   payload:MapPayload;
   onPick:(id:string)=>void;

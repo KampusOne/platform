@@ -428,7 +428,9 @@ function Library({ owner, campus, entry }: { owner: string; campus: string | nul
       fail("Add or select a source to continue.");
       return;
     }
+    if(work.current)return;
     const question = kind === "chat" ? (asked ?? draft).trim() : "";
+    if(kind==="chat"&&!asked)change(prev=>({...prev,[id]:""}));
     Keyboard.dismiss();
     void run(
       kind === "chat" ? "Reading your sources…" : "Creating " + labels[kind].toLowerCase() + "…",
@@ -480,12 +482,15 @@ function Library({ owner, campus, entry }: { owner: string; campus: string | nul
         const fingerprint = JSON.stringify([book.id, kind, body]);
         const key = retryKey.current?.fingerprint === fingerprint ? retryKey.current.key : randomUUID();
         retryKey.current = { fingerprint, key };
-        const result = await askNotebook(body, key, signal, progress);
+        const result = await askNotebook(body, key, signal, progress).catch(e=>{
+          if(kind==="chat"&&!asked&&alive.current)change(prev=>prev[id]?prev:{...prev,[id]:question});
+          throw e;
+        });
         if (signal.aborted) return;
         const refs = selected.map((s) => s.id);
         if (kind === "chat") {
           await save({ ...book, chat: [...book.chat, { id: key, question, text: result, refs }] });
-          change((prev) => ({ ...prev, [id]: "" }));
+
           requestAnimationFrame(() => list.current?.scrollToEnd({ animated: !reduced }));
         } else {
           const item: Output = {
@@ -1176,7 +1181,7 @@ function Library({ owner, campus, entry }: { owner: string; campus: string | nul
               }}
             >
               <TextInput
-                editable={!busy}
+                editable
                 multiline
                 maxLength={3000}
                 placeholder="Ask about your sources…"

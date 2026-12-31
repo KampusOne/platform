@@ -438,7 +438,7 @@ button.d-line { width: 100%; }
 .d-chat__now--side { position: sticky; top: 0; width: 420px; height: 100dvh; border-left: 1px solid var(--rule-2); }
 .d-chat__head { display: flex; align-items: center; gap: 4px; min-height: 56px; padding: 6px 10px 6px 20px; } .d-chat__head h2 { flex: 1; font-size: 19px; }
 .d-chat__head button, .d-chat__head a, .d-chat__right button { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; color: var(--ink-2); } .d-chat__head :is(button, a):hover { background: var(--wall); color: var(--ink); } .d-chat :disabled, .d-chat__head :disabled { opacity: .4; }
-.d-chat > .d-chat__now > .d-chat__head { display: none; } .d-chat__phone { display: none; }
+.d-chat > .d-chat__now > .d-chat__head { display: flex; border-bottom: 1px solid var(--rule); } .d-chat__phone { display: none; }
 .d-chat__log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 26px 24px 20px; } .d-chat__log > div { display: grid; gap: 26px; width: min(740px, 100%); margin: 0 auto; }
 .d-chat__now.is-empty { justify-content: center; } .d-chat__now.is-empty .d-chat__log { flex: none; overflow: visible; padding-bottom: 22px; } .d-chat__now.is-empty .d-chat__head { position: absolute; inset: 0 0 auto; }
 .d-chat__hello { text-align: center; } .d-chat__hello h1 { font-size: clamp(27px, 3.4vw, 36px); text-wrap: balance; } .d-chat__hello p { max-width: 46ch; margin: 12px auto 0; color: var(--ink-2); font-size: 15.5px; text-wrap: balance; }
@@ -677,3 +677,62 @@ button.d-line { width: 100%; }
 }
 @keyframes d-enter { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:none; } }
 @keyframes d-reveal { from { clip-path:inset(0 100% 0 0); } to { clip-path:inset(0); } }
+
+/* Put principal navigation before the workspace on desktop, keeping the
+   phone's bottom bar and optional conversation rail independent. */
+@media(min-width:1021px){
+ .d-frame{grid-template-columns:auto minmax(0,1fr) auto}
+ .d-frame>.d-tools{grid-column:1;grid-row:1;width:246px;border-left:none;border-right:1px solid var(--rule)}
+ .d-frame.is-slim>.d-tools{width:68px}
+ .d-frame>.d-body{grid-column:2;grid-row:1}
+ .d-frame>.d-chat__now--side{grid-column:3;grid-row:1}
+ .d-frame .d-top{background:color-mix(in srgb,var(--paper) 94%,transparent);backdrop-filter:blur(10px)}
+}
+.d-livebar h1{font:600 clamp(28px,3.4vw,42px)/1.08 var(--head);letter-spacing:-.045em}
+.d-overview{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.d-overview:empty{display:none}
+.d-overview>:is(a,div){display:flex;flex-direction:column;gap:5px;min-width:0;padding:clamp(14px,1.5vw,22px);background:var(--paper);box-shadow:var(--lift);border:1px solid var(--rule);border-radius:18px}
+.d-overview>a:hover{border-color:var(--clay)}
+.d-overview>div:first-child{background:linear-gradient(130deg,var(--clay-wash),var(--paper))}
+.d-overview span{display:flex;align-items:center;justify-content:space-between;font-weight:600}
+.d-overview strong{font:550 clamp(21px,2.2vw,34px)/1.25 var(--head);letter-spacing:-.04em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.d-overview :is(small,details){font-size:13px;color:var(--ink-3)}
+.d-overview details{grid-column:1/-1}
+.d-overview summary{cursor:pointer;width:fit-content;font-weight:500}
+.d-overview details p{margin-top:5px;max-width:84ch}
+.d-summary{display:grid;gap:18px;grid-template-columns:minmax(0,1fr)}
+.d-summary>.d-board{margin:0;padding:20px 24px}
+.d-summary .d-board__say{font-size:23px}
+.d-summary .d-board__ask{margin-top:14px}
+@container workspace (min-width:1350px){.d-overview{grid-template-columns:repeat(6,minmax(0,1fr))}}
+@container workspace (max-width:750px){
+  .d-overview{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .d-overview span{font-size:13px}
+  .d-overview small{font-size:12px}
+  .d-summary>.d-board{padding:18px}
+}
+.d-attached{display:flex;gap:8px;overflow-x:auto;padding:4px 0 12px;scroll-snap-type:x proximity}
+.d-attached>div{display:flex;gap:9px;align-items:center;padding:5px 10px 5px 6px;background:var(--wall);border:1px solid var(--rule);border-radius:13px;flex:none;scroll-snap-align:start}
+.d-attached img{width:42px;height:42px;border-radius:9px;object-fit:cover}
+.d-attached span{max-width:14ch;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px}
+.d-attached button{font-size:13px;font-weight:600;color:var(--bad);min-height:40px}
+.d-writing{position:relative;background:var(--paper);border-radius:0 0 8px 8px}
+.d-writing .d-copy,.d-writing textarea.d-input{margin:0;padding:9px 12px;font:400 16px/1.65 var(--font-inter),sans-serif;white-space:pre-wrap;word-break:normal;overflow-wrap:break-word;font-kerning:none;font-variant-ligatures:none;letter-spacing:0;tab-size:8;text-align:start}
+.d-writing .d-copy{box-sizing:border-box;position:absolute;inset:1px;overflow:hidden;color:var(--ink);pointer-events:none}
+.d-writing textarea.d-input{display:block;position:relative;background:transparent;color:transparent;caret-color:var(--ink)}
+.d-writing textarea.d-input::selection{background:#4a95ff55;color:transparent}
+.d-copy i{font-style:normal;color:var(--ink-4)}
+.d-copy b{font-weight:400;text-shadow:.45px 0 currentColor,-.45px 0 currentColor}
+.d-copy em{font-style:italic}
+@media(forced-colors:active){.d-writing .d-copy{display:none}.d-writing textarea.d-input{color:CanvasText}}
+.d-notice-card{--notice:#a94d23;display:grid;gap:12px;padding:20px;border-radius:20px;background:var(--paper);border:1px solid var(--rule);box-shadow:var(--lift)}
+.d-notice-card[data-template="promotion"]{--notice:#147954}
+.d-notice-card[data-template="reminder"]{--notice:#8353a8}
+.d-notice-card[data-template="support"]{--notice:#255da5}
+.d-notice-card[data-template="urgent"]{--notice:#b32c24}
+.d-notice-card>img{width:100%;height:auto;max-height:260px;object-fit:contain;border-radius:13px}
+.d-notice-card>span{color:var(--ink);font-weight:550;font-size:13px;display:flex;align-items:center;gap:8px}
+.d-notice-card>span::before{content:"";display:block;background:var(--notice);width:10px;height:10px;border-radius:50%}
+.d-notice-card>h3{font:600 24px/1.15 var(--head);letter-spacing:-.035em;overflow-wrap:anywhere}
+.d-notice-card>p{white-space:pre-wrap;overflow-wrap:anywhere}
+.d-notice-card>b{background:var(--notice);color:white;border-radius:13px;padding:12px;font-size:15px;text-align:center}

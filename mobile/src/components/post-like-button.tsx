@@ -1,6 +1,6 @@
 import { InlineLoading } from "@/src/components/skeleton";
 import { compactCount } from "@/src/lib/feed-time";
-import { Ionicons } from "@expo/vector-icons";
+import { LikeHeart, likeRed } from "./like-heart";
 import { useFocusEffect, usePathname } from "expo-router";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {  Pressable, StyleSheet, Text } from "react-native";
@@ -74,7 +74,7 @@ export function PostLikeButton({ postId, title, onFeedback, initialLiked, initia
       accessibilityState={{ selected: state.liked, busy, disabled: !signedIn || busy }}
       disabled={!signedIn || busy} hitSlop={4} onPress={() => { void press(); }}
       style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
-      <Ionicons color={state.liked ? theme.brandPressed : theme.textMuted} name={state.liked ? "heart" : "heart-outline"} size={18} />
+      <LikeHeart active={state.liked} size={18} idle={theme.textMuted} />
       {state.loading ? <InlineLoading color={theme.textMuted} size={12} />
         : <Text style={[styles.count, state.liked && styles.active]}>{state.ready ? compactCount(state.count) : "Retry"}</Text>}
     </Pressable>
@@ -84,6 +84,6 @@ export function PostLikeButton({ postId, title, onFeedback, initialLiked, initia
 const createStyles = (theme: Theme) => StyleSheet.create({
   action: { alignItems: "center", flexDirection: "row", gap: 5, minHeight: 44, minWidth: 44 },
   count: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 11 },
-  active: { color: theme.brandPressed },
+  active: { color: likeRed },
   pressed: { opacity: 0.72, transform: [{ scale: 0.97 }] },
 });

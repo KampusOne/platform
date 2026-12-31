@@ -38,7 +38,7 @@ test('a busy year tells its numbers in plain words', () => {
   assert.equal(pages.at(-1).card, true);
   assert.deepEqual([0, 9, 12, 23].map(hour => clockHour(hour)), ['12 AM', '9 AM', '12 PM', '11 PM']);
 });
-test('the summary can be switched off where the privacy text says it can', () => {
-  assert.match(readFileSync(new URL('../mobile/app/settings.tsx', import.meta.url), 'utf8'), /<YearSetting \/>/);
+test('the recap stays retired in the app while the account preference remains available', () => {
+  assert.doesNotMatch(readFileSync(new URL('../mobile/app/settings.tsx', import.meta.url), 'utf8'), /<YearSetting \/>/);
   assert.match(readFileSync(new URL('../server/src/routes/account.ts', import.meta.url), 'utf8'), /put\("\/year"/);
 });

@@ -56,7 +56,7 @@ export const rooms: Room[] = [
     { path: "controls/plans", icon: "star", label: "Plans", title: "Plans and benefits", need: "overview.view", owner: true, also: "subscription price limits standard pro squad premium free" },
     { path: "controls/kira", icon: "spark", label: "Kira", title: "Kira", need: "ai.view", also: "ai answers voice study usage likes" },
     { path: "controls/teach", icon: "teach", label: "Teach", title: "Teach Kira and Noah", need: "overview.view", owner: true, also: "train model knowledge facts answers rules learn" },
-    { path: "controls/noah", icon: "plug", label: "Noah and Slack", title: "Noah and Slack", need: "overview.view", owner: true, also: "bot alerts model connect" },
+    { path: "controls/noah", icon: "plug", label: "Connections", title: "Connect Noah to Slack", need: "overview.view", owner: true, also: "bot alerts model connect" },
     { path: "controls/system", icon: "pulse", label: "System", title: "System", need: "overview.view", also: "health jobs errors releases notifications push", badge: ["jobs"] },
     { path: "controls/repairs", icon: "wrench", label: "Repairs", title: "Storage and repairs", need: "overview.view", owner: true, also: "storage space left r2 bucket database fix broken bug code kit" },
     { path: "controls/audit", icon: "history", label: "Audit log", title: "Audit log", need: "audit.view", also: "history who changed" },

@@ -129,7 +129,7 @@ function events(u: User, env: Bindings, detail = false) {
   return sql`
     select e.id,e.title,e.venue,e.starts_at,e.collection_id,
       ${detail ? sql`e.description,e.registration_url,e.photos` : sql`e.photos->>0 cover`},
-      e.starts_at<=now() started, e.owner=${u.id}::uuid mine, p.display_name organiser,
+      (e.starts_at<=now() or e.ended_at is not null) started, e.ended_at is not null ended, e.owner=${u.id}::uuid mine, p.display_name organiser,
       f.price,coalesce(f.closed,false) closed,likes.total likes,coalesce(likes.liked,false) liked,
       w.user_id is not null wishlisted, sales.sold, sales.ticket_no, mine.reference is not null and sales.ticket_no is null pending,
       case when e.owner=${u.id}::uuid and f.id is not null then sales.payable end payable_kobo
@@ -161,13 +161,13 @@ eventRoutes.get("/", async (c) => {
   const q = (c.req.query("q") ?? "").trim().slice(0, 80);
   const offset = Math.min(100000, Math.max(0, Number.parseInt(c.req.query("offset") || "0", 10) || 0));
   const scope =
-    view === "wishlist" ? sql`w.user_id is not null and e.starts_at>now()` : view === "tickets"
+    view === "wishlist" ? sql`w.user_id is not null and (e.starts_at>now() and e.ended_at is null)` : view === "tickets"
       ? sql`mine.reference is not null`
       : view === "history"
-        ? sql`e.owner=${user.id}::uuid and e.starts_at<=now()`
+        ? sql`e.owner=${user.id}::uuid and (e.starts_at<=now() or e.ended_at is not null)`
         : view === "mine"
-          ? sql`e.owner=${user.id}::uuid and e.starts_at>now()`
-          : sql`e.starts_at>now()`;
+          ? sql`e.owner=${user.id}::uuid and (e.starts_at>now() and e.ended_at is null)`
+          : sql`(e.starts_at>now() and e.ended_at is null)`;
   const base = sql`${events(user, c.env)} and ${scope}
     ${q ? sql`and strpos(lower(concat_ws(' ',e.title,e.venue,p.display_name)),lower(${q}::text))>0` : sql``}`;
   const popularity = sql`(sales.sold+likes.total) desc,sales.sold desc,e.starts_at,e.id`;
@@ -187,6 +187,22 @@ eventRoutes.get("/", async (c) => {
     popular: popular?.rows ?? [],
     nextOffset: page.rows.length > size ? offset + size : null,
   });
+});
+
+eventRoutes.post("/:id/end", async (c) => {
+  const user = currentUser(c);
+  const event = firstRow(await database(c.env).execute(sql`
+    with ended as (
+      update app_private.campus_events set ended_at=coalesce(ended_at,now())
+      where id=${id(c.req.param("id"))}::uuid and owner=${user.id}::uuid and institution_id=${user.universityId}::uuid
+      returning id,collection_id,owner,institution_id
+    ), stopped as (
+      update app_private.collections f set closed=true from ended e
+      where f.id=e.collection_id and f.owner=e.owner and f.institution_id=e.institution_id
+    )
+    select id from ended`));
+  if (!event) throw missing();
+  return c.json({ ended: true });
 });
 
 eventRoutes.get("/:id", async (c) => {
@@ -231,7 +247,7 @@ eventRoutes.post("/:id/wishlist", async (c) => {
   const { wishlisted } = await input(c, z.object({ wishlisted: z.boolean() }).strict());
   const result = firstRow(await database(c.env).execute(sql`
     with target as (select e.id,e.institution_id ${organisers}
-      where ${visible(user)} and e.id=${key}::uuid and (e.starts_at>now() or not ${wishlisted}::boolean)),
+      where ${visible(user)} and e.id=${key}::uuid and ((e.starts_at>now() and e.ended_at is null) or not ${wishlisted}::boolean)),
     changed as (
       ${wishlisted
         ? sql`insert into app_private.campus_event_wishlist(institution_id,event_id,user_id)

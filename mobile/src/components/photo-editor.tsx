@@ -42,12 +42,12 @@ function PhotoEditor({request}:{request:PhotoEditRequest}) {
   const [ready,setReady]=useState(false),[busy,setBusy]=useState(false),[dragging,setDragging]=useState(false),[error,setError]=useState('');
   const alive=useRef(true),saving=useRef(false), current=useRef({box,busy,width,height});current.current={box,busy,width,height};
   const origin=useRef(box);
-  const span=useRef(0);
+  const span=useRef(0),point=useRef({x:0,y:0});
   useEffect(()=>{setBox(initialCrop(width,height,aspect>0?aspect:originalAspect));},[width,height,aspect]);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   const pan=useMemo(()=>PanResponder.create({
     onStartShouldSetPanResponder:()=>!current.current.busy,onMoveShouldSetPanResponder:()=>!current.current.busy,
-    onPanResponderGrant:()=>{span.current=0;origin.current=current.current.box;setDragging(true);},
+    onPanResponderGrant:e=>{point.current={x:e.nativeEvent.pageX,y:e.nativeEvent.pageY};span.current=0;origin.current=current.current.box;setDragging(true);},
     onPanResponderMove:(event,g)=>{
       const c=current.current;
       if(c.busy)return;
@@ -56,7 +56,10 @@ function PhotoEditor({request}:{request:PhotoEditRequest}) {
         const distance = Math.hypot(first.pageX-second.pageX,first.pageY-second.pageY);
         if(!span.current){span.current=distance;origin.current=c.box;}
         if(span.current>0)setBox(pinchCrop(origin.current,distance/span.current,c.width,c.height));
-      } else if(!span.current)setBox(moveCrop(origin.current,g.dx,g.dy,c.width,c.height));
+      } else if(first){
+        if(span.current){span.current=0;point.current={x:first.pageX,y:first.pageY};origin.current=c.box;}
+        setBox(moveCrop(origin.current,first.pageX-point.current.x,first.pageY-point.current.y,c.width,c.height));
+      }
     },
     onPanResponderRelease:()=>setDragging(false),
     onPanResponderTerminate:()=>setDragging(false),

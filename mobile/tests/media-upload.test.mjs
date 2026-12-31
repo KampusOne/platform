@@ -253,7 +253,7 @@ test("signed storage parts omit credentials, track real bytes and cancel promptl
   await success;
 });
 
-test("native parallel post uploads send distinct byte ranges, reuse a complete part and wait for server confirmation", async () => {
+for(const parallelParts of [true,false])test(`native ${parallelParts?"parallel":"legacy sequential"} post uploads send distinct byte ranges, reuse a complete part and wait for server confirmation`, async () => {
   const unit = 1024 * 1024;
   const reads=[], progress=[], parts=[];
   let closed=false, maxPending=0,pending=0,confirmed=false;
@@ -284,7 +284,7 @@ test("native parallel post uploads send distinct byte ranges, reuse a complete p
         init.onUploadProgress(1);
         pending--;return {};
       }
-      return {id:"resume",transport:"proxy",chunkBytes:4*unit,parts:{"3":{size:unit}},status:"OPEN"};
+      return {id:"resume",transport:"proxy",...(parallelParts?{parallelParts:true}:{}),chunkBytes:4*unit,parts:{"3":{size:unit}},status:"OPEN"};
     }},
   };
   const client=load("message-upload",modules);
@@ -294,7 +294,7 @@ test("native parallel post uploads send distinct byte ranges, reuse a complete p
   },"post");
   assert.equal(id,"ready");
   assert.deepEqual(parts,[1,2]);
-  assert.equal(maxPending,2);
+  assert.equal(maxPending,parallelParts?2:1);
   assert.ok(closed);
   assert.deepEqual(reads,[[0,4*unit],[4*unit,4*unit]]);
   assert.equal(progress.at(-1),1);
@@ -330,9 +330,20 @@ test("a 20-second native MP4 opens directly in the composer, then compresses onc
   assert.equal(uploaded,"file:///compact.mp4");
   assert.equal(await uploads.editPostMedia(file),null);
   assert.equal(edits,1);
+  // The current editor permits five minutes. Legacy sessions are tested separately.
   asset.duration=95_000;
   await uploads.pickPostMediaBatch();
+  assert.equal(edits,1);
+  asset.duration=300_000;
+  await uploads.pickPostMediaBatch();
+  assert.equal(edits,1);
+  asset.duration=300_001;
+  await uploads.pickPostMediaBatch();
   assert.equal(edits,2);
+  const legacy=load("uploads",modules,{process:{env:{EXPO_PUBLIC_MEDIA_V2_ENABLED:"false"}}});
+  asset.duration=95_000;
+  await legacy.pickPostMediaBatch();
+  assert.equal(edits,3);
 });
 
 test("a warm full-screen player uses the feed grant on first render without showing it to another account", async () => {

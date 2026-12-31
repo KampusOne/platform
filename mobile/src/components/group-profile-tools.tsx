@@ -2,7 +2,8 @@ import { useAuth } from "@/src/auth/auth-context";
 import { useEffect, useState, useContext } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { router } from "expo-router";
+import {ChatProfile} from "./chat-profile";
+import {ChatName} from "@/src/lib/chat-nicknames";
 import { getMembers, readThread, groupAction, type Member } from "@/src/lib/group-thread";
 import { groupBase } from "@/src/lib/group-study";
 import { type CircleGroup, type CirclePost, GroupFile } from "./circle-content";
@@ -45,6 +46,7 @@ export function Members({
   refresh: () => Promise<void>;
 }) {
   const { user } = useAuth();
+  const [person,preview]=useState<Member>();
   const [query, search] = useState(""),
     [list, set] = useState<Member[]>(),
     [error, report] = useState(""),
@@ -83,6 +85,7 @@ export function Members({
         value={query}
         onChangeText={search}
       />
+      {group.admin_assignment && group.owner===user?.id && <Text style={sub}>You can appoint up to four other admins.</Text>}
       {group.legacy && group.admin && (
         <>
           <Action
@@ -125,24 +128,23 @@ export function Members({
       ) : !list.length ? (
         <Text style={sub}>No matching members.</Text>
       ) : null}
+      {person&&<ChatProfile key={person.user_id} id={person.user_id} imageUrl={person.avatar_url} name={person.display_name}
+        close={()=>preview(undefined)} depart={close}/>}
       {list?.map((m) => (
         <Pressable
           key={m.user_id}
           style={{ ...row, minHeight: 44 }}
           accessibilityRole="button"
-          onPress={() => {
-            close();
-            router.push({ pathname: "/student-profile", params: { id: m.user_id } });
-          }}
+          onPress={()=>preview(m)}
         >
           <ProfileAvatar size={40} name={m.display_name} imageUrl={m.avatar_url} />
           <View style={{ flex: 1 }}>
-            <Text style={label}>{m.display_name}</Text>
+            <Text style={label}><ChatName peer={m.user_id} fallback={m.display_name}/></Text>
             {!!m.username && <Text style={sub}>@{m.username}</Text>}
           </View>
           {group.owner === m.user_id ? (
             <Text style={{ ...sub, color: clay }}>Owner</Text>
-          ) : user?.id === group.owner && group.kind === "info" ? (
+          ) : user?.id === group.owner && (group.admin_assignment || group.kind === "info") ? (
             <Action
               variant="soft"
               text={m.role === "ADMIN" ? "Remove admin" : "Make admin"}

@@ -39,7 +39,7 @@ function selectionHost() {
 
 test("home and profile share one dashboard link per available role", () => {
   const { dashboardLinks } = component("agent-shortcuts");
-  assert.equal(dashboardLinks([]).length, 0);
+  assert.deepEqual(Array.from(dashboardLinks([]),link=>link.role),['VENDOR','TUTOR']);
   const links = dashboardLinks([
     { agent_type: "TUTOR", status: "ACTIVE" },
     { agent_type: "TUTOR", status: "ACTIVE" },
@@ -55,7 +55,7 @@ test("home and profile share one dashboard link per available role", () => {
     ],
   );
   assert.match(links[0].detail, /paused/i);
-  assert.equal(dashboardLinks([{ agent_type: "RIDER", status: "PENDING" }]).length, 0);
+  assert.equal(dashboardLinks([{ agent_type: "RIDER", status: "PENDING" }]).some(link=>link.role==="RIDER"), false);
 });
 
 test("long press starts selection, taps include linked paper reminders, select all spans groups", async () => {

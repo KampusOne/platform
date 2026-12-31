@@ -36,6 +36,9 @@ beforeAll(async()=>{
  await pg.exec(sql('20261014160000_verified_store_payment_recovery.sql'));
  await pg.exec(sql('20261014200000_commerce_notifications.sql'));
  await pg.exec(sql('20261218090002_kira_prepaid.sql'));
+ // Only the pricing and prepaid portions apply to this pre-contributions fixture.
+ const updated=sql('20261231140003_creator_prices.sql');
+ await pg.exec(updated.slice(0,updated.indexOf('-- Legacy zero-fee'))+updated.slice(updated.indexOf('create or replace function app_private.quote_yearly')));
 
 },60000);
 afterAll(async()=>{await pg?.close();});afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
@@ -202,11 +205,11 @@ describe('store BACHS checkout and delayed verified receipt recovery',()=>{
 
 describe('verified prepaid Kira terms and emailed receipts',()=>{
  it.each([
-   ['standard',1,550000],['standard',12,5940000],['pro',1,1200000],['pro',12,12240000],['pro',12,6120000],
+   ['standard',1,50000],['standard',12,540000],['pro',1,1200000],['pro',12,12240000],['pro',12,6120000],
  ] as const)('settles %s for %i months and allows expiry without losing paid access',async(tier,months,amount)=>{
    const id=crypto.randomUUID(), plan=crypto.randomUUID(), email=id+'@example.invalid';
    const owner={...user,id,email};
-   const monthly=tier==='standard'?550000:amount===6120000?600000:1200000;
+   const monthly=tier==='standard'?50000:amount===6120000?600000:1200000;
    await pg.query("insert into users(id,email,password_hash,updated_at)values($1,$2,'synthetic',now())",[id,email]);
    await pg.query("insert into profiles(id,user_id,university_id,username,display_name,updated_at)values($1,$1,$2,left($1::uuid::text,28),'Synthetic owner',now())",[id,campus]);
    await pg.query("insert into app_private.kira_price_plans(id,university_id,tier,plan_name,version,amount_kobo,listed_amount_kobo,discount_percent,collection,estimated_processing_kobo,approved_by,approval_note,source_url,model_access,available,active_status) select $1,university_id,$2,'Kira prepaid',$3,$4,$4,0,collection,19000,approved_by,'Synthetic approval for prepaid tests','https://example.invalid/pricing',$2,true,true from app_private.kira_price_plans where version='LEGACY_PRO'",[plan,tier,'TEST_PREPAID_'+tier+'_'+months+'_'+monthly,monthly]);

@@ -16,7 +16,6 @@ import {
   AppState,
   Platform,
   Image,
-  Linking,
   Modal,
   Pressable,
   ScrollView,
@@ -189,7 +188,7 @@ function MyProfile() {
   const { user, profile: sessionProfile, reloadProfile } = useAuth();
   const toast = useToast();
   const { hideCgpa } = usePreferences();
-  const { dashboards, courseRep } = useDashboardLinks();
+  const { dashboards, courseRep, hasActiveProfile } = useDashboardLinks();
   const [uploading, setUploading] = useState(false);
   const [viewPhoto, setViewPhoto] = useState<{uri:string;label:string}|null>(null);
   const [profile, setProfile] = useState<StudentProfile | null>(() =>
@@ -917,26 +916,26 @@ function MyProfile() {
                     emptyMessage={purchasesKnown ? "You have no orders or tutorial bookings yet." : "Couldn’t load your transactions. Pull down to retry."} />
                 </View>
               )}
-              {!!dashboards.length && <WithdrawalList key={user?.id}/>}
+              {hasActiveProfile && <WithdrawalList key={user?.id}/>}
             </View>
           ) : null}
 
           {activeTab === "Overview" && <>
           {courseRep && <CourseRepShortcut />}
-          <Pressable
-            accessibilityRole="link"
-            onPress={() => void Linking.openURL("https://kampusone.app/agents")}
+          {!dashboards.some(d=>d.role==="RIDER") && <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push({pathname:"/agent-join",params:{role:"RIDER"}})}
             style={({ pressed }) => [styles.agentLink, pressed && styles.pressed]}
           >
             <View style={styles.agentIcon}>
-              <Ionicons color={theme.deepBrand} name="people-outline" size={21} />
+              <Ionicons color={theme.deepBrand} name="bicycle-outline" size={21} />
             </View>
             <View style={styles.agentCopy}>
-              <Text style={styles.agentTitle}>Become a KampusOne agent</Text>
-              <Text style={styles.agentBody}>Apply as a tutor, vendor or campus rider.</Text>
+              <Text style={styles.agentTitle}>Apply to be a rider</Text>
+              <Text style={styles.agentBody}>Submit your details and track your application here.</Text>
             </View>
-            <Ionicons color={theme.deepBrand} name="open-outline" size={18} />
-          </Pressable>
+            <Ionicons color={theme.deepBrand} name="chevron-forward" size={18} />
+          </Pressable>}
           </>}
         </>
       ) : null}

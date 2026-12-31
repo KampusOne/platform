@@ -13,7 +13,7 @@ function harness({result=async()=>({documentType:'class_timetable',entries:[entr
   const host=hookRenderer(),time=virtualClock(),calls=[],saves=[];let tree,profile={level_code:'200'};
   const theme={font:{body:'Inter',semibold:'Inter',displayStrong:'Lato'},text:'#29231F',textMuted:'#9A8D84',deepBrand:'#A8462E',error:'#A8462E'};
   const modules={
-    '@/src/lib/study-scan':studyScan,
+    '@/src/lib/study-scan':studyScan, '@/src/lib/setup-notices':{updateSetupNotices:async()=>{}},
     '@/src/lib/timetable-photo':{canReadPhoto:file=>!!file?.uri, extractTimetable:async(file,text,signal)=>studyScan.appendScan(text, 'Tue GET209 10:00–12:00')},
 
     'react':host.react,'react/jsx-runtime':{jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props}),Fragment:'Fragment'},

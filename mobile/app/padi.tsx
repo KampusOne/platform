@@ -18,7 +18,6 @@ import { ProfileAvatar } from "@/src/components/profile-avatar";
 import { Reveal } from "@/src/components/kira-design";
 import { Action, Tabs, Hint, Field, row, useCampus, campus, useAction } from "@/src/components/campus-ui";
 import { secureSnapshots } from "@/src/lib/secure-snapshots.native-adapter";
-import { api } from "@/src/lib/api";
 import {
   defaults,
   profileReady,
@@ -79,6 +78,8 @@ function Directory() {
     [query, search] = useState(""),
     [index, focus] = useState(0),
     [mine, own] = useState<Room>();
+  const [replaceId, replace] = useState<string>();
+  const replacing = !!mine && mine.id === replaceId;
   const [inMemory, keepInMemory] = useState(false);
   const restored = useOwnedDraftRestore<unknown>(
     draftKey,
@@ -87,7 +88,7 @@ function Directory() {
     },
     !!user?.id && !inMemory,
   );
-  const storage = useOwnedDraftSave(draftKey, draft, restored.ready && !mine && draft !== emptyRoom, 450);
+  const storage = useOwnedDraftSave(draftKey, draft, restored.ready && (!mine || replacing) && draft !== emptyRoom, 450);
   const alive = useRef(true),
     { width } = useWindowDimensions(),
     galleryWidth = Math.min(width - 66, 480);
@@ -262,11 +263,15 @@ function Directory() {
     if (!saved || (!restored.ready && !inMemory)) return;
     const revision = getDeviceCacheRevision();
     const data = listingPayload(draft, saved);
-    const result = await campus<{ room: { id: string } }>("rooms", data);
+    if (mine && !replacing) throw Error("Refresh and check your current listing before replacing it.");
+    const result = await campus<{ room: { id: string } }>("rooms", replacing ? {...data,replaceId} : data);
     if (!alive.current || revision !== getDeviceCacheRevision()) return;
     if (!result.room?.id) throw Error("Couldn’t confirm the listing. Your draft is kept. Try again.");
     loadVersion.current++;
     storage.discard();
+    replace(undefined);
+    inbox([]);
+    select(undefined);
     update(emptyRoom);
     notice("");
     own({
@@ -277,7 +282,7 @@ function Directory() {
       avatar: profile?.profile_image_url ?? null,
     });
     go("host");
-    toast("Room listed on Padi", "success");
+    toast(replacing ? "Room replaced" : "Room listed on Padi", "success");
     if (restored.ready) await writeCache(draftKey, null);
     if (alive.current && revision === getDeviceCacheRevision()) void load();
   }
@@ -287,12 +292,10 @@ function Directory() {
     go("detail");
   }
   async function message(target: string, room: boolean) {
-    const { thread } = await api<{ thread: { id: string } }>("/v1/messages/threads/padi", {
-      method: "POST",
-      body: JSON.stringify(room ? { roomId: target } : { requestId: target }),
-    });
-    if (!alive.current || !thread.id || !user) return;
-    router.push({ pathname: "/conversation", params: { id: thread.id } });
+    const { thread } = await campus<{thread:{id:string}}>("padi-messages/open",
+      room ? {roomId:target, ...(saved ? {intro:introduction(saved)} : {})} : {requestId:target});
+    if (!alive.current || !user || !thread?.id) return;
+    router.push({ pathname: "/padi-messages", params: {id:thread.id} });
   }
   const lead = (a: string, b: string) => (
     <Text style={{ ...title, fontSize: 28, lineHeight: 37 }}>
@@ -422,7 +425,13 @@ function Directory() {
                 : "Padi"
       }
       onBack={back}
-      action={main ? profileAction : undefined}
+      action={main ? (
+        <View style={{...row,gap:3}}>
+          <Action icon="chatbubbles-outline" variant="link" hint="Open Padi messages"
+            onPress={() => router.push("/padi-messages")} />
+          {profileAction}
+        </View>
+      ) : undefined}
       {...(main && !busy ? { refreshing: loading && ready, onRefresh: () => void load() } : {})}
     >
       <Reveal style={{ gap: 15, paddingBottom: 24 }}>
@@ -555,7 +564,7 @@ function Directory() {
           </>
         ) : page === "host" ? (
           <>
-            {mine ? (
+            {!ready && loading ? <ScreenSkeleton /> : mine && !replacing ? (
               <>
                 <View style={{ ...row, justifyContent: "space-between" }}>
                   <Text style={label}>Your listing</Text>
@@ -567,6 +576,9 @@ function Directory() {
                   />
                 </View>
                 {roomCard(mine)}
+                <Text style={sub}>You can have one active room. Your current listing stays live until you publish a replacement.</Text>
+                <Action text="Replace listing" icon="swap-horizontal-outline" variant="soft" disabled={busy}
+                  onPress={() => { storage.begin(); replace(mine.id); notice(""); fail(""); }}/>
                 <Action
                   text="Close listing"
                   variant="link"
@@ -574,7 +586,7 @@ function Directory() {
                   onPress={() =>
                     Alert.alert(
                       "Close this room?",
-                      "It will leave the directory and its requests will close.",
+                      "This removes the listing, its requests and its Padi conversations.",
                       [
                         { text: "Keep open" },
                         {
@@ -583,6 +595,8 @@ function Directory() {
                             void run(async () => {
                               await campus("rooms/" + mine.id + "/close", {});
                               own(undefined);
+                              replace(undefined);
+                              inbox([]);
                               storage.begin();
                               void load();
                             }),
@@ -605,6 +619,14 @@ function Directory() {
               </>
             ) : (
               <>
+                {replacing && (
+                  <View style={card}>
+                    <Text style={label}>Replacing {mine.area}</Text>
+                    <Text style={sub}>Your current room is still visible to students.</Text>
+                    <Action text="Keep current listing" variant="link" disabled={busy}
+                      onPress={()=>{ replace(undefined); fail(""); }}/>
+                  </View>
+                )}
                 {inMemory && (
                   <Hint>Keep this screen open until you list the room. Your older draft will be preserved.</Hint>
                 )}
@@ -733,7 +755,7 @@ function Directory() {
               <View key={q.id} style={card}>
                 {profileCard(q.intro, q.avatar)}
                 {q.status !== "declined" && (
-                  <Text style={sub}>For a new chat, Message asks if they’re still looking for a room. Wait for their reply to continue.</Text>
+                  <Text style={sub}>Messages stay in your Padi inbox.</Text>
                 )}
                 <View style={{ ...row, flexWrap: "wrap", justifyContent: "flex-end" }}>
                   {q.status === "pending" ? (
@@ -816,15 +838,21 @@ function Directory() {
               <>
                 <Text style={sub}>Visible to students at your university in Padi only.</Text>
                 {!!storage.warning && <Hint>{storage.warning}</Hint>}
-                {foot("List room", () => void run(publish))}
+                {foot(replacing ? "Replace room" : "List room", () => {
+                  if (!replacing) return void run(publish);
+                  Alert.alert("Replace your room?", "Your new listing will replace the current room and remove its requests and Padi conversations.", [
+                    {text:"Cancel",style:"cancel"},
+                    {text:"Replace",style:"destructive",onPress:()=>void run(publish)},
+                  ]);
+                })}
               </>
             ) : r.owner !== user?.id ? (
               <View style={{ ...row, justifyContent: "flex-end", flexWrap: "wrap" }}>
-                {r.status !== "declined" && (
+                {r.status !== "declined" && (saved || r.status) && (
                   <>
-                    <Text style={[sub, { width: "100%" }]}>For a new chat, Message asks if the room is available. Wait for a reply to continue.</Text>
+                    <Text style={[sub, { width: "100%" }]}>Only your Padi introduction is shared here. Messages stay separate from your campus inbox.</Text>
                     <Action
-                      icon="paper-plane-outline"
+                      icon="chatbubble-ellipses-outline"
                       variant="soft"
                       text="Message"
                       onPress={() => void run(() => message(r.id, true))}

@@ -21,9 +21,19 @@ class VoiceModule(private val context: ReactApplicationContext) : ReactContextBa
     private val send: (String)->Unit = { action ->
         if(context.hasActiveReactInstance())context.emitDeviceEvent("KampusVoice",action)
     }
-    override fun initialize(){super.initialize(); CallEvents.listener=send}
+    private val visible: ()->Boolean = {context.currentActivity?.hasWindowFocus()==true}
+    override fun initialize(){super.initialize(); CallEvents.listener=send; CallEvents.appVisible=visible}
+    private fun returnToPreviousApp(id:String) {
+        val origin=CallEvents.returnAfter.get()
+        if(origin!=id || !CallEvents.returnAfter.compareAndSet(origin,null))return
+        scope.launch {
+            val activity=context.currentActivity ?: return@launch
+            if(!activity.isFinishing && !activity.isDestroyed) activity.moveTaskToBack(true)
+        }
+    }
     override fun invalidate(){
         if(CallEvents.listener===send)CallEvents.listener=null
+        if(CallEvents.appVisible===visible)CallEvents.appVisible=null
         scope.cancel()
         super.invalidate()
     }
@@ -38,6 +48,7 @@ class VoiceModule(private val context: ReactApplicationContext) : ReactContextBa
         CallEvents.account(context).edit().putString("user",user).apply()
         if(user.isEmpty()) {
             CallEvents.pending.set(null)
+            CallEvents.returnAfter.set(null)
             scope.launch {VoiceService.current?.close()}
         }
     }
@@ -55,7 +66,14 @@ class VoiceModule(private val context: ReactApplicationContext) : ReactContextBa
             Uri.parse("package:"+context.packageName)))
         true
     }
-    @ReactMethod fun pending(p:Promise){p.resolve(CallEvents.pending.getAndSet(null))}
+    @ReactMethod fun pending(p:Promise){
+        val value=CallEvents.pending.getAndSet(null)
+        p.resolve(value)
+        if(value!=null) {
+            val event=org.json.JSONObject(value)
+            if(event.optString("action")=="decline") returnToPreviousApp(event.optString("room"))
+        }
+    }
     @ReactMethod fun dismiss(id:String){VoiceNotifications.dismiss(context,id)}
     @ReactMethod fun prepare(id:String,thread:String,user:String,title:String,p:Promise)=job(p){
         check(context.currentActivity!=null)
@@ -85,6 +103,8 @@ class VoiceModule(private val context: ReactApplicationContext) : ReactContextBa
     @ReactMethod fun confirm(id:String,p:Promise)=job(p){service(id).let{ it.confirm();it.bytes().toDouble() }}
     @ReactMethod fun stop(id:String,p:Promise)=job(p){
         VoiceNotifications.dismiss(context,id)
-        VoiceService.current?.takeIf{it.id==id}?.let{val bytes=it.bytes();it.close();bytes.toDouble()} ?: 0.0
+        val bytes=VoiceService.current?.takeIf{it.id==id}?.let{val used=it.bytes();it.close();used.toDouble()} ?: 0.0
+        returnToPreviousApp(id)
+        bytes
     }
 }

@@ -59,7 +59,7 @@ financePolicyRoutes.post("/transfer-policies", async (c) => {
         highFeeKobo: z.number().int().min(0).max(1000000),
         dutyThresholdKobo: z.number().int().min(0).max(2000000000),
         dutyKobo: z.number().int().min(0).max(1000000),
-        minimumWithdrawalKobo: z.number().int().min(1).max(1_000_000_000).default(200000),
+        minimumWithdrawalKobo: z.number().int().min(150000).max(1_000_000_000).default(150000),
         statutoryDutyPolicy: z.literal("PLATFORM_ABSORBS_PENDING_STATEMENT").default("PLATFORM_ABSORBS_PENDING_STATEMENT"),
         sourceUrl: z.url().refine((v) => {
           const u = new URL(v);
@@ -184,7 +184,8 @@ export const kiraPlanSchema = commercePolicySchema.pick({universityId:true}).ext
   active:z.boolean().default(true),available:z.boolean().default(true),offerActive:z.boolean().default(true),
   offerStartsAt:z.string().datetime({offset:true}).nullable().default(null),offerEndsAt:z.string().datetime({offset:true}).nullable().default(null),
 }).strict().superRefine((d,ctx)=>{
-  if((d.tier==='pro' && d.amountKobo<100000)||(d.tier==='standard' && d.amountKobo!==0 && d.amountKobo<100000))ctx.addIssue({code:'custom',path:['amountKobo'],message:'Set a monthly price of at least ₦1,000, or keep Standard free.'});
+  if((d.tier==='pro' && d.amountKobo<100000)||(d.tier==='standard' && d.amountKobo!==0 && d.amountKobo<50000))ctx.addIssue({code:'custom',path:['amountKobo'],message:'Minimum monthly price is ₦500 for Standard or ₦1,000 for Pro. Standard may also be free.'});
+  if(d.amountKobo>0 && Math.round(d.amountKobo*(100-d.discountPercent)/100)<10000)ctx.addIssue({code:'custom',path:['discountPercent'],message:'A paid offer must leave a monthly price of at least ₦100.'});
   if(d.amountKobo===0 && d.discountPercent!==0)ctx.addIssue({code:'custom',path:['discountPercent'],message:'A free plan cannot claim a discount.'});
   if(d.offerStartsAt && d.offerEndsAt && Date.parse(d.offerEndsAt)<=Date.parse(d.offerStartsAt))ctx.addIssue({code:'custom',path:['offerEndsAt'],message:'The offer must end after it starts.'});
 });

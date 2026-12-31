@@ -1157,7 +1157,7 @@ studentRoutes.get('/tutors', async c => {
   const tutorQuery = sql`
     select a.id, a.user_id, a.display_name, a.biography, a.verified_at, (a.verified_at is not null) as verified,
       a.public_details->'categories' as specialties,
-      coalesce(a.public_details->>'profileImageUrl',p.profile_image_url) as profile_image_url
+      a.public_details->>'profileImageUrl' as profile_image_url
     from public.agent_profiles a left join public.profiles p on p.user_id=a.user_id
     where a.university_id=${universityId}::uuid and a.agent_type='TUTOR' and a.status='ACTIVE'
       and not exists(select 1 from public.user_blocks b where (b.blocker_id=${u.id}::uuid and b.blocked_id=a.user_id) or (b.blocked_id=${u.id}::uuid and b.blocker_id=a.user_id))
@@ -1202,7 +1202,7 @@ studentRoutes.get("/tutorial-resources/:id", async (context) => {
       resources.publisher_name, resources.publisher_verified, resources.preview_text,
       resource_tutor.id as tutor_profile_id,
       coalesce(nullif(btrim(resource_tutor.display_name), ''), resources.publisher_name) as tutor_name,
-      coalesce(nullif(to_jsonb(resource_tutor)->'public_details'->>'profileImageUrl', ''), tutor_owner.profile_image_url) as tutor_image_url,
+      nullif(to_jsonb(resource_tutor)->'public_details'->>'profileImageUrl', '') as tutor_image_url,
       (resource_tutor.verified_at is not null and not resources.is_demo) as tutor_verified,
       exists(select 1 from public.learning_saves saves where saves.user_id=${user.id}::uuid and saves.resource_id=resources.id) as is_saved,
       resources.page_count, resources.duration_seconds, resources.download_count,
@@ -1601,8 +1601,8 @@ studentRoutes.get("/store", async (context) => {
   const brandFields = sql`${brandName} as vendor_name,
       coalesce(to_jsonb(profiles)->'public_details'->>'biography', nullif(trim(storefronts.description),''), profiles.biography) as vendor_description,
       profiles.verified_at is not null as vendor_verified,
-      coalesce(nullif(trim(to_jsonb(profiles)->'public_details'->>'profileImageUrl'),''), owner.profile_image_url) as vendor_avatar,
-      coalesce(nullif(trim(to_jsonb(profiles)->'public_details'->>'coverImageUrl'),''), to_jsonb(owner)->>'cover_image_url') as vendor_cover,
+      nullif(trim(to_jsonb(profiles)->'public_details'->>'profileImageUrl'),'') as vendor_avatar,
+      nullif(trim(to_jsonb(profiles)->'public_details'->>'coverImageUrl'),'') as vendor_cover,
       coalesce(nullif(trim(to_jsonb(profiles)->'public_details'->>'pickupLocation'),''), storefronts.pickup_location) as vendor_location,
       to_jsonb(profiles)->'public_details'->'categories' as vendor_categories,
       owner.username as vendor_username`;

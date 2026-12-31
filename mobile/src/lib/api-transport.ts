@@ -46,13 +46,16 @@ export class ApiError extends Error {
   }
 }
 
-const configuredUrl =
-  process.env.EXPO_PUBLIC_KAMPUSONE_API_URL ??
-  process.env.EXPO_PUBLIC_API_URL ??
-  (Constants.expoConfig?.extra?.apiUrl as string | undefined);
-const configuredFallbackUrl =
-  process.env.EXPO_PUBLIC_KAMPUSONE_API_FALLBACK_URL ??
-  (Constants.expoConfig?.extra?.apiFallbackUrl as string | undefined);
+const qa = Constants.expoConfig?.extra?.staging === true;
+const configuredUrl = qa
+  ? (Constants.expoConfig?.extra?.apiUrl as string)
+  : (process.env.EXPO_PUBLIC_KAMPUSONE_API_URL ??
+     process.env.EXPO_PUBLIC_API_URL ??
+     (Constants.expoConfig?.extra?.apiUrl as string | undefined));
+const configuredFallbackUrl = qa
+  ? undefined
+  : (process.env.EXPO_PUBLIC_KAMPUSONE_API_FALLBACK_URL ??
+     (Constants.expoConfig?.extra?.apiFallbackUrl as string | undefined));
 export const apiUrl =
   Platform.OS === "web" &&
   typeof window !== "undefined" &&
@@ -130,7 +133,17 @@ let credentialVersion = 0;
 let cacheVersion = 0;
 let sessionTransitionQueue: Promise<void> = Promise.resolve();
 let queuedSessionTransitions = 0;
-const reads = new Map<string, { expires: number; retainUntil: number; value: unknown }>();
+// A fallback is still a copy, even if the transport returned it successfully.
+// The metadata is local to that object and has no effect on serialization.
+const snapshotTimes = new WeakMap<object, number>();
+export function snapshotSavedAt(value: unknown): number | undefined {
+  return value && typeof value === "object" ? snapshotTimes.get(value) : undefined;
+}
+function fallback<T>(value: T, savedAt: number): T {
+  if (value && typeof value === "object") snapshotTimes.set(value, savedAt);
+  return value;
+}
+const reads = new Map<string, { savedAt: number; expires: number; retainUntil: number; value: unknown }>();
 const readVersions = new Map<string, object>();
 const inFlight = new Map<string, Promise<unknown>>();
 const cacheable =
@@ -604,9 +617,11 @@ export async function api<T>(
   const snapshotKey = 'snapshot.' + path;
   if (isRead && isOffline() && init.cache !== 'no-store') {
     const saved = reads.get(path);
-    if (saved && readCachePolicy(path).retainMs>0) return saved.value as T;
+    if (saved && saved.retainUntil > Date.now()) return fallback(saved.value as T, saved.savedAt);
+    const offlineEpoch = sessionEpoch;
     const record = await secureSnapshots.read<T>(snapshotKey);
-    if (record) return record.data;
+    assertReadSession(offlineEpoch);
+    if (record) return fallback(record.data, record.savedAt);
   }
   if (!isRead) {
     if (isOffline()) throw new ApiError(0, 'NETWORK_UNAVAILABLE', 'Your network is disconnected. Reconnect to make changes.');
@@ -677,21 +692,21 @@ export async function api<T>(
         const now = Date.now();
         reads.delete(path);
         reads.set(path, {
+          savedAt: now,
           value,
           expires: cacheExpiry(path, now, ttlMs),
           retainUntil: cacheExpiry(path, now, readCachePolicy(path).retainMs),
         });
       }
-      return value;
-    })
-    .then(value => {
-      void secureSnapshots.write(snapshotKey, value, /\/messages\//.test(path) ? 12 * 3600_000 : 7 * 86400_000).catch(() => undefined);
+      if (cacheAtStart === cacheVersion && readVersion === readVersions.get(path)) {
+        void secureSnapshots.write(snapshotKey, value, /\/messages\//.test(path) ? 12 * 3600_000 : 7 * 86400_000).catch(() => undefined);
+      }
       return value;
     })
     .catch(async error => {
       if (epochAtStart === sessionEpoch && error instanceof ApiError && ['NETWORK_UNAVAILABLE', 'REQUEST_TIMEOUT'].includes(error.code)) {
         const record = await secureSnapshots.read<T>(snapshotKey);
-        if (record && epochAtStart === sessionEpoch) return record.data;
+        if (record && epochAtStart === sessionEpoch) return fallback(record.data, record.savedAt);
       }
       throw error;
     })

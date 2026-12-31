@@ -65,7 +65,7 @@ describe("Noah draws", () => {
     steps = [["draw_picture", scene], "Here is your campus at sunset."];
     const answer = await say("Draw me our campus at sunset"); expect(answer.text).toBe("Here is your campus at sunset.");
     expect(answer.pictures).toEqual([{ url: expect.stringMatching(/^https:\/\/api\.example\.invalid\/v1\/media\/[0-9a-f-]{36}$/), words: "Campus at sunset" }]);
-    expect(painted).toEqual([scene.scene + " No text, no letters, no logo."]); expect(neuronsOf(PAINTER, {}, { image: jpeg })).toBe(58);
+    expect(painted).toHaveLength(1); expect(painted[0]).toContain(scene.scene); expect(painted[0]).toContain("Editorial illustration"); expect(painted[0]).toMatch(/No text, no letters, no logo\.$/); expect(neuronsOf(PAINTER, {}, { image: jpeg })).toBe(58);
     const id = answer.pictures![0]!.url.split("/").at(-1), row = (await db.query<{ kind: string; content_type: string; object_key: string; size_bytes: string }>("select kind,content_type,object_key,size_bytes from public.media_objects where id=$1", [id])).rows[0]!;
     expect(row).toMatchObject({ kind: "post", content_type: "image/jpeg" }); expect(kept.get(row.object_key)).toMatchObject({ type: "image/jpeg" }); expect(kept.get(row.object_key)!.bytes.byteLength).toBe(3002); expect(Number(row.size_bytes)).toBe(3002);
     const saved = (await db.query<{ data: { pictures?: unknown } }>("select data from app_private.noah_messages where thread_id=$1 and role='assistant'", [answer.thread])).rows[0]!;

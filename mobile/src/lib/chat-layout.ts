@@ -39,3 +39,24 @@ export function chatVideoRatio(width?: number, height?: number) {
   if (!width || !height || width < 0 || height < 0) return 16 / 9;
   return Math.max(.8, Math.min(1.9, width / height));
 }
+
+/** Server receipts only. An online user may not have received this message. */
+export function deliveryStatus(pending: boolean, readAt?: string | null, deliveredAt?: string | null) {
+  if (pending) return { icon: "time-outline", label: "Sending", read: false } as const;
+  if (readAt) return { icon: "checkmark-done", label: "Read", read: true } as const;
+  if (deliveredAt) return { icon: "checkmark-done", label: "Delivered", read: false } as const;
+  return { icon: "checkmark", label: "Sent", read: false } as const;
+}
+
+export function mentionMatches<T extends { username: string; display_name: string; user_id: string }>(
+  roster: T[], search: string, self?: string,
+) {
+  const term = search.toLowerCase();
+  const seen = new Set<string>();
+  return roster.filter(member => {
+    const name = member.username?.toLowerCase();
+    if (!name || name === "kira" || name === "all" || member.user_id === self || seen.has(member.user_id)) return false;
+    seen.add(member.user_id);
+    return !term || name.includes(term) || member.display_name.toLowerCase().includes(term);
+  });
+}

@@ -35,7 +35,7 @@ function harness(path, name, api, extra = {}) {
     '@/src/lib/live-updates': { useLiveRefresh() {} },
     ...extra,
   };
-  for (const [file, component] of Object.entries({ 'catalogue-filter':['CatalogueFilter'], 'toolkit': ['ToolPage','ToolButton','ToolField','ToolRow'], 'header-menu': ['HeaderMenu'], 'brand-switch': ['BrandSwitch'], 'campus-place-choice': ['CampusPlaceChoice'], 'skeleton': ['ScreenSkeleton','SkeletonBlock'], 'retry-icon-button': ['RetryIconButton'], 'media-image': ['MediaImage'], 'product-ui': ['EmptyResult'], 'vendor-analytics': ['VendorAnalytics'] })) {
+  for (const [file, component] of Object.entries({ 'creator-access':['WorkspaceAccess'], 'catalogue-filter':['CatalogueFilter'], 'toolkit': ['ToolPage','ToolButton','ToolField','ToolRow'], 'header-menu': ['HeaderMenu'], 'brand-switch': ['BrandSwitch'], 'campus-place-choice': ['CampusPlaceChoice'], 'skeleton': ['ScreenSkeleton','SkeletonBlock'], 'retry-icon-button': ['RetryIconButton'], 'media-image': ['MediaImage'], 'product-ui': ['EmptyResult'], 'vendor-analytics': ['VendorAnalytics'] })) {
     const exports = Object.fromEntries(component.map(key => [key, key]));
     mocks['@/src/components/' + file] ??= exports; mocks['./' + file] ??= exports;
   }
@@ -221,14 +221,20 @@ test('rider review is attached to each route and the handoff code belongs to the
   assert.equal(h.by('BrandSwitch','Online for deliveries').props.value,true);
   h.by('Pressable','Review pickup route for Ada').props.onPress(); await h.settle();
   assert.equal(routes.at(-1).params.jobId,'job');
+  assert.equal(h.by('ToolButton','Customer location'),undefined);
   h.by('ToolButton','Accept delivery').props.onPress(); await h.settle();
   assert.equal(h.by('Pressable','Active rides').props.accessibilityState.selected,true);
   for(const [button,field,code] of [['Confirm pickup','Pickup code','112233'],['Complete delivery','Delivery code','223344']]){
+    h.by('ToolButton','Customer location').props.onPress();
+    assert.equal(routes.at(-1).pathname,'/customer-pin');
+    assert.deepEqual(Object.keys(routes.at(-1).params),['jobId']);
+    assert.equal(routes.at(-1).params.jobId,'job');
     h.by('ToolButton',button).props.onPress();h.render();
     const input=h.by('ToolField',field);
     assert.equal(input.props.value,'');input.props.onChangeText(code);h.render();
     h.by('ToolButton','Confirm').props.onPress();await h.settle();
   }
   assert.equal(h.by('Pressable','Ride history').props.accessibilityState.selected,true);
+  assert.equal(h.by('ToolButton','Customer location'),undefined);
   assert.equal(status,'DELIVERED');h.unmount();
 });

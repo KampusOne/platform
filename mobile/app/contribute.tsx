@@ -1,5 +1,6 @@
+import { OrganizerPayout } from "@/src/components/organizer-payout";
 import { useEffect, useState, useRef } from "react";
-import { AppState, View, Text, Pressable, ScrollView, Alert } from "react-native";
+import { AppState, Platform, View, Text, Pressable, ScrollView, Alert } from "react-native";
 import { openCollectionWindow } from "@/src/lib/collection-window";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
@@ -27,6 +28,8 @@ type Form = {
   answers?: string[];
   organizer: string;
   closed: boolean;
+  total_kobo?: number;
+  service_fee_kobo?: number;
   receipt_no?: number;
   reference?: string;
   paid?: number;
@@ -78,6 +81,8 @@ function Collection({ link }: { link: string }) {
   const visit = (id: string) => router.push({ pathname: "/contribute", params: { id } });
   const fields = page === "review" ? draft.fields : form?.fields || [];
   const amount = page === "review" ? Number(draft.price) : form?.price || 0;
+  const serviceFee = form?.service_fee_kobo ?? (page==="review" ? amount*5 : 0);
+  const totalKobo = form?.total_kobo ?? (amount * 100 + serviceFee);
   const table = receiptTable(fields, payments);
   async function history(tab: number, offset=0) {
     const r = await campus<{ forms: Form[]; more: boolean }>(
@@ -222,7 +227,7 @@ function Collection({ link }: { link: string }) {
     if (values.some((v) => !v)) throw Error("Complete all fields to continue.");
     try {
       const response = await campus<{ url: string }>("collections/" + link + "/pay", {
-        answers: values, price: amount, ...(replaceExpired ? { replaceExpired } : {}),
+        answers: values, price: amount, totalKobo, ...(replaceExpired ? { replaceExpired } : {}),
       });
       await openCheckout(response.url);
     } finally {
@@ -233,6 +238,17 @@ function Collection({ link }: { link: string }) {
   }
   async function download(extension: "xlsx" | "csv") {
     if (!mine || !payments.length) return;
+    if (Platform.OS === "web") {
+      const data = extension === "xlsx" ? excel(table) : csv(table);
+      const mime = extension === "xlsx" ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "text/csv";
+      const url = URL.createObjectURL(new Blob([typeof data === "string" ? data : new Uint8Array(data).buffer], { type: mime }));
+      const download = document.createElement("a");
+      download.href = url;
+      download.download = "Contribute-" + link.slice(0, 8) + "." + extension;
+      download.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
     if (!(await Sharing.isAvailableAsync())) throw Error("File sharing is unavailable on this device.");
     const file = new File(
       Paths.cache,
@@ -458,6 +474,7 @@ function Collection({ link }: { link: string }) {
               money(payments.length * form.price),
               payments.length + " paid · " + money(form.price) + " each",
             )}
+            <OrganizerPayout collection={form.id} />
             <View style={{ ...row, flexWrap: "wrap" }}>
               {!form.closed && (
                 <Action
@@ -557,6 +574,10 @@ function Collection({ link }: { link: string }) {
               money(amount),
               page === "review" ? "Preview · no payment will be taken" : "Collected by " + form!.organizer,
             )}
+            {serviceFee>0 && <View style={{...card,gap:8}}>
+              <View style={{...row,justifyContent:"space-between"}}><Text style={sub}>Service charge{serviceFee===amount*5?" (5%)":""}</Text><Text style={copy}>{money(serviceFee/100)}</Text></View>
+              <View style={{...row,justifyContent:"space-between"}}><Text style={label}>Total</Text><Text style={label}>{money(totalKobo/100)}</Text></View>
+            </View>}
             {form?.receipt_no ? (
               <View style={{...card,gap:14}}>
                 <View style={row}><Ionicons name="checkmark-circle" size={26} color={d?"#93d6b0":"#337850"}/>
@@ -581,7 +602,7 @@ function Collection({ link }: { link: string }) {
                     : session === "open"
                       ? "Your checkout is still open. If you already paid, check payment below."
                       : "Your checkout is waiting for confirmation."}</Hint>
-                {form.closed && <Hint>This collection has closed.</Hint>}
+                {form.closed && <Hint>{form.event_id?"Ticket sales have ended.":"This contribution has ended."}</Hint>}
                 {enabled && !form.closed && session === "expired" && (
                   <Action text="I haven’t paid · Start new checkout" disabled={busy}
                     onPress={() => void run(() => pay(form.reference))} />
@@ -605,7 +626,7 @@ function Collection({ link }: { link: string }) {
                 />
               </>
             ) : form?.closed ? (
-              <Hint>This collection has closed.</Hint>
+              <Hint>{form.event_id?"Ticket sales have ended.":"This contribution has ended."}</Hint>
             ) : (
               <>
                 {blocks}
@@ -622,7 +643,7 @@ function Collection({ link }: { link: string }) {
                       Your responses and name will be shared with the organiser after payment.
                     </Text>
                     <Action
-                      text={enabled ? "Pay " + money(amount) : "Checkout unavailable"}
+                      text={enabled ? "Pay " + money(totalKobo/100) : "Checkout unavailable"}
                       disabled={busy || !enabled}
                       onPress={() => void run(pay)}
                     />

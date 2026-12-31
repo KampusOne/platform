@@ -982,7 +982,7 @@ export default function Alarms() {
           {!selection.active && items.length?<Pressable accessibilityRole="button" disabled={busy} onPress={()=>{setClearError("");setClearGroup("ALL");}} style={{alignSelf:"center",minHeight:44,justifyContent:"center",marginBottom:12}}><Text style={{fontFamily:theme.font.semibold,color:theme.deepBrand,fontSize:13}}>Clear all alarms</Text></Pressable>:null}
         </ScrollView>
         {!selection.active && <AlarmTools add={()=>edit(null)} choose={()=>setImportOpen(true)} disabled={busy||!ready}
-          permission={Platform.OS==="android"?()=>{void syncAlarms(items,true).then(enabled=>toast(enabled?'Alarms are enabled':'Allow alarms and notifications in device settings')).catch(error=>toast(error.message,'error'));}:undefined}/>}
+          permission={Platform.OS==="android"?()=>router.push({pathname:"/settings",params:{page:"permissions"}}):undefined}/>}
       </View>
       <Modal transparent visible={!!change&&!form&&!importOpen&&!clearGroup&&!selection.active} animationType="fade" onRequestClose={()=>{if(!busy)setChange(null)}}>
        <View style={{flex:1,backgroundColor:"rgba(30,18,12,.45)",justifyContent:"center",padding:20}}>

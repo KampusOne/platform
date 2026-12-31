@@ -1,3 +1,6 @@
+import {updateSetupNotices} from "@/src/lib/setup-notices";
+import {voiceSupported} from "@/src/lib/voice-native";
+import {readingConversation} from "@/src/lib/open-conversation";
 import { isAlarmCategory, notificationData, notificationPath } from "@/src/lib/notification-routing";
 import {useToast} from './toast';
 import { liveReads } from "@/src/lib/live-updates";
@@ -91,7 +94,21 @@ async function mutePushCategory(data: Record<string, unknown>) {
 }
 
 export function NotificationBootstrap() {
-  const { state, user } = useAuth();
+  const { state, user, profile } = useAuth();
+  useEffect(()=>{if(state==="anonymous")updateSetupNotices(null);},[state]);
+  const setup=useRef<()=>void>(()=>{});
+  setup.current=()=>{
+    if(!profile||!user?.id||Platform.OS==="web")return;
+    if(!profile.university_id){updateSetupNotices(user.id,true,false);return;}
+    void api<{entries:unknown[]}>("/v1/student/timetable",{timeoutMs:12000}).then(data=>{
+      if(Array.isArray(data.entries))updateSetupNotices(user.id,false,data.entries.length===0);
+    }).catch(()=>undefined);
+  };
+  useEffect(()=>{
+    if(state!=="authenticated"||!profile)return;
+    const timer=setTimeout(()=>setup.current(),5000);
+    return ()=>clearTimeout(timer);
+  },[state,user?.id,profile?.university_id,profile?.onboarding_completed_at]);
   const toast=useToast();
   const lastHandledResponse = useRef<string | null>(null);
   const presented = useRef(new Set<string>());
@@ -103,6 +120,7 @@ export function NotificationBootstrap() {
     presented.current.clear();
     let active = true, noticesReady = false, messagesReady = false;
     const revision = getDeviceCacheRevision();
+    const delivered = new Set<string>();
     const seenNotices = new Set<string>(), seenMessages = new Set<string>();
     const current = () => active && revision === getDeviceCacheRevision() && AppState.currentState === 'active';
     const remember = (set: Set<string>, key: string) => { set.add(key); while (set.size > 150) set.delete(set.values().next().value!); };
@@ -112,7 +130,7 @@ export function NotificationBootstrap() {
       if (!current()) return;
       for (const row of [...page.notifications].reverse()) {
         const path=notificationPath(row.path);
-        if (noticesReady && !row.read_at && !seenNotices.has(row.id) && !presented.current.has(row.id)) toast(row.body, 'info', path ? () => router.push(path as Href) : undefined, {
+        if (noticesReady && !threadIdFromPath(path) && !row.read_at && !seenNotices.has(row.id) && !presented.current.has(row.id)) toast(row.body, 'info', path ? () => router.push(path as Href) : undefined, {
           title: row.title, dedupeKey: 'notice:' + row.id,
           ...(row.actor_user_id ? {actor:{id:row.actor_user_id,name:row.actor_name || 'KampusOne user',imageUrl:row.actor_profile_image_url}} : {}),
         });
@@ -122,11 +140,23 @@ export function NotificationBootstrap() {
     }
     async function messages() {
       if (!current()) return;
-      const page = await api<{threads:{id:string;user_id:string;last_message_id:string|null;last_sender_id:string|null;last_message:string|null;display_name:string;profile_image_url:string|null;unread_count:number}[]}>('/v1/messages/inbox');
+      const page = await api<{threads:{id:string;muted?:boolean;user_id:string;last_message_id:string|null;last_sender_id:string|null;last_message:string|null;display_name:string;profile_image_url:string|null;unread_count:number}[]}>('/v1/messages/inbox');
       if (!current()) return;
+      // Acknowledge only IDs actually received by this installation. Never
+      // derive two ticks from presence or from push provider acceptance.
+      const messageIds = page.threads.flatMap(row =>
+        row.last_message_id && row.last_sender_id && row.last_sender_id !== user!.id &&
+        row.unread_count > 0 && !delivered.has(row.last_message_id) ? [row.last_message_id] : []
+      ).slice(0, 50);
+      if (messageIds.length) {
+        messageIds.forEach(id => remember(delivered, id));
+        void api('/v1/messages/deliveries', {
+          method: 'PUT', body: JSON.stringify({messageIds}), timeoutMs: 6500,
+        }).catch(() => messageIds.forEach(id => delivered.delete(id)));
+      }
       for (const row of [...page.threads].reverse()) {
         if (!row.last_message_id) continue;
-        if (messagesReady && row.last_sender_id !== user!.id && row.unread_count > 0 && !seenMessages.has(row.last_message_id) && !presented.current.has(row.last_message_id)) toast(row.last_message || 'New message', 'info', () => router.push({pathname:'/conversation',params:{id:row.id}}), {
+        if (messagesReady && !readingConversation(row.id) && !row.muted && row.last_sender_id !== user!.id && row.unread_count > 0 && !seenMessages.has(row.last_message_id) && !presented.current.has(row.last_message_id)) toast(row.last_message || 'New message', 'info', () => router.push({pathname:'/conversation',params:{id:row.id}}), {
           title: row.display_name, dedupeKey: 'message:' + row.last_message_id, actor: {id:row.user_id,name:row.display_name,imageUrl:row.profile_image_url},
         });
         remember(seenMessages, row.last_message_id);
@@ -190,6 +220,8 @@ export function NotificationBootstrap() {
 
         if (!path) return;
         if (typeof data.notificationId === "string" && !threadIdFromPath(path)) void markPushRead(data).catch(()=>undefined);
+        if (threadIdFromPath(path)) router.push("/messages");
+        if (path.startsWith("/notice?")) router.push("/notifications");
         router.push(path as Href);
       } catch (error) {
         console.warn(
@@ -208,7 +240,7 @@ export function NotificationBootstrap() {
         receivedSubscription = Notifications.addNotificationReceivedListener(notification => {
           if (active) {
             const content=notification.request.content;
-            if (isAlarmCategory(content.categoryIdentifier) || (!content.title && !content.body)) return;
+            if (isAlarmCategory(content.categoryIdentifier) || content.categoryIdentifier === "k1-bookmark" || (!content.title && !content.body)) return;
             const data = notificationData(content.data ?? {});
             // The system alert already presents this push, including vibration.
             // Skip the second in-app banner when the live inbox catches up.
@@ -218,6 +250,7 @@ export function NotificationBootstrap() {
             while (presented.current.size > 150) presented.current.delete(presented.current.values().next().value!);
             const thread = threadIdFromPath(data.path);
             liveReads.event(["/v1/notifications/inbox", "/v1/messages/inbox", ...(thread ? ["/v1/messages/threads/" + thread] : [])]);
+            if(typeof data.path === "string" && data.path.startsWith("/padi-messages?")) liveReads.event(["/v1/campus/padi-messages"]);
             if(data.preferenceCategory==="orders") liveReads.event(["/v1/student/orders","/v1/student/purchases"]);
             void observePush(data);
           }
@@ -255,6 +288,7 @@ export function NotificationBootstrap() {
         const granted = await requestNativeNotificationPermission();
         if (!active || !granted) { checkedAt = Date.now(); return; }
 
+        if(!checkedAt)setup.current();
         const availability = pushSetupAvailability();
         if (!availability.available) { checkedAt = Date.now(); return; }
         if(!force&&registeredCheckedAt&&Date.now()-registeredCheckedAt<86400_000){checkedAt=Date.now();return;}
@@ -262,7 +296,7 @@ export function NotificationBootstrap() {
         const registered = await getRegisteredPushDevice(user.id).catch(() => null);
         if (!active) return;
         // Re-register daily so rotated provider tokens and app updates cannot leave a stale device.
-        if (force || !registered || !registered.registeredAt || Date.now()-registered.registeredAt>86400_000 || registered.build_version !== String(Constants.expoConfig?.version ?? "unknown")) await registerPushDevice(user.id);
+        if (force || !registered || !registered.registeredAt || Date.now()-registered.registeredAt>86400_000 || registered.build_version !== String(Constants.expoConfig?.version ?? "unknown") + (voiceSupported?"+calls":"")) await registerPushDevice(user.id);
         checkedAt = Date.now();registeredCheckedAt=checkedAt; failures = 0;
       } catch (error) {
         failures++;

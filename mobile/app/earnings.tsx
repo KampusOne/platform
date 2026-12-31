@@ -114,7 +114,7 @@ function AccountEarnings() {
       : profile?.agent_type === "TUTOR"
         ? data?.tutorials
         : data?.deliveries;
-  const minimumWithdrawalKobo = profile?.agent_type === 'RIDER' ? 200_000 : 500_000;
+  const minimumWithdrawalKobo = Math.max(150_000, Number(data?.withdrawalMinimums?.find(m=>m.agent_type===profile?.agent_type)?.minimum_withdrawal_kobo ?? 0));
   const load = useCallback(async () => {
     const next = await api<Earnings>("/v1/agents/earnings");
     setData(next);
@@ -249,7 +249,7 @@ function AccountEarnings() {
       setConfirm(false);
       setAmount("");
       await load();
-      toast("Payout pending approval", "success");
+      toast("Withdrawal requested. Track it in your history.", "success");
     } catch (e) {
       toast(
         e instanceof Error ? e.message : "Could not request payout",

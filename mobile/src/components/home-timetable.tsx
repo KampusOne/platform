@@ -15,7 +15,7 @@ function classIcon(item: AgendaItem): keyof typeof Ionicons.glyphMap {
   return "book-outline";
 }
 
-const openTimetable = () => router.push("/timetable");
+const openTimetable = () => router.push({pathname:"/timetable",params:{view:"classes"}});
 
 export function HomeTimetable({
   items,

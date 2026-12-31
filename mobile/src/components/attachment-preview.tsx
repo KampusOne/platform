@@ -42,6 +42,5 @@ export function AttachmentPreview({file,uploading=false,variant="composer",onRem
       </Pressable>
       {onRemove?<Pressable accessibilityRole="button" accessibilityLabel={`Remove ${fileName}`} disabled={uploading} onPress={onRemove} style={{minWidth:36,minHeight:44,alignItems:"center",justifyContent:"center"}}><Ionicons name="close" size={22} color={theme.textMuted}/></Pressable>:null}
     </View>
-    {uploading?<SkeletonBlock height={3} radius={0}/>:null}
   </View>;
 }

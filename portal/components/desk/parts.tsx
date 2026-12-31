@@ -2,10 +2,11 @@
 import { useState } from "react";
 import type { Point } from "./charts";
 import { useDesk } from "./context";
+import { FileButton, shrink, upload, type Uploaded } from "./files";
 import { number, today } from "./format";
 import { useRead } from "./read";
 import type { Period, Slot } from "./types";
-import { Button, Field, People, Pick, Segments, Sheet, Text, Trouble, useAct, type Person } from "./ui";
+import { Button, Check, useToast, Field, People, Pick, Segments, Sheet, Text, Trouble, useAct, type Person } from "./ui";
 
 export const periods = [
   { value: "today", label: "Today" }, { value: "yesterday", label: "Yesterday" }, { value: "7d", label: "Last 7 days" }, { value: "30d", label: "Last 30 days" }, { value: "90d", label: "Last 90 days" },
@@ -42,23 +43,85 @@ export function fill(slots: readonly Slot[], period: Period, keys: string[]): Po
   return points;
 }
 
-/** An in-app notification to one person, a few people, a school or everyone. */
+const styles=[
+  {value:"announcement",label:"Announcement"},
+  {value:"reminder",label:"Reminder"},
+  {value:"promotion",label:"Promotion"},
+  {value:"support",label:"Support"},
+  {value:"urgent",label:"Urgent update"},
+];
+const destinations=[
+  ["","Read only"],["school","Choose institution"],["upload","Upload timetable"],["timetable","View timetable"],
+  ["settings","Settings"],["profile","Profile setup"],["study","Study notebook"],["results","CGPA"],
+  ["calendar","Academic calendar"],["kira","Kira"],["plans","Subscription plans"],["feed","Feed"],
+  ["store","Marketplace"],["tutorials","Tutorials"],["agents","Agent dashboard"],["events","Events"],
+  ["map","Map"],["messages","Messages"],["support","Contact support"],["appeals","Appeals"],["alerts","Notification preferences"],
+].map(([value,label])=>({value:value!,label:label!}));
+
+/** A phone push is an optional pointer to the same private inbox item. */
 export function NoticeSheet({ to = [], onClose }: { to?: Person[]; onClose(): void }) {
   const { school, schoolName, access } = useDesk(), [people, setPeople] = useState(to), [who, setWho] = useState(to.length ? "people" : "school"), [title, setTitle] = useState(""), [body, setBody] = useState("");
   const [requestId] = useState(() => crypto.randomUUID()), [sure, setSure] = useState(false), [error, setError] = useState(""), { act, busy } = useAct();
+  const [template,setTemplate]=useState("announcement"),[opens,go]=useState(""),[button,label]=useState("");
+  const [push,setPush]=useState(true),[image,picture]=useState<Uploaded|null>(null),[loading,wait]=useState(false),toast=useToast();
   const everyone = who === "school", target = everyone ? school ? `everyone at ${schoolName(school)}` : "everyone on KampusOne" : people.length === 1 ? people[0]!.display_name || people[0]!.email : `${people.length} people`;
+  const destination=destinations.find(item=>item.value===opens)?.label??"Open";
   async function send() {
     setError("");
-    const failed = await act("POST", "/v1/admin/notices", { requestId, userIds: everyone ? [] : people.map((person) => person.id), schoolId: everyone && school ? school : null, title: title.trim(), body: body.trim() }, "Notice sent", onClose);
+    const failed = await act("POST", "/v1/admin/notices", {
+      requestId,userIds:everyone?[]:people.map(person=>person.id),schoolId:everyone&&school?school:null,
+      title:title.trim(),body:body.trim(),template,push,
+      ...(opens?{opens,button:button.trim()||destination}:{}),...(image?{imageId:image.id}:{})
+    },null,result=>{
+      const {people:n,phones}=result as {people:number;phones:number};
+      if(!n) {setError("No new notices were queued. Check the recipients or whether you already sent this notice."); setSure(false);return;}
+      toast(`Added to ${n} ${n===1?"inbox":"inboxes"}.`+(push?` ${phones} signed-in accounts have a phone registered.`:""));
+      onClose();
+    });
     if (failed) { setError(failed); setSure(false); }
   }
-  const ready = title.trim().length > 2 && body.trim().length > 2 && (everyone ? Boolean(school) || access.allUniversities : people.length > 0);
-  return <Sheet title="Send a notice" lead="It arrives in the app and as a phone notification." onClose={onClose} foot={sure ? <><Button disabled={busy} onClick={() => setSure(false)}>Go back</Button><Button kind="main" busy={busy} onClick={() => void send()}>Send to {target}</Button></> : <Button kind="main" disabled={!ready} onClick={() => setSure(true)}>Check and send</Button>}>
+  async function attach(file:File){
+    if(loading||busy)return;
+    wait(true);setError("");
+    try{
+      const saved=await upload(await shrink(file,1440),"post");
+      if(!saved.url)throw Error("No preview was returned. Please upload this picture again.");
+      picture(saved);
+    }catch(error){setError(error instanceof Error?error.message:"Upload failed. Please try again.");}
+    finally{wait(false);}
+  }
+  const ready=!loading && title.trim().length>2 && body.trim().length>2 && (everyone ? Boolean(school)||access.allUniversities : people.length>0);
+  return <Sheet title="Send a notice" lead={sure?"Review the full message before sending.":"Reach students in their inbox, with an optional phone alert."} onClose={onClose} foot={sure ? <><Button disabled={busy} onClick={() => setSure(false)}>Go back</Button><Button kind="main" busy={busy} onClick={() => void send()}>Send to {target}</Button></> : <Button kind="main" disabled={!ready} onClick={() => setSure(true)}>Check and send</Button>}>
     <Trouble text={error} />
-    {sure ? <section className="d-block"><h3>{title}</h3><p className="d-quote">{body}</p><p className="d-hint" style={{ marginTop: 12 }}>This goes to {target}. It cannot be taken back.</p></section> : <>
-      <Segments label="Who gets it" value={who} onChange={setWho} options={[{ value: "people", label: "Certain people" }, { value: "school", label: school ? "The whole school" : "Everyone" }]} />
-      {everyone ? <p className="d-hint">Goes to {target}. Change the school at the top of the page.</p> : <People label="People" value={people} onChange={setPeople} />}
-      <Field label="Title" hint={`${title.length} of 100`}><Text value={title} onChange={setTitle} max={100} /></Field><Field label="Message" hint={`${body.length} of 600`}><Text rows={5} value={body} onChange={setBody} max={600} /></Field></>}
+    {sure ? <>
+      <section className="d-notice-card" data-template={template}>
+        <span>{styles.find(item=>item.value===template)?.label}</span>
+        {/* eslint-disable-next-line @next/next/no-img-element -- image chosen by this operator */}
+        {image?.url&&<img src={image.url} alt="Notice banner"/>}
+        <h3>{title}</h3><p>{body}</p>
+        {opens&&<b>{button.trim()||destination} →</b>}
+      </section>
+      <p className="d-hint">{push?"Inbox and push":"Inbox only"} · {target}.{opens?" Opens "+destination+".":""} This cannot be recalled.</p>
+    </> : <>
+      <Segments label="Who gets it" value={who} onChange={setWho} options={[{value:"people",label:"Certain people"},{value:"school",label:school?"The whole school":"Everyone"}]}/>
+      {everyone ? <p className="d-hint">Goes to {target}. Change the school at the top of the page.</p> : <People label="People" value={people} onChange={setPeople}/>}
+      <Field label="Template"><Pick options={styles} value={template} onChange={setTemplate}/></Field>
+      <Field label="Title" hint={`${title.length} of 100`}><Text value={title} onChange={setTitle} max={100}/></Field>
+      <Field label="Message" hint={`${body.length} of 600`}><Text rows={5} value={body} onChange={setBody} max={600}/></Field>
+      <div className="d-stack d-stack--tight">
+        {image?.url&&<>
+          {/* eslint-disable-next-line @next/next/no-img-element -- preview the selected banner */}
+          <img style={{maxHeight:185,maxWidth:"100%",borderRadius:12}} src={image.url} alt="Banner preview"/>
+          <Button small onClick={()=>picture(null)}>Remove banner</Button>
+
+        </>}
+        <FileButton accept="image/jpeg,image/webp,image/png" label={image?"Replace banner":"Add banner"} busy={loading} onFile={file=>void attach(file)}/>
+        <p className="d-hint">Use a public image. Keep personal information and private evidence out of banners.</p>
+      </div>
+      <Field label="Button destination"><Pick options={destinations} value={opens} onChange={go}/></Field>
+      {opens&&<Field label="Button text"><Text value={button} onChange={label} max={32} placeholder={destination}/></Field>}
+      <Check on={push} onChange={setPush}>Also send a push notification</Check>
+    </>}
   </Sheet>;
 }
 

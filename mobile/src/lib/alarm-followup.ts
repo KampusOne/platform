@@ -28,11 +28,15 @@ export function alarmFollowupKind(input: {
   return "OTHER";
 }
 
+export function classHoliday(alarm: Alarm, key:string) {
+  return alarm.timetable_entry_id ? alarm.holiday_ranges?.find(r=>key>=r.start && key<=r.finish) : undefined;
+}
+
 /** Resolve the same scheduled event for both the alarm list and Home. */
 export function getAlarmDate(alarm: Alarm, now = new Date()): Date | null {
   if (!alarm.enabled) return null;
   const paused = (key: string) =>
-    alarm.muted_on === key ||
+    alarm.muted_on === key || classHoliday(alarm,key) ||
     (alarm.pause_from && alarm.pause_until && key >= alarm.pause_from && key <= alarm.pause_until);
 
   if (!alarm.days.length) {
@@ -50,13 +54,14 @@ export function getAlarmDate(alarm: Alarm, now = new Date()): Date | null {
   let at = first > now.getTime() ? first : first + dayMs;
   for (let offset = 0; offset <= 8; offset++, at += dayMs) {
     let key = campusDateKey(at);
-    if (alarm.pause_from && alarm.pause_until && key >= alarm.pause_from && key <= alarm.pause_until) {
-      const end = Date.parse(alarm.pause_until + "T" + alarm.time + ":00+01:00");
-      if (!Number.isFinite(end)) return null;
-      at = end + dayMs;
-      key = campusDateKey(at);
-      if (key <= alarm.pause_until) return null;
-      offset = 0;
+    const endDay = classHoliday(alarm,key)?.finish ??
+      (alarm.pause_from && alarm.pause_until && key>=alarm.pause_from && key<=alarm.pause_until ? alarm.pause_until : null);
+    if (endDay) {
+      const end = Date.parse(endDay + "T" + alarm.time + ":00+01:00");
+      if (!Number.isFinite(end) || end<at) return null;
+      at = end;
+      offset = -1;
+      continue;
     }
     if (alarm.muted_on !== key && alarm.days.includes(new Date(at + 3_600_000).getUTCDay())) {
       return new Date(at);
@@ -126,7 +131,7 @@ export function prepareClassAlarms(alarms: Alarm[]): Alarm[] {
       const weekday = (day + 7 - offset) % 7;
       const key = offset ? addDay(date, -1) : date;
       if (single !== key && !alarm.days.includes(weekday)) continue;
-      const paused =
+      const paused = classHoliday(alarm,key) ||
         alarm.pause_from && alarm.pause_until && key >= alarm.pause_from && key <= alarm.pause_until;
       const ring = !found && !paused && key !== alarm.muted_on;
       if (ring !== Boolean(plan[classWeek[weekday]!])) plan[key] = ring;

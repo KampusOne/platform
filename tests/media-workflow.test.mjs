@@ -105,13 +105,15 @@ test("video handoff reuses a cacheable source and a shallow startup buffer", () 
   assert.ok(FAST_VIDEO_BUFFER_OPTIONS.preferredForwardBufferDuration <= 3);
 });
 
-test("post video trim ranges enforce one-second minimum and ninety-second maximum", () => {
-  assert.deepEqual(initialVideoTrimRange(180_000), { startMs: 0, endMs: 90_000 });
-  const shifted = setVideoTrimEnd({ startMs: 0, endMs: 90_000 }, 150_000, 180_000);
+test("post trim ranges enforce five minutes by default and ninety seconds for legacy sessions", () => {
+  assert.deepEqual(initialVideoTrimRange(360_000), {startMs:0,endMs:300_000});
+  assert.deepEqual(setVideoTrimEnd({startMs:0,endMs:300_000},330_000,360_000), {startMs:30_000,endMs:330_000});
+  assert.deepEqual(initialVideoTrimRange(180_000,90_000), { startMs: 0, endMs: 90_000 });
+  const shifted = setVideoTrimEnd({ startMs: 0, endMs: 90_000 }, 150_000, 180_000, 90_000);
   assert.deepEqual(shifted, { startMs: 60_000, endMs: 150_000 });
-  const shortened = setVideoTrimStart(shifted, 120_000, 180_000);
+  const shortened = setVideoTrimStart(shifted, 120_000, 180_000, 90_000);
   assert.deepEqual(shortened, { startMs: 120_000, endMs: 150_000 });
-  assert.deepEqual(setVideoTrimEnd(shortened, 120_100, 180_000), { startMs: 120_000, endMs: 121_000 });
+  assert.deepEqual(setVideoTrimEnd(shortened, 120_100, 180_000, 90_000), { startMs: 120_000, endMs: 121_000 });
   assert.equal(formatVideoTime(0), "0:00");
   assert.equal(formatVideoTime(65_000), "1:05");
 });

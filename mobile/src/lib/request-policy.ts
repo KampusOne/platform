@@ -18,8 +18,10 @@ export function waitForRequest<T>(operation: Promise<T>, signal?: AbortSignal | 
 /** Background bookkeeping never evicts unrelated screen data. */
 export function invalidationTargets(path: string): string[] | null {
   const resource = path.split("?")[0] ?? "";
+  if (resource.startsWith("/v1/campus/padi-messages")) return [];
+  if (resource === "/v1/messages/deliveries") return [];
   if (resource === "/v1/voice/action" || resource === "/v1/link-preview") return [];
-  if (/^\/v1\/student\/feed\/[^/]+\/view$/.test(resource) ||
+  if (/^\/v1\/student\/feed\/[^/]+\/(?:view|watch)$/.test(resource) ||
       ["/v1/student/events", "/v1/analytics/events", "/v1/notifications/alarm-events", "/v1/student/events/batch", "/v1/usage", "/v1/usage/batch", "/v1/live/ticket", "/v1/live/pulse"].includes(resource)) return [];
   if (/^\/v1\/notifications\/(?:devices|deliveries|attempts)(?:\/|$)/.test(resource)) return [];
   if (/^\/v1\/media\/[^/]+\/access$/.test(resource) || resource === "/v1/agents/location") return [];
@@ -67,6 +69,7 @@ export function readCachePolicy(path: string): ReadCachePolicy {
     return { freshMs: 15_000, retainMs: 900_000 };
   if (["/v1/student/timetable", "/v1/student/gpa", "/v1/calendar", "/v1/calendar/exam-periods", "/v1/learning/alarms", "/v1/learning/courses"].includes(resource))
     return { freshMs: 30_000, retainMs: 300_000 };
+  if (resource === "/v1/exams") return { freshMs: 8_000, retainMs: 120_000 };
   if (resource === "/v1/student/home") return { freshMs: 8_000, retainMs: 120_000 };
   if (resource === "/v1/student/me") return { freshMs: 10_000, retainMs: 10_000 };
   // Restriction/visibility-sensitive UI does not have a stale-display window.
@@ -86,5 +89,6 @@ export function cacheScopeForUser(user: { id: string; universityId: string | nul
 export function cacheExpiry(path: string, now: number, ttl: number): number {
   // Today must never reuse yesterday's snapshot across midnight WAT.
   const midnight = (Math.floor((now + 3_600_000) / 86_400_000) + 1) * 86_400_000 - 3_600_000;
-  return path.split("?")[0] === "/v1/student/home" ? Math.min(now + ttl, midnight) : now + ttl;
+  const resource = path.split("?")[0];
+  return resource === "/v1/student/home" || resource === "/v1/exams" ? Math.min(now + ttl, midnight) : now + ttl;
 }

@@ -3,6 +3,8 @@ import {useAuth} from "@/src/auth/auth-context";
 import {cacheScopeForUser} from "@/src/lib/request-policy";
 import { useActiveScreen } from "@/src/lib/use-active-screen";
 import { KeyboardScrollView as ScrollView } from "@/src/components/keyboard-viewport";
+import {HolidayNotice,useBreaks} from "@/src/components/class-breaks";
+import {breakAt} from "@/src/lib/class-breaks";
 import ExamTimetable from "../exam-timetable";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
@@ -12,10 +14,10 @@ import { useReducedMotionPreference } from "@/src/components/visual-system";
 import { campusNow } from "@/src/lib/home-day";
 import { classPhase, dateAt, occursOn } from "@/src/lib/timetable-dates";
 import { BulkHeader, SelectionCheckbox, useBulkSelection } from "@/src/components/bulk-selection";
-import { InlineLoading } from "@/src/components/skeleton";
+import { ScreenSkeleton } from "@/src/components/skeleton";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
-import { router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
@@ -28,7 +30,7 @@ import {
   View,
 } from "react-native";
 
-import { ApiError, api } from "@/src/lib/api";
+import { ApiError, api, peekApiCache } from "@/src/lib/api";
 import { refreshScreenRead } from "@/src/lib/screen-read";
 
 import { syncAlarms, type Alarm } from "@/src/lib/alarms";
@@ -48,6 +50,10 @@ type Entry = {
 
 export default function TimetableScreen() {
   const {user}=useAuth();
+  return <Timetable key={user ? cacheScopeForUser(user) : "signed-out"}/>;
+}
+function Timetable() {
+  const {user}=useAuth();
   const activeScreen = useActiveScreen();
   const { theme, styles, isDark } = useThemeStyles(createStyles);
   const colors = isDark ? timetablePalette.dark : timetablePalette.light;
@@ -56,8 +62,12 @@ export default function TimetableScreen() {
   const insets = useSafeAreaInsets();
   const [options, setOptions] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
-  const [examActive, setExamActive] = useState(false);
-  const [showClasses, setShowClasses] = useState(false);
+  const { view } = useLocalSearchParams<{ view?: string }>();
+  const [examActive, setExamActive] = useState<boolean | null>(()=>{
+    const warm = peekApiCache<{period?:{active?:boolean}}>("/v1/exams", {allowStale:true});
+    return warm ? !!warm.period?.active : null;
+  });
+  const [showClasses, setShowClasses] = useState(view === "classes");
   const [entries, setEntries] = useState<Entry[]>([]);
 
   const [editing, setEditing] = useState(false);
@@ -74,6 +84,7 @@ export default function TimetableScreen() {
 
   const campus = campusNow(now);
   const selectedDate = picked ?? campus.date;
+  const breaks=useBreaks(),holiday=breakAt(breaks,selectedDate);
   const day = dateAt(selectedDate).getUTCDay();
   const selectedDay = days[day]!;
 
@@ -94,12 +105,23 @@ export default function TimetableScreen() {
     return () => clearTimeout(timer);
   }, [activeScreen]);
 
+  useFocusEffect(useCallback(() => {
+    if (view === "classes") { setShowClasses(true); setPicked(null); }
+  }, [view]));
+  useFocusEffect(useCallback(() => {
+    if (showClasses || view === "classes") return;
+    const controller = new AbortController();
+    void api<{period:{active:boolean}}>("/v1/exams", {timeoutMs:5000, signal:controller.signal})
+      .then(exam => { if (!controller.signal.aborted) setExamActive(!!exam?.period?.active); })
+      .catch(error => {
+        if (!controller.signal.aborted)
+          setExamActive(previous => error instanceof ApiError && [401,403,404].includes(error.status) ? false : previous ?? false);
+      });
+    return () => controller.abort();
+  }, [showClasses,view,campus.date]));
   const load = useCallback(async () => {
     try {
       setError("");
-      void api<{ period: { active: boolean } }>("/v1/exams")
-        .then((exam) => setExamActive(Boolean(exam?.period?.active)))
-        .catch(() => undefined);
       await refreshScreenRead<{ entries: Entry[] }>("/v1/student/timetable", (response) => {
         setEntries(
           (Array.isArray(response?.entries) ? response.entries : []).filter(
@@ -112,7 +134,7 @@ export default function TimetableScreen() {
           ),
         );
         setLoading(false);
-      });
+      }, () => setEntries([]));
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : "Your timetable could not be loaded.");
     } finally {
@@ -219,23 +241,13 @@ export default function TimetableScreen() {
     { label: "Manage alarms", icon: "alarm-outline", run: () => router.push("/alarms") },
     { label: "Select classes", icon: "checkbox-outline", run: selection.open },
   ] as const;
-  if (examActive && !showClasses)
-    return (
-      <View style={{ flex: 1 }}>
-        <ExamTimetable onViewClasses={() => setShowClasses(true)} />
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => setShowClasses(true)}
-          style={{ padding: 14, backgroundColor: theme.canvas, alignItems: "center" }}
-        >
-          <Text style={{ fontFamily: theme.font.semibold, color: theme.deepBrand }}>
-            Manage my class timetable
-          </Text>
-        </Pressable>
-      </View>
-    );
+  if (view !== "classes" && !showClasses && examActive === null)
+    return <SafeAreaView style={{flex:1,backgroundColor:theme.canvas}}><ScreenSkeleton variant="timetable"/></SafeAreaView>;
+  if (view !== "classes" && examActive && !showClasses)
+    return <ExamTimetable onViewClasses={() => setShowClasses(true)} />;
   return (
     <SafeAreaView style={[styles.page, { backgroundColor: colors.calendar[0] }]} edges={["top"]}>
+      {activeScreen&&<HolidayNotice ranges={breaks} date={campus.date} reduced={reduced}/>}
       {activeScreen && <StatusBar style={isDark ? "light" : "dark"} />}
       <View style={[styles.frame, { backgroundColor: colors.page }]}>
         {selection.active ? (
@@ -243,12 +255,13 @@ export default function TimetableScreen() {
             <BulkHeader selection={selection} count={entries.length}
               description="Selected activities and their class reminders will be removed." />
           </View>
-        ) : <WeekStrip value={selectedDate} today={campus.date} onBack={back} onChange={selectDate} />}
+        ) : <View style={{opacity:holiday?0.64:1}}><WeekStrip value={selectedDate} today={campus.date} onBack={back} onChange={selectDate} /></View>}
+        {holiday&&<Text style={{paddingVertical:9,textAlign:"center",fontFamily:theme.font.semibold,color:theme.textMuted}}>{holiday.title} · Classes paused</Text>}
         <View style={styles.agendaFrame}>
           <View style={[styles.inverseCorner, { backgroundColor: colors.paper }]} pointerEvents="none" />
           <ScrollView
             key={selectedDate}
-            style={[styles.agenda, { backgroundColor: colors.page }]}
+            style={[styles.agenda, { backgroundColor: colors.page,opacity:holiday&&!editing&&!selection.active?0.58:1 }]}
             contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 18) + 20 }]}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
@@ -368,7 +381,7 @@ export default function TimetableScreen() {
                   ]}
                 >
                   {saving ? (
-                    <InlineLoading color="#FFFFFF" />
+                    <Text style={styles.saveText}>Saving…</Text>
                   ) : (
                     <Text style={[styles.saveText, !canSave && styles.disabledText]}>Save activity</Text>
                   )}
@@ -383,25 +396,25 @@ export default function TimetableScreen() {
                 accessibilityLabel="Loading timetable"
                 style={styles.loading}
               >
-                <InlineLoading color={theme.accentText} />
+                <ScreenSkeleton variant="timetable" compact />
               </View>
             ) : null}
             {!loading && !error && visible.length === 0 && !editing && (
               <View style={styles.noClass}>
                 <Ionicons name="calendar-clear-outline" color={theme.brand} size={33} />
                 <Text style={styles.noClassTitle}>No classes for {selectedDay}</Text>
-                <Pressable
+                {!entries.length && <Pressable
                   accessibilityRole="button"
                   onPress={() => router.push("/timetable-import")}
                   style={styles.import}
                 >
                   <Text style={styles.importText}>Import timetable</Text>
-                </Pressable>
+                </Pressable>}
               </View>
             )}
             {!loading &&
               visible.map((entry, index) => {
-                const phase = selection.active ? "upcoming" : classPhase(entry, selectedDate, campus);
+                const phase = selection.active||holiday ? "upcoming" : classPhase(entry, selectedDate, campus);
                 const live = phase === "live";
                 const past = phase === "past";
                 const ink = past ? colors.past : theme.text;
@@ -603,7 +616,7 @@ const createStyles = (theme: Theme) =>
       flex: 1,
     },
     action: { width: 44, height: 44, justifyContent: "center", alignItems: "center" },
-    loading: { paddingVertical: 58 },
+    loading: { paddingVertical: 8 },
     noClass: { alignItems: "center", gap: 14, paddingVertical: 53 },
     noClassTitle: { color: theme.textMuted, fontFamily: theme.font.medium, fontSize: 16 },
     import: {

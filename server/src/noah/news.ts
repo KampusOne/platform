@@ -5,7 +5,7 @@ export type Story = { title: string; source: string; url: string; published: str
 export type School = { id: string; name: string; slug: string };
 
 /** Fixed public feeds. Noah never opens an address that a page or a message gave him. */
-const feeds = [
+export const feeds = [
   ["Punch", "https://punchng.com/topics/education/feed/"],
   ["Vanguard", "https://www.vanguardngr.com/category/education/feed/"],
   ["Premium Times", "https://www.premiumtimesng.com/category/education/feed"],

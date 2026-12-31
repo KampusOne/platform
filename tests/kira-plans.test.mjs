@@ -10,11 +10,11 @@ test("all five plans retain monthly prices and annual discounts, Squad is per st
   );
   assert.deepEqual(
     plans.map((p) => planTotal(p, false)),
-    [0, 2000, 5500, 12000, 19000],
+    [0, 2000, 500, 12000, 19000],
   );
   assert.deepEqual(
     plans.map((p) => planTotal(p, true)),
-    [0, 24000, 59400, 122400, 152760],
+    [0, 24000, 5400, 122400, 152760],
   );
   assert.equal(planTotal(plans[1], true) * 4, 96000);
 });
@@ -38,7 +38,7 @@ test("checkout requires matching live monthly catalogue prices and no pending ch
   };
   const tier = (id, o = {}) => monthlyCheckoutTier(id, false, true, false, { ...item, ...o });
   assert.equal(tier("pro"), "pro");
-  assert.equal(tier("standard", { amountKobo: 550000, listedAmountKobo: 550000 }), "standard");
+  assert.equal(tier("standard", { amountKobo: 50000, listedAmountKobo: 50000 }), "standard");
   for (const id of ["free", "premium", "squad", "standard"]) assert.equal(tier(id), undefined);
   for (const override of [
     { active: false },

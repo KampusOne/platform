@@ -1,4 +1,4 @@
-import { api, ApiError, peekApiCache } from './api';
+import { api, ApiError, invalidateApiReads, normalizeCachedRead, peekApiCache } from './api';
 import { secureSnapshots } from './secure-snapshots.native-adapter';
 import { useSyncExternalStore } from 'react';
 import { getDeviceCacheRevision } from './device-cache';
@@ -11,21 +11,45 @@ export function clearScreenSync(){statuses.clear();for(const listener of listene
 /** Start the network alongside disk hydration; a late snapshot can never replace the fresh read. */
 export async function refreshScreenRead<T>(path: string, publish: (value: T) => void, onDenied?:()=>void): Promise<T> {
   const revision=getDeviceCacheRevision();
-  let publishedFresh=false;let denied=false;
   const saved = peekApiCache<T>(path, { allowStale: true });
   if (saved !== undefined) publish(saved);
-  const network=api<T>(path).then(value=>({ok:true as const,value}),error=>({ok:false as const,error}));
-  const disk = secureSnapshots.read<T>('snapshot.'+path).then(record=>{
-    if(record&&revision===getDeviceCacheRevision()&&!publishedFresh&&!denied){publish(record.data);status(path,record.savedAt,true);}
-  }).catch(()=>undefined);
-  const result=await network;
-  if(revision!==getDeviceCacheRevision())throw new ApiError(409,'SESSION_CHANGED','Your session changed. Reopen this screen.');
-  if(!result.ok){
-    if(result.error instanceof ApiError&&result.error.code!=='API_GATEWAY_BLOCKED'&&[401,403,404].includes(result.error.status)){denied=true;onDenied?.();statuses.delete(path);for(const listener of listeners)listener();void secureSnapshots.remove('snapshot.'+path).catch(()=>undefined);}
-    await disk;throw result.error;
+  let settled = false;
+  let diskShown = false;
+  let cachedAt: number | undefined;
+  const network = api<T>(path, {onSnapshot: time => { cachedAt = time; }}).then(
+    value => ({ok:true as const,value}), error => ({ok:false as const,error}),
+  );
+  // A warm view never steps backwards to an older disk snapshot. The
+  // transport coalesces network reads and is the only snapshot writer.
+  const disk = saved === undefined ? secureSnapshots.read<T>('snapshot.'+path).then(record => {
+    if (!record || settled || revision !== getDeviceCacheRevision()) return;
+    publish(normalizeCachedRead(record.data));
+    diskShown = true;
+    status(path,record.savedAt,true);
+  }).catch(()=>undefined) : undefined;
+  const result = await network;
+  if (revision !== getDeviceCacheRevision())
+    throw new ApiError(409,'SESSION_CHANGED','Your session changed. Reopen this screen.');
+  if (!result.ok) {
+    const {error} = result;
+    if (error instanceof ApiError && error.code !== 'API_GATEWAY_BLOCKED' && [401,403,404].includes(error.status)) {
+      settled = true;
+      invalidateApiReads([path]);
+      onDenied?.();
+      statuses.delete(path);
+      for (const listener of listeners) listener();
+      void secureSnapshots.remove('snapshot.'+path).catch(()=>undefined);
+    }
+    await disk;
+    throw error;
   }
-  publishedFresh=true;
-  publish(result.value);status(path,Date.now(),false);
-  void secureSnapshots.write('snapshot.'+path,result.value,/\/messages\//.test(path)?12*3600_000:7*86400_000).catch(()=>undefined);
+  settled = true;
+  if (cachedAt !== undefined) {
+    if (saved === undefined && !diskShown) publish(result.value);
+    status(path,cachedAt,true);
+    return saved ?? result.value;
+  }
+  if (result.value !== saved) publish(result.value);
+  status(path,Date.now(),false);
   return result.value;
 }

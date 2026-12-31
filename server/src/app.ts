@@ -1,3 +1,4 @@
+import { creatorError } from "./lib/creator-errors";
 import {sharedEntry} from "./routes/shared-entry";
 import { writingReviewRoutes } from "./routes/writing-review";
 import { eventRoutes } from "./routes/events";
@@ -226,6 +227,8 @@ app.route("/v1/communities", communityRoutes);
 app.route("/v1/auth/social", socialAuthRoutes);
 app.notFound((context) => errorResponse(context, 404, "NOT_FOUND", "The requested resource does not exist."));
 app.onError((error, context) => {
+  const quota = creatorError(error);
+  if (quota) return errorResponse(context, quota.status, quota.code, quota.message, quota.details);
   if (error instanceof AppError) return errorResponse(context, error.status, error.code, error.message, error.details);
   const message = error instanceof Error ? error.message : "";
   const databaseQuotaUnavailable =

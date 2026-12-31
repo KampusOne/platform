@@ -1,3 +1,5 @@
+import {StoryCaption} from "./story-caption";
+import { orderedStories, viewedSegments } from "@/src/lib/story-tray";
 import { useReplayUri } from "@/src/lib/media-replay";
 import { openingMedia, openingStory, prepareStory, warmStory } from "@/src/lib/story-session";
 import { StoryStylePicker, textFaces, type Soundtrack, type StorySong } from "./story-style";
@@ -12,7 +14,8 @@ import { compactPostVideo, getPostVideoDurationMs } from "@/src/lib/post-video-p
 import { requestVideoEdit } from "@/src/lib/video-edit-session";
 import { uploadMessageFile } from "@/src/lib/message-upload";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useFocusEffect } from "expo-router";
+import {StoryCelebration} from "./story-celebration";
+import { useFocusEffect, useLocalSearchParams, router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Crypto from "expo-crypto";
@@ -23,7 +26,7 @@ import { api, ApiError } from "@/src/lib/api";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { useLiveRefresh } from "@/src/lib/live-updates";
 import { prepareJpeg } from "@/src/lib/uploads";
-import { getDeviceCacheRevision } from "@/src/lib/device-cache";
+import { getDeviceCacheRevision, onDeviceCacheReset, readCache, writeCache, isDeviceCacheOwner } from "@/src/lib/device-cache";
 
 export type Story = {
   photo: boolean;
@@ -32,6 +35,8 @@ export type Story = {
   previewUntil?: number;
   localExpiry?: number;
   ownText?: string;
+  ownStyle?: Presentation;
+  ownPalette?: Presentation["background"];
   seen: boolean;
   liked: boolean;
   id: string;
@@ -53,50 +58,124 @@ const storyError = (caught: unknown) => {
 };
 const firstName = (story: Story) => story.display_name.trim().split(/\s+/)[0] || "Student";
 
-export function DirectStories(props: { userId: string; disabled: boolean }) {
+type StripProps = {
+  userId: string;
+  disabled: boolean;
+  refresher?: { current: (() => Promise<void>) | null };
+};
+export function DirectStories(props: StripProps) {
   return <StoryStrip key={props.userId} {...props} />;
 }
 
-function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean }) {
+// Avoid redrawing the tray empty on a quick return. Media and signed URLs
+// never leave memory. Only viewed IDs use the scoped, encrypted disk cache.
+let hotTray: {owner:string; until:number; offset:number; rows:Story[]} | undefined;
+const retryReceipt = new Set<string>();
+onDeviceCacheReset(() => { hotTray=undefined; retryReceipt.clear(); });
+function recordView(id:string) {
+  const revision = getDeviceCacheRevision();
+  retryReceipt.delete(id);
+  void api("/v1/stories/" + id + "/view",{method:"PUT",body:"{}"}).catch(() => {
+    if (revision === getDeviceCacheRevision()) retryReceipt.add(id);
+  });
+}
+function StoryRing({items,children}:{items:Story[] | undefined; children:React.ReactNode}) {
+  const {styles}=useThemeStyles(createStyles);
+  if (!items?.length) return <View style={styles.ring}>{children}</View>;
+  const watched=items.every(item=>item.seen);
+  return <LinearGradient start={{x:0,y:0}} end={{x:1,y:1}}
+    colors={watched ? ["#B9B5B2","#B9B5B2"] : ["#FFE9A2","#FFAD55","#FF7592"]}
+    style={[styles.ring,{borderWidth:0}]}>
+    <View style={{width:60,height:60,borderRadius:30,backgroundColor:"#A33E23",alignItems:"center",justifyContent:"center"}}>
+      {children}
+    </View>
+  </LinearGradient>;
+}
+function StoryStrip({ userId, disabled, refresher }: StripProps) {
   const { styles } = useThemeStyles(createStyles);
   const reduced = useReducedMotionPreference();
-  const [stories, setStories] = useState<Story[]>([]);
-  const [status, setStatus] = useState<"idle" | "ready" | "error">("idle");
+  const revisionAtMount=useRef(getDeviceCacheRevision()).current;
+  const [warm] = useState(() => !disabled && hotTray?.owner===userId && hotTray.until>Date.now() ? hotTray : undefined);
+  const [stories, setStories] = useState<Story[]>(() => warm?.rows.filter(item => (item.localExpiry ?? 0) > Date.now()) ?? []);
+  const [status, setStatus] = useState<"idle" | "ready" | "error">(warm?"ready":"idle");
   const [loadError, setLoadError] = useState("");
   const [composing, setComposing] = useState<"text" | "gallery" | null>(null);
+  const params=useLocalSearchParams<{story?:string;days?:string;postId?:string}>();
+  const [seed,seedWith]=useState("");
   const [opened, setOpened] = useState("");
   const [viewerShown, setViewerShown] = useState(false);
   const [foreground, setForeground] = useState(false);
-  const [offset, setOffset] = useState(0);
+  const [offset, setOffset] = useState(warm?.offset ?? 0);
   const [startAuthor, setStartAuthor] = useState(0);
   const version = useRef(0);
+  const playingOrder = useRef<string[]>([]);
+  const seenHere = useRef(new Set(stories.filter(item=>item.seen).map(item=>item.id)));
+  const seenKey="story-seen."+userId;
+  useEffect(()=>{
+    if (disabled || !isDeviceCacheOwner(userId) || revisionAtMount!==getDeviceCacheRevision()) return;
+    if (hotTray?.owner===userId && hotTray.until>Date.now()) hotTray={...hotTray,rows:stories};
+  },[stories,userId,disabled,revisionAtMount]);
   const refresh = useCallback(async () => {
     if (disabled) return;
     const current = ++version.current;
     const revision = getDeviceCacheRevision();
     try {
-      const response = await api<StoryList>("/v1/stories?preview=1", { cache: "no-store" });
+      const [response, receipts] = await Promise.all([
+        api<StoryList>("/v1/stories?preview=1", { cache: "no-store" }),
+        readCache<string[]>(seenKey).catch(()=>null),
+      ]);
       if (current !== version.current || revision !== getDeviceCacheRevision()) return;
       const receivedAt = Date.now();
       const serverTime = Number.isFinite(response.serverTime) ? response.serverTime : receivedAt;
       setOffset(serverTime - receivedAt);
-      setStories(response.stories.filter(item => Date.parse(item.expires_at) > serverTime)
-        .map(item => prepareStory(item, serverTime, receivedAt)));
+      const ids = new Set(response.stories.map(item => item.id));
+      if (Array.isArray(receipts)) for (const id of receipts) if(ids.has(id)) seenHere.current.add(id);
+      for (const key of retryReceipt) if (!ids.has(key)) retryReceipt.delete(key);
+      for (const item of response.stories) {
+        if (item.seen) retryReceipt.delete(item.id);
+        else if (item.author_id !== userId && retryReceipt.has(item.id)) recordView(item.id);
+      }
+      for (const key of seenHere.current) if (!ids.has(key)) seenHere.current.delete(key);
+      const rows = viewedSegments(response.stories,seenHere.current)
+        .filter(item => Date.parse(item.expires_at) > serverTime)
+        .map(item => prepareStory(item, serverTime, receivedAt));
+      hotTray={owner:userId,rows,offset:serverTime-receivedAt,until:receivedAt+45_000};
+      setStories(rows);
       setStatus("ready");
     } catch (caught) {
       if (current === version.current) {
+        if (caught instanceof ApiError && [401,403].includes(caught.status)) {
+          hotTray=undefined;
+          setStories([]);
+          setOpened("");
+        }
         setLoadError(storyError(caught));
         setStatus("error");
       }
     }
-  }, [disabled, userId]);
+  }, [disabled, userId, seenKey]);
+
+  useEffect(() => {
+    if (!refresher) return;
+    refresher.current = refresh;
+    return () => { refresher.current = null; };
+  }, [refresher, refresh]);
 
   useEffect(() => {
     setOpened("");
     setComposing(null);
-    setStories([]);
-    setStatus("idle");
+    seedWith("");
+    if (disabled) { setStories([]); setStatus("idle"); }
   }, [userId, disabled]);
+
+  useEffect(()=>{
+    if(disabled || !params.story)return;
+    const initial=params.story==="streak" && /^[1-9]\d{0,4}$/.test(params.days||"")
+      ? params.days+" day study streak"+'\n'+"One day at a time."
+      : params.story==="post" && /^[0-9a-f-]{36}$/i.test(params.postId||"")
+        ? "From my campus feed\nhttps://kampusone.app/s/post/"+params.postId : "";
+    if(initial){seedWith(initial);setComposing("text");router.setParams({story:"",postId:"",days:""});}
+  },[params.story,params.postId,params.days,disabled]);
 
   useFocusEffect(
     useCallback(() => {
@@ -130,14 +209,8 @@ function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean })
     return () => clearTimeout(timer);
   }, [stories, offset]);
 
-  const groups = useMemo(() => {
-    const authors = new Map<string, Story[]>();
-    for (const item of stories) {
-      if (!authors.has(item.author_id)) authors.set(item.author_id, []);
-      authors.get(item.author_id)!.unshift(item);
-    }
-    return Array.from(authors.values());
-  }, [stories]);
+  const groups = useMemo(() => orderedStories(stories, userId, opened ? playingOrder.current : undefined),
+    [stories, userId, opened]);
   const group = groups.find((items) => items.some((story) => story.id === opened));
   const index = group?.findIndex((item) => item.id === opened) ?? -1;
   const current = group?.[index];
@@ -155,13 +228,17 @@ function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean })
     for (const item of candidates) if (item) warmStory(item, item.author_id === userId);
   }, [groups, group, current, userId, disabled, index, startAuthor, self, foreground]);
 
-  const latest = self?.[self.length - 1];
+  const latest = self?.reduce((a,b)=>Date.parse(b.created_at)>Date.parse(a.created_at)?b:a);
+  const authored=storyCanvas(latest?.ownStyle,latest?.ownPalette,false);
   const [failedImage, setFailedImage] = useState("");
   const preview = latest && !latest.duration_ms && !disabled && foreground ? openingMedia(latest) : null;
   const [savedThumb, setSavedThumb] = useState<{ story: string; uri: string }>();
   const image = useReplayUri(preview ?? "", "image", !!preview, latest?.localExpiry);
   const thumbnail = image || (latest && savedThumb?.story === latest.id ? savedThumb.uri : "");
-  const open = (items: Story[]) => setOpened(openingStory(items)?.id ?? "");
+  const open = (items: Story[]) => {
+    if (!opened) playingOrder.current = groups.map(group => group[0]!.author_id);
+    setOpened(openingStory(items)?.id ?? "");
+  };
   if (disabled) return null;
   return (
     <>
@@ -176,11 +253,11 @@ function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean })
         <View style={styles.tile}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={latest ? "View your story" : "Write a story or milestone"}
+            accessibilityLabel={latest ? self?.every(item=>item.seen) ? "View your story again" : "View your new story" : "Write a story"}
             style={styles.tile}
             onPress={() => (self ? open(self) : setComposing("text"))}
           >
-            <View style={styles.ring}>
+            <StoryRing items={self}>
               {thumbnail && thumbnail !== failedImage ? (
                 <Image source={{ uri: thumbnail }} fadeDuration={0} style={styles.thumb}
                   onLoad={() => {
@@ -195,24 +272,17 @@ function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean })
                   </View>
                 </View>
               ) : latest?.ownText ? (
-                <Text
-                  numberOfLines={3}
-                  style={{
-                    color: "white",
-                    fontFamily: styles.label.fontFamily,
-                    fontSize: 9,
-                    textAlign: "center",
-                    paddingHorizontal: 6,
-                  }}
-                >
-                  {latest.ownText}
-                </Text>
+                <LinearGradient colors={authored.background} start={{x:0,y:0}} end={{x:1,y:1}}
+                   style={{width:56,height:56,borderRadius:28,alignItems:"center",overflow:"hidden",padding:7,justifyContent:authored.position}}>
+                  <Text numberOfLines={3} style={{color:authored.text,backgroundColor:authored.plate,fontFamily:textFaces[authored.style.face],
+                    fontSize:authored.style.size==="large"?11:9,textAlign:"center"}}>{latest.ownText}</Text>
+                </LinearGradient>
               ) : latest ? (
                 <ProfileAvatar name={latest.display_name} imageUrl={latest.profile_image_url} size={56} />
               ) : (
-                <Ionicons name="create-outline" size={26} color="white" />
+                <Ionicons name="aperture-outline" size={28} color="white" />
               )}
-            </View>
+            </StoryRing>
             <Text style={styles.label}>{latest ? "My story" : "Add story"}</Text>
           </Pressable>
           <Pressable
@@ -237,11 +307,11 @@ function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean })
                 accessibilityLabel={`View ${author.display_name}’s story`}
                 onPress={() => open(items)}
               >
-                <View style={[styles.ring, items.every((item) => item.seen) && { borderColor: "#ffffff60" }]}>
+                <StoryRing items={items}>
                   {items.length > 1 && items.map((item, i) => (
                     <View key={item.id} pointerEvents="none"
                       style={{ position: "absolute", width: 3, height: 64, transform: [{rotate: (360 * i / items.length) + "deg"}] }}>
-                      <View style={{ height: 3, backgroundColor: "#A33E23" }} />
+                      <View style={{ height: 3, backgroundColor: item.seen ? "#989896" : "#A33E23" }} />
                     </View>
                   ))}
                   <ProfileAvatar name={author.display_name} imageUrl={author.profile_image_url} size={56} />
@@ -250,7 +320,7 @@ function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean })
                       <Ionicons name="star" size={12} color="#703313" />
                     </View>
                   )}
-                </View>
+                </StoryRing>
                 <Text numberOfLines={1} style={styles.label}>
                   {firstName(author)}
                 </Text>
@@ -273,7 +343,7 @@ function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean })
           !groups.length &&
           status === "ready" && (
             <View style={styles.hint}>
-              <Text style={styles.label}>Share a story or milestone{"\n"}for the next 24 hours.</Text>
+              <Text style={styles.label}>Share a moment with friends.</Text>
             </View>
           )
         )}
@@ -282,7 +352,7 @@ function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean })
         <StoryComposer
           userId={userId}
           gallery={composing === "gallery"}
-          close={() => setComposing(null)}
+          initial={seed} close={() => {seedWith("");setComposing(null);}}
           posted={() => void refresh()}
         />
       )}
@@ -297,6 +367,7 @@ function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean })
           <StoryViewer
             key={current.id}
             story={current}
+            jump={direction=>{const person=groups[groups.indexOf(group)+direction]; if(person)open(person);}}
             shown={viewerShown}
             mine={current.author_id === userId}
             index={index}
@@ -311,13 +382,17 @@ function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean })
               }
               setOpened(group[next]?.id ?? "");
             }}
-            markSeen={(liked) =>
+            markSeen={(liked) => {
+              if (getDeviceCacheRevision()!==revisionAtMount || !isDeviceCacheOwner(userId)) return;
+              if (current.author_id!==userId && liked===undefined && !current.seen) recordView(current.id);
+              seenHere.current.add(current.id);
+              void writeCache(seenKey,[...seenHere.current].slice(-250),86_400_000).catch(()=>undefined);
               setStories((list) =>
                 list.map((item) =>
                   item.id === current.id ? { ...item, seen: true, liked: liked ?? item.liked } : item,
                 ),
-              )
-            }
+              );
+            }}
             deleted={() => {
               setOpened("");
               setStories((list) => list.filter((item) => item.id !== current.id));
@@ -331,6 +406,7 @@ function StoryStrip({ userId, disabled }: { userId: string; disabled: boolean })
 }
 
 function StoryComposer({
+  initial,
   close,
   posted,
   userId,
@@ -340,13 +416,14 @@ function StoryComposer({
   posted: () => void;
   userId: string;
   gallery: boolean;
+  initial:string;
 }) {
   const { styles, theme } = useThemeStyles(createStyles);
   const { width,height } = useWindowDimensions();
   const reduced = useReducedMotionPreference();
-  const [kind, setKind] = useState<Story["kind"]>("STORY");
-  const [body, setBody] = useState("");
-  const [presentation, setPresentation] = useState<Presentation>(originalStyle);
+  const kind:Story["kind"] = /^\d+ day study streak/.test(initial)?"MILESTONE":"STORY";
+  const [body, setBody] = useState(initial);
+  const [presentation, setPresentation] = useState<Presentation>(kind==="MILESTONE"?{...originalStyle,background:"lagoon",face:"script",size:"large"}:initial?{...originalStyle,background:"orchid",size:"small"}:originalStyle);
   const [track, setTrack] = useState<Soundtrack | null>(null);
   const [song, setSong] = useState<StorySong | null>(null);
   const [file, setFile] = useState<Attachment | null>(null);
@@ -467,10 +544,12 @@ function StoryComposer({
             progress(0.08);
             mediaId = await uploadMessageFile(userId,{
               uri,localId:file.uploadId,name:file.video?"story.mp4":"story.jpg",mimeType:file.video?"video/mp4":"image/jpeg",
-            },fraction=>progress(0.08+fraction*0.82),"message",undefined,signal);
+            },fraction=>progress(0.08+fraction*0.82),"message",undefined,signal,undefined,"story");
           }
           check();
-          const data = {id,kind,body:body.trim(),mediaId,video:file?.video || undefined};
+          const data = {
+            id, kind, body:body.trim(), mediaId, video:file?.video || undefined,
+          };
           const palette = ["paper","mint","sky","apricot"].includes(presentation.background) ? presentation.background : undefined;
           const post = (payload:object) => api("/v1/stories",{method:"POST",signal,body:JSON.stringify(payload)});
           try {
@@ -488,7 +567,7 @@ function StoryComposer({
                 presentation.face==="bold" && presentation.ink==="auto";
             if (!palette || !classic) throw Error("This story design needs the updated story service. Retry after the update.");
             try {
-              await post({...data,palette:palette==="paper"?undefined:palette,soundtrack:track??undefined});
+              await post({...data,palette:palette==="paper"?undefined:palette});
             } catch (legacyError) {
               if ((track || palette!=="paper") && legacyError instanceof ApiError && legacyError.status===400)
                 throw Error("Music and colours need the updated story service. Your story hasn't been posted.");
@@ -521,30 +600,26 @@ function StoryComposer({
         <SafeAreaView style={styles.full}>
           <View style={styles.toolbar}>
             {button("Close story editor","close",close)}
-            <Pressable accessibilityRole="button" accessibilityLabel="Switch between story and milestone" onPress={()=>setKind(k=>k==="STORY"?"MILESTONE":"STORY")}
-              style={{flexDirection:"row",alignItems:"center",minHeight:44,gap:6,flex:1,justifyContent:"center"}}>
-              <Ionicons name={kind==="STORY"?"albums-outline":"trophy-outline"} size={17} color={theme.text}/>
-              <Text numberOfLines={1} adjustsFontSizeToFit style={{fontFamily:theme.font.bold,color:theme.text,fontSize:16,flexShrink:1}}>{kind==="STORY"?"Story":"Milestone"}</Text>
-              <Ionicons name="swap-vertical-outline" size={14} color={theme.textMuted}/>
-            </Pressable>
+            <Text style={{fontFamily:theme.font.bold,color:theme.text,fontSize:17,flex:1,textAlign:"center"}}>Your story</Text>
             <Pressable accessibilityRole="button" accessibilityState={{disabled:!canPost}} disabled={!canPost}
               style={[styles.share,!canPost&&{opacity:0.46}]} onPress={share}>
               <Text style={styles.shareText}>Share</Text>
             </Pressable>
           </View>
           <LinearGradient colors={canvas.background} start={{x:0,y:0}} end={{x:1,y:1}} style={styles.canvas}>
+            {kind==="MILESTONE" && <StoryCelebration/>}
             {file && (file.video ? <StoryVideo uri={file.uri} paused={!!busy} preview /> :
               <Image source={{uri:file.uri}} style={StyleSheet.absoluteFill} resizeMode="contain" fadeDuration={0}/>)}
             <Pressable accessibilityLabel="Add story text" onPress={()=>input.current?.focus()} style={StyleSheet.absoluteFill}/>
-            <View pointerEvents="box-none" style={{flex:1,padding:16,justifyContent:canvas.position,alignItems:"center"}}>
+            <StoryCaption value={presentation} change={setPresentation}>
               <TextInput ref={input} multiline maxLength={400} value={body} onChangeText={setBody}
                 placeholder={file?"Add a caption…":kind==="STORY"?"Tap to type":"What are you celebrating?"}
                 placeholderTextColor={file ? canvas.text : canvas.secondary} accessibilityLabel="Story text"
-                selectionColor={theme.peach} textAlign="center" textAlignVertical="center"
+                selectionColor="#6CACFF" textAlign="center" textAlignVertical="center"
                 style={{fontFamily:textFaces[presentation.face],fontSize:storyFontSize(presentation,body.length,width,height),
-                  color:canvas.text,textAlign:"center",maxHeight:"100%",maxWidth:"100%",minWidth:"48%",minHeight:48,paddingVertical:7,paddingHorizontal:12,
+                  color:canvas.text,textAlign:"center",maxHeight:"100%",maxWidth:"100%",minWidth:112,minHeight:48,paddingVertical:7,paddingHorizontal:12,
                   borderRadius:12,backgroundColor:canvas.plate}}/>
-            </View>
+            </StoryCaption>
             {!!busy && <Text accessibilityLiveRegion="polite" style={[styles.detail,{color:canvas.ink,padding:10}]}>{busy}</Text>}
           </LinearGradient>
           <View style={styles.tools}>
@@ -553,16 +628,11 @@ function StoryComposer({
             {file && Platform.OS!=="web" && button(file.video?"Trim video":"Crop photo",file.video?"cut-outline":"crop-outline",()=>void editAttachment())}
             {file && button("Remove attachment","trash-outline",()=>{setFile(null);setPresentation(prev=>({...prev,plate:false,position:"middle"}));})}
             <View style={{flex:1}}/>
-            <Pressable accessibilityRole="button" accessibilityLabel={"Text position, "+presentation.position}
-              onPress={()=>setPresentation(prev=>({...prev,position:prev.position==="middle"?"bottom":prev.position==="bottom"?"top":"middle"}))}
-              style={{minHeight:44,flexDirection:"row",alignItems:"center",gap:4}}>
-              <Ionicons name="swap-vertical-outline" color={theme.text} size={16}/>
-              <Text style={{color:theme.text,fontFamily:theme.font.semibold,textTransform:"capitalize",fontSize:13}}>{presentation.position}</Text>
-            </Pressable>
+            <Text style={{fontSize:12,color:theme.textMuted}}>Drag text · Pinch to resize</Text>
           </View>
           <StoryStylePicker value={presentation} track={track} song={song} disabled={!!busy} onChange={setPresentation} onTrack={setTrack} onSong={setSong}/>
           {error ? <Text accessibilityRole="alert" style={[styles.detail,{color:theme.error}]}>{error}</Text> :
-            <Text style={styles.detail}>24 hours · Mutual followers and accepted chats on campus</Text>}
+            null}
         </SafeAreaView>
       </KeyboardAvoidingView>
     </Modal>

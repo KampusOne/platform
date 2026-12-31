@@ -8,8 +8,10 @@ export type AgendaItem = {
   ends_at: string;
 };
 
+type Subject=Pick<AgendaItem,"title"|"course_code">;
 export type Home = {
-  profile?: { first_name?: string | null; display_name?: string } | null;
+  updates?:{id:string;title:string;summary:string;source_name:string}[];
+  profile?: { first_name?: string | null; display_name?: string; courses?:Subject[] } | null;
   today: AgendaItem[];
   campusClock: { date: string; timeZone: string };
   streak_days?: number | null;
@@ -74,18 +76,50 @@ export function scheduleAt(today: AgendaItem[], time: string) {
 }
 
 export function greetingsFor(hour: number, name: string) {
+  const period = (am: string, pm: string, evening: string) => hour < 12 ? am : hour < 17 ? pm : evening;
   const greetings = [
-    hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening",
-    "Ndewo",
+    period("Good morning", "Good afternoon", "Good evening"),
+    period("Ụtụtụ ọma", "Ehihie ọma", "Mgbede ọma"),
+    period("Ẹ káàárọ̀", "Ẹ káàsán", "Ẹ kú ìrọ̀lẹ́"),
+    hour < 12 ? "Ina kwana" : "Ina wuni",
+    period("Ób’ówie", "Ób’ávàn", "Ób’ótà"),
+    period("How your morning dey", "How your afternoon dey", "How your evening dey"),
     hour < 18 ? "Bonjour" : "Bonsoir",
-    "Báwo ni",
-    "Sannu",
+    hour < 12 ? "Buenos días" : hour < 19 ? "Buenas tardes" : "Buenas noches",
+    period("早上好", "下午好", "晚上好"),
+    hour < 12 ? "صباح الخير" : "مساء الخير",
   ];
   const first = name.trim().split(/\s+/)[0];
-  return greetings.map((greeting) => greeting + (first ? ", " + first : "") + "!");
+  return greetings.map((greeting, i) => {
+    const comma = i === 8 ? "，" : i === 9 ? "، " : ", ";
+    return greeting + (first ? comma + first : "") + (i === 5 ? "?" : "!");
+  });
 }
 
 export function greetingAt(hour: number, index: number, name: string) {
   const messages = greetingsFor(hour, name);
   return messages[index % messages.length]!;
+}
+
+// Hold the choice steady while the student is on Home. Rotate at the next
+// campus study window, with a live lecture always taking precedence.
+export function revisionCourse(day:Home|null, date:string,hour:number,time:string) {
+  const live=day?.today.find(item=>item.starts_at<=time && item.ends_at>time);
+  if(live)return live;
+  const pool = [...(day?.profile?.courses ?? []), ...(day?.today ?? [])];
+  const subjects = new Map<string, Subject>();
+  for (const item of pool) {
+    const key = (item.course_code?.trim() || item.title.trim()).toUpperCase().replace(/\s+/g, "");
+    if (key && !subjects.has(key)) subjects.set(key, item);
+  }
+  const unique = [...subjects.values()];
+  if(!unique.length)return;
+  const dayIndex = Math.floor(Date.parse(date) / 86_400_000);
+  return unique[(dayIndex + Math.floor(hour / 2)) % unique.length];
+}
+
+export function studyWindowLabel(hour: number) {
+  const start = Math.floor(hour / 2) * 2;
+  const label = (h: number) => (h % 12 || 12) + (h % 24 < 12 ? " am" : " pm");
+  return label(start) + " – " + label(start + 2);
 }

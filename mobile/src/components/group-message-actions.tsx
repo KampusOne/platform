@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useState, type ReactNode, type RefObject } from "react";
 import { View } from "react-native";
 import { canEditMessage, EDIT_WINDOW } from "@/src/lib/chat-layout";
 import { ChatActionPanel, type ChatAction } from "./message-interactions";
@@ -28,7 +28,9 @@ export function GroupMessageActions({
   close,
   edit,
   actions,
+  announcement,
 }: {
+  announcement?: ReactNode;
   post: Entry;
   mine: boolean;
   busy: boolean;
@@ -58,6 +60,7 @@ export function GroupMessageActions({
     });
   return (
     <ChatActionPanel
+      announcement={announcement}
       target={{
         id: post.id,
         body: post.body || "Attachment",

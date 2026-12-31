@@ -54,7 +54,12 @@ test("the greeting changes language and time of day and never displays the surna
   assert.equal(greetingAt(8, 0, "  Gideon Aisosa"), "Good morning, Gideon!");
   assert.equal(greetingAt(12, 0, "Gideon"), "Good afternoon, Gideon!");
   assert.equal(greetingAt(17, 0, "Gideon"), "Good evening, Gideon!");
-  assert.equal(greetingAt(9, 1, "Gideon"), "Ndewo, Gideon!");
-  assert.equal(greetingAt(9, 2, "Gideon"), "Bonjour, Gideon!");
-  assert.equal(greetingAt(9, 5, ""), "Good morning!");
+  assert.equal(greetingAt(9, 1, "Gideon"), "Ụtụtụ ọma, Gideon!");
+  assert.equal(greetingAt(13, 1, "Gideon Aisosa"), "Ehihie ọma, Gideon!");
+  assert.equal(greetingAt(19, 1, "Gideon"), "Mgbede ọma, Gideon!");
+  assert.equal(greetingAt(9, 2, "Gideon"), "Ẹ káàárọ̀, Gideon!");
+  assert.equal(greetingAt(9, 6, "Gideon"), "Bonjour, Gideon!");
+  assert.equal(greetingAt(19, 6, "Gideon"), "Bonsoir, Gideon!");
+  assert.equal(greetingAt(9, 5, ""), "How your morning dey?");
+  assert.equal(greetingAt(9, 10, ""), "Good morning!");
 });

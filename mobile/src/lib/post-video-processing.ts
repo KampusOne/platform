@@ -9,7 +9,7 @@ function fileUri(path: string) {
 }
 
 export async function getPostVideoDurationMs(uri: string, reportedDurationMs?: number) {
-  const info = await isValidFile(uri);
+  const info = await withRequestDeadline(() => isValidFile(uri), 15_000);
   if (!info.isValid || info.fileType !== "video")
     throw new Error("This video could not be read. Choose another video.");
   if (Number.isFinite(info.duration) && info.duration > 0) return info.duration;
@@ -73,11 +73,15 @@ async function prepareClip(file: Source, maxMs: number, maxUploadBytes: number) 
   if (!Number.isFinite(duration) || duration <= 0) throw Error("Choose a playable video.");
   const bitrate = (size * 8000) / duration;
   if (size <= maxUploadBytes && (size < 4 * 1024 * 1024 || bitrate < 2_800_000)) return file.uri;
+  // Leave space for AAC and container overhead. A long Feed transcode targets
+  // ~0.96 Mbps video. Never resize or recompress an already efficient original.
+  const budget = Math.floor(maxUploadBytes * 8000 * 0.88 / duration) - 160_000;
+  const ceiling = maxMs === 300_000 && duration >= 240_000 ? 960_000 : 2_100_000;
   try {
     const result = await withRequestDeadline(
       () =>
         compress(file.uri, {
-          bitrate: Math.min(2_100_000, Math.round(bitrate * 0.54)),
+          bitrate: Math.max(240_000, Math.min(ceiling, budget, Math.round(bitrate * 0.54))),
           ...(file.width && file.height && Math.max(file.width, file.height) > 1280
             ? file.width > file.height
               ? { width: 1280 }
@@ -86,7 +90,7 @@ async function prepareClip(file: Source, maxMs: number, maxUploadBytes: number) 
           removeAudio: false,
           outputExt: "mp4",
         }),
-      Math.min(90_000, Math.max(15_000, duration * 1.25)),
+      Math.min(size > maxUploadBytes ? 300_000 : 90_000, Math.max(15_000, duration * 1.25)),
     );
     if (result.outputPath) {
       const uri = fileUri(result.outputPath);

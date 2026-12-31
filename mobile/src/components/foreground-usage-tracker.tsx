@@ -10,7 +10,7 @@ import {recordActivityEvent} from '../lib/activity-events';
 import {analyticsScreenName} from '../lib/analytics';
 import {cacheScopeForUser} from '../lib/request-policy';
 import {getDeviceCacheRevision,isDeviceCacheOwner,readCache,writeCache} from '../lib/device-cache';
-import {ForegroundUsageSampler,validUsageSample,type UsageSample} from '../lib/foreground-usage';
+import {usageScreen,watchLessonState,ForegroundUsageSampler,validUsageSample,type UsageSample} from '../lib/foreground-usage';
 const writers=new Map<string,Promise<void>>();
 // Samples wait on the phone and leave together, at most once in this time. One request then does the work of ten.
 const gather=120_000,sentAt=new Map<string,number>();
@@ -47,7 +47,15 @@ export function ForegroundUsageTracker(){
    }
    if(owned())await writeCache(key,retained,48*3600000);
   }
-  const sampler=new ForegroundUsageSampler((start,end,seconds)=>enqueue({id:randomUUID(),ownerUserId:owner,platform,screen,startedAt:new Date(start).toISOString(),endedAt:new Date(end).toISOString(),seconds}),undefined,undefined,undefined,()=>recordActivityEvent('feature_failed',{screen,feature:'foreground_usage',errorCode:'USAGE_INVALID_CLOCK'}));
+  let measured=usageScreen(screen);
+  const sampler=new ForegroundUsageSampler((start,end,seconds)=>enqueue({id:randomUUID(),ownerUserId:owner,platform,screen:measured,startedAt:new Date(start).toISOString(),endedAt:new Date(end).toISOString(),seconds}),undefined,undefined,undefined,()=>recordActivityEvent('feature_failed',{screen,feature:'foreground_usage',errorCode:'USAGE_INVALID_CLOCK'}));
+  const unsubscribe=watchLessonState(()=>{
+    const next=usageScreen(screen);
+    if(measured===next)return;
+    sampler.setForeground(false);
+    measured=next;
+    sampler.setForeground(foreground());
+  });
   let previousForeground=foreground();
   const visibility=()=>{const visible=foreground();if(visible===previousForeground)return;previousForeground=visible;if(!visible)controller?.abort();sampler.setForeground(visible);if(visible&&online)enqueue();};
   const state=AppState.addEventListener('change',visibility);
@@ -58,6 +66,6 @@ export function ForegroundUsageTracker(){
   // Old plaintext usage samples have no verified institution scope; discard optional telemetry safely.
   void AsyncStorage.removeItem('k1-foreground-usage:'+owner).catch(()=>{});
   const initial=setTimeout(()=>{if(active&&foreground())enqueue();},2500);
-  return()=>{active=false;controller?.abort();sampler.stop();clearTimeout(initial);state.remove();network.remove();if(Platform.OS==='web'&&typeof document!=='undefined')document.removeEventListener('visibilitychange',visibility);};
+  return()=>{active=false;unsubscribe();controller?.abort();sampler.stop();clearTimeout(initial);state.remove();network.remove();if(Platform.OS==='web'&&typeof document!=='undefined')document.removeEventListener('visibilitychange',visibility);};
  },[scope,path]);return null;
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chatVideoRatio, confirmedGroupPost, confirmedVoiceNote, canEditMessage, inputHeight, reconcileRows, richMessage } from "../src/lib/chat-layout.ts";
+import { deliveryStatus, mentionMatches, chatVideoRatio, confirmedGroupPost, confirmedVoiceNote, canEditMessage, inputHeight, reconcileRows, richMessage } from "../src/lib/chat-layout.ts";
 
 test("edit option expires exactly five minutes after the original send, even across a date boundary", () => {
   const sent = "2026-12-19T23:59:30+01:00";
@@ -60,4 +60,21 @@ test("inline video framing preserves square and landscape clips, bounding extra 
   assert.equal(chatVideoRatio(1920, 1080), 16 / 9);
   assert.equal(chatVideoRatio(4096, 800), 1.9);
   assert.equal(chatVideoRatio(0, 0), 16 / 9);
+});
+
+test("delivery indicators distinguish local, server, recipient and read acknowledgements", () => {
+  assert.equal(deliveryStatus(true).icon,"time-outline");
+  assert.equal(deliveryStatus(false).icon,"checkmark");
+  assert.deepEqual(deliveryStatus(false,null,"2026-12-20T09:00:00Z"),
+    {label:"Delivered",icon:"checkmark-done",read:false});
+  assert.deepEqual(deliveryStatus(false,"2026-12-20T09:01:00Z",null),
+    {label:"Read",icon:"checkmark-done",read:true});
+});
+
+test("an empty mention shows the complete eligible roster with no special handles or duplicates", () => {
+  const roster = ["self","Kira","all","Joy","maya","Bola","Cleo","obi","obi"]
+    .map(username => ({username, user_id:username, display_name:username==="Bola"?"Ada Bolaji":username}));
+  assert.deepEqual(mentionMatches(roster,"","self").map(v=>v.username),["Joy","maya","Bola","Cleo","obi"]);
+  assert.deepEqual(mentionMatches(roster,"ADA","self").map(v=>v.username),["Bola"]);
+  assert.deepEqual(mentionMatches(roster,"ClE","self").map(v=>v.username),["Cleo"]);
 });

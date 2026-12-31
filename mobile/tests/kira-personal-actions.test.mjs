@@ -87,3 +87,12 @@ test("saving a previous answer produces real note contents retaining heading, em
   assert.equal(noteRequest("What if you save that as a note"),false);
   assert.equal(noteRequest("Save this as a note and email it to me"),false);
 });
+
+test("a direct spoken alarm instruction schedules a single reminder without confirmation",()=>{
+  for(const text of ["Send me an alarm in 30 minutes","Send me an alarm by in 30 minutes time","Give me a reminder after 30 mins"]){
+    const action=explicitAlarm(text,now,zone);
+    assert.equal(action?.kind,"save",text);
+    assert.equal(Date.parse(action.alarm.firesAt),now+1800000,text);
+  }
+  assert.equal(explicitAlarm("Do not send me an alarm in 30 minutes",now,zone),undefined);
+});

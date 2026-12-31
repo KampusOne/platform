@@ -84,6 +84,8 @@ function fixture() {
       Pressable: "Pressable",
       Platform: { OS: "android" },
     },
+    "@/src/lib/browser-speech":{browserSpeaks:()=>false},
+    "./browser-voice":{BrowserVoice:"BrowserVoice"},
     "./audiobook-player": { AudiobookPlayer: "Player" },
     "./kira-design": { Wave: "Wave", KButton: "Button", useInk: () => ({ t: { font: {} } }) },
     "@/src/lib/kira-audio": audio,
@@ -167,7 +169,7 @@ test("jump, pause, retry, engine fallback and account reset reject abandoned cli
   assert.equal(h.find("Player"), undefined);
   h.jobs[1].reject(Error("network"));
   await h.settle();
-  h.find("Use device voice instead").onPress();
+  assert.equal(h.find("Use device voice instead"),undefined);
   await h.settle();
   assert.equal(h.jobs[2].remote, false);
   assert.equal(h.jobs[2].segment.text, "First");

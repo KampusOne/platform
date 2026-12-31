@@ -1,3 +1,4 @@
+import { usePostBookmark } from "@/src/components/post-bookmark";
 import { FeedSkeleton } from "@/src/components/skeleton";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
@@ -38,6 +39,7 @@ function FeedEmptyState({ filtered }: { filtered: boolean }) {
   return <View style={styles.emptyState}><Image accessible={false} resizeMode="contain" source={emptyFeedIllustration} style={styles.emptyIllustration} /><Text style={styles.emptyTitle}>{filtered ? "No matching posts" : "No posts here yet"}</Text><Text style={styles.emptyBody}>{filtered ? "Try another search or choose a different update type." : "Student posts, campus updates and conversations will appear here."}</Text></View>;
 }
 export default function FeedScreen() {
+  const saveBookmark = usePostBookmark();
   const recordScroll = useScrollAnalytics("/feed");
   const { theme, styles } = useThemeStyles(createStyles);
   const reduced=useReducedMotionPreference();
@@ -58,6 +60,7 @@ export default function FeedScreen() {
   const [opportunityType,setOpportunityType] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [pageError, setPageError] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -71,6 +74,7 @@ export default function FeedScreen() {
   const viewer = useRef<string | null>(null);
   const videoHandles = useRef(new Map<string, MediaPlaybackHandle>());
   const visibleVideoId = useRef<string | null>(null);
+  const visiblePosts = useRef<string[]>([]);
   const feedFocused = useRef(false);
   const appActive = useRef(AppState.currentState === "active");
   viewer.current = authState === "authenticated" ? user?.id ?? null : null;
@@ -87,19 +91,18 @@ export default function FeedScreen() {
   const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
     const viewerId = viewer.current;
     const viewCounts: Promise<readonly [string, number | null]>[] = [];
-    let nextVideoId: string | null = null;
+    const ids: string[] = [];
     for (const token of viewableItems) {
       const post = token.item as SocialFeedPost;
       if (!token.isViewable || !post?.id) continue;
-      const hasVideo =
-        post.media?.length === 1
-          ? Boolean(post.media[0]?.type?.startsWith("video/"))
-          : Boolean(post.image_url && (post.media_type === "video" || post.media_type?.startsWith("video/")));
-      if (!nextVideoId && hasVideo) nextVideoId = post.id;
+      ids.push(post.id);
       if (viewerId) {
         viewCounts.push(recordPostView(post.id, viewerId).then(count => [post.id, count] as const));
       }
     }
+    // A mixed post on its photo slide must not claim the active player.
+    visiblePosts.current = ids;
+    const nextVideoId = ids.find(id => videoHandles.current.has(id)) ?? null;
     visibleVideoId.current = nextVideoId;
     setVideoPlayback(feedFocused.current && appActive.current ? nextVideoId : null);
     if (viewCounts.length) void Promise.all(viewCounts).then(entries => {
@@ -114,15 +117,13 @@ export default function FeedScreen() {
       // The child unregisters during teardown, after Expo may have released its
       // player. Unregistering is bookkeeping; the native hook owns its release.
       videoHandles.current.delete(postId);
-      return;
+    } else {
+      videoHandles.current.set(postId, handle);
     }
-    videoHandles.current.set(postId, handle);
-    handle.setViewportVisible(
-      feedFocused.current &&
-      appActive.current &&
-      visibleVideoId.current === postId,
-    );
-  }, []);
+    const nextVideoId = visiblePosts.current.find(id => videoHandles.current.has(id)) ?? null;
+    visibleVideoId.current = nextVideoId;
+    setVideoPlayback(feedFocused.current && appActive.current ? nextVideoId : null);
+  }, [setVideoPlayback]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
@@ -147,7 +148,7 @@ export default function FeedScreen() {
     const controller = new AbortController();
     requests.current = controller;
     const read = <T,>(url:string) => api<T>(url,{signal:controller.signal,timeoutMs:15_000,cache:refresh?"reload":"default"});
-    paging.current = false; setLoadingMore(false);
+    paging.current = false; setLoadingMore(false); setPageError("");
     const newScope = loadedScope.current !== scope;
     const cached = !following && !refresh ? peekApiCache<FeedPage>(path, { allowStale: true }) : undefined;
     if (newScope) {
@@ -195,7 +196,7 @@ export default function FeedScreen() {
   }, [load, setVideoPlayback]));
   async function loadMore() {
     if (!cursor || paging.current || loading || refreshing) return;
-    paging.current = true; setLoadingMore(true);
+    paging.current = true; setLoadingMore(true); setPageError("");
     const version = loadVersion.current;
     try {
       const signal=requests.current?.signal;
@@ -203,21 +204,21 @@ export default function FeedScreen() {
       const response = following ? (filteredByServer.current ? await followedPosts(path,cursor,read) : null) ?? await followingPage(path,accounts.current,cursor,read)
         : await read<FeedPage>(path+"&cursor="+encodeURIComponent(cursor));
       if (version === loadVersion.current) { setPosts((items) => mergeById(items, safePosts(response)).filter((post) => !wasPostDeleted(post.id))); setCursor(response.nextCursor ?? null); setError(""); }
-    } catch (caught) { if (version === loadVersion.current) setFeedback(caught instanceof ApiError ? caught.message : "Older posts could not load. Tap Load more to retry."); }
+    } catch (caught) { if (version === loadVersion.current) setPageError(caught instanceof ApiError ? caught.message : "Couldn’t load older posts."); }
     finally { if (version === loadVersion.current) { paging.current = false; setLoadingMore(false); } }
   }
   useEffect(() => { if (!feedback) return; const timeout = setTimeout(() => setFeedback(""), 4500); return () => clearTimeout(timeout); }, [feedback]);
   // Server owns filtering, including exact hashtag boundaries and tenant visibility.
-  const filtered = posts;
+  const filtered = loadedScope.current === scope ? posts : [];
   const toggleBookmark = useCallback(async (post: FeedPostData) => {
     if (pendingBookmarks.current.has(post.id)) return;
     pendingBookmarks.current.add(post.id); void Haptics.selectionAsync();
     const next = !post.bookmarked;
     setPosts((items) => items.map((item) => item.id === post.id ? { ...item, bookmarked: next } : item));
-    try { await api(`/v1/student/feed/${post.id}/bookmark`, { method: next ? "PUT" : "DELETE" }); }
+    try { await saveBookmark(post.id, next); }
     catch { setPosts((items) => items.map((item) => item.id === post.id ? { ...item, bookmarked: !next } : item)); setFeedback("Saved posts could not be updated. Your previous state was restored."); }
     finally { pendingBookmarks.current.delete(post.id); }
-  }, []);
+  }, [saveBookmark]);
   const sharePost = useCallback(async (post: FeedPostData) => {
     void Haptics.selectionAsync();
     try { const result = await sharePostLink(post); if (result === "copied") setFeedback("Post link copied."); if (result === "manual") setCopyId(post.id); }
@@ -245,12 +246,12 @@ export default function FeedScreen() {
     <Animated.FlatList<SocialFeedPost> CellRendererComponent={FeedCell} onLayout={e=>setHeight(e.nativeEvent.layout.height)}
       onScroll={reduced?recordScroll:scrollMotion} scrollEventThrottle={reduced?250:16} contentContainerStyle={styles.listContent} data={filtered} initialNumToRender={4} keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled" keyExtractor={(post) => post.id}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} tintColor={theme.accentText} colors={[theme.deepBrand]} progressBackgroundColor={theme.surface} />} viewabilityConfig={viewabilityConfig} onViewableItemsChanged={onViewableItemsChanged}
-      ListEmptyComponent={!loading && !error ? following ? <Text style={styles.followEmpty}>{cursor?"No matches on this page. Load older posts below.":"No posts from accounts you follow yet."}</Text> : <FeedEmptyState filtered={Boolean(search) || selected !== "All"} /> : null}
+      ListEmptyComponent={!loading && !error && !cursor ? following ? <Text style={styles.followEmpty}>No posts from accounts you follow yet.</Text> : <FeedEmptyState filtered={Boolean(search) || selected !== "All"} /> : null}
       ListHeaderComponent={<><SlideIn from={-12} reduced={reduced}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
         <Pressable accessibilityRole="button" accessibilityLabel="Search posts and people" onPress={()=>router.push({pathname:"/feed-search",params:{q:query}})} style={[styles.find,{backgroundColor:theme.surfaceTint,flex:1}]}>
           <Ionicons name="search-outline" size={20} color={theme.accentText}/>
-          <Text numberOfLines={1} style={styles.findLabel}>{query || (compact ? "Search posts" : "Search posts or @username")}</Text>
+          <Text numberOfLines={1} style={styles.findLabel}>{query || "Search"}</Text>
           {query ? <Pressable accessibilityRole="button" accessibilityLabel="Clear feed keyword" hitSlop={9} onPress={e=>{e.stopPropagation();setQuery("");}}>
             <Ionicons name="close-circle" size={21} color={theme.textMuted}/>
           </Pressable> : <Ionicons name="options-outline" size={19} color={theme.accentText}/>}
@@ -259,7 +260,11 @@ export default function FeedScreen() {
         </View>
         <FeedTabs selected={selected} onSelect={setSelected} reduced={reduced}/>
       </SlideIn>{selected === "Opportunity" ? <ChoiceField label="Opportunity category" value={opportunityType} options={[{value:"",label:"All opportunities"},...opportunityTypes.map(value=>({value,label:opportunityLabels[value]}))]} onChange={setOpportunityType}/> : null}{loading ? <FeedSkeleton /> : null}{error ? <Pressable accessibilityRole="button" onPress={() => void load()} style={styles.error}><Ionicons color={theme.deepBrand} name="cloud-offline-outline" size={20} /><Text style={styles.errorText}>{error} Tap to retry.</Text></Pressable> : null}</>}
-      ListFooterComponent={cursor ? <Pressable accessibilityRole="button" accessibilityLabel="Load more posts" disabled={loadingMore} onPress={() => void loadMore()} style={styles.more}>{loadingMore ? <FeedSkeleton count={1} /> : <Text style={styles.moreText}>Load more posts</Text>}</Pressable> : null}
+      onEndReachedThreshold={1.25}
+      onEndReached={() => { if (!pageError && feedFocused.current && loadedScope.current===scope) void loadMore(); }}
+      ListFooterComponent={cursor && pageError ? <Pressable accessibilityRole="button" accessibilityLabel="Retry older posts" onPress={()=>void loadMore()} style={styles.more}>
+        <Text style={styles.moreText}>{pageError} Tap to retry.</Text>
+      </Pressable> : loadingMore ? <FeedSkeleton count={1} /> : null}
       maxToRenderPerBatch={5} removeClippedSubviews={Platform.OS === "android"} updateCellsBatchingPeriod={40}
       renderItem={renderPost}
       showsVerticalScrollIndicator={false} style={[styles.list, { width: Math.min(width, 540) }]} windowSize={5} />

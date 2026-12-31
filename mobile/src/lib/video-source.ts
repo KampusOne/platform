@@ -8,13 +8,28 @@ export function cachedVideoSource(uri: string) {
   return { uri, useCaching: true };
 }
 
+export function visibleSlide(offset: number, step: number, count: number) {
+  if (count < 2 || step <= 0 || !Number.isFinite(offset / step)) return 0;
+  return Math.max(0, Math.min(count - 1, Math.round(offset / step)));
+}
+
+// Retain source order, including gaps occupied by photos, when paging clips.
+export function videoIndexes(post: { media?: unknown[] | null }) {
+  const result: number[] = [];
+  if ((post.media?.length ?? 0) > 1) {
+    post.media!.forEach((_, i) => { if (postVideoSource(post, i)) result.push(i); });
+  }
+  return result;
+}
+
 /** Both current media arrays and older feed rows can contain a video. */
-export function postVideoSource(value: unknown): string {
+export function postVideoSource(value: unknown, selectedIndex?:number): string {
   if (!value || typeof value !== 'object') return '';
   const post = value as Record<string, unknown>;
   const playableUrl = (url: unknown) => typeof url === 'string' && /^(https?:\/\/|\/(?:api\/)?v1\/media\/)/i.test(url.trim()) ? url.trim() : '';
   if (Array.isArray(post.media)) {
-    for (const entry of post.media) {
+    const entries = selectedIndex === undefined ? post.media : [post.media[selectedIndex]];
+    for (const entry of entries) {
       if (!entry || typeof entry !== 'object') continue;
       const item = entry as Record<string, unknown>;
       if (typeof item.type !== 'string' || !item.type.toLowerCase().startsWith('video/')) continue;
@@ -22,6 +37,7 @@ export function postVideoSource(value: unknown): string {
       if (url) return url;
     }
   }
+  if (selectedIndex !== undefined) return '';
   const type = typeof post.media_type === 'string' ? post.media_type.toLowerCase() : '';
   return type === 'video' || type.startsWith('video/') ? playableUrl(post.image_url) : '';
 }

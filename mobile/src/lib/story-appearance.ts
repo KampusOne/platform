@@ -30,6 +30,7 @@ export type Presentation = {
   size: "small"|"medium"|"large";
   position: "top"|"middle"|"bottom";
   plate: boolean;
+  x?:number; y?:number; zoom?:number;
 };
 export const originalStyle: Presentation = {
   background:"paper", face:"bold", size:"medium", position:"middle", plate:false, ink:"auto",
@@ -53,5 +54,5 @@ export function storyCanvas(value: Presentation | null | undefined, legacy: Pale
 export function storyFontSize(style: Presentation, length: number, width: number, height: number) {
   const base = style.size === "small" ? 18 : style.size === "large" ? 42 : 30;
   const fit = Math.sqrt(Math.max(160,width-48) * Math.max(180,height-265) / Math.max(1,length));
-  return Math.max(13,Math.round(Math.min(base, width / 8, fit)));
+  return Math.max(13,Math.round(Math.min(base*(style.zoom??1), width / 5, fit)));
 }

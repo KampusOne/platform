@@ -57,6 +57,7 @@ beforeAll(async () => {
     await db.exec(
       readFileSync(new URL("../../database/neon/migrations/" + migration, import.meta.url), "utf8"),
     );
+  await db.exec("alter table app_private.campus_events add column ended_at timestamptz");
 }, 60000);
 afterAll(async () => db?.close());
 

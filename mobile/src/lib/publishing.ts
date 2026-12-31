@@ -2,9 +2,10 @@ import { getDeviceCacheRevision, hasDeviceCacheSession, onDeviceCacheReset } fro
 
 // Only the signed-in session owns the work. The queue must never store local
 // paths or private post bodies in plaintext, even after an unsuccessful send.
+type Stage = 'Preparing video' | 'Preparing file' | 'Starting upload' | 'Uploading' | 'Checking file' | 'Publishing';
 type Publication = {
   title: string;
-  run: (progress: (fraction: number) => void, signal: AbortSignal) => Promise<unknown>;
+  run: (progress: (fraction: number) => void, signal: AbortSignal, setStage:(stage:Stage)=>void) => Promise<unknown>;
   onSuccess?: () => void;
   onFailure?: (error: unknown) => void;
   retryable?: boolean;
@@ -12,14 +13,14 @@ type Publication = {
 type Job = Publication & {
   id: string; revision: number; controller: AbortController;
   state: 'waiting' | 'sending' | 'published' | 'failed';
-  percent?: number; error?: string;
+  percent?: number; error?: string; stage?: Stage;
 };
 const jobs = new Map<string, Job>();
 const watchers = new Set<() => void>();
 let sequence = 0;
 function snapshot() {
-  return Array.from(jobs.values(), ({id, title, state, percent, error, retryable}) =>
-    ({id, title, state, percent, error, retryable: retryable !== false}));
+  return Array.from(jobs.values(), ({id, title, state, stage, percent, error, retryable}) =>
+    ({id, title, state, stage, percent, error, retryable: retryable !== false}));
 }
 let rows = snapshot();
 function emit() {
@@ -59,7 +60,11 @@ async function submit(job: Job) {
     emit();
   };
   try {
-    await job.run(progress, job.controller.signal);
+    await job.run(progress, job.controller.signal, stage => {
+      if (!current(job) || job.state !== 'sending' || job.stage === stage) return;
+      job.stage=stage;
+      emit();
+    });
   } catch (error) {
     if (!current(job)) return;
     job.state = 'failed';
@@ -87,6 +92,7 @@ export function queuePublication(input: Publication): string {
 export function retryPublication(id: string) {
   const job = jobs.get(id);
   if (!job || !current(job) || job.state !== 'failed' || job.retryable === false) return;
+  delete job.stage;
   delete job.percent;
   delete job.error;
   job.state = 'waiting';

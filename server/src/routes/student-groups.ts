@@ -1,3 +1,4 @@
+import {legacyHistory,redactPost,groupEvents} from "../lib/group-history";
 import { groupTags, mentionedMember, studyNotices } from "../lib/group-mentions";
 import { openGroupsOnly } from "../lib/closed-groups";
 import { groupEngagementRoutes, engagementFields,validQuote } from "./group-engagement";
@@ -145,14 +146,16 @@ studentGroupRoutes.get('/:id/posts',async c=>{
  const {u,group}=await access(c,true);
  const focus=c.req.query('post')?id(c.req.query('post')!):null;
  const before=c.req.query('before')?id(c.req.query('before')!):null,thread=c.req.query('replies')?id(c.req.query('replies')!):null;
+ const history=c.req.query('timeline')==='yes' && c.req.query('files')!=='yes';
+ const source=history?legacyHistory(group.id,u.id):sql`public.student_group_posts`;
  const rows=await database(c.env).execute(sql`select ${c.req.query("thread")==="yes"?engagementFields(true,u.id):sql``} ${groupQuiz(true,u.id)} p.*,case when p.is_kira then 'Kira' else coalesce(nullif(author_member.nickname,''),pr.display_name) end display_name,pr.username,case when not p.is_kira then pr.profile_image_url end avatar_url,
   f.content_type,f.original_name,f.size_bytes,f.kind media_kind,r.id quoted_id,left(r.body,160) reply_body,rf.id reply_media_id,rf.content_type reply_media_type,rf.kind reply_media_kind,
   case when r.is_kira then 'Kira' else rp.display_name end reply_author,
   (select count(*)::int from public.student_group_posts z where z.group_id=p.group_id and z.reply_to=p.id
    and not exists(select 1 from app_private.student_group_hidden h where h.post_id=z.id and h.user_id=${u.id}::uuid)
-   and not exists(select 1 from public.user_blocks b where (b.blocker_id=z.author_user_id and b.blocked_id=${u.id}::uuid) or (b.blocked_id=z.author_user_id and b.blocker_id=${u.id}::uuid))) replies,coalesce((to_jsonb(pr)->>'public_badge_verified')::boolean,pr.verification_status::text='VERIFIED',false) as verified,coalesce(to_jsonb(pr)->>'public_badge_kind','STANDARD') as badge_kind,(select count(*)::int from public.student_group_comments where post_id=p.id) comment_count,(select count(*)::int from public.student_group_post_likes where post_id=p.id) like_count,exists(select 1 from public.student_group_post_likes where post_id=p.id and user_id=${u.id}::uuid) liked_by_me,(select option_index from public.student_group_votes where post_id=p.id and user_id=${u.id}::uuid) my_vote,coalesce((select jsonb_agg(jsonb_build_object('index',v.option_index,'count',v.n)) from(select option_index,count(*)::int n from public.student_group_votes where post_id=p.id group by option_index)v),'[]'::jsonb) votes from public.student_group_posts p join public.profiles pr on pr.user_id=p.author_user_id left join public.student_group_members author_member on author_member.group_id=p.group_id and author_member.user_id=p.author_user_id
+   and not exists(select 1 from public.user_blocks b where (b.blocker_id=z.author_user_id and b.blocked_id=${u.id}::uuid) or (b.blocked_id=z.author_user_id and b.blocker_id=${u.id}::uuid))) replies,coalesce((to_jsonb(pr)->>'public_badge_verified')::boolean,pr.verification_status::text='VERIFIED',false) as verified,coalesce(to_jsonb(pr)->>'public_badge_kind','STANDARD') as badge_kind,(select count(*)::int from public.student_group_comments where post_id=p.id) comment_count,(select count(*)::int from public.student_group_post_likes where post_id=p.id) like_count,exists(select 1 from public.student_group_post_likes where post_id=p.id and user_id=${u.id}::uuid) liked_by_me,(select option_index from public.student_group_votes where post_id=p.id and user_id=${u.id}::uuid) my_vote,coalesce((select jsonb_agg(jsonb_build_object('index',v.option_index,'count',v.n)) from(select option_index,count(*)::int n from public.student_group_votes where post_id=p.id group by option_index)v),'[]'::jsonb) votes from ${source} p join public.profiles pr on pr.user_id=p.author_user_id left join public.student_group_members author_member on author_member.group_id=p.group_id and author_member.user_id=p.author_user_id
  left join public.media_objects f on f.id=p.media_id and f.owner_user_id=p.author_user_id and f.institution_id=p.institution_id and f.deleted_at is null
- left join public.student_group_posts r on r.group_id=p.group_id and r.id=p.reply_to
+ left join ${source} r on r.group_id=p.group_id and r.id=${history?sql`coalesce(p.reply_to,p.removed_parent)`:sql`p.reply_to`}
  and not exists(select 1 from app_private.student_group_hidden h where h.post_id=r.id and h.user_id=${u.id}::uuid)
  and not exists(select 1 from public.user_blocks b where (b.blocker_id=r.author_user_id and b.blocked_id=${u.id}::uuid) or (b.blocked_id=r.author_user_id and b.blocker_id=${u.id}::uuid))
  left join public.media_objects rf on rf.id=r.media_id and rf.owner_user_id=r.author_user_id and rf.institution_id=p.institution_id and rf.kind in ('message','post') and rf.deleted_at is null
@@ -164,9 +167,13 @@ studentGroupRoutes.get('/:id/posts',async c=>{
  and (not ${c.req.query('files')==='yes'} or f.id is not null)
  and (${focus}::uuid is null or p.id=${focus}::uuid)
  and (${thread}::uuid is null or r.id=${thread}::uuid)
- and (${before}::uuid is null or (p.created_at,p.id)<(select b.created_at,b.id from public.student_group_posts b where b.id=${before}::uuid and b.group_id=p.group_id))
+ and (${before}::uuid is null or (p.created_at,p.id)<(select b.created_at,b.id from ${source} b where b.id=${before}::uuid and b.group_id=p.group_id))
  order by p.created_at desc,p.id desc limit ${c.req.query('thread')==='yes'?60:100}`);
- return c.json({posts:rows.rows.map((post:any)=>({...post,reply_to:post.quoted_id,media_url:mediaUrl(c,post.media_id??null)}))});
+ const events=history&&!focus&&!thread?await groupEvents(c.env,true,group.id,u.id,group.institution_id,rows.rows,before):[];
+ return c.json({events,posts:rows.rows.map((post:any)=>{
+   const {removed_parent:_,...visible}=post;
+   return redactPost({...visible,reply_to:post.quoted_id,media_url:mediaUrl(c,post.media_id??null)},true);
+ })});
 });
 studentGroupRoutes.post('/:id/posts',async c=>{
  const {u,group}=await access(c,true);if(!canPublish(group))throw new AppError(403,'FORBIDDEN','This community currently allows only admin posts.');
@@ -211,6 +218,7 @@ studentGroupRoutes.delete('/:id/posts/:postId',async c=>{
    n.dedupe_key in ('community-post:'||p.id||':'||n.user_id,'community-urgent:'||p.id||':'||n.user_id,'study-tag:'||p.id||':'||n.user_id)
  ) select id,author_user_id from removed`);
  const deleted=firstRow(result);if(!deleted)throw new AppError(404,'NOT_FOUND','Post not found or you cannot delete it.');
+ if(deleted.author_user_id!==u.id)await database(c.env).execute(sql`update app_private.removed_group_posts set by_admin=true where id=${postId}::uuid and group_id=${group.id}::uuid and institution_id=${u.universityId}::uuid`);
  await recordAudit(c.env,{actorUserId:u.id,universityId:u.universityId,action:'community.post.deleted',targetType:'student_group_post',targetId:postId,requestId:c.get('requestId'),metadata:{groupId:group.id,ownPost:deleted.author_user_id===u.id}});
  return c.json({deleted:true});
 });

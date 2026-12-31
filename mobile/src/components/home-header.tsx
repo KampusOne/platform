@@ -1,3 +1,4 @@
+import { streakColor } from "@/src/lib/streak-theme";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, type Href } from "expo-router";
@@ -87,7 +88,7 @@ function Greeting({
   );
 }
 
-function Flame({ animate }: { animate: boolean }) {
+function Flame({ animate, color }: { animate: boolean; color: string }) {
   const scale = useRef(new Animated.Value(1)).current;
   useEffect(() => {
     if (!animate) return;
@@ -108,8 +109,8 @@ function Flame({ animate }: { animate: boolean }) {
   }, [animate, scale]);
   return (
     <Animated.View style={{ transform: [{ scale }] }}>
-      <Ionicons name="flame" color="#FF821A" size={27} />
-      <Ionicons name="flame" color="#FFD64A" size={16} style={styles.innerFlame} />
+      <Ionicons name="flame" color={color} size={27} />
+      <Ionicons name="flame" color="#FFFFFFA6" size={16} style={styles.innerFlame} />
     </Animated.View>
   );
 }
@@ -148,6 +149,7 @@ function HeaderAction({
 }
 
 export function HomeHeader({
+  maxWidth=1060,
   dashboards,
   courseRep,
   name,
@@ -163,6 +165,7 @@ export function HomeHeader({
   streak: number | null;
   active: boolean;
   compact: boolean;
+  maxWidth?:number;
 }) {
   const { isDark } = useAppearance();
   const insets = useSafeAreaInsets();
@@ -176,7 +179,7 @@ export function HomeHeader({
   const notifications = useNotificationCount();
   const fg = isDark ? "#FFFFFF" : "#161311";
   return (
-    <View style={[styles.hero, narrow && { paddingHorizontal: 12 }, { paddingTop: insets.top + 3, paddingBottom: compact ? 10 : 15 }]}>
+    <View style={[styles.hero, {paddingHorizontal:narrow?12:17+Math.max(0,(width-maxWidth)/2)}, { paddingTop: insets.top + 3, paddingBottom: compact ? 10 : 15 }]}>
       <LinearGradient
         style={StyleSheet.absoluteFill}
         start={{ x: 0, y: 0.08 }}
@@ -203,7 +206,7 @@ export function HomeHeader({
           onPress={() => router.push("/streak")}
           style={({ pressed }) => [styles.streak, pressed && styles.pressed]}
         >
-          <Flame animate={active && !reduced && Boolean(streak)} />
+          <Flame color={streakColor(streak,fg)} animate={active && !reduced && Boolean(streak)} />
           <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.count, { color: fg }]}>
             {streak ?? "–"}
           </Text>

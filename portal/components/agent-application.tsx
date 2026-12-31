@@ -14,7 +14,6 @@ import {
   AgentApplicationIllustration,
   AgentRoleChoices,
 } from "./agent-illustrations";
-import { AgentFaceCapture } from "./agent-face-capture";
 import { PhoneField, BirthDateField } from "./intake-fields";
 import { normalizeIntakePhone } from "@/lib/intake-phone";
 
@@ -390,20 +389,10 @@ export function AgentApplication() {
       }
     }
     if (currentStep === 3) {
-      if (data.portraitSource !== "CAMERA")
-        errors.portraitDocumentId =
-          "Take a fresh face photograph using the camera below.";
       if (!/^\d{11}$/.test(data.nin))
         errors.nin = "Enter your eleven-digit NIN.";
-      if (data.agentType === "VENDOR" && !data.businessDocumentIds.length)
-        errors.businessDocumentIds =
-          "Upload school or business evidence. CAC registration is optional.";
-      for (const key of [
-        "identityDocumentId",
-        "portraitDocumentId",
-        ...(data.isStudent ? ["studentDocumentId"] : []),
-      ])
-        if (!data[key as keyof FormValues])
+      for (const key of [data.isStudent ? "studentDocumentId" : "identityDocumentId"])
+      if (!data[key as keyof FormValues])
           errors[key] = "Add this evidence before continuing.";
       if (data.agentType === "RIDER" && !data.riderDocumentIds.length)
         errors.riderDocumentIds = "Add bike or operating evidence.";
@@ -431,6 +420,8 @@ export function AgentApplication() {
   function values() {
     return {
       ...data,
+      portraitSource: undefined, portraitDocumentId: undefined, businessDocumentIds: [],
+      identityDocumentId: data.isStudent ? undefined : data.identityDocumentId,
       ...(data.heardSource&&(data.heardSource!=="OTHER"||data.heardOther.trim())?{acquisition:{source:data.heardSource,other:data.heardOther.trim()}}:{}),
       statement: `${data.operations.primaryOffer.trim()}. ${data.operations.joiningReason}. Available ${data.operations.serviceDays.join(", ")}, ${data.operations.openingTime}–${data.operations.closingTime}. Customer support: ${data.operations.supportChannel}, ${data.operations.responseTime.toLowerCase()}.`,
       displayName:
@@ -474,8 +465,7 @@ export function AgentApplication() {
     if (
       !["image/jpeg", "image/png", "image/webp", "application/pdf"].includes(
         file.type,
-      ) ||
-      (key === "portraitDocumentId" && !file.type.startsWith("image/"))
+      )
     ) {
       setFieldErrors((current) => ({
         ...current,
@@ -615,9 +605,7 @@ export function AgentApplication() {
           <span className={styles.uploadMeta}>
             <strong>{title}</strong>
             <small>
-              {key === "portraitDocumentId"
-                ? "JPG, PNG or WebP"
-                : "JPG, PNG, WebP or PDF"}{" "}
+              JPG, PNG, WebP or PDF{" "}
               · up to 10 MB
             </small>
           </span>
@@ -632,18 +620,11 @@ export function AgentApplication() {
             className={styles.fileInput}
             type="file"
             aria-label={`Upload ${title}`}
-            accept={
-              key === "portraitDocumentId"
-                ? "image/jpeg,image/png,image/webp"
-                : "image/jpeg,image/png,image/webp,application/pdf"
-            }
+            accept="image/jpeg,image/png,image/webp,application/pdf"
             disabled={busy || (multiple && mediaIds.length >= limit)}
             onChange={(event) => {
               const file = event.target.files?.[0];
-              void upload(key, file).then((saved) => {
-                if (saved && key === "portraitDocumentId")
-                  update("portraitSource", "UPLOAD");
-              });
+              void upload(key, file);
               event.target.value = "";
             }}
           />
@@ -1106,64 +1087,16 @@ export function AgentApplication() {
                         Evidence is private and used by authorized reviewers to
                         check this application.
                       </p>
-                      {document("identityDocumentId", "Identity document")}
-                      <AgentFaceCapture
-                        hasPortrait={Boolean(data.portraitDocumentId)}
-                        disabled={busy}
-                        onUpload={async (file) => {
-                          const saved = await upload(
-                            "portraitDocumentId",
-                            file,
-                          );
-                          if (saved) update("portraitSource", "CAMERA");
-                          return saved;
-                        }}
-                      />
+                      {!data.isStudent && document("identityDocumentId", "Identity document")}
                       {field("nin", "NIN (11 digits)")}
                       <p className="field-help">
                         Your NIN is encrypted, stays private and is reviewed
-                        separately. Providing a number or a photograph does not
-                        verify your identity.
+                        separately. A reviewer checks your ID before approving your application.
                       </p>
-                      {data.agentType === "VENDOR" && (
-                        <>
-                          {document(
-                            "businessDocumentIds",
-                            "School or business documents (CAC optional)",
-                          )}
-                          {data.studentDocumentId && (
-                            <label className="checkbox">
-                              <input
-                                type="checkbox"
-                                checked={data.businessDocumentIds.includes(
-                                  data.studentDocumentId,
-                                )}
-                                onChange={(event) =>
-                                  update(
-                                    "businessDocumentIds",
-                                    event.target.checked
-                                      ? [
-                                          ...new Set([
-                                            ...data.businessDocumentIds,
-                                            data.studentDocumentId,
-                                          ]),
-                                        ]
-                                      : data.businessDocumentIds.filter(
-                                          (id) => id !== data.studentDocumentId,
-                                        ),
-                                  )
-                                }
-                              />
-                              Use my student evidence as school/business
-                              evidence
-                            </label>
-                          )}
-                        </>
-                      )}
                       {data.isStudent &&
                         document(
                           "studentDocumentId",
-                          "Student ID / student evidence",
+                          "Student ID",
                         )}
                       {data.agentType === "RIDER" &&
                         document(
@@ -1233,8 +1166,8 @@ export function AgentApplication() {
                         </dd>
                         <dt>Private identity</dt>
                         <dd>
-                          NIN ending {data.nin.slice(-4)} · portrait{" "}
-                          {data.portraitDocumentId ? "uploaded" : "missing"}
+                          NIN ending {data.nin.slice(-4)} · {data.isStudent ? "Student ID" : "Identity document"}{" "}
+                          {(data.isStudent ? data.studentDocumentId : data.identityDocumentId) ? "uploaded" : "missing"}
                         </dd>
                       </dl>
                       <details

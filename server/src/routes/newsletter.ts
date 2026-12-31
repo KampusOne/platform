@@ -1,3 +1,4 @@
+import {notifyProfilePostPublished} from "../services/profile-post-notifications";
 import { Hono, type Context } from "hono";
 import { sql } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
@@ -103,6 +104,11 @@ export async function publishNewsletter(env: Bindings, actor: string, publisher:
   const saved = firstRow(await database(env).execute<{ ids: string[] | null }>(sql`select app_private.publish_newsletter(
     ${actor}::uuid,${publisher}::uuid,${scope}::uuid,${requestId}::uuid,${await sha256(payload)},${payload}::jsonb) ids`));
   if (!saved?.ids) throw new AppError(409, "CONFLICT", "This edition changed. Preview again before publishing.");
+  // Respect managed-publisher permissions, blocked accounts and per-device preferences.
+  // Retries use the same per-student post key in the regular notification outbox.
+  for(let i=0;i<saved.ids.length;i+=4){
+    await Promise.allSettled(saved.ids.slice(i,i+4).map(id=>notifyProfilePostPublished(env,id,publisher)));
+  }
   return saved.ids;
 }
 

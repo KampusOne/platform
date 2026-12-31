@@ -1,3 +1,4 @@
+import { streakColor } from "@/src/lib/streak-theme";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
@@ -49,7 +50,7 @@ export function AppHeader({
           }
           accessible
         >
-          <Ionicons color={theme.brand} name="flame-outline" size={22} />
+          <Ionicons color={streakColor(streakDays,theme.brand)} name="flame-outline" size={22} />
           <Text style={styles.streakText}>
             {streakDays == null
               ? "Start your streak"

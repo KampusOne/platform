@@ -42,3 +42,4 @@ mobile/public/documents/inter.ttf
 
 # written by the live check
 portal/.page-strips.mjs
+/mobile/src/lib/campus-viewer.generated.js

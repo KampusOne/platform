@@ -35,6 +35,9 @@ export function notificationBehavior(content: {
 }) {
   const alarm = isAlarmCategory(content.categoryIdentifier);
   const visible = alarm || Boolean(content.title || content.body);
+  // The foreground toast already confirms a save. Keep its system copy in the tray.
+  if (content.categoryIdentifier === "k1-bookmark")
+    return {shouldShowBanner:false, shouldShowList:visible, shouldSetBadge:false, shouldPlaySound:false};
   return {
     shouldShowBanner: visible,
     shouldShowList: visible,

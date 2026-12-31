@@ -893,9 +893,11 @@ function AccountSubscription() {
     p.id === "standard" || p.id === "pro" ? plan.catalog?.[p.id] : null,
   );
   const priceEntry = p.id==="standard" || p.id==="pro" ? plan.catalog?.[p.id] : null;
-  const freeStandard = p.id==="standard" && priceEntry?.listedAmountKobo===0 && planSource!=="seed";
+  const freeStandard = p.id==="standard" && !!priceEntry?.planId && priceEntry.listedAmountKobo===0 && planSource!=="seed";
+  const unpublished = p.id==="squad" || p.id==="premium";
+  const missingPrice = p.id==="standard" && !freeStandard && priceEntry?.listedAmountKobo!==p.price*100;
   const paidCard = p.id==="standard" || p.id==="pro";
-  const displayedPrice = paidCard
+  const displayedPrice = unpublished || missingPrice ? undefined : paidCard
     ? planSource==="seed" || !priceEntry ? undefined : annual && !freeStandard ? priceEntry.yearlyAmountKobo ?? undefined : priceEntry.amountKobo
     : planTotal(p,annual)*100;
   const on = current === p.id,
@@ -908,7 +910,8 @@ function AccountSubscription() {
   const status = planSource==="seed" && !error ? "Checking your current plan…" :
     freeStandard ? "Standard access is included" :
     on ? plan.complimentary ? "Current plan · Complimentary" : plan.cancelAtExpiry ? "Ends at expiry" : "Current plan" :
-    p.id==="squad" || p.id==="premium" ? "Coming soon" :
+    unpublished ? "This plan is not available to buy." :
+    missingPrice ? "Standard checkout is unavailable at your campus." :
     plan.cancelAtExpiry ? "Allow early renewal in Manage subscription to buy another period." :
     plan.currentPeriodEnd && Date.parse(plan.currentPeriodEnd)>now+7*86400000 ? "Purchases open in the final seven days of your current period." :
     annual ? "Yearly billing is unavailable for this plan." : loading ? "" : "Checkout unavailable";
@@ -1012,7 +1015,7 @@ function AccountSubscription() {
             <Text style={{ ...text, color: accent, fontSize: 14, fontFamily: theme.font.medium }}>
               {displayedPrice!==undefined ? caption : ""}
             </Text>
-            {p.id === "squad" && (
+            {p.id === "squad" && displayedPrice!==undefined && (
               <Text style={{ ...muted, color: tone }}>
                 ₦{(planTotal(p, annual) * 4).toLocaleString("en-US")} per {period} for all four students
               </Text>

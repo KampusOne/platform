@@ -1,3 +1,4 @@
+import { noticeTemplates,opening,screenNames } from "../lib/system-notices";
 import { Hono, type Context } from "hono";
 import { sql } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
@@ -143,9 +144,9 @@ noahRoutes.delete("/noah/code", async (c) => { await saveCodeAccess(c.env, curre
 
 noahRoutes.get("/noah/alerts", async (c) => {
   const user = currentUser(c), scope = await resolveAdminScope(c.env, user, c.req.query("universityId"), "overview.view"), kind = z.enum(alertKinds).safeParse(c.req.query("kind"));
-  const [money, people] = await Promise.all([may(c, "finance.view", scope), may(c, "users.view", scope)]);
-  const hidden = [...(user.operatorRoles.includes("PLATFORM_ADMIN") ? [] : ["STAFF", "SECURITY", "DIGEST"]), ...(money ? [] : ["PAYMENT", "SUBSCRIPTION", "PAYOUT", "DIGEST"]), ...(people ? [] : ["SIGNUP"]), ...(scope === null ? [] : ["SYSTEM", "DIGEST"])];
-  const rows = firstRow(await database(c.env).execute<{ alerts: unknown[] | null; unread: number }>(sql`with visible as (select a.* from app_private.noah_alerts a where (${scope}::uuid is null or a.institution_id=${scope}::uuid) and not (a.kind=any(${sql.param(hidden)}::text[]))),
+  const [money, people, moderation, help] = await Promise.all([may(c, "finance.view", scope), may(c, "users.view", scope), may(c, "content.manage", scope), may(c, "support.view", scope)]);
+  const hidden = [...(user.operatorRoles.includes("PLATFORM_ADMIN") ? [] : ["STAFF", "SECURITY", "DIGEST"]), ...(money ? [] : ["PAYMENT", "SUBSCRIPTION", "PAYOUT", "DIGEST"]), ...(people ? [] : ["SIGNUP"]), ...(moderation?[]:["REPORT","CONTENT"]), ...(help?[]:["SUPPORT"]), ...(scope === null ? [] : ["SYSTEM", "DIGEST"])];
+  const rows = firstRow(await database(c.env).execute<{ alerts: unknown[] | null; unread: number }>(sql`with visible as (select a.* from app_private.noah_alerts a where (${scope}::uuid is null or a.institution_id=${scope}::uuid) and not (a.kind=any(${sql.param(hidden)}::text[])) and (${people}::boolean or a.dedupe_key not like 'report-spike:profile:%')),
     mark as (select coalesce((select read_to from app_private.noah_alert_reads where user_id=${user.id}::uuid),0) read_to)
     select (select jsonb_agg(to_jsonb(x) order by x.id desc) from (select v.id,v.kind,v.title,v.body,v.path,v.created_at,u.name school,v.id>(select read_to from mark) fresh from visible v left join public.universities u on u.id=v.institution_id
       where ${kind.success ? kind.data : null}::text is null or v.kind=${kind.success ? kind.data : null} order by v.id desc limit 80) x) alerts,(select count(*)::int from visible where id>(select read_to from mark)) unread`));
@@ -182,8 +183,18 @@ noahRoutes.post("/moderation/scan", async (c) => {
 });
 
 noahRoutes.post("/notices", async (c) => {
-  const user = currentUser(c), notice = await input(c, z.object({ requestId: z.string().uuid(), userIds: z.array(z.string().uuid()).max(200).default([]), schoolId: z.string().uuid().nullable().default(null), title: z.string().trim().min(3).max(100), body: z.string().trim().min(3).max(600) }).strict() as z.ZodType<{ requestId: string; userIds: string[]; schoolId: string | null; title: string; body: string }>);
-  return c.json(await sendNotice(c.env, user, notice.requestId, { ...notice, path: "/notifications" }));
+  const user=currentUser(c);
+  const fields=z.object({
+    requestId:z.string().uuid(),userIds:z.array(z.string().uuid()).max(200).optional(),
+    schoolId:z.string().uuid().nullable().optional(),title:z.string().trim().min(3).max(100),body:z.string().trim().min(3).max(600),
+    template:z.enum(noticeTemplates).optional(),opens:z.enum(screenNames).optional(),button:z.string().trim().min(1).max(32).optional(),
+    imageId:z.string().uuid().optional(),push:z.boolean().optional(),
+  }).strict().refine(data=>!data.button||!!data.opens,"Choose the screen that the button opens.");
+  const notice=await input(c,fields);
+  return c.json(await sendNotice(c.env,user,notice.requestId,{
+    ...notice,userIds:notice.userIds??[],schoolId:notice.schoolId??null,
+    path:notice.opens?opening(notice.opens,notice.button):"/notifications"
+  }));
 });
 
 const settingKey = z.enum(Object.keys(settingSchemas) as [SettingKey, ...SettingKey[]]);

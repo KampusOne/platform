@@ -31,23 +31,63 @@ public class KampusAlarmModule extends ReactContextBaseJavaModule {
   @ReactMethod public void removeListeners(double count) {}
   @ReactMethod public void eventSupport(Promise promise){promise.resolve(true);}
   @Override public String getName() { return "KampusAlarms"; }
-  boolean alarmReady() {
-    ReactApplicationContext context=getReactApplicationContext();
-    if(!KampusAlarmScheduler.canSchedule(context))return false;
-    return android.os.Build.VERSION.SDK_INT<34 || context.getSystemService(android.app.NotificationManager.class).canUseFullScreenIntent();
+  // Timing and lock-screen presentation are independent Android permissions.
+  @ReactMethod public void status(Promise promise) {
+    promise.resolve(KampusAlarmScheduler.canSchedule(getReactApplicationContext()));
   }
-  @ReactMethod public void status(Promise promise) { promise.resolve(alarmReady()); }
+  @ReactMethod public void deviceAccess(Promise promise) {
+    Context context=getReactApplicationContext();
+    WritableMap data=Arguments.createMap();
+    data.putString("manufacturer",android.os.Build.MANUFACTURER);
+    data.putBoolean("exact",KampusAlarmScheduler.canSchedule(context));
+    data.putBoolean("fullscreen",KampusAlarmService.fullScreenAllowed(context));
+    try {
+      android.app.ActivityManager manager=context.getSystemService(android.app.ActivityManager.class);
+      data.putBoolean("restricted",android.os.Build.VERSION.SDK_INT>=28 && manager.isBackgroundRestricted());
+      android.os.PowerManager power=context.getSystemService(android.os.PowerManager.class);
+      data.putBoolean("batterySaver",power.isPowerSaveMode());
+      data.putBoolean("unrestricted",power.isIgnoringBatteryOptimizations(context.getPackageName()));
+      android.media.AudioManager audio=context.getSystemService(android.media.AudioManager.class);
+      data.putBoolean("audible",audio.getStreamVolume(android.media.AudioManager.STREAM_ALARM)>0);
+      data.putBoolean("ringer",audio.getRingerMode()==android.media.AudioManager.RINGER_MODE_NORMAL
+        && audio.getStreamVolume(android.media.AudioManager.STREAM_NOTIFICATION)>0);
+      android.app.NotificationManager notes=context.getSystemService(android.app.NotificationManager.class);
+      android.app.NotificationChannel channel=android.os.Build.VERSION.SDK_INT>=26
+        ? notes.getNotificationChannel(KampusAlarmService.CHANNEL) : null;
+      data.putBoolean("alarmChannel",channel==null || channel.getImportance()!=android.app.NotificationManager.IMPORTANCE_NONE);
+    } catch(RuntimeException ignored) { /* A vendor may omit an optional system service. */ }
+    promise.resolve(data);
+  }
+  private void launchAccess(String key) {
+    Context context=getReactApplicationContext();
+    Uri app=Uri.parse("package:"+context.getPackageName());
+    Intent intent;
+    if ("exact".equals(key) && android.os.Build.VERSION.SDK_INT>=31)
+      intent=new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,app);
+    else if ("fullscreen".equals(key) && android.os.Build.VERSION.SDK_INT>=34)
+      intent=new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,app);
+    else if ("battery".equals(key)) intent=new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+    else if ("sound".equals(key)) intent=new Intent(Settings.ACTION_SOUND_SETTINGS);
+    else if ("alarmChannel".equals(key) && android.os.Build.VERSION.SDK_INT>=26)
+      intent=new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE,context.getPackageName())
+        .putExtra(Settings.EXTRA_CHANNEL_ID,KampusAlarmService.CHANNEL);
+    else intent=new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,app);
+    context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+  }
+  @ReactMethod public void openAccess(String setting,Promise promise) {
+    try { launchAccess(setting);promise.resolve(true); }
+    catch(RuntimeException e){promise.reject("DEVICE_ACCESS","Open KampusOne permissions in app settings.",e);}
+  }
   @ReactMethod public void requestExactPermission(Promise promise) {
     try {
-      if (!KampusAlarmScheduler.canSchedule(getReactApplicationContext()) && android.os.Build.VERSION.SDK_INT >= 31) {
-        Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:"+getReactApplicationContext().getPackageName()));
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); getReactApplicationContext().startActivity(intent);
-      } else if (android.os.Build.VERSION.SDK_INT >= 34 && !getReactApplicationContext().getSystemService(android.app.NotificationManager.class).canUseFullScreenIntent()) {
-        Intent intent = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:"+getReactApplicationContext().getPackageName()));
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); getReactApplicationContext().startActivity(intent);
-      }
-      promise.resolve(alarmReady());
+      if (!KampusAlarmScheduler.canSchedule(getReactApplicationContext())) launchAccess("exact");
+      promise.resolve(KampusAlarmScheduler.canSchedule(getReactApplicationContext()));
     } catch(Exception e) { promise.reject("ALARM_PERMISSION", "Open Settings > Apps > Special app access > Alarms & reminders to enable KampusOne.", e); }
+  }
+  @ReactMethod public void syncWithReceipt(String json,String id,Promise promise) {
+    try { promise.resolve(KampusAlarmScheduler.sync(getReactApplicationContext(),new JSONArray(json),id)); }
+    catch(Exception error) { promise.reject("ALARM_SCHEDULE","Could not verify this alarm",error); }
   }
   @ReactMethod public void sync(String json, Promise promise) {
     try { promise.resolve(KampusAlarmScheduler.sync(getReactApplicationContext(), new JSONArray(json))); }

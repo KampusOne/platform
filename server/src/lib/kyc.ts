@@ -39,7 +39,7 @@ export async function requireFullKyc(
   if (
     !row ||
     ageOn(row.birth_date) < 16 ||
-    row.documents !== (row.is_student ? 3 : 2) ||
+    row.documents !== (row.intake_version === "3" ? 1 : row.is_student ? 3 : 2) ||
     !row.verified_person ||
     !row.phone_verified_at ||
     !row.terms_accepted_at ||
@@ -62,7 +62,7 @@ export async function requireFullKyc(
       "GUARDIAN_REQUIRED",
       "Guardian approval must be verified before activating this account.",
     );
-  if (row.intake_version === "2") {
+  if (row.intake_version === "2" || row.intake_version === "3") {
     if (!(await agentIntakeReady(env)))
       throw new AppError(
         409,
@@ -83,7 +83,7 @@ export async function requireFullKyc(
         "KYC_REQUIRED",
         "Verify the NIN in the current application before approval.",
       );
-    if (!intake.business_evidence)
+    if (row.intake_version === "2" && !intake.business_evidence)
       throw new AppError(
         409,
         "KYC_REQUIRED",

@@ -38,8 +38,8 @@ const schema = agentApplicationSchema.extend({
   department: z.string().trim().max(120).optional(),
   businessName: z.string().trim().max(120).optional(),
   businessAddress: z.string().trim().max(500).optional(),
-  identityDocumentId: z.string().uuid(),
-  portraitDocumentId: z.string().uuid(),
+  identityDocumentId: z.string().uuid().optional(),
+  portraitDocumentId: z.string().uuid().optional(),
   studentDocumentId: z.string().uuid().optional(),
   guardianName: z.string().trim().max(120).optional(),
   guardianPhone: z.string().trim().max(20).optional(),
@@ -272,6 +272,8 @@ applicationRoutes.post("/", async (c) => {
   const u = currentUser(c);
   const d = await input(c, schema);
   const privateReady = await agentIntakeReady(c.env);
+  if (!privateReady) throw new AppError(503,"PROVIDER_UNAVAILABLE","Private identity verification is unavailable. Please try again later.");
+  if (!d.isStudent && !d.identityDocumentId) throw new AppError(400,"BAD_REQUEST","Choose a valid identity document.");
   let envelope: IdentityEnvelope | null = null,
     ninFingerprint: string | null = null,
     formHash: string | null = null;
@@ -322,12 +324,12 @@ applicationRoutes.post("/", async (c) => {
     }
     if (
       d.agentType === "VENDOR" &&
-      (!d.businessDocumentIds?.length || !d.businessCategories?.length)
+      !d.businessCategories?.length
     )
       throw new AppError(
         400,
         "BAD_REQUEST",
-        "Add a business category and school or business evidence. CAC registration is optional.",
+        "Choose your business category.",
       );
     if (d.publishContacts && !/^\+234[789][0-9]{9}$/.test(d.phoneE164))
       throw new AppError(
@@ -391,16 +393,14 @@ applicationRoutes.post("/", async (c) => {
     uploadNames: d.uploadNames,
     ...(privateReady
       ? {
-          intakeVersion: 2,
+          intakeVersion: 3,
           clientRequestId: d.clientRequestId,
           businessDocumentIds: d.businessDocumentIds ?? [],
           businessCategories: d.businessCategories ?? [],
           publishContacts: d.publishContacts,
-          portraitSource: d.portraitSource ?? "UPLOAD",
         }
       : {}),
   });
-  if(privateReady && d.portraitSource!=="CAMERA")throw new AppError(400,"BAD_REQUEST","Take a fresh passport photo with the camera before submitting this application.");
   const age = ageOn(d.birthDate);
   if (age < 16 || age > 110)
     throw new AppError(
@@ -428,46 +428,13 @@ applicationRoutes.post("/", async (c) => {
       "GUARDIAN_REQUIRED",
       "Add your guardian’s name, phone, email and relationship.",
     );
-  const coreIds = [
-    d.identityDocumentId,
-    d.portraitDocumentId,
-    ...(d.studentDocumentId ? [d.studentDocumentId] : []),
-    ...(d.riderDocumentIds ?? []),
-  ];
-  if (new Set(coreIds).size !== coreIds.length)
-    throw new AppError(
-      400,
-      "BAD_REQUEST",
-      "Choose separate identity and portrait documents.",
-    );
+  const coreIds = [d.isStudent ? d.studentDocumentId! : d.identityDocumentId!, ...(d.riderDocumentIds ?? [])];
+  if (new Set(coreIds).size !== coreIds.length) throw new AppError(400,"BAD_REQUEST","Choose a separate file for each document.");
   const ids = [...new Set([...coreIds, ...(d.businessDocumentIds ?? [])])];
-  if (
-    d.businessDocumentIds?.some((id) =>
-      [d.identityDocumentId, d.portraitDocumentId].includes(id),
-    )
-  )
-    throw new AppError(
-      400,
-      "BAD_REQUEST",
-      "Use school or business evidence for the business document.",
-    );
-  const docs = await database(c.env).execute<{
-    id: string;
-    content_type: string;
-  }>(
-    sql`select id,content_type from public.media_objects where id=any(${sql.param(ids)}::uuid[]) and owner_user_id=${u.id}::uuid and(institution_id is null or institution_id=${d.universityId}::uuid) and kind='kyc' and deleted_at is null`,
-  );
-  if (
-    docs.rows.length !== ids.length ||
-    !docs.rows
-      .find((m) => m.id === d.portraitDocumentId)
-      ?.content_type.startsWith("image/")
-  )
-    throw new AppError(
-      400,
-      "BAD_REQUEST",
-      "Upload your documents and a portrait photograph first.",
-    );
+  const docs = await database(c.env).execute(sql`select id from public.media_objects where id=any(${sql.param(ids)}::uuid[])
+    and owner_user_id=${u.id}::uuid and institution_id=${d.universityId}::uuid and kind='kyc' and deleted_at is null
+    and content_type in ('image/jpeg','image/png','image/webp','application/pdf')`);
+  if (docs.rows.length !== ids.length) throw new AppError(400,"BAD_REQUEST","Choose your own ID and supporting documents for this campus.");
   if (privateReady)
     envelope = await encryptAgentNin(
       c.env,
@@ -485,7 +452,7 @@ applicationRoutes.post("/", async (c) => {
  on conflict(university_id,user_id,agent_type) do update set display_name=excluded.display_name,phone_e164=excluded.phone_e164,statement=excluded.statement,legal_name=excluded.legal_name,address_text=excluded.address_text,emergency_contact_name=excluded.emergency_contact_name,emergency_contact_phone=excluded.emergency_contact_phone,terms_version=excluded.terms_version,terms_accepted_at=now(),kyc_status='PENDING',bank_status='NOT_STARTED',status='SUBMITTED',review_note=null,submitted_at=now(),updated_at=now()
  where agent_applications.status in('DRAFT','NEEDS_CORRECTION','REJECTED') returning id,status), details as (
  insert into public.agent_application_details(application_id,birth_date,is_student,matric_number,department,business_name,business_address,identity_document_id,portrait_document_id,student_document_id,guardian_name,guardian_phone,guardian_email,guardian_relationship,terms_version,role_details)
- select id,${d.birthDate}::date,${d.isStudent},${d.matricNumber ?? null},${d.department ?? null},${d.businessName ?? null},${d.businessAddress ?? null},${d.identityDocumentId}::uuid,${d.portraitDocumentId}::uuid,${d.studentDocumentId ?? null}::uuid,${d.guardianName ?? null},${d.guardianPhone ?? null},${d.guardianEmail ?? null},${d.guardianRelationship ?? null},${d.termsVersion},${roleDetails}::jsonb from application
+ select id,${d.birthDate}::date,${d.isStudent},${d.matricNumber ?? null},${d.department ?? null},${d.businessName ?? null},${d.businessAddress ?? null},${d.isStudent ? null : d.identityDocumentId}::uuid,null::uuid,${d.isStudent ? d.studentDocumentId : null}::uuid,${d.guardianName ?? null},${d.guardianPhone ?? null},${d.guardianEmail ?? null},${d.guardianRelationship ?? null},${d.termsVersion},${roleDetails}::jsonb from application
  on conflict(application_id) do update set birth_date=excluded.birth_date,is_student=excluded.is_student,matric_number=excluded.matric_number,department=excluded.department,business_name=excluded.business_name,business_address=excluded.business_address,identity_document_id=excluded.identity_document_id,portrait_document_id=excluded.portrait_document_id,student_document_id=excluded.student_document_id,guardian_name=excluded.guardian_name,guardian_phone=excluded.guardian_phone,guardian_email=excluded.guardian_email,guardian_relationship=excluded.guardian_relationship,guardian_consent_at=null,guardian_reviewed_by=null,guardian_evidence=null,terms_version=excluded.terms_version,role_details=excluded.role_details returning application_id)${identitySaved}, receipt as (
  insert into app_private.notification_outbox(user_id,channel,subject,body,dedupe_key) select ${u.id}::uuid,'EMAIL','We received your KampusOne application','Your '||${d.agentType.toLowerCase()}::text||' application is under review. Open your agent workspace to check its status. We will email you when a reviewer makes a decision.', 'agent-submitted:'||application.id::text||':'||${d.clientRequestId ?? c.get("requestId")} from application join details on details.application_id=application.id${privateReady ? sql` join identity_saved on identity_saved.application_id=application.id` : sql``} on conflict(dedupe_key) do nothing returning id), acquisition as(insert into app_private.user_acquisition(user_id,institution_id,context,source,other_text)
  select ${u.id}::uuid,${d.universityId}::uuid,${d.agentType},${d.acquisition?.source??null},${d.acquisition?.source==='OTHER'?d.acquisition.other:''} from application

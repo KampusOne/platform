@@ -5,7 +5,7 @@ import { HashtagSuggestions } from "@/src/components/hashtag-suggestions";
 import { MentionSuggestions } from "@/src/components/mention-suggestions";
 import { ComposerPreview } from "@/src/components/composer-preview";
 import { ComposerClip } from "@/src/components/composer-clip";
-import { InlineLoading } from "@/src/components/skeleton";
+import { FeedSkeleton } from "@/src/components/skeleton";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { router, useLocalSearchParams, useFocusEffect } from "expo-router";
 import { randomUUID } from "expo-crypto";
@@ -37,6 +37,7 @@ import { validPostId } from "@/src/lib/feed-posts";
 import type { SocialFeedPost } from "@/src/lib/feed-social";
 import {
   editPostMedia,
+  feedMediaV2,
   pickPostMedia,
   pickPostMediaBatch,
   type PostMedia,
@@ -52,7 +53,7 @@ type DraftMedia = {
   previewError: boolean;
 };
 
-const maxImages = 5;
+const maxAttachments = 5;
 
 export default function Compose() {
   const { theme } = useAppearance();
@@ -173,13 +174,13 @@ export default function Compose() {
   async function attach() {
     if (pickerLock.current || selecting || publishing || editingKey) return;
     const current = mediaRef.current;
-    if (current.some((item) => item.local.type.startsWith("video/"))) {
+    if (!feedMediaV2 && current.some((item) => item.local.type.startsWith("video/"))) {
       toast("A video must be posted by itself. Remove it before adding images.", "error");
       return;
     }
-    const remaining = maxImages - current.length;
+    const remaining = maxAttachments - current.length;
     if (remaining <= 0) {
-      toast("You can add up to 5 images to one post.", "error");
+      toast("You can attach up to five photos or videos.", "error");
       return;
     }
 
@@ -189,7 +190,7 @@ export default function Compose() {
       const selected = await pickPostMediaBatch(remaining);
       const valid = selected.filter((item): item is PostMedia => Boolean(item));
       if (!valid.length || !alive.current) return;
-      if (valid.some((item) => item.type.startsWith("video/")) && (current.length > 0 || valid.length > 1)) {
+      if (!feedMediaV2 && valid.some((item) => item.type.startsWith("video/")) && (current.length > 0 || valid.length > 1)) {
         toast("Choose one video by itself. Multiple attachments can contain up to 5 images.", "error");
         return;
       }
@@ -216,12 +217,12 @@ export default function Compose() {
   async function attachCamera() {
     if (pickerLock.current || selecting || publishing || editingKey) return;
     const current = mediaRef.current;
-    if (current.some((item) => item.local.type.startsWith("video/"))) {
+    if (!feedMediaV2 && current.some((item) => item.local.type.startsWith("video/"))) {
       toast("A video must be posted by itself. Remove it before adding a photo.", "error");
       return;
     }
-    if (current.length >= maxImages) {
-      toast("You can add up to 5 images to one post.", "error");
+    if (current.length >= maxAttachments) {
+      toast("You can attach up to five photos or videos.", "error");
       return;
     }
 
@@ -689,12 +690,10 @@ export default function Compose() {
                     }}
                   >
                     <Text style={{ ...text, color: theme.textMuted, fontSize: 12 }}>
-                      {media[0]?.local.type.startsWith("video/")
-                        ? "1 video"
-                        : `${media.length}/${maxImages} images · swipe to preview`}
+                      {`${media.length}/${maxAttachments} · Swipe to preview`}
                     </Text>
-                    {media.length < maxImages &&
-                    !media.some((item) => item.local.type.startsWith("video/")) ? (
+                    {media.length < maxAttachments &&
+                    (feedMediaV2 || !media.some((item) => item.local.type.startsWith("video/"))) ? (
                       <Pressable
                         accessibilityRole="button"
                         disabled={selecting || publishing}
@@ -717,7 +716,7 @@ export default function Compose() {
                 </View>
               ) : null}
 
-              {isQuote && quoteLoading ? <InlineLoading /> : null}
+              {isQuote && quoteLoading ? <FeedSkeleton count={1} /> : null}
               {original ? <QuotedPostPreview post={original} compact /> : null}
               {quoteError ? (
                 <View style={{ gap: 10 }}>
@@ -786,8 +785,8 @@ export default function Compose() {
               publishing ||
               Boolean(editingKey) ||
               (index < 2 &&
-                (media.length >= maxImages ||
-                  media.some((m) => m.local.type.startsWith("video/")))) ||
+                (media.length >= maxAttachments ||
+                  (!feedMediaV2 && media.some((m) => m.local.type.startsWith("video/"))))) ||
               ((index === 2 || index === 3) && body.length >= 4999);
             const action = [
               () => void attach(),
@@ -802,7 +801,7 @@ export default function Compose() {
                 accessibilityRole="button"
                 accessibilityLabel={
                   [
-                    "Add images or video",
+                    "Add up to five photos or videos",
                     "Take a photo",
                     "Mention someone",
                     "Add a hashtag",

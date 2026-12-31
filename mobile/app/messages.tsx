@@ -1,8 +1,12 @@
+import {ChatName} from "@/src/lib/chat-nicknames";
+import { UploadActivity } from "@/src/components/upload-activity";
+import { inboxPreview, peekDirect, rememberDirect, invalidateDirect } from "@/src/lib/inbox-session";
+import { rememberHeader, threadMuted, rememberThreadMute } from "@/src/lib/conversation-warmth";
 import { useLiveRefresh } from "@/src/lib/live-updates";
 import {unreadRead,updateUnreadCount} from '@/src/lib/unread-counts';
 import {getDeviceCacheRevision} from '@/src/lib/device-cache';
 import { KeyboardScrollView as ScrollView } from '@/src/components/keyboard-viewport';
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ResponsiveInput as TextInput } from "@/src/components/responsive-input";
 import {
   Animated,
@@ -23,17 +27,20 @@ import { router, useFocusEffect } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ProfileAvatar } from "@/src/components/profile-avatar";
 import { SkeletonBlock } from "@/src/components/skeleton";
-import { api, peekApiCache } from "@/src/lib/api";
+import { api, ApiError, peekApiCache } from "@/src/lib/api";
 import { useThemeStyles, type Theme } from "@/src/lib/appearance";
 import { useAuth } from "@/src/auth/auth-context";
 import { onMessageDraftChange, readDraftSummaries, type DraftSummary } from "@/src/lib/message-drafts";
 
 type Thread = {
   group?: JoinedGroup;
+  muted?: boolean;
+  user_id?:string|undefined;
   id: string;
   display_name: string;
   profile_image_url?: string | null;
   last_message: string | null;
+  last_sender_id?:string|null;last_read_at?:string|null;
   unread_count: number;
   updated_at: string;
   status: string;
@@ -47,12 +54,16 @@ function normalizeThreads(value: unknown): Thread[] {
     if (typeof raw.id !== "string" || !raw.id) return [];
     return [{
       id: raw.id,
+      ...(typeof raw.muted === "boolean" ? { muted: raw.muted } : {}),
+      user_id:typeof raw.user_id==="string"?raw.user_id:undefined,
       display_name:
         typeof raw.display_name === "string" && raw.display_name.trim()
           ? raw.display_name
           : "KampusOne user",
       profile_image_url:
         typeof raw.profile_image_url === "string" ? raw.profile_image_url : null,
+      last_sender_id: typeof raw.last_sender_id==="string"?raw.last_sender_id:null,
+      last_read_at: typeof raw.last_read_at==="string"?raw.last_read_at:null,
       last_message:
         typeof raw.last_message === "string" ? raw.last_message : null,
       unread_count: Math.max(0, Math.trunc(Number(raw.unread_count) || 0)),
@@ -99,6 +110,11 @@ function MessagesSkeleton() {
 }
 
 export default function MessagesScreen() {
+  const { user } = useAuth();
+  return <ScopedMessages key={user?.id + "." + user?.universityId + "." + getDeviceCacheRevision()} />;
+}
+
+function ScopedMessages() {
   const { theme, styles } = useThemeStyles(createStyles);
   const { user } = useAuth();
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -106,7 +122,9 @@ export default function MessagesScreen() {
   const account = user?.id ? user.id + "." + user.universityId : "";
   const greeting = useInboxGreeting(account);
   const community = useInboxGroups(account);
-  const [threads, setThreads] = useState<Thread[]>([]);
+  const [initial] = useState(() => peekDirect<Inbox>(account) ?? peekApiCache<Inbox>("/v1/messages/inbox?filter=All", {allowStale:true}));
+  const [threads, setThreads] = useState<Thread[]>(() => normalizeThreads(initial?.threads));
+  const previewRevision = useSyncExternalStore(inboxPreview.subscribe, inboxPreview.revision, inboxPreview.revision);
   const [drafts, setDrafts] = useState<Record<string, DraftSummary>>({});
   useFocusEffect(useCallback(() => {
     let active = true;
@@ -121,7 +139,9 @@ export default function MessagesScreen() {
   const searchEditor=useRef<TextInput>(null);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initial);
+  const refreshStories = useRef<(() => Promise<void>) | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [moreBusy, setMoreBusy] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
   const epoch = useRef(0);
@@ -129,18 +149,31 @@ export default function MessagesScreen() {
   const paged = useRef(false);
   const loadedScope = useRef("");
 
-  const load = useCallback(async (before?: string) => {
+  const load = useCallback(async (before?: string, force = false) => {
     if (filter === "Community" || loadingRef.current) return;
     const version = epoch.current;
+    const started = inboxPreview.revision();
     const revision=getDeviceCacheRevision();
     const badgeRead=unreadRead('messages');
     loadingRef.current = true;
     if (before) setMoreBusy(true);
     try {
-      const r = await api<Inbox>(`/v1/messages/inbox?filter=${filter}${before ? `&before=${encodeURIComponent(before)}` : ""}`);
+      let savedCopy=false;
+      const r = await api<Inbox>(`/v1/messages/inbox?filter=${filter}${before ? `&before=${encodeURIComponent(before)}` : ""}`, {
+        ...(force || !before ? {cache:"no-cache" as const} : {}),
+        onSnapshot:()=>{ savedCopy=true; },
+      });
       if (version !== epoch.current||revision!==getDeviceCacheRevision()) return;
-      if(typeof r.unreadCount==='number')updateUnreadCount('messages',r.unreadCount,revision,badgeRead.version);
+      if (savedCopy && !before && filter === 'All' && peekDirect(account)) return;
+      if(!savedCopy && typeof r.unreadCount==='number')updateUnreadCount('messages',r.unreadCount,revision,badgeRead.version);
       const incoming = normalizeThreads(r?.threads);
+      if (!savedCopy && !before && user?.id) for (const row of incoming) {
+        if (typeof row.muted==="boolean") rememberThreadMute(user.id,row.id,row.muted);
+      }
+      if (filter === "All" && !before && !savedCopy) {
+        inboxPreview.reconcile(started, id => !id.startsWith("group:"));
+        rememberDirect(account, { threads:incoming, nextCursor:r.nextCursor });
+      }
       setThreads((current) =>
         before
           ? [...current, ...incoming.filter((thread) => !current.some((old) => old.id === thread.id))]
@@ -150,7 +183,13 @@ export default function MessagesScreen() {
       setError("");
       paged.current = Boolean(before);
     } catch (caught) {
-      if (version === epoch.current) {
+      if (version === epoch.current && revision===getDeviceCacheRevision()) {
+        if (caught instanceof ApiError && [401,403].includes(caught.status) && caught.code!=="API_GATEWAY_BLOCKED") {
+          invalidateDirect();
+          inboxPreview.clear();
+          setThreads([]);
+          setCursor(null);
+        }
         setError(caught instanceof Error ? caught.message : "Messages could not load.");
       }
     } finally {
@@ -160,7 +199,7 @@ export default function MessagesScreen() {
         setMoreBusy(false);
       }
     }
-  }, [filter, user?.id]);
+  }, [filter, user?.id, account]);
 
   useFocusEffect(useCallback(() => {
     epoch.current += 1;
@@ -168,7 +207,7 @@ export default function MessagesScreen() {
     paged.current = false;
     const scope = `${user?.id ?? ""}:${filter}`;
     if (loadedScope.current !== scope) {
-      const saved = filter === "Community" ? null : peekApiCache<Inbox>(`/v1/messages/inbox?filter=${filter}`, { allowStale: true });
+      const saved = filter === "Community" ? null : (filter === "All" ? peekDirect<Inbox>(account) : null) ?? peekApiCache<Inbox>(`/v1/messages/inbox?filter=${filter}`, { allowStale: true });
       setThreads(normalizeThreads(saved?.threads));
       setCursor(typeof saved?.nextCursor === "string" ? saved.nextCursor : null);
       setLoading(!saved && filter !== "Community");
@@ -192,9 +231,14 @@ export default function MessagesScreen() {
     const items: Thread[] = filter === "All" ? [...threads, ...groups] :
       filter === "Community" ? groups.filter(g => g.group.kind !== "chat") :
       filter === "Unread" ? [...threads, ...groups.filter(g => g.unread_count > 0)] : threads;
-    return items.filter(thread => !needle || `${thread.display_name} ${thread.last_message ?? ""} ${drafts[thread.id]?.preview ?? ""}`.toLocaleLowerCase("en-NG").includes(needle))
+    if (filter === "All") {
+      const ids = new Set(items.map(row => row.id));
+      for (const row of inboxPreview.seeds()) if (!ids.has(row.id)) items.push(row);
+    }
+    return items.map(row => inboxPreview.apply(row)).filter(row => filter !== "Unread" || row.unread_count > 0)
+      .filter(thread => !needle || `${thread.display_name} ${thread.last_message ?? ""} ${drafts[thread.id]?.preview ?? ""}`.toLocaleLowerCase("en-NG").includes(needle))
       .sort((a,b) => Math.max(Date.parse(b.updated_at) || 0, Date.parse(drafts[b.id]?.updatedAt ?? "") || 0) - Math.max(Date.parse(a.updated_at) || 0, Date.parse(drafts[a.id]?.updatedAt ?? "") || 0));
-  }, [query, threads, drafts, filter, community.groups, user?.id]);
+  }, [query, threads, drafts, filter, community.groups, user?.id, previewRevision]);
 
   return (
     <SafeAreaView edges={["bottom"]} style={styles.screen}>
@@ -206,6 +250,8 @@ export default function MessagesScreen() {
                 epoch.current++;
                 loadingRef.current = false;
                 setMoreBusy(false);
+                invalidateDirect();
+                ids.forEach(id => inboxPreview.discard(id));
                 setThreads(items => items.filter(item => !ids.has(item.id)));
               }} /> : <View style={styles.header}>
               <Pressable accessibilityRole="button" accessibilityLabel="Go back"
@@ -238,7 +284,8 @@ export default function MessagesScreen() {
               <Text accessibilityRole="header" accessibilityLabel="Messages. Let’s connect" maxFontSizeMultiplier={1.08}
                 style={styles.heading}>Let’s{"\n"}connect</Text>
             </Animated.View>
-            {user?.id ? <DirectStories key={user.id + ":" + user.universityId} userId={user.id} disabled={selecting} /> : null}
+            {user?.id && <UploadActivity stories/>}
+            {user?.id ? <DirectStories key={user.id + ":" + user.universityId} userId={user.id} refresher={refreshStories} disabled={selecting} /> : null}
           </SafeAreaView>
         </LinearGradient>
         <ScrollView
@@ -273,15 +320,23 @@ export default function MessagesScreen() {
           </View>
         ) : null}
 
-        {community.error && filter === "Community" ? (
+        {community.error && ["All","Unread","Community"].includes(filter) ? (
           <Pressable accessibilityRole="button" onPress={() => void community.refresh()} style={styles.errorCard}>
             <Text style={styles.errorText}>Some groups couldn’t load. Tap to retry.</Text>
           </Pressable>
         ) : null}
-        {loading || (filter === "Community" && community.loading) ? <View style={{ paddingHorizontal: 18 }}><MessagesSkeleton /></View> : (
+        {loading || (["All","Unread","Community"].includes(filter) && community.loading) ? <View style={{ paddingHorizontal: 18 }}><MessagesSkeleton /></View> : (
           <FlatList
             key={filter}
             data={visibleThreads}
+            refreshing={refreshing}
+            onRefresh={selecting ? undefined : () => {
+              if (refreshing) return;
+              setRefreshing(true);
+              void Promise.allSettled([refreshStories.current?.(),
+                community.refresh(), load(undefined, true)
+              ]).finally(() => setRefreshing(false));
+            }}
             scrollEventThrottle={16}
             onScroll={({ nativeEvent }) => { if (nativeEvent.contentOffset.y > 9) greeting.collapse(); }}
             keyExtractor={(item) => item.id}
@@ -306,7 +361,7 @@ export default function MessagesScreen() {
                     <Text style={styles.threadTime}>{formatThreadTime(item.updated_at)}</Text>
                   </View>
                   <View style={styles.threadBottomLine}>
-                    <Text numberOfLines={1} style={[styles.preview, item.unread_count > 0 && styles.previewUnread]}>{item.last_message}</Text>
+                    <Text numberOfLines={1} style={[styles.preview, item.unread_count > 0 && styles.previewUnread, item.last_message?.endsWith("This message was deleted") && {fontStyle:"italic",color:theme.textMuted}]}>{item.last_message}</Text>
                     {item.unread_count > 0 ? <View accessibilityLabel="Unread" style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: theme.brand }} /> : null}
                   </View>
                 </View>
@@ -319,19 +374,26 @@ export default function MessagesScreen() {
                 accessibilityHint={selecting ? "Tap to change selection" : "Press and hold to select"}
                 delayLongPress={310}
                 onLongPress={() => selectDirectItem(setSelected, item.id, true)}
-                onPress={() => selecting ? selectDirectItem(setSelected, item.id) : router.push({ pathname: "/conversation", params: { id: item.id } })}
+                onPress={() => {
+                  if (selecting) return selectDirectItem(setSelected, item.id);
+                  rememberHeader(account, item);
+                  router.push({ pathname: "/conversation", params: { id: item.id } });
+                }}
                 style={({ pressed }) => [styles.thread, selected.has(item.id) && styles.checked, pressed && styles.threadPressed]}
               >
                 {selecting ? <Ionicons name={selected.has(item.id) ? "checkmark-circle" : "ellipse-outline"} color={theme.brand} size={22} /> : null}
                 <ProfileAvatar name={item.display_name} imageUrl={item.profile_image_url} size={52} />
                 <View style={styles.threadCopy}>
                   <View style={styles.threadTopLine}>
-                    <Text numberOfLines={1} style={[styles.threadName, item.unread_count > 0 && styles.threadNameUnread]}>{item.display_name}</Text>
+                    <Text numberOfLines={1} style={[styles.threadName, item.unread_count > 0 && styles.threadNameUnread]}><ChatName peer={item.user_id} fallback={item.display_name}/></Text>
+                    {threadMuted(user?.id ?? "", item.id,item.muted) && (
+                      <Ionicons name="notifications-off-outline" accessibilityLabel="Conversation muted" size={15} color={theme.textMuted} />
+                    )}
                     <Text style={[styles.threadTime, item.unread_count > 0 && styles.threadTimeUnread]}>{formatThreadTime(item.updated_at)}</Text>
                   </View>
                   <View style={styles.threadBottomLine}>
-                    <Text numberOfLines={1} style={[styles.preview, item.unread_count > 0 && styles.previewUnread]}>
-                      {drafts[item.id] ? <><Text style={{ color: theme.accentText, fontFamily: theme.font.semibold }}>Draft: </Text>{drafts[item.id]!.preview}</> : item.last_message || (item.status === "REQUESTED" ? "Message request" : "Start a conversation")}
+                    <Text numberOfLines={1} style={[styles.preview, item.unread_count > 0 && styles.previewUnread, item.last_message?.endsWith("This message was deleted") && {fontStyle:"italic",color:theme.textMuted}]}>
+                      {drafts[item.id] && (!inboxPreview.current(item.id) || (!drafts[item.id]!.sending && Date.parse(drafts[item.id]!.updatedAt) > Date.parse(item.updated_at))) ? <><Text style={{ color: theme.accentText, fontFamily: theme.font.semibold }}>Draft: </Text>{drafts[item.id]!.preview}</> : <>{(inboxPreview.current(item.id) || (item.last_sender_id && item.last_sender_id===user?.id)) && <Ionicons name={inboxPreview.current(item.id) || !item.last_read_at?"checkmark":"checkmark-done"} color={inboxPreview.current(item.id) || !item.last_read_at?theme.textMuted:"#2185EC"} size={16}/>} {item.last_message || (item.status === "REQUESTED" ? "Message request" : "Start a conversation")}</>}
                     </Text>
                     {item.unread_count > 0 ? (
                       <View accessibilityLabel={`${item.unread_count} unread messages`} style={styles.unreadBadge}>

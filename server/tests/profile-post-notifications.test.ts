@@ -143,7 +143,7 @@ describe("profile post notification fan-out", () => {
       [sameCampus, otherCampus].sort(),
     );
     expect(
-      inbox.rows.every((row) => row.title === "KampusOne Newsletter posted"),
+      inbox.rows.every((row) => row.title === "A new KampusOne update"),
     ).toBe(true);
     expect(inbox.rows.every((row) => row.path === `/post?id=${postId}`)).toBe(
       true,

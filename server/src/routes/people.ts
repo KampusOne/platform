@@ -174,6 +174,39 @@ peopleRoutes.put("/:id/notifications",async c=>{
   return c.json({enabled:data.enabled});
 });
 
+/** A report opens a private safety conversation, independently of blocking.
+ * Only its reference is logged. A retry on the same day reopens that ticket. */
+peopleRoutes.post("/:id/report",async c=>{
+  const target=id(c.req.param("id")),u=currentUser(c);
+  if(target===u.id)throw new AppError(400,"BAD_REQUEST","You cannot report yourself.");
+  const data=await input(c,z.object({
+    reason:z.string().trim().min(1).max(100),
+    details:z.string().trim().min(1).max(1000).optional(),
+  }).strict());
+  const db=database(c.env);
+  const profile=firstRow(await db.execute<{university_id:string|null;allowed:boolean}>(sql`
+    select p.university_id,
+      (select count(*) from public.support_requests where user_id=${u.id}::uuid and created_at>now()-interval '1 hour') < 5 as allowed
+    from public.profiles p join public.users account on account.id=p.user_id
+    where account.status::text='ACTIVE' and account.deleted_at is null and p.user_id=${target}::uuid and p.deleted_at is null
+    limit 1`));
+  if(!profile)throw new AppError(404,"NOT_FOUND","This profile is unavailable.");
+  if(!profile.allowed)throw new AppError(429,"RATE_LIMITED","Wait before opening another support request.");
+  const body="Reported profile https://kampusone.app/s/profile/"+target+"\n"+data.reason+(data.details?"\n"+data.details:"");
+  const ticket=firstRow(await db.execute<{id:string;created:boolean}>(sql`
+    with ticket as (
+      select id,created from app_private.support_open_request(
+        ${u.id}::uuid,${u.universityId}::uuid,'SAFETY','Profile report',${body},
+        md5('profile-report:'||${u.id}::text||':'||${target}::text||':'||(now() at time zone 'Africa/Lagos')::date::text)::uuid)
+    ), logged as (
+      insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome,metadata)
+      select ${u.id}::uuid,${profile.university_id}::uuid,'profile.reported','profile',${target},'succeeded',jsonb_build_object('requestId',id)
+      from ticket where created
+    ) select id,created from ticket`));
+  if(!ticket)throw new AppError(503,"PROVIDER_UNAVAILABLE","Your report could not be confirmed. Please try again.");
+  return c.json({reported:true,requestId:ticket.id},ticket.created?201:200);
+});
+
 peopleRoutes.put("/:id/block",async c=>{
   await requireProfileSafety(c.env);
   const target=id(c.req.param("id")),u=currentUser(c);

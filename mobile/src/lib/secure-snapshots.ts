@@ -17,7 +17,7 @@ export class SnapshotReadError extends Error {
         this.name = 'SnapshotReadError';
     }
 }
-export const ownedRecordKey = (key: string) => /^(?:payment-draft|padi-draft|grade-plans|timetable-draft|exam-draft|kira-draft|ai-draft|ai-workspace-v3|publishing-draft|publisher-draft|listing-draft|learning-publish|campus-activity-draft|answer-draft|message-draft|cart|onboarding|calendar-editor-draft|business-profile-draft|calendar-local|alarm-outbox)\./.test(key);
+export const ownedRecordKey = (key: string) => /^(?:timeline|payment-draft|padi-draft|grade-plans|timetable-draft|exam-draft|kira-draft|ai-draft|ai-workspace-v3|publishing-draft|publisher-draft|listing-draft|learning-publish|campus-activity-draft|answer-draft|message-draft|cart|onboarding|calendar-editor-draft|business-profile-draft|calendar-local|alarm-outbox)\./.test(key);
 type RecordValue<T> = {
     version: 1;
     data: T;
@@ -60,9 +60,10 @@ export class SecureSnapshots {
     }
     private allowed(key: string, owner: string) {
         // Finances, roles, quotas, raw credentials and unknown payloads remain memory-only.
+        if (owner && key === 'story-seen.' + owner) return true;
         if (key.startsWith('snapshot.'))
             return /^snapshot\.\/v1\/(student\/(home|feed(?:\/[a-f0-9-]+(?:\/comments)?)?|timetable|gpa|store(?:\/[^/?]+)?|tutorials)|learning\/(courses|alarms)|calendar(?:\/exam-periods)?|exams|communities|messages\/(inbox|threads\/[a-f0-9-]+))(?:\?|$)/i.test(key);
-        return key.includes(owner) && /^(media-index\.|profile\.|settings\.|home\.|payment-draft\.|padi-draft\.|grade-plans\.|plan-preview\.|timetable-draft\.|exam-draft\.|kira-draft\.|ai-draft\.|ai-workspace-v3\.|publishing-draft\.|publisher-draft\.|listing-draft\.|learning-publish\.|campus-activity-draft\.|answer-draft\.|message-draft\.|cart\.|search-recents\.|onboarding\.|calendar-editor-draft\.|business-profile-draft\.|calendar-local\.|alarm-outbox\.|telemetry\.)/.test(key);
+        return key.includes(owner) && /^(timeline\.|media-index\.|profile\.|settings\.|home\.|payment-draft\.|padi-draft\.|grade-plans\.|plan-preview\.|timetable-draft\.|exam-draft\.|kira-draft\.|ai-draft\.|ai-workspace-v3\.|publishing-draft\.|publisher-draft\.|listing-draft\.|learning-publish\.|campus-activity-draft\.|answer-draft\.|message-draft\.|cart\.|search-recents\.|onboarding\.|calendar-editor-draft\.|business-profile-draft\.|calendar-local\.|alarm-outbox\.|telemetry\.)/.test(key);
     }
     private scopeValue(scope: {
         value: string;

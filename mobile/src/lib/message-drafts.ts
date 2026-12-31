@@ -48,17 +48,19 @@ export type ConversationDraft = {
   voice: VoiceDraft | null;
   batches: DraftBatch[];
   pendingText: PendingText | null;
+  /** Only pendingText (the head) is eligible for delivery. */
+  textQueue?: PendingText[];
   recoveryMessage?: string;
 };
-export type DraftSummary = { preview: string; updatedAt: string };
+export type DraftSummary = { preview: string; updatedAt: string; sending?: boolean };
 type Saved = ConversationDraft & { version: 1; updatedAt: string; closedTextIds?:string[] };
 const prefix = "kampusone.message-draft.v1.";
 const queues = new Map<string, Promise<void>>();
 const listeners = new Set<(account: string) => void>();
 const pendingListeners=new Set<(account:string)=>void>();
-const deliveredListeners=new Set<(account:string,thread:string,id:string)=>void>();
+const deliveredListeners=new Set<(account:string,thread:string,id:string,rejected?:string)=>void>();
 export function onPendingTextChange(listener:(account:string)=>void){pendingListeners.add(listener);return()=>{pendingListeners.delete(listener);};}
-export function onTextDelivered(listener:(account:string,thread:string,id:string)=>void){deliveredListeners.add(listener);return()=>{deliveredListeners.delete(listener);};}
+export function onTextDelivered(listener:(account:string,thread:string,id:string,rejected?:string)=>void){deliveredListeners.add(listener);return()=>{deliveredListeners.delete(listener);};}
 const blobUrls = new Map<string, string>();
 const validId = (value: string) =>
   /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
@@ -208,6 +210,7 @@ export function saveConversationDraft(
   thread: string,
   draft: ConversationDraft,
   expectedRevision=getDeviceCacheRevision(),
+  enqueue?: PendingText,
 ): Promise<void> {
   const storageKey = key(account, thread);
   const revision=expectedRevision;
@@ -219,10 +222,19 @@ export function saveConversationDraft(
       const previous = parse(await privateDraftStorage.getItem(storageKey));
       if(revision!==getDeviceCacheRevision()||!isDeviceCacheOwner(account))throw new Error('This draft belongs to a different session.');
       const closedTextIds=(previous?.closedTextIds??[]).filter(validId).slice(-40);
-      if(snapshot.pendingText&&closedTextIds.includes(snapshot.pendingText.id))snapshot.pendingText=null;
-      if(previous?.pendingText?.retry){
-        if(snapshot.pendingText&&snapshot.pendingText.id!==previous.pendingText.id)throw new Error('Finish the pending text message before sending another.');
-        snapshot.pendingText=previous.pendingText;
+      // Composer snapshots can arrive after a receipt. Only explicit Send
+      // intents may add to the outbox. A stale snapshot cannot re-queue text.
+      snapshot.pendingText = previous?.pendingText ?? null;
+      snapshot.textQueue = previous?.textQueue ?? [];
+      if (enqueue && !closedTextIds.includes(enqueue.id)) {
+        if (!validId(enqueue.id) || !enqueue.retry || !enqueue.body.trim() || enqueue.body.length > 5000 ||
+            (enqueue.replyToMessageId && !validId(enqueue.replyToMessageId)))
+          throw new Error("Check your message before sending.");
+        if (!snapshot.pendingText) snapshot.pendingText = enqueue;
+        else if (snapshot.pendingText.id !== enqueue.id && !snapshot.textQueue.some(item => item.id === enqueue.id)) {
+          if (snapshot.textQueue.length >= 39) throw new Error("40 messages are waiting. Reconnect or retry the first message.");
+          snapshot.textQueue.push(enqueue);
+        }
       }
       if (hasConversationDraft(snapshot) || closedTextIds.length) {
         for (const file of [
@@ -295,7 +307,7 @@ export function saveConversationDraft(
   return task;
 }
 /** Atomic metadata changes share the existing draft queue and preserve newer composer/media edits. */
-function changePendingText(account:string,thread:string,messageId:string,retry:PendingText['retry']|null):Promise<void>{
+function changePendingText(account:string,thread:string,messageId:string,retry:PendingText['retry']|null,rejected?:string):Promise<void>{
   const storageKey=key(account,thread);
   const revision=getDeviceCacheRevision();
   const task=(queues.get(storageKey)??Promise.resolve()).catch(()=>undefined).then(async()=>{
@@ -303,14 +315,18 @@ function changePendingText(account:string,thread:string,messageId:string,retry:P
     if(revision!==getDeviceCacheRevision()||!isDeviceCacheOwner(account))return;
     if(!saved||saved.pendingText?.id!==messageId)return;
     if(retry)saved.pendingText={...saved.pendingText,retry};
-    else{saved.pendingText=null;saved.closedTextIds=[...new Set([...(saved.closedTextIds??[]),messageId])].slice(-40);}
+    else{saved.pendingText=saved.textQueue?.shift() ?? null;saved.closedTextIds=[...new Set([...(saved.closedTextIds??[]),messageId])].slice(-40);}
+    if (rejected && saved.pendingText?.retry) {
+      saved.pendingText.retry={...saved.pendingText.retry,blocked:true,error:rejected};
+    }
     await privateDraftStorage.setItem(storageKey,JSON.stringify({...saved,updatedAt:new Date().toISOString()}));
     for(const listener of listeners)listener(account);
     for(const listener of pendingListeners)listener(account);
-    if(!retry)for(const listener of deliveredListeners)listener(account,thread,messageId);
+    if(!retry)for(const listener of deliveredListeners)listener(account,thread,messageId,rejected);
   });
   queues.set(storageKey,task);void task.finally(()=>{if(queues.get(storageKey)===task)queues.delete(storageKey);}).catch(()=>undefined);return task;
 }
+export const rejectPendingText=(account:string,thread:string,messageId:string,reason:string)=>changePendingText(account,thread,messageId,null,reason);
 export const acknowledgePendingText=(account:string,thread:string,messageId:string)=>changePendingText(account,thread,messageId,null);
 export const updatePendingTextRetry=(account:string,thread:string,messageId:string,retry:NonNullable<PendingText['retry']>)=>changePendingText(account,thread,messageId,retry);
 export async function readPendingText(account:string,thread:string):Promise<PendingText|null>{const storageKey=key(account,thread);await queues.get(storageKey)?.catch(()=>undefined);return parse(await privateDraftStorage.getItem(storageKey))?.pendingText??null;}
@@ -321,7 +337,7 @@ export function restoreBlockedText(account:string,thread:string,messageId:string
     if(revision!==getDeviceCacheRevision()||!isDeviceCacheOwner(account))throw new Error('Your session changed. Reopen this draft.');
     if(!saved?.pendingText||saved.pendingText.id!==messageId||!saved.pendingText.retry?.blocked)throw new Error('This text is still being retried or has already been confirmed.');
     if(saved.text!==expectedComposer)throw new Error('Your draft changed. Review it before replacing it.');
-    const body=saved.pendingText.body;saved.pendingText=null;saved.text=body;saved.reply=null;
+    const body=saved.pendingText.body;saved.pendingText=saved.textQueue?.shift() ?? null;saved.text=body;saved.reply=null;
     saved.closedTextIds=[...new Set([...(saved.closedTextIds??[]),messageId])].slice(-40);
     await privateDraftStorage.setItem(storageKey,JSON.stringify({...saved,updatedAt:new Date().toISOString()}));
     for(const listener of listeners)listener(account);for(const listener of pendingListeners)listener(account);return body;
@@ -356,6 +372,7 @@ export async function readDraftSummaries(
     }
     if (!saved || !hasConversationDraft(saved)) continue;
     results[storageKey.slice(accountPrefix.length)] = {
+      sending: !saved.text.trim() && Boolean(saved.pendingText || saved.batches[0]?.status === "sending" || saved.voice?.messageId),
       preview:
         saved.text.trim() ||
         (saved.pendingText?'Pending · '+saved.pendingText.body:'') ||

@@ -207,8 +207,8 @@ export async function readPublicBusiness(
       owner_name: record.owner_name,
       username: record.username,
       profile_image_url:
-        text(details.profileImageUrl) ?? record.profile_image_url,
-      cover_image_url: text(details.coverImageUrl) ?? record.cover_image_url,
+        text(details.profileImageUrl),
+      cover_image_url: text(details.coverImageUrl),
       contact_phone_e164: text(details.phone),
       whatsapp_e164: text(details.whatsapp),
       pickup_location:

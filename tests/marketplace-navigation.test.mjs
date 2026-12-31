@@ -25,6 +25,7 @@ function fixture({width=393,initialCart={},params={},fillRecipient=true,riderEna
  const api=async(path,options)=>{if(path.endsWith('/pickup-hubs'))return{hubs:[]};requests.push({path,body:JSON.parse(options?.body??'{}')});if(path.endsWith('order-quotes')&&quoteError)throw quoteError;if(path.endsWith('order-quotes'))return{quote:{id:randomUUID(),expiresAt:new Date(Date.now()+60000).toISOString(),pricing:{listedItemsKobo:1000000,discountKobo:0,fareKobo:0,cashDueKobo:0,payableKobo:1000000,totalKobo:1000000},fare:null}};if(path.endsWith('/orders'))return{id:randomUUID(),totalKobo:1000000};return{};};
  const router={push:path=>routes.push(path),replace:path=>routes.push(path),back:()=>routes.push('back'),setParams:()=>{}};
  const modules={
+  '@/src/components/creator-access': {WorkspaceButton:'WorkspaceButton'},
   '@/src/components/ongoing-orders-button': {OngoingOrdersButton:"OngoingOrdersButton"},
   'react':react,'react/jsx-runtime':jsx,
   "@/src/components/responsive-input":{ResponsiveInput:"TextInput"},

@@ -1,3 +1,4 @@
+import { WorkspaceButton } from "@/src/components/creator-access";
 import { Pagination } from '@/src/components/pagination';
 import { LEARNING_PAGE_SIZE, learningRows, type PageInfo } from '@/src/lib/pagination';
 import { matchesLearningSearch } from '../../../packages/contracts/src/learning-search';
@@ -672,6 +673,7 @@ export default function TutorialsScreen() {
           <>
             <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",marginBottom:16}}>
               <Text accessibilityRole="header" style={{fontFamily:theme.font.displayStrong,fontSize:29,letterSpacing:-0.7,color:theme.text}}>Tutorials</Text>
+              <WorkspaceButton role="TUTOR"/>
               <Pressable onPress={()=>router.push("/saved-learning")} accessibilityRole="button" accessibilityLabel="My learning library"
                 style={({pressed})=>({flexDirection:"row",alignItems:"center",gap:6,minHeight:44,paddingHorizontal:6,opacity:pressed?0.6:1})}>
                 <Ionicons name="bookmark-outline" size={18} color={theme.accentText}/>

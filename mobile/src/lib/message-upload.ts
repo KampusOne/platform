@@ -13,7 +13,45 @@ type UploadSession = {
   mediaId: string | null;
   chunkBytes: number;
   transport?: "proxy"|"direct";
+  parallelParts?: boolean;
 };
+
+export type UploadStage = "Preparing file" | "Preparing video" | "Starting upload" | "Uploading" | "Checking file" | "Ready" | "Paused" | "Failed";
+type Surface = "message" | "resource" | "tutorial" | "post" | "story";
+type UploadTrace = {
+  revision:number; id:number; stage:UploadStage; at:number; elapsedMs:number;
+  surface:Surface; bytes:number; accepted:number; part:number; attempt:number;
+  transport:"raw" | "proxy" | "direct" | "pending"; status:number;
+};
+// Account-scoped, bounded diagnostics for QA. Never store or emit file names,
+// content, addresses, student IDs, signed links or server upload keys.
+const events: UploadTrace[] = [];
+let traceId = 0;
+export function recentUploadEvents() {
+  return events.filter(row => row.revision === getDeviceCacheRevision()).map(row => ({...row}));
+}
+function transient(error: unknown) {
+  if (error instanceof ApiError)
+    return error.status === 0 || error.status === 408 || error.status >= 500 ||
+      (error.status === 429 && error.code !== 'RATE_LIMITED');
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'TypeError'
+    || /timeout|timed out|network|connection|offline|fetch failed|failed to fetch/i.test(error.message));
+}
+function backoff(attempt:number, signal?:AbortSignal) {
+  return new Promise<void>((resolve,reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort",abort);
+      reject(signal?.reason ?? new Error("Upload cancelled"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort",abort);
+      resolve();
+    }, (300 + Math.random()*150) * 2**attempt);
+    signal?.addEventListener("abort",abort,{once:true});
+    if (signal?.aborted) abort();
+  });
+}
 
 // Selecting a clip starts compression immediately. The composer can be used
 // while it runs. Reuse identical bytes on retries to protect multipart resume.
@@ -95,6 +133,8 @@ export async function uploadMessageFile(
   kind: 'message' | 'resource' | 'tutorial' | 'post' = 'message',
   suppliedUploadId?:string,
   signal?:AbortSignal,
+  onStage?:(stage: UploadStage) => void,
+  surface:Surface=kind,
 ) {
   if(signal?.aborted)throw signal.reason??new Error('Upload cancelled');
   const revision=getDeviceCacheRevision();
@@ -102,6 +142,22 @@ export async function uploadMessageFile(
     if(signal?.aborted)throw signal.reason??new Error("Upload cancelled");
     if(revision!==getDeviceCacheRevision())throw new Error("Your account changed. Choose the file again.");
   }
+  const id = ++traceId, started = Date.now();
+  let sent = 0, total = 0;
+  let transport: UploadTrace["transport"] = "pending";
+  let lastStage: UploadStage | undefined;
+  function record(stage: UploadStage, part=0, attempt=0, status=0) {
+    if (revision !== getDeviceCacheRevision()) return;
+    const at = Date.now();
+    events.push({revision,id,stage,at,elapsedMs:at-started,surface,bytes:total,accepted:sent,part,attempt,transport,status});
+    if (events.length > 250) events.shift();
+    if (stage !== lastStage) {
+      lastStage=stage;
+      onStage?.(stage);
+    }
+  }
+  try {
+  record(file.mimeType.startsWith('video/') ? 'Preparing video' : 'Preparing file');
   const staged = kind === 'message' && file.mimeType === 'video/mp4' ? chatVideos.get(file.uri) : null;
   if (staged && staged.revision === revision) {
     const uri = await staged.prepared;
@@ -117,7 +173,8 @@ export async function uploadMessageFile(
     : new File(file.uri);
   checkOwner();
   const size = source.size;
-  const limit=(kind==='post'?50:kind==='resource'?100:500)*1024*1024;
+  total=size;
+  const limit=(kind==='post'||surface==='story'?50:kind==='resource'?(file.mimeType.startsWith("image/")?8:100):500)*1024*1024;
   if (!size || size > limit) throw new Error(`Choose a file up to ${limit/1024/1024} MB. Compress larger files before attaching them.`);
   const fingerprint = await Crypto.digestStringAsync(
     Crypto.CryptoDigestAlgorithm.SHA256,
@@ -133,13 +190,17 @@ export async function uploadMessageFile(
     checkOwner();
     if (bytes.byteLength !== size) throw new Error("The file changed. Attach it again.");
     const name = encodeURIComponent(file.name.slice(0,180));
+    transport='raw';
+    record('Uploading');
     const result = await api<{ id: string; private: boolean; kind: string }>("/v1/media?kind=message&name="+name, {
       method:"POST", body:bytes, headers:{"Content-Type": file.mimeType || "application/octet-stream"},
-      signal:signal ?? null, timeoutMs:60_000, onUploadProgress:onProgress,
+      signal:signal ?? null, timeoutMs:60_000, onUploadProgress:ratio => { if (ratio>=1 && !signal?.aborted) record('Checking file'); },
     });
     checkOwner();
     if (!result.id || result.kind !== "message" || result.private !== true)
       throw new Error("Could not confirm private upload. Attach the file again.");
+    sent=size;
+    record('Ready',0,0,200);
     onProgress(1);
     return result.id;
   }
@@ -149,11 +210,23 @@ export async function uploadMessageFile(
     // just because the device could not clear its resume token.
     if(!suppliedUploadId && (kind==="message"||kind==="post"))
       await withRequestDeadline(()=>AsyncStorage.removeItem(key),3000,signal).catch(()=>{});
-    checkOwner();onProgress(1);
+    checkOwner();sent=size;record('Ready',0,0,200);onProgress(1);
+  }
+  async function retryRequest<T>(request: (attempt:number)=>Promise<T>) {
+    for (let attempt=0;;attempt++) {
+      checkOwner();
+      try { return await request(attempt); }
+      catch (error) {
+        checkOwner();
+        if (attempt>=2 || !transient(error)) throw error;
+        await backoff(attempt,signal);
+      }
+    }
   }
   async function start(uploadId:string){
     checkOwner();
     return api<UploadSession>("/v1/media/message-uploads", {
+      timeoutMs: 20_000,
       method:"POST", signal:signal??null,
       body:JSON.stringify({uploadId, name:file.name.slice(0,180),type:file.mimeType,size,kind}),
     });
@@ -161,7 +234,8 @@ export async function uploadMessageFile(
   let uploadId=savedId??Crypto.randomUUID();
   if(!savedId)await storeId(uploadId);
   let session:UploadSession;
-  try{session=await start(uploadId)}
+  record('Starting upload');
+  try{session=await retryRequest(() => start(uploadId))}
   catch(error){
     // An expired incomplete reservation conflicts on its old ID permanently.
     // Rotate only our own cached key, never a caller's message idempotency ID.
@@ -169,6 +243,7 @@ export async function uploadMessageFile(
     checkOwner();uploadId=Crypto.randomUUID();await storeId(uploadId);session=await start(uploadId);
   }
   checkOwner();
+  transport=session.transport ?? 'proxy';
   if (session.status === 'COMPLETE' && session.mediaId) {
     await finish();
     return session.mediaId;
@@ -180,77 +255,117 @@ export async function uploadMessageFile(
   let handle: FileHandle | null = null;
   try {
     if (Platform.OS !== 'web') handle = (source as File).open(FileMode.ReadOnly);
-    let sent = 0;
     const count = Math.ceil(size / session.chunkBytes);
-    const inFlight = new Map<number,number>();
-    function report() {
-      onProgress(Math.min(0.995,(sent + [...inFlight.values()].reduce((x,y)=>x+y,0))/size));
+    const pending:number[] = [];
+    for (let part=1; part<=count; part++) {
+      const partSize = Math.min(session.chunkBytes, size-(part-1)*session.chunkBytes);
+      if (session.parts?.[String(part)]?.size === partSize) sent+=partSize;
+      else pending.push(part);
     }
+    // In-flight socket writes are not accepted bytes. Completion and publication
+    // have separate stages. Never leave a fake near-100% progress value.
+    function report(part:number, attempt=0) {
+      record(sent===size?'Checking file':'Uploading',part,attempt,part?200:0);
+      if (sent<size) onProgress(sent/size);
+    }
+    report(0);
     async function sendPart(part: number) {
       checkOwner();
-      const start = (part - 1) * session.chunkBytes;
-      const partSize = Math.min(size, start + session.chunkBytes) - start;
-      if (session.parts?.[String(part)]?.size === partSize) {
-        sent += partSize;
-        report();
-        return;
-      }
+      const offset = (part - 1) * session.chunkBytes;
+      const partSize = Math.min(size, offset + session.chunkBytes) - offset;
       let bytes: ArrayBuffer;
       if (handle) {
         // File.slice() reads the entire native file through bytesSync(). A file
         // handle keeps memory bounded to this chunk, including for large videos.
-        handle.offset = start;
+        handle.offset = offset;
         const chunk = handle.readBytes(partSize);
         if (chunk.byteLength !== partSize) throw new Error('The file changed while uploading. Choose it again.');
-        bytes = chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
+        // Most native reads already own the entire buffer. Slice only views
+        // whose backing storage includes unrelated bytes outside the part.
+        bytes = chunk.byteOffset===0 && chunk.byteLength===chunk.buffer.byteLength
+          ? chunk.buffer : chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
       } else {
-        bytes = await withRequestDeadline(()=> (source as Blob).slice(start,start+partSize).arrayBuffer(),20000,signal);
+        bytes = await withRequestDeadline(()=> (source as Blob).slice(offset,offset+partSize).arrayBuffer(),20000,signal);
       }
-      const updateProgress = (ratio: number) => {
-        if (Number.isFinite(ratio) && !signal?.aborted && revision===getDeviceCacheRevision()) {
-          inFlight.set(part, Math.max(inFlight.get(part) ?? 0, Math.min(1,ratio) * partSize));
-          report();
-        }
-      };
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      // Keep the native XHR transfer path but never count socket progress
+      // before the Worker/R2 acknowledges the exact part.
+      const inFlight = () => {};
+      let attempt = 0;
+      for (;;) {
         try {
           checkOwner();
           if(session.transport==='direct'){
             const signed=await api<{url:string;headers:Record<string,string>}>(`/v1/media/message-uploads/${session.id}/parts/${part}/url`,{method:'POST',signal:signal??null});
             checkOwner();
-            await withRequestDeadline(transferSignal=>putSignedPart(signed,bytes,updateProgress,transferSignal),120_000,signal);
+            await withRequestDeadline(transferSignal=>putSignedPart(signed,bytes,inFlight,transferSignal),120_000,signal);
             checkOwner();
             await api(`/v1/media/message-uploads/${session.id}/parts/${part}/confirm`,{method:'POST',signal:signal??null});
           }else{
-            await api(`/v1/media/message-uploads/${session.id}/parts/${part}`,{method:'PUT',signal:signal??null,body:bytes,headers:{'Content-Type':'application/octet-stream'},timeoutMs:120_000,onUploadProgress: updateProgress});
+            await api(`/v1/media/message-uploads/${session.id}/parts/${part}`,{method:'PUT',signal:signal??null,body:bytes,headers:{'Content-Type':'application/octet-stream'},timeoutMs:120_000,onUploadProgress:inFlight});
           }
           break;
         } catch (error) {
           checkOwner();
-          if (signal?.aborted || attempt === 2 || error instanceof ApiError && error.status>=400 && error.status<500 && error.status!==429) throw error;
-          await new Promise<void>((resolve,reject)=>{const abort=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);reject(signal?.reason??new Error('Upload cancelled'));};const timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},500*2**attempt);signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();});
+          const expiredSignature = session.transport==='direct' && error instanceof ApiError &&
+            error.status===403 && error.code==='UPLOAD_FAILED';
+          record('Uploading',part,attempt,error instanceof ApiError?error.status:0);
+          if (attempt>=2 || (!expiredSignature && !transient(error))) throw error;
+          await backoff(attempt++,signal);
+          // A lost receipt must not force another 5 MiB PUT. Direct resumes
+          // query R2's part list. Never switch the transport on this ID.
+          const fresh = await retryRequest(()=>start(uploadId));
+          checkOwner();
+          if (fresh.id!==session.id || fresh.transport!==session.transport || fresh.chunkBytes!==session.chunkBytes)
+            throw new Error("Your upload changed. Retry to check the file.");
+          if (fresh.status==='COMPLETE'||fresh.parts?.[String(part)]?.size===partSize) break;
         }
       }
       checkOwner();
-      inFlight.delete(part);
       sent += partSize;
-      report();
+      report(part, attempt);
     }
-    // Reads from the shared native handle are synchronous and bounded to
-    // one part. Wait for both uploads to settle before retrying or closing it.
-    for (let part = 1; part <= count; part += 2) {
-      const batch = [sendPart(part)];
-      if (part < count) batch.push(sendPart(part+1));
-      const results = await Promise.allSettled(batch);
-      for (const r of results) if (r.status === 'rejected') throw r.reason;
+    // Old proxy Workers require the MIME stored by part 1 before later PUTs.
+    // A capable Worker accepts out-of-order parts, including a short tail.
+    if (pending[0]===1 && transport==='proxy' && !session.parallelParts) {
+      await sendPart(1);
+      pending.shift();
     }
+    const network = typeof navigator !== "undefined"
+      ? (navigator as {connection?:{effectiveType?:string;saveData?:boolean}}).connection : undefined;
+    const width = network?.saveData || /2g|3g/.test(network?.effectiveType ?? "") ? 1 : 2;
+    // Keep both slots useful when one part is slow. A failed lane blocks new
+    // assignments, but let outstanding readers settle before closing the file.
+    let cursor=0, halted=false;
+    async function lane() {
+      while (!halted && cursor<pending.length) {
+        const part=pending[cursor++]!;
+        try { await sendPart(part); }
+        catch (error) { halted=true; throw error; }
+      }
+    }
+    const results=await Promise.allSettled(Array.from({length:Math.min(width,pending.length)},()=>lane()));
+    for (const result of results) if (result.status==="rejected") throw result.reason;
     checkOwner();
-    const result = await api<{ id: string }>(`/v1/media/message-uploads/${session.id}/complete`, { method: 'POST',signal:signal??null, timeoutMs: 60_000 });
+    const result = await retryRequest(async attempt => {
+      record("Checking file",0,attempt);
+      if (attempt) {
+        const receipt=await start(uploadId);
+        checkOwner();
+        if (receipt.status==="COMPLETE" && receipt.mediaId) return {id:receipt.mediaId};
+      }
+      return api<{id:string}>(`/v1/media/message-uploads/${session.id}/complete`,{
+        method:'POST',signal:signal??null,timeoutMs:60_000
+      });
+    });
     if(!result?.id) throw Error("Could not confirm your upload. Retry to resume.");
     await finish();
     return result.id;
   } finally {
     try { handle?.close(); } catch { /* The OS may already have closed the file. */ }
+  }
+  } catch (error) {
+    record(signal?.aborted || transient(error) ? 'Paused' : 'Failed',0,0,error instanceof ApiError ? error.status : 0);
+    throw error;
   }
 }
 

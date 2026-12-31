@@ -1,0 +1,67 @@
+KampusOne campus atlas · Nigeria · 30 December 2026
+
+Coordinates are longitude, latitude in WGS84. A campus outline is an OpenStreetMap
+feature, not a surveyed or university-certified boundary. A campus area is a search
+point. An area preview is a town or region only. Nearby places may be off campus.
+Where an editor has confirmed a position, follow the published KampusOne directory.
+
+Campus outlines, buildings, roads and OSM points of interest
+© OpenStreetMap contributors. Open Database License 1.0 (ODbL).
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+UNIBEN also includes OSM shapes from KampusOne’s 2026-10-01 extract.
+Nigeria extract from Geofabrik, 2026-12-30
+https://download.geofabrik.de/africa/nigeria.html
+Selected and filtered by campus or search radius. Path segments are clipped at
+existing vertices. Buildings and attributes were simplified for offline use.
+The adapted OSM database is available on the same ODbL terms, as the packed
+campus-atlas.json file distributed with this app. In each branch detail array
+w and n identify OpenStreetMap ways and nodes. OSM tiles are not redistributed.
+
+The school directory and reviewed locations come from KampusOne and Mapkap.
+Place search centres include Wikidata (CC0), GeoNames (CC BY 4.0, rounded
+country-file coordinates), and Overture Maps Foundation Places 2026-12-16.0.
+Every anchor carries a source URL. Overture points marked v carry the Places ID.
+These records are approximate and not verified by the university.
+https://www.wikidata.org/wiki/Wikidata:Licensing
+https://www.geonames.org/
+https://creativecommons.org/licenses/by/4.0/
+https://overturemaps.org/
+Overture Places from Meta under the following licence.
+https://cdla.dev/permissive-2-0/
+
+Community Data License Agreement - Permissive - Version 2.0
+
+This is the Community Data License Agreement - Permissive, Version 2.0 (the "agreement"). Data Provider(s) and Data Recipient(s) agree as follows:
+
+1. Provision of the Data
+
+1.1. A Data Recipient may use, modify, and share the Data made available by Data Provider(s) under this agreement if that Data Recipient follows the terms of this agreement.
+
+1.2. This agreement does not impose any restriction on a Data Recipient's use, modification, or sharing of any portions of the Data that are in the public domain or that may be used, modified, or shared under any other legal exception or limitation.
+
+2. Conditions for Sharing Data
+
+2.1. A Data Recipient may share Data, with or without modifications, so long as the Data Recipient makes available the text of this agreement with the shared Data.
+
+3. No Restrictions on Results
+
+3.1. This agreement does not impose any restriction or obligations with respect to the use, modification, or sharing of Results.
+
+4. No Warranty; Limitation of Liability
+
+4.1. All Data Recipients receive the Data subject to the following terms:
+
+THE DATA IS PROVIDED ON AN "AS IS" BASIS, WITHOUT REPRESENTATIONS, WARRANTIES OR CONDITIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED INCLUDING, WITHOUT LIMITATION, ANY WARRANTIES OR CONDITIONS OF TITLE, NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+
+NO DATA PROVIDER SHALL HAVE ANY LIABILITY FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING WITHOUT LIMITATION LOST PROFITS), HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE DATA OR RESULTS, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+5. Definitions
+
+5.1. "Data" means the material received by a Data Recipient under this agreement.
+
+5.2. "Data Provider" means any person who is the source of Data provided under this agreement and in reliance on a Data Recipient's agreement to its terms.
+
+5.3. "Data Recipient" means any person who receives Data directly or indirectly from a Data Provider and agrees to the terms of this agreement.
+
+5.4. "Results" means any outcome obtained by computational analysis of Data, including for example machine learning models and models' insights.

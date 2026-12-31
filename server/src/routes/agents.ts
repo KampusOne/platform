@@ -1,3 +1,6 @@
+import { deliveryPinRoutes } from "./delivery-pins";
+import { tryAutomaticPayout } from "../lib/express-payout";
+import { creatorRoutes } from "./creator";
 import { requireVendorPickup } from '../lib/vendor-pickup';
 import { collectionReference, paymentReturnUrl } from '../lib/collection-provider';
 import {requireAgentRoleAccess, type AgentRoleProfile} from '../lib/agent-access';
@@ -60,6 +63,8 @@ export const agentRoutes = new Hono<{
 // Reuse only the authorization performed for this exact request.
 const requestAgentProfiles = new WeakMap<Context, { userId: string; role: string; profile: AgentRoleProfile }>();
 agentRoutes.use("/*", requireAuth);
+agentRoutes.route("/creator",creatorRoutes);
+agentRoutes.route("/delivery-pins",deliveryPinRoutes);
 agentRoutes.use('/*',async(c,next)=>{
   const user=currentUser(c),path=c.req.path.replace(/^\/(?:v1\/)?agents\//,'').replace(/^\//,''),write=!['GET','HEAD'].includes(c.req.method);
   const role=/^(?:tutorial|tutorials|learning-publish)/.test(path)?'TUTOR':/^(?:products|product-categories|storefront|orders|analytics)/.test(path)?'VENDOR':/^(?:deliveries|rider-)/.test(path)?'RIDER':null;
@@ -110,7 +115,7 @@ async function approvedProfile(
   return profile;
 }
 
-async function operationalVendorProfile(env: Bindings, userId: string) {
+async function operationalVendorProfile(env: Bindings, userId: string, universityId:string|null) {
   const result = await database(env).execute<{
     id: string;
     university_id: string;
@@ -120,7 +125,7 @@ async function operationalVendorProfile(env: Bindings, userId: string) {
     from public.agent_profiles profiles
     left join public.vendor_storefronts storefronts
       on storefronts.vendor_profile_id = profiles.id
-    where profiles.user_id = ${userId}::uuid
+    where profiles.user_id = ${userId}::uuid and profiles.university_id=${universityId}::uuid
       and profiles.agent_type = 'VENDOR'
       and (profiles.status = 'ACTIVE' or profiles.status='PAUSED' and profiles.suspension_ends_at>now())
     limit 1
@@ -616,7 +621,7 @@ agentRoutes.post('/learning-publish',async c=>{
  if(new Set(ids).size!==ids.length)throw new AppError(400,'BAD_REQUEST','Choose each file once.');
  const media=await database(c.env).execute<{id:string;content_type:string}>(sql`select id,content_type from public.media_objects where id in(${sql.join(ids.map(id=>sql`${id}::uuid`),sql`,`)}) and owner_user_id=${user.id}::uuid and institution_id=${user.universityId}::uuid and kind='resource' and deleted_at is null`);
  if(media.rows.length!==ids.length||media.rows.some(m=>data.resourceType==='VIDEO'?!m.content_type.startsWith('video/'):data.resourceType==='AUDIOBOOK'?!m.content_type.startsWith('audio/'):!['application/pdf','image/jpeg','image/png','image/webp'].includes(m.content_type)))throw new AppError(400,'BAD_REQUEST','Wait for all files to upload, and choose files of the selected type.');
- const result=firstRow(await database(c.env).execute<{id:string}>(sql`insert into public.tutorial_resources(id,university_id,tutor_profile_id,course_code,title,description,resource_type,access_model,price_kobo,publisher_name,publisher_verified,media_object_id,file_url,status,cover_url,subject,client_request_id,parts,publish_fingerprint,submitted_at,updated_at) select ${crypto.randomUUID()}::uuid,${profile.university_id}::uuid,id,${data.courseCode.toUpperCase()},${data.title},${data.description},${data.resourceType},${data.accessModel},${data.priceKobo},display_name,true,${ids[0]}::uuid,null,'PUBLISHED',${data.coverUrl??null},${data.subject},${data.requestId}::uuid,${JSON.stringify(data.parts)}::jsonb,${fingerprint},now(),now() from public.agent_profiles where id=${profile.id}::uuid and status='ACTIVE' on conflict(tutor_profile_id,client_request_id) where client_request_id is not null do nothing returning id`));
+ const result=firstRow(await database(c.env).execute<{id:string}>(sql`insert into public.tutorial_resources(id,university_id,tutor_profile_id,course_code,title,description,resource_type,access_model,price_kobo,publisher_name,publisher_verified,media_object_id,file_url,status,cover_url,subject,client_request_id,parts,publish_fingerprint,submitted_at,updated_at) select ${crypto.randomUUID()}::uuid,${profile.university_id}::uuid,id,${data.courseCode.toUpperCase()},${data.title},${data.description},${data.resourceType},${data.accessModel},${data.priceKobo},display_name,verified_at is not null,${ids[0]}::uuid,null,'PUBLISHED',${data.coverUrl??null},${data.subject},${data.requestId}::uuid,${JSON.stringify(data.parts)}::jsonb,${fingerprint},now(),now() from public.agent_profiles where id=${profile.id}::uuid and status='ACTIVE' on conflict(tutor_profile_id,client_request_id) where client_request_id is not null do nothing returning id`));
  if(!result)throw new AppError(409,'CONFLICT','This publishing attempt is already saved. Refresh your dashboard.');
  return c.json({id:result.id,status:'PUBLISHED'},201);
 });
@@ -699,7 +704,7 @@ agentRoutes.post("/tutorial-resources", async (context) => {
       ${parsed.data.resourceType}, ${parsed.data.accessModel}, ${parsed.data.priceKobo},
       ${parsed.data.levelCode ?? null}, ${parsed.data.batchLabel ?? null},
       (select display_name from public.agent_profiles where id = ${profile.id}::uuid),
-      true, ${parsed.data.previewText ?? null}, ${fileUrl},
+      (select verified_at is not null from public.agent_profiles where id=${profile.id}::uuid), ${parsed.data.previewText ?? null}, ${fileUrl},
       ${parsed.data.pageCount ?? null}, ${parsed.data.durationSeconds ?? null}${context.env.UNIFIED_SCHEMA_READY === "true" ? sql`,${parsed.data.mediaId}::uuid` : sql``}
     )
   `);
@@ -989,7 +994,7 @@ agentRoutes.put("/storefront", async (context) => {
     pickupPlaceId: "Campus map point", pickupInstructions: "Pickup instructions",
     openingHours: "Opening hours", defaultPreparationMinutes: "Preparation time",
   });
-  const profile = await operationalVendorProfile(context.env, user.id);
+  const profile = await operationalVendorProfile(context.env, user.id,user.universityId);
   if(data.pickupPlaceId)await mappedDeliveryPoint(context.env,profile.university_id,data.pickupPlaceId);
   const result = await database(context.env).execute<{
     vendor_profile_id: string;
@@ -1057,7 +1062,7 @@ agentRoutes.patch("/storefront/status", async (context) => {
   if (!parsed.success) {
     throw new AppError(400, "BAD_REQUEST", "Choose a valid storefront action.");
   }
-  const profile = await operationalVendorProfile(context.env, user.id);
+  const profile = await operationalVendorProfile(context.env, user.id,user.universityId);
   const result = await database(context.env).execute<{
     vendor_profile_id: string;
     university_id: string;
@@ -1133,7 +1138,7 @@ agentRoutes.get("/products", async (context) => {
 });
 
 agentRoutes.get('/products/price-preview',async c=>{
- const profile=await operationalVendorProfile(c.env,currentUser(c).id),price=Number(c.req.query('priceKobo'));
+ const profile=await operationalVendorProfile(c.env,currentUser(c).id,currentUser(c).universityId),price=Number(c.req.query('priceKobo'));
  if(!Number.isSafeInteger(price)||price<0||price>100_000_000)throw new AppError(400,'BAD_REQUEST','Enter a whole kobo price.');
  const policy=await approvedCommercePolicy(c.env,profile.university_id,'STORE');
  if(!policy)return c.json({ready:false,message:"Checkout pricing is temporarily unavailable. You can still upload this product."});
@@ -1154,7 +1159,7 @@ agentRoutes.post("/products", async (context) => {
       "BAD_REQUEST",
       "Check the product details and try again.",
     );
-  const profile = await operationalVendorProfile(context.env, user.id);
+  const profile = await operationalVendorProfile(context.env, user.id,user.universityId);
   await requireVendorPickup(context.env, profile.id, profile.university_id);
   if(parsed.data.pricingPolicyId){const policy=await approvedCommercePolicy(context.env,profile.university_id,'STORE');if(!policy||policy.id!==parsed.data.pricingPolicyId)throw new AppError(409,'CONFLICT','Marketplace rates changed. Recalculate the rates before uploading your product.');}
   const categoryResult = await database(context.env).execute<{
@@ -1230,7 +1235,7 @@ agentRoutes.put("/products/:id", async (context) => {
       "BAD_REQUEST",
       "Check the product details and try again.",
     );
-  const profile = await operationalVendorProfile(context.env, user.id);
+  const profile = await operationalVendorProfile(context.env, user.id,user.universityId);
   await requireVendorPickup(context.env, profile.id, profile.university_id);
   const categoryResult = await database(context.env).execute<{
     id: string;
@@ -1305,7 +1310,7 @@ agentRoutes.patch("/products/:id/stock", async (context) => {
   const parsed = vendorProductStockSchema.safeParse(await body(context));
   if (!parsed.success)
     throw new AppError(400, "BAD_REQUEST", "Enter a valid stock quantity.");
-  const profile = await operationalVendorProfile(context.env, user.id);
+  const profile = await operationalVendorProfile(context.env, user.id,user.universityId);
   const existingResult = await database(context.env).execute<{
     id: string;
     university_id: string;
@@ -1378,7 +1383,7 @@ agentRoutes.patch("/products/:id/status", async (context) => {
   if (!parsed.success)
     throw new AppError(400, "BAD_REQUEST", "Choose a valid product status.");
   const targetStatus=parsed.data.status==='SUBMITTED'?'PUBLISHED':parsed.data.status;
-  const profile=await operationalVendorProfile(context.env, user.id);
+  const profile=await operationalVendorProfile(context.env, user.id,user.universityId);
   if (targetStatus === 'PUBLISHED') await requireVendorPickup(context.env, profile.id, profile.university_id);
   const result = await database(context.env).execute<{
     id: string;
@@ -2102,15 +2107,16 @@ agentRoutes.post('/payout-quote',async c=>{
  return c.json({quote:await quotePayout(c.env,currentUser(c),data)});
 });
 agentRoutes.post('/payouts',async c=>{
- await requireLedgerPayouts(c.env);const user=currentUser(c),data=await input(c,payoutRequestSchema);
- const quote=firstRow(await database(c.env).execute<{agent_profile_id:string;amount_kobo:number;payout_commission_kobo:number;bank_net_kobo:number}>(sql`select agent_profile_id,amount_kobo,payout_commission_kobo,bank_net_kobo from app_private.agent_payout_quotes
+ await requireLedgerPayouts(c.env);const user=currentUser(c),data=await input(c,payoutRequestSchema.extend({collectionId:z.string().uuid().optional()}));
+ const quote=firstRow(await database(c.env).execute<{agent_profile_id:string;amount_kobo:number;payout_commission_kobo:number;bank_net_kobo:number;collection_id:string|null}>(sql`select agent_profile_id,amount_kobo,payout_commission_kobo,bank_net_kobo,to_jsonb(q)->>'collection_id' as collection_id from app_private.agent_payout_quotes q
   where id=${data.quoteId}::uuid and user_id=${user.id}::uuid and university_id=${user.universityId}::uuid`));
- if(!quote||quote.agent_profile_id!==data.agentProfileId||Number(quote.amount_kobo)!==data.amountKobo)throw new AppError(409,'CONFLICT','The withdrawal details changed. Review a new quote.');
- if(Number(quote.payout_commission_kobo)>0&&(data.expectedCommissionKobo!==Number(quote.payout_commission_kobo)||data.expectedBankNetKobo!==Number(quote.bank_net_kobo)))throw new AppError(409,'CONFLICT','Review and accept the withdrawal commission and bank amount in the latest app before requesting this payout.');
+ if(!quote||quote.collection_id!==(data.collectionId??null)||quote.agent_profile_id!==data.agentProfileId||Number(quote.amount_kobo)!==data.amountKobo)throw new AppError(409,'CONFLICT','The withdrawal details changed. Review a new quote.');
+ if((data.collectionId||Number(quote.payout_commission_kobo)>0)&&(data.expectedCommissionKobo!==Number(quote.payout_commission_kobo)||data.expectedBankNetKobo!==Number(quote.bank_net_kobo)))throw new AppError(409,'CONFLICT','Review and accept the withdrawal commission and bank amount in the latest app before requesting this payout.');
  await payoutRate(c.env,user.id,'PAYOUT_REQUEST',20);
  let payoutId:string;
  try{payoutId=firstRow(await database(c.env).execute<{id:string}>(sql`select app_private.create_ledger_payout(${data.quoteId}::uuid,${user.id}::uuid,${user.universityId}::uuid,${data.requestId}::uuid) as id`))!.id;}
  catch(e){payoutError(e);}
+ if(user.universityId)await tryAutomaticPayout(c.env,payoutId,user.id,user.universityId,c.get("requestId"));
  const payout=firstRow(await database(c.env).execute(sql`select id,status,amount_kobo,provider_reference from public.payout_requests where id=${payoutId}::uuid`));
  await recordAudit(c.env,{actorUserId:user.id,universityId:user.universityId,action:'payout.requested',targetType:'payout_request',targetId:payoutId,requestId:c.get('requestId'),metadata:{quoteId:data.quoteId,amountKobo:data.amountKobo}});
  return c.json(payout,201);

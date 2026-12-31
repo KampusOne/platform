@@ -24,7 +24,7 @@ export function assessApplication(snapshot:Snapshot){
  if(age>=16&&age<18&&!snapshot.guardian_consent_at)add('GUARDIAN_REVIEW','Independent guardian consent still requires human review.','guardian_consent_at');
  if(snapshot.is_student&&(!snapshot.matric_number||!snapshot.department))add('STUDENT_DETAILS_INCOMPLETE','The student matriculation or department detail is missing.','matric_number','department');
  const documents=snapshot.documents??[];
- const evidence=[['identity_document_id',snapshot.identity_document_id],['portrait_document_id',snapshot.portrait_document_id],...(snapshot.is_student?[['student_document_id',snapshot.student_document_id]]:[])] as [string,string|null][];
+ const evidence=(String(snapshot.role_details?.intakeVersion)==='3' ? (snapshot.is_student?[['student_document_id',snapshot.student_document_id]]:[['identity_document_id',snapshot.identity_document_id]]) : [['identity_document_id',snapshot.identity_document_id],['portrait_document_id',snapshot.portrait_document_id],...(snapshot.is_student?[['student_document_id',snapshot.student_document_id]]:[])]) as [string,string|null][];
  const rider=Array.isArray(snapshot.role_details?.riderDocumentIds)?snapshot.role_details!.riderDocumentIds as string[]:[];
  if(snapshot.agent_type==='RIDER')rider.forEach((value,index)=>evidence.push(['riderDocumentIds.'+index,value]));
  if(new Set(evidence.map(x=>x[1]).filter(Boolean)).size!==evidence.filter(x=>x[1]).length)add('DUPLICATE_EVIDENCE','The same file is used for different evidence requirements.','documents');

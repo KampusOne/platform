@@ -27,13 +27,26 @@ export function StoryQuote({ id, mine }: { id: string; mine: boolean }) {
   const detail = snapshot?.id === id ? snapshot.value : undefined;
   const thumbnail = useReplayUri(detail?.photoUrl ?? "", "image", !!detail?.photoUrl && !detail.video,
     detail ? expiresLocally(detail, detail.expiresAt ?? "") : 0);
-  const ink = mine ? "#ffffff" : theme.text;
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: 10, overflow: "hidden", padding: 8, borderLeftWidth: 3, borderLeftColor: mine ? "#ffdcc0" : theme.accentText, backgroundColor: mine ? "#00000022" : theme.surfaceMuted, borderRadius: 9, marginBottom: 5, maxWidth: 220 }}>
-    <View style={{ flexShrink: 1, gap: 3 }}>
-      <Text style={{ color: ink, fontFamily: theme.font.bold, fontSize: 12 }}>{mine ? "Replied to story" : "Your story"}</Text>
-      <Text numberOfLines={2} style={{ color: ink, opacity: 0.86, fontFamily: theme.font.body, fontSize: 12 }}>{detail === null ? "Story unavailable" : detail?.body || (detail?.video ? "Video" : detail?.photoUrl ? "Photo" : "Story")}</Text>
+  return (
+    <View
+      style={{flexDirection:"row",alignItems:"center",gap:10,padding:9,paddingLeft:12,
+        borderRadius:16,marginBottom:3,maxWidth:260,backgroundColor:theme.surfaceRaised,borderWidth:1,borderColor:theme.border,borderLeftWidth:4,borderLeftColor:theme.brand}}
+    >
+      <View style={{flexShrink:1,gap:4}}>
+        <View style={{flexDirection:"row",alignItems:"center",gap:5}}>
+          <Ionicons name="arrow-undo" size={14} color={theme.accentText}/>
+          <Text style={{color:theme.accentText,fontFamily:theme.font.semibold,fontSize:12}}>
+            {mine ? "You replied to their story" : "Replied to your story"}
+          </Text>
+        </View>
+        <Text numberOfLines={2} style={{color:theme.text,fontFamily:theme.font.body,fontSize:13,lineHeight:18}}>
+          {detail === null ? "Story unavailable" : detail?.body || (detail?.video ? "Video" : detail?.photoUrl ? "Photo" : "Story")}
+        </Text>
+      </View>
+      {thumbnail && !detail?.video ? <Image source={{uri:thumbnail}} style={{width:40,height:50,borderRadius:10}} /> :
+        <View style={{width:36,height:42,borderRadius:10,alignItems:"center",justifyContent:"center",backgroundColor:theme.surfaceMuted}}>
+          <Ionicons color={theme.accentText} name={detail?.video ? "videocam-outline" : "albums-outline"} size={18}/>
+        </View>}
     </View>
-    {thumbnail && !detail?.video ? <Image source={{ uri: thumbnail }} style={{ width: 42, height: 42, borderRadius: 6 }} /> :
-      <Ionicons color={ink} name={detail?.video ? "videocam-outline" : "albums-outline"} size={18} />}
-  </View>;
+  );
 }

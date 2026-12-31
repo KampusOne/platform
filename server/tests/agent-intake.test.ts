@@ -61,14 +61,14 @@ const form = {
   birthDate: "2000-01-01",
   isStudent: false,
   identityDocumentId: identity,
-  portraitDocumentId: portrait,
-  businessDocumentIds: [evidence],
+
+  businessDocumentIds: [],
   businessCategories: ["Restaurant"],
   campusPermission: "REVIEW",
   nin: "10000000001",
   clientRequestId: crypto.randomUUID(),
   publishContacts: false,
-  portraitSource: "CAMERA",
+
 };
 async function request(
   path: string,
@@ -109,6 +109,9 @@ beforeAll(async () => {
         "utf8",
       ),
     );
+  const review=readFileSync(new URL("../../database/neon/migrations/20261231140002_identity_review.sql",import.meta.url),"utf8");
+  // Tests the full intake and reviewer API without the separate transfer stack.
+  await db.exec(review.slice(0,review.indexOf("create or replace function app_private.payout_identity_eligible"))+"commit;");
   for (const [i, id] of [school, otherSchool].entries())
     await db.query(
       "insert into public.universities(id,name,slug,updated_at)values($1,$2,$3,now())",
@@ -247,7 +250,7 @@ describe("private encrypted agent intake", () => {
       400,
     );
   });
-  it("rejects missing NIN, missing business proof and documents owned by another applicant", async () => {
+  it("rejects missing NIN, missing ID and documents owned by another applicant", async () => {
     await result(
       await request("/applications", owner, "POST", {
         ...form,
@@ -258,7 +261,7 @@ describe("private encrypted agent intake", () => {
     await result(
       await request("/applications", owner, "POST", {
         ...form,
-        businessDocumentIds: [],
+        identityDocumentId: undefined,
       }),
       400,
     );
@@ -275,7 +278,7 @@ describe("private encrypted agent intake", () => {
     env.KYC_ENCRYPTION_KEY = key;
   });
   let applicationId: string;
-  it("accepts school/business proof without CAC and deduplicates a retried submission and receipt", async () => {
+  it("accepts an identity document without a portrait and deduplicates a retried submission and receipt", async () => {
     const responses = await Promise.all([
       request("/applications", owner, "POST", form),
       request("/applications", owner, "POST", form),
@@ -445,7 +448,7 @@ describe("private encrypted agent intake", () => {
     expect(docs.details.identity_submission.verified).toBe(true);
     await db.query(
       "update public.media_objects set deleted_at=now() where id=$1",
-      [evidence],
+      [identity],
     );
     await result(
       await request(
@@ -454,14 +457,14 @@ describe("private encrypted agent intake", () => {
         "POST",
         {
           decision: "APPROVED",
-          note: "Must fail without the current business evidence.",
+          note: "Must fail without the current identity document.",
         },
       ),
       409,
     );
     await db.query(
       "update public.media_objects set deleted_at=null where id=$1",
-      [evidence],
+      [identity],
     );
     await expect(
       db.query(
@@ -476,7 +479,7 @@ describe("private encrypted agent intake", () => {
         "POST",
         {
           decision: "APPROVED",
-          note: "Identity, photograph and business evidence reviewed.",
+          note: "Identity and business details reviewed.",
         },
       ),
     );

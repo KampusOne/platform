@@ -44,6 +44,15 @@ async function expireCommerce(env: Bindings) {
 async function tidy(env: Bindings) {
   await batch(env, [
     sql`delete from app_private.chat_presence where expires_at < now()`,
+    // The rider read enforces expiry immediately. Sweep even without new orders.
+    sql`do $$ begin
+      if to_regclass('app_private.delivery_pins') is not null then
+        delete from app_private.delivery_pins where job_id in (
+          select job_id from app_private.delivery_pins where expires_at<=now()
+          order by expires_at limit 1000 for update skip locked
+        );
+      end if;
+    end $$`,
     sql`update public.student_alarms set enabled=false,updated_at=now() where enabled and cardinality(days)=0 and fires_at<=now()`,
     sql`select app_private.cleanup_request_rate_limits() as deleted`,
     sql`delete from app_private.noah_slack_events where received_at < now() - interval '2 days'`,
@@ -127,7 +136,7 @@ export function upkeepJobs(env: Bindings, scheduledTime: number): Jobs {
     "noah.content": () => sweepContent(env),
     "noah.digest": () => queueDigest(env, scheduledTime),
     "noah.slack": () => watchSlack(env),
-    ...(minute < 5 ? { "noah.news": () => newsHour(env, scheduledTime) } : {}),
+    "noah.news": () => newsHour(env, scheduledTime),
     ...(minute === 10 && env.UNIFIED_SCHEMA_READY === "true" ? { "kira.retention": () => database(env).execute(retentionStatement) } : {}),
     ...(minute === 15 && env.KIRA_LESSON_JOBS === "true" ? { "kira.lessons_expiry": () => expireLessons(env) } : {}),
   };

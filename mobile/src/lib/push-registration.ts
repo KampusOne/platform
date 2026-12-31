@@ -42,6 +42,11 @@ export const PUSH_CHANNEL = {
 const registrationKey = (userId: string) => "push-device." + userId;
 
 export function pushSetupAvailability() {
+  if (Constants.expoConfig?.extra?.staging === true)
+    return {
+      available: false,
+      message: "Remote notifications are off in this QA build. Local alarms still use device settings.",
+    };
   if (Platform.OS === "web")
     return {
       available: false,
@@ -83,6 +88,12 @@ export async function configureNativeNotifications() {
       importance: Notifications.AndroidImportance.HIGH,
       sound: "default" as const,
       vibrationPattern: [0, 250, 110, 250],
+      ...(Notifications.AndroidAudioUsage && Notifications.AndroidAudioContentType ? {
+        audioAttributes: {
+          usage: Notifications.AndroidAudioUsage.NOTIFICATION,
+          contentType: Notifications.AndroidAudioContentType.SONIFICATION,
+        },
+      } : {}),
       showBadge: true,
       enableLights: true,
       lightColor: "#A8462E",

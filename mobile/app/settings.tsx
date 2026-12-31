@@ -10,8 +10,9 @@ import {
   unregisterPushDevice,
 } from "@/src/lib/push-registration";
 import { BrandSwitch } from "@/src/components/brand-switch";
+import { DevicePermissions } from "@/src/components/device-permissions";
 import { SettingsPage, SettingRow, SettingDivider, SettingNote } from "@/src/components/settings-layout";
-import { YearSetting } from "@/src/components/year-entry";
+
 import { useToast } from "@/src/components/toast";
 import { api } from "@/src/lib/api";
 import { approvedSharedUrl, sharedDestination } from "@/src/lib/shared-links";
@@ -24,6 +25,7 @@ import { changeReadingPreferences, useReadingPreferences } from "@/src/lib/readi
 const defaults = { ...defaultPreferences, hideReposts: false, voiceCalls: true };
 type Settings = typeof defaults;
 const pages = {
+  permissions:"Device permissions",
   privacy: "Privacy and safety",
   notifications: "Notifications",
   filters: "Filters",
@@ -49,6 +51,7 @@ const home = [
   ["Security and access", "lock-closed-outline", security],
   ["Privacy and safety", "shield-checkmark-outline", () => open("privacy")],
   ["Notifications", "notifications-outline", () => open("notifications")],
+  ["Device permissions", "key-outline", () => open("permissions")],
   ["Subscription", "ribbon-outline", () => router.push("/ai-subscription")],
   ["Timeline", "newspaper-outline", () => open("timeline")],
   ["Chat", "chatbubble-outline", () => open("chat")],
@@ -263,6 +266,7 @@ export default function SettingsScreen() {
         </>
       )}
       {serverPage && !ready && !error && <SettingNote>Loading preferences…</SettingNote>}
+      {page === "permissions" && <DevicePermissions key={user?.id} />}
       {page === "links" && <SharedLinkSettings />}
       {page === "privacy" && (
         <>
@@ -277,7 +281,7 @@ export default function SettingsScreen() {
           />
           <SettingRow title="Data and privacy requests" icon="download-outline" onPress={contact} />
           <SettingDivider />
-          <YearSetting />
+
           <SettingDivider />
           <SettingRow title="Privacy policy" onPress={policy} />
           <SettingRow
@@ -302,6 +306,7 @@ export default function SettingsScreen() {
       )}
       {page === "notifications" && (
         <>
+          <SettingRow title="Device permissions" icon="key-outline" onPress={() => open("permissions")} />
           <SettingRow title="Filters" icon="options-outline" onPress={() => open("filters")} />
           <SettingRow title="Preferences" icon="notifications-outline" onPress={() => open("preferences")} />
         </>

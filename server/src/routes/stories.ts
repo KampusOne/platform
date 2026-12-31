@@ -122,6 +122,9 @@ storyRoutes.post("/", requireAuth, async (c) => {
           size: z.enum(["small","medium","large"]),
           position: z.enum(["top","middle","bottom"]),
           plate: z.boolean(),
+          x: z.number().min(0).max(1).optional(),
+          y: z.number().min(0).max(1).optional(),
+          zoom: z.number().min(0.6).max(2.2).optional(),
         }).strict().optional(),
       })
       .strict()
@@ -162,8 +165,7 @@ storyRoutes.post("/", requireAuth, async (c) => {
           and ((${duration}::int is null and media.content_type in ('image/jpeg','image/png','image/webp') and media.size_bytes between 1 and 8388608)
             or (${duration}::int is not null and media.content_type='video/mp4' and media.size_bytes between 1 and 52428800))
       ))
-      and (select count(*) from app_private.stories where author_id=p.user_id
-        and id<>${data.id}::uuid and created_at>now()-interval '24 hours') < 20
+      -- An AFTER INSERT trigger enforces the rolling per-plan story allowance.
     on conflict(id) do update set id=stored.id
       where stored.author_id=excluded.author_id and stored.institution_id=excluded.institution_id
         and stored.deleted_at is null and stored.expires_at>now()
@@ -180,7 +182,7 @@ storyRoutes.post("/", requireAuth, async (c) => {
     throw new AppError(
       409,
       "CONFLICT",
-      "Check the attachment and try again. You can post up to 20 stories in 24 hours.",
+      "Check the attachment and try again.",
     );
   return c.json({ story: saved }, 201);
 });

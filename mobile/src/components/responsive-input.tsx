@@ -28,6 +28,7 @@ export const ResponsiveInput = forwardRef<TextInput,TextInputProps>(function Res
   return <TextInput
     ref={ref}
     {...props}
+    selectionColor="#70ADFF"
     accessibilityLabel={accessibilityLabel || placeholder}
     placeholder={hint}
     style={[

@@ -1,3 +1,4 @@
+import {BreakEditor} from "@/src/components/class-breaks";
 import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -68,6 +69,7 @@ function SchoolDates() {
   if (events?.length) return <AcademicRoadmap events={events} />;
   return (
     <ToolPage title="Academic calendar" syncPath="/v1/calendar">
+      <BreakEditor events={events??[]}/>
       {!events && !error ? (
         <ScreenSkeleton variant="list" compact />
       ) : (

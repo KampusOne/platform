@@ -23,6 +23,7 @@ export type FeedPostData = {
   source_badge_kind?: string | null;
   bookmarked: boolean;
   can_delete?: boolean;
+  review_enabled?: boolean;
   source_username?: string | null;
 };
 

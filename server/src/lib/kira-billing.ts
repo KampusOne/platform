@@ -97,7 +97,7 @@ export async function kiraBillingStatus(
     const price=resolveKiraPlanPrice(Number(plan.listed_amount_kobo),{offerActive:plan.offer_active,offerStartsAt:plan.offer_starts_at,offerEndsAt:plan.offer_ends_at,discountPercent:Number(plan.discount_percent)},plan.collection);
     const monthly = Number(plan.listed_amount_kobo);
     const annual = plan.tier === "pro" && [600_000,1_200_000].includes(monthly) ? monthly*12*85/100 :
-      plan.tier==="standard" && monthly===550_000 ? 5_940_000 : null;
+      plan.tier==="standard" && monthly===50_000 ? 540_000 : null;
     const yearlyAmountKobo = prepaid && bachsCollectionsEnabled(env) && price.discountPercent===0 ? annual : null;
     const checkoutEnabled = !complimentary && !cancelAtExpiry && plan.available && plan.active_status && price.amountKobo>0 &&
       !early && !(paidTier==="pro" && plan.tier!=="pro") && paymentReady && collectionConfigured(env) &&

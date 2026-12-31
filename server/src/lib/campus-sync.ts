@@ -23,7 +23,7 @@ const feature = z.object({
     verification: z.object({ status: z.enum(["verified", "unverified", "osm"]), source: z.string().max(600).optional() }).optional(),
   }),
 });
-export const syncInput = z.object({ dataset: z.object({ type: z.literal("FeatureCollection"), features: z.array(z.unknown()).max(4000) }), publish: z.object({ stamp: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional() }).strict();
+export const syncInput = z.object({ mode: z.literal("changes").optional(), dataset: z.object({ type: z.literal("FeatureCollection"), features: z.array(z.unknown()).max(4000) }), publish: z.object({ stamp: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional() }).strict();
 const categories: Record<string, string> = { faculty: "ACADEMIC", department: "ACADEMIC", lecture_hall: "ACADEMIC", laboratory: "ACADEMIC", library: "ACADEMIC", hostel: "HOSTEL", food: "FOOD", gate: "TRANSPORT", shuttle_park: "TRANSPORT", parking: "TRANSPORT", sports: "SPORT", medical: "HEALTH" };
 
 type Shape = z.infer<typeof geometry>;
@@ -111,8 +111,11 @@ const moved = () => new AppError(409, "CONFLICT", "This campus changed while you
 export async function syncCampus(env: Bindings, campus: SyncCampus, actor: string, request: z.infer<typeof syncInput>, editor?: string) {
   if (campus.status !== "PUBLISHED") throw new AppError(422, "BAD_REQUEST", "Turn this campus on in the dashboard first.");
   const db = database(env), { rows, boundary, left } = readMapkap(request.dataset.features);
+  const merge = request.mode === "changes";
+  if (merge && (boundary || left.length || !rows.length)) throw new AppError(422, "BAD_REQUEST", "Review these edits in Deploy live before publishing.");
+  const changing = rows.filter(row => row.kind === "path").map(row => "mapkap:" + row.key);
   const [existing, places] = await Promise.all([
-    rows.some((row) => row.kind === "path") ? db.execute<ExistingPath>(sql`select node_ids,ST_AsGeoJSON(geom)::jsonb geometry from public.campus_paths where campus_id=${campus.id}::uuid and institution_id=${campus.institution_id}::uuid and not closed and source_feature_id not like 'mapkap:%' order by id limit 6000`).then((result) => result.rows) : [],
+    rows.some((row) => row.kind === "path") ? db.execute<ExistingPath>(sql`select node_ids,ST_AsGeoJSON(geom)::jsonb geometry from public.campus_paths where campus_id=${campus.id}::uuid and institution_id=${campus.institution_id}::uuid and not closed and (source_feature_id not like 'mapkap:%' or (${merge} and not exists(select from jsonb_array_elements_text(${JSON.stringify(changing)}::jsonb) as edits(key) where edits.key=source_feature_id))) order by id limit 6000`).then((result) => result.rows) : [],
     db.execute<{ id: string; name: string; status: string; source_provider: string; source_feature_id: string | null; verified: boolean; aliases: string[] }>(sql`select id,name,status,source_provider,source_feature_id,verified_at is not null verified,search_aliases aliases from public.campus_places where campus_id=${campus.id}::uuid and university_id=${campus.institution_id}::uuid limit 5000`).then((result) => result.rows),
   ]);
   const network = connectPaths(rows, existing), used = new Set<string>(), plain = (value: string) => value.normalize("NFKC").toLowerCase().trim();
@@ -122,6 +125,10 @@ export async function syncCampus(env: Bindings, campus: SyncCampus, actor: strin
   const ready = rows.filter((row) => {
     if (!row.is_place || !row.name) return true;
     const named = byName.get(plain(row.name)), match = byKey.get(row.key) ?? named ?? (row.osmRef ? byRef.get(row.osmRef) : undefined) ?? byAlias.get(plain(row.name));
+    if (merge && match && (match.status !== "PUBLISHED" || match.source_provider !== "MAPKAP" || match.source_feature_id !== row.key || (match.verified && !row.verified))) {
+      left.push({ key: row.key, name: row.name, why: "Review the existing place and its position in Deploy live." });
+      return false;
+    }
     if (match && used.has(match.id)) { left.push({ key: row.key, name: row.name, why: "It matches a place that another item already updates." }); return false; }
     if (match && named && named.id !== match.id) { left.push({ key: row.key, name: row.name, why: "Another place on this campus already uses this name." }); return false; }
     if (match && match.source_provider !== "MAPKAP") {
@@ -132,14 +139,17 @@ export async function syncCampus(env: Bindings, campus: SyncCampus, actor: strin
     return true;
   });
   const summary = { added, updated, paths: network.paths, joined: network.joined, buildings: ready.filter((row) => row.kind === "building").length, boundary: Boolean(boundary), left: left.length };
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([campus.id, campus.map_revision, ready, boundary])));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([campus.id, campus.map_revision, ready, boundary, merge])));
   const stamp = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  const kept = new Set(ready.filter((row) => row.is_place).map((row) => row.key)), removing = places.filter((place) => place.source_provider === "MAPKAP" && place.status === "PUBLISHED" && !kept.has(place.source_feature_id ?? ""));
+  const kept = new Set(ready.filter((row) => row.is_place).map((row) => row.key)), removing = merge ? [] : places.filter((place) => place.source_provider === "MAPKAP" && place.status === "PUBLISHED" && !kept.has(place.source_feature_id ?? ""));
   if (!request.publish) return { published: false as const, stamp, ...summary, removing: removing.length, removingNames: removing.slice(0, 20).map((place) => place.name), leftOut: left.slice(0, 200), revision: campus.map_revision };
   if (request.publish.stamp !== stamp) throw moved();
   if (!ready.length && !boundary && !removing.length) throw new AppError(422, "BAD_REQUEST", "There is nothing to deploy yet.");
+  if (merge && left.length) throw new AppError(422, "BAD_REQUEST", "Resolve conflicting places before publishing.");
+  const publish = merge ? sql`app_private.merge_campus_edits` : sql`app_private.sync_campus_map`;
+  const outline = boundary?.type === "Polygon" ? { type:"MultiPolygon", coordinates:[boundary.coordinates] } : boundary;
   const payload = ready.map(({ osmRef: _ref, ...row }) => row);
-  const done = firstRow(await db.execute<{ result: { repeated: boolean; removedPlaces?: number; removedPaths?: number; revision: number } | null }>(sql`select app_private.sync_campus_map(${actor}::uuid,${campus.id}::uuid,${campus.map_revision},${"mapkap:" + stamp},${JSON.stringify(payload)}::jsonb,${boundary ? JSON.stringify(boundary) : null}::jsonb,${JSON.stringify(editor ? { ...summary, editor } : summary)}::jsonb) result`))?.result;
+  const done = firstRow(await db.execute<{ result: { repeated: boolean; removedPlaces?: number; removedPaths?: number; revision: number } | null }>(sql`select ${publish}(${actor}::uuid,${campus.id}::uuid,${campus.map_revision},${"mapkap:" + stamp},${JSON.stringify(payload)}::jsonb,${outline ? JSON.stringify(outline) : null}::jsonb,${JSON.stringify(editor ? { ...summary, editor } : summary)}::jsonb) result`))?.result;
   if (!done) throw moved();
   return { published: true as const, ...summary, removing: done.removedPlaces ?? 0, leftOut: left.slice(0, 200), revision: done.revision };
 }

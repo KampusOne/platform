@@ -1,6 +1,6 @@
 import { Platform } from "react-native";
 import { api } from "./api";
-import { privateMediaUri } from "./private-media-cache";
+import { privateMediaUri, privateVideoStream } from "./private-media-cache";
 import { getDeviceCacheRevision } from "./device-cache";
 
 const extensions: Record<string, string> = {
@@ -21,6 +21,13 @@ export function attachmentUri(mediaId: string, mime: string, name = "", preview 
   return privateMediaUri(mediaId, extension,
     async () => (await api<{ url: string }>(`/v1/media/${mediaId}/access`, { method: "POST", timeoutMs: 12000 })).url,
     preview);
+}
+
+export function attachmentPlaybackUri(mediaId: string, mime: string, bytes: number) {
+  if (!mime.startsWith("video/") || !(bytes > 12 * 1024 * 1024)) return attachmentUri(mediaId,mime);
+  if (!/^[0-9a-f-]{36}$/i.test(mediaId)) return Promise.reject(new Error("This video is unavailable."));
+  return privateVideoStream(mediaId,
+    async () => (await api<{ url: string }>(`/v1/media/${mediaId}/access`, { method:"POST",timeoutMs:12000 })).url);
 }
 
 async function shareFile(uri: string, name: string, mime: string, revision: number) {
