@@ -31,7 +31,8 @@ import { allowedOllamaTask } from "../lib/kira-inference";
 import { conversationCard, type ConversationRow } from "../lib/kira-conversations";
 import { formatPassages, indexStudySource, indexText, retrieve, studyTeaching, type StudyIndex } from "../lib/study-index";
 import { schoolList } from "../lib/school-list";
-import { composeQuiz, notebookTalk, planQuiz, quizRequest, sourceTeaching, studyOf, unquoted, type Study } from "../lib/source-teaching";
+import { drawable } from "../lib/answer-text";
+import { composeQuiz, notebookTalk, planQuiz, quizRequest, sourceTeaching, studyOf, type Study } from "../lib/source-teaching";
 import { looksLikeResult } from "../lib/academic-result";
 import { LESSON, writeLesson } from "../services/lesson-writer";
 import { asksAboutResult, lookAt, readResultPage, readResultPicture, readResultSource, resultFacts, schoolScale } from "../services/read-result";
@@ -803,7 +804,7 @@ aiRoutes.post("/", async c => {
         result = { ...result, ...generated.extracted };
       } else {
         if (d.mediaId && /(?:can(?:not|[’\x27]t)|unable to) (?:access|read|view|open|see) (?:the |your |any )?(?:attached|uploaded|document|file|pdf)/i.test(generated.text)) throw new AIProviderError(422,'AI_DOCUMENT_UNREADABLE','Your document uploaded, but Kira did not read it successfully. Your file is kept; retry reading.');
-        result.text = generated.text = unquoted(generated.text);
+        result.text = generated.text = drawable(generated.text);
         // Health, money, law and deadlines: Noah reads the answer first. The student may see it improve once.
         if (d.mode === "study" && !d.notebook && d.prompt && isCritical(d.prompt) && generated.text !== KAMPUSONE_RESTRICTED_RESPONSE) {
           live?.note("Checking the answer");

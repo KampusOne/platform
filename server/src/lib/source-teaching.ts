@@ -87,11 +87,31 @@ function namedIn(wish: string, study: Study) {
   const all = printedIn(study).filter(({ paper, question }) => numbers.includes(question.number) && (!session || paper.session?.startsWith(session)) && (!part || question.part === "Section " + part.toUpperCase()));
   return all.slice(0, 4);
 }
+/** What was said before, the newest first. A notebook sends pairs, a chat sends lines. */
+function turnsOf(earlier: string) {
+  return earlier.split(/\n(?=\{"question"|Student: |Kira: )/).flatMap((turn) => {
+    if (!turn.startsWith('{"question"')) return [turn];
+    try { const pair = JSON.parse(turn) as { question?: unknown; answer?: unknown }; return ["Student: " + String(pair.question ?? ""), "Kira: " + String(pair.answer ?? "")]; } catch { return [turn.replace(/\\n/g, "\n")]; }
+  }).reverse();
+}
 /** The printed question that the talk is about: the last one that somebody quoted. */
-function lastIn(earlier: string, study: Study, /** Kira's own questions count too, and they are not printed. */ onlyNow = false) {
-  const turns = earlier.split(/\n(?=\{"question"|Student: |Kira: )/).reverse();
-  if (onlyNow && /new question, in the style of/i.test(turns.slice(0, 2).join("\n"))) return null;
-  for (const turn of turns) { const talk = flat(turn), found = printedIn(study).filter(({ question }) => holds(talk, question)).at(-1); if (found) return found; }
+function lastIn(earlier: string, study: Study) {
+  for (const turn of turnsOf(earlier)) { const talk = flat(turn), found = printedIn(study).filter(({ question }) => holds(talk, question)).at(-1); if (found) return found; }
+  return null;
+}
+const ownHead = /new question,? in the (?:style|pattern) of [^\n:]{0,80}:?[*_\s]*/i;
+/** A question that Kira wrote herself, without its heading. */
+const ownIn = (turn: string) => { const head = ownHead.exec(turn), text = head ? turn.slice(head.index + head[0].length).replace(/^[ \t]*>[ \t]?/gm, "").trim().slice(0, 900) : ""; return text.length > 8 ? text : null; };
+/** The question on the table, printed or Kira's own, and whether she has only just asked it. */
+function onTable(earlier: string, study: Study): { own: string; printed: null; asked: boolean } | { own: null; printed: Printed; asked: boolean } | null {
+  const turns = turnsOf(earlier), latest = turns.findIndex((turn) => turn.startsWith("Kira: "));
+  for (const [index, turn] of turns.entries()) {
+    const own = ownIn(turn), solved = index !== latest || /\b(?:solution|step 1|answer is)\b/i.test(turn);
+    if (own) return { own, printed: null, asked: !solved && own.length < 700 };
+    const talk = flat(turn), printed = printedIn(study).filter(({ question }) => holds(talk, question)).at(-1);
+    // An answer that is much longer than the question has explained it already.
+    if (printed) return { own: null, printed, asked: !solved && turn.length < printed.question.text.length + 420 };
+  }
   return null;
 }
 /** The part that comes next, when only some parts of the last question were asked. */
@@ -107,9 +127,6 @@ export function nextQuestions(study: Study, { wish, earlier }: Pick<StudyTalk, "
   const score = ({ paper, question }: Printed) => (session && paper.session?.startsWith(session) ? 50 : 0) + topic.reduce((sum, word) => sum + (question.text.toLowerCase().includes(word.slice(0, 7)) ? 1 : 0), 0);
   return left.map((entry, index) => ({ entry, index, score: score(entry) })).sort((a, b) => b.score - a.score || a.index - b.index).slice(0, most).map(({ entry }) => entry);
 }
-
-/** The app draws no quote blocks, and a formula behind a ">" is not drawn as a formula either. Code keeps its signs. */
-export const unquoted = (text: string) => text.split(/(```[\s\S]*?(?:```|$))/).map((part, index) => (index % 2 ? part : part.replace(/^[ \t]*>(?:[ \t]*>)*(?:[ \t]|(?=\n|$))/gm, ""))).join("");
 
 /* What Kira is told. */
 const parts = (text: string) => { const letters = new Set([...text.matchAll(/(?:^|\n|\s)\(([a-h])\)/g)].map((found) => found[1])); return letters.size > 1 ? letters.size : 0; };
@@ -152,16 +169,21 @@ export function sourceTeaching(study: Study, talk: StudyTalk): string | null {
     const chosen = namedIn(wish, study), likeIt = similar.test(wish);
     if (likeIt && (wantsOne.test(wish) || /\bquestions?\b|\bone\b|\bpattern\b/i.test(wish))) {
       const base = chosen[0] ?? printedIn(study).filter(({ question }) => holds(flat(wish), question)).at(-1) ?? lastIn(earlier, study) ?? first;
-      task.push(`NOW: the student wants a new question in the pattern of a printed one. The pattern to follow is ${quoted(base, study)}\nThe new one needs: ${form(base)}. Do not give its answer before the student has tried, unless he asks for it.`);
+      const written = turnsOf(earlier).flatMap((turn) => ownIn(turn)?.replace(/\s+/g, " ").slice(0, 160) ?? []).slice(0, 4);
+      task.push(`NOW: the student wants a new question in the pattern of a printed one. The pattern to follow is ${quoted(base, study)}\nThe new one needs: ${form(base)}. ${written.length ? `You wrote these already, so take others: ${written.map((text) => `"${text}"`).join("; ")}. ` : ""}Do not give its answer before the student has tried, unless he asks for it.`);
     } else if (chosen.length) task.push("NOW: the student means " + chosen.map((printed) => quoted(printed, study)).join("\n"));
     else if (surveys.test(wish)) task.push("NOW: answer from the printed questions listed above. Group them by topic, name the questions behind every topic, and count how often each one comes up. Keep what was counted apart from your advice.");
     else if (helps.test(wish)) {
-      const about = lastIn(earlier, study, true);
-      if (about && wish.length < 400) task.push(`NOW: this is most likely about the question you two are working on, ${quoted(about, study)}`);
+      const about = onTable(earlier, study);
+      if (about && wish.length < 400) task.push(about.own ? `NOW: this is most likely about the new question that you wrote yourself, not about a printed one. Take exactly its numbers:\n"""\n${about.own}\n"""` : `NOW: this is most likely about the question you two are working on, ${quoted(about.printed!, study)}`);
     } else if (wantsOne.test(wish)) {
       const wanted = /\b(\d{1,2}|a|one|two|three|four|five|six|seven|eight|ten)\s+(?:\w+\s+){0,2}questions\b/i.exec(wish)?.[1]?.toLowerCase(), amount = Math.min(8, Math.max(1, wanted ? many[wanted] ?? (Number(wanted) || 1) : 1)), next = nextQuestions(study, talk, amount), part = amount === 1 && wish.length < 60 ? openPart(earlier, study) : null;
       if (part) task.push(`NOW: part (${part.letter}) of ${questionName(part.printed, study)} has not been asked yet. Ask it next, word for word, and say that it is ${placeOf(part.printed, study)}, part (${part.letter}). Do not add an answer.\n"""\n${part.text.slice(0, 1_200)}\n"""`);
       else task.push(next.length ? `NOW: ask ${next.length === 1 ? "this printed question" : "these printed questions"} next, word for word, and say where ${next.length === 1 ? "it stands" : "each one stands"}. Do not add an answer. ${next.map((printed) => quoted(printed, study)).join("\n")}` : `NOW: every printed question has been asked already. Say so in half a sentence and give a new one in the pattern of ${quoted(lastIn(earlier, study) ?? first, study)}`);
+    } else {
+      // Kira has asked, so the next message is most likely the answer.
+      const open = wish.length < 1_500 ? onTable(earlier, study) : null;
+      if (open?.asked) task.push(`NOW: you have just asked ${open.own ? `your own new question:\n"""\n${open.own}\n"""` : quoted(open.printed!, study)}\nWhen the student's message is a try at it, work it out yourself first, then say what is right, what is wrong or missing and about how many of the marks it earns, and show the right working in a few lines. When he asks something else, answer that.`);
     }
   }
   if (kind === "cards") task.push("NOW: the front of each card is a printed question that can be answered in a few lines, or one part of a longer one, word for word, with its place in brackets at its end, such as (" + placeOf(first, study).replace(/ \[[^\]]*\]$/, "") + "). The back is the worked answer in one to three lines. Keep the exact card format that was asked for.");
