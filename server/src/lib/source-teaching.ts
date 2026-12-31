@@ -60,12 +60,19 @@ export function lessonQuestions(study: Study, most = 8) {
 
 /* Which questions this answer needs. */
 const flat = (text: string) => " " + text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\d]+/gu, " ").trim() + " ";
-/** Seven words in a row are enough to know a question again. */
-function holds(talk: string, question: SourceQuestion) {
-  const own = flat(question.text).trim().split(" ").slice(0, 60);
+/** Seven words in a row are enough to know a text again. */
+function says(talk: string, text: string) {
+  const own = flat(text).trim().split(" ").slice(0, 60);
   if (own.length < 8) return talk.includes(" " + own.join(" ") + " ");
   for (let start = 0; start + 7 <= own.length; start += 2) if (talk.includes(" " + own.slice(start, start + 7).join(" ") + " ")) return true;
   return false;
+}
+const holds = (talk: string, question: SourceQuestion) => says(talk, question.text);
+/** "(a) …" and "(b) …" of one question. */
+function partsOf(question: SourceQuestion) {
+  const marks: { letter: string; at: number }[] = [];
+  for (const found of question.text.matchAll(/(?:^|\s)\(([a-h])\)/g)) if (found[1] === "abcdefgh"[marks.length]) marks.push({ letter: found[1]!, at: found.index });
+  return marks.length > 1 ? marks.map((mark, index) => ({ letter: mark.letter, text: question.text.slice(mark.at, marks[index + 1]?.at).trim() })) : [];
 }
 const printedIn = (study: Study): Printed[] => study.papers.flatMap((paper) => paper.questions.map((question) => ({ paper, question })));
 const similar = /\b(?:similar|same (?:pattern|style|format|form|type|kind|structure|way)|(?:just )?like (?:this|that|it|these|those|the (?:one|ones|first|last|previous)|(?:question|number|no\.?|q)\s*\d+)|pattern|variation|(?:different|other|new) (?:numbers|figures|values)|another version|(?:make up|create|generate|formulate|compose|invent) (?:\w+ ){0,3}(?:questions?|one)|your own questions?)\b/i;
@@ -87,6 +94,11 @@ function lastIn(earlier: string, study: Study, /** Kira's own questions count to
   for (const turn of turns) { const talk = flat(turn), found = printedIn(study).filter(({ question }) => holds(talk, question)).at(-1); if (found) return found; }
   return null;
 }
+/** The part that comes next, when only some parts of the last question were asked. */
+function openPart(earlier: string, study: Study) {
+  const last = lastIn(earlier, study), list = last ? partsOf(last.question) : [], talk = flat(earlier), left = list.filter((piece) => !says(talk, piece.text));
+  return last && left.length && left.length < list.length ? { printed: last, ...left[0]! } : null;
+}
 /** Printed questions that nobody asked yet, those about the wished topic first. */
 export function nextQuestions(study: Study, { wish, earlier }: Pick<StudyTalk, "wish" | "earlier">, most: number) {
   const talk = flat(earlier), left = printedIn(study).filter(({ question }) => question.whole && !holds(talk, question));
@@ -95,6 +107,9 @@ export function nextQuestions(study: Study, { wish, earlier }: Pick<StudyTalk, "
   const score = ({ paper, question }: Printed) => (session && paper.session?.startsWith(session) ? 50 : 0) + topic.reduce((sum, word) => sum + (question.text.toLowerCase().includes(word.slice(0, 7)) ? 1 : 0), 0);
   return left.map((entry, index) => ({ entry, index, score: score(entry) })).sort((a, b) => b.score - a.score || a.index - b.index).slice(0, most).map(({ entry }) => entry);
 }
+
+/** The app draws no quote blocks, and a formula behind a ">" is not drawn as a formula either. Code keeps its signs. */
+export const unquoted = (text: string) => text.split(/(```[\s\S]*?(?:```|$))/).map((part, index) => (index % 2 ? part : part.replace(/^[ \t]*>(?:[ \t]*>)*(?:[ \t]|(?=\n|$))/gm, ""))).join("");
 
 /* What Kira is told. */
 const parts = (text: string) => { const letters = new Set([...text.matchAll(/(?:^|\n|\s)\(([a-h])\)/g)].map((found) => found[1])); return letters.size > 1 ? letters.size : 0; };
@@ -128,7 +143,7 @@ export function sourceTeaching(study: Study, talk: StudyTalk): string | null {
   const rules = [
     lean,
     `Say where a question stands with the names above and nothing else: ${example}. A school, a year or a number that is not listed there is unknown. Leave it out and never guess it.`,
-    "When you ask, test, quiz or give practice, use the printed questions, word for word with their parts, answers and marks. Repair only letters and formulas that the scan broke. Ask one at a time and wait, unless the student wants more at once. Never pass off a question of your own as printed.",
+    "When you ask, test, quiz or give practice, use the printed questions, word for word with their parts, answers and marks. Repair only letters and formulas that the scan broke. Ask one question at a time, whole, and wait, unless the student wants more at once. Write it as plain lines, never with > in front. Never pass off a question of your own as printed.",
     `Write a new question only when the student wants a similar one, or when all printed ones are used up. Keep the pattern of the printed one: the same skill, the same kind of question, the same number of parts and marks, but other numbers or another situation. Solve it yourself first, so that it works out evenly. Begin it with ${`"New question, in the style of question ${first.question.number}:"`}, with the number that fits.`,
     `While you teach a topic, point to the printed question that tests it, and use its kind of numbers in your example. ${papers.some((paper) => paper.questions.some((question) => question.answer)) ? "Where the paper prints an answer, use it and explain it. Work out the others" : "The material prints no official answers. Work them out"} step by step, check them a second way, and never call your own answer the marking guide.`,
   ];
@@ -144,8 +159,9 @@ export function sourceTeaching(study: Study, talk: StudyTalk): string | null {
       const about = lastIn(earlier, study, true);
       if (about && wish.length < 400) task.push(`NOW: this is most likely about the question you two are working on, ${quoted(about, study)}`);
     } else if (wantsOne.test(wish)) {
-      const wanted = /\b(\d{1,2}|a|one|two|three|four|five|six|seven|eight|ten)\s+(?:\w+\s+){0,2}questions\b/i.exec(wish)?.[1]?.toLowerCase(), amount = Math.min(8, Math.max(1, wanted ? many[wanted] ?? (Number(wanted) || 1) : 1)), next = nextQuestions(study, talk, amount);
-      task.push(next.length ? `NOW: ask ${next.length === 1 ? "this printed question" : "these printed questions"} next, word for word, and say where ${next.length === 1 ? "it stands" : "each one stands"}. Do not add an answer. ${next.map((printed) => quoted(printed, study)).join("\n")}` : `NOW: every printed question has been asked already. Say so in half a sentence and give a new one in the pattern of ${quoted(lastIn(earlier, study) ?? first, study)}`);
+      const wanted = /\b(\d{1,2}|a|one|two|three|four|five|six|seven|eight|ten)\s+(?:\w+\s+){0,2}questions\b/i.exec(wish)?.[1]?.toLowerCase(), amount = Math.min(8, Math.max(1, wanted ? many[wanted] ?? (Number(wanted) || 1) : 1)), next = nextQuestions(study, talk, amount), part = amount === 1 && wish.length < 60 ? openPart(earlier, study) : null;
+      if (part) task.push(`NOW: part (${part.letter}) of ${questionName(part.printed, study)} has not been asked yet. Ask it next, word for word, and say that it is ${placeOf(part.printed, study)}, part (${part.letter}). Do not add an answer.\n"""\n${part.text.slice(0, 1_200)}\n"""`);
+      else task.push(next.length ? `NOW: ask ${next.length === 1 ? "this printed question" : "these printed questions"} next, word for word, and say where ${next.length === 1 ? "it stands" : "each one stands"}. Do not add an answer. ${next.map((printed) => quoted(printed, study)).join("\n")}` : `NOW: every printed question has been asked already. Say so in half a sentence and give a new one in the pattern of ${quoted(lastIn(earlier, study) ?? first, study)}`);
     }
   }
   if (kind === "cards") task.push("NOW: the front of each card is a printed question that can be answered in a few lines, or one part of a longer one, word for word, with its place in brackets at its end, such as (" + placeOf(first, study).replace(/ \[[^\]]*\]$/, "") + "). The back is the worked answer in one to three lines. Keep the exact card format that was asked for.");

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { answersIn, papersIn, studySources } from "../src/lib/past-questions";
-import { composeQuiz, notebookTalk, paperName, planQuiz, quizRequest, sameQuestion, sourceTeaching, spokenPlace, studyOf, type StudyTalk } from "../src/lib/source-teaching";
+import { composeQuiz, notebookTalk, paperName, planQuiz, quizRequest, sameQuestion, sourceTeaching, spokenPlace, studyOf, type StudyTalk, unquoted } from "../src/lib/source-teaching";
 
 const schools = ["University of Benin", "University of Lagos", "University of Ibadan", "Obafemi Awolowo University, Ile-Ife", "Federal University of Technology, Owerri", "Federal University of Technology, Akure", "Federal University, Lafia, Nasarawa State", "Lagos State University, Ojo", "Lagos State University of Education, Ijanikin", "Delta State University, Abraka", "Benson Idahosa University, Benin City"].map((name, index) => ({ id: "s" + index, name }));
 const read = (text: string, name = "file.pdf") => papersIn({ number: null, name, text }, schools);
@@ -148,6 +148,18 @@ describe("teaching from it", () => {
     expect(now(told("test me on progression", { earlier }))).toContain("question 4 [Page 2]");
     expect(now(told("give me 3 questions", { earlier })).match(/past question, question \d/g)).toEqual(["past question, question 2", "past question, question 3", "past question, question 4"]);
     expect(now(told("next one", { earlier: algebra }))).toMatch(/^NOW: every printed question has been asked already/);
+  });
+  it("goes on with the part that was not asked yet, before the next question", () => {
+    const earlier = "Student: Ask me the questions one at a time.\nKira: From your UNIBEN 2024/2025 MTH 110 past question, question 1 (a): (a) State the binomial theorem for a positive integer n. Your turn.";
+    const words = now(told("Next question", { earlier }));
+    expect(words).toMatch(/^NOW: part \(b\) of question 1 has not been asked yet/); expect(words).toContain("question 1 [Page 1], part (b)"); expect(words).toContain("(b) Use it to expand"); expect(words).not.toContain("State the binomial theorem");
+    expect(now(told("test me on progression, the ones about arithmetic with first terms", { earlier }))).toContain("question 4 [Page 2]");
+    expect(now(told("Next question", { earlier: earlier + "\nStudent: Next question\nKira: Part (b): Use it to expand (2 + 3x)^4 and give the term in x^3." }))).toContain("question 2 [Page 1]");
+    expect(told("Next question")).toContain("Ask one question at a time, whole");
+  });
+  it("shows a question as plain lines, because the app draws no quote blocks", () => {
+    expect(unquoted("**New question, in the style of question 2:**\n\n> Solve the quadratic equation\n> \\[\n> x^{2} - 7x + 12 = 0\n> \\]\n>\n> (10 marks)")).toBe("**New question, in the style of question 2:**\n\nSolve the quadratic equation\n\\[\nx^{2} - 7x + 12 = 0\n\\]\n\n(10 marks)");
+    expect(unquoted("If x > 3 then y > 2.\n```\n> git log\n```\n>> twice")).toBe("If x > 3 then y > 2.\n```\n> git log\n```\ntwice");
   });
   it("follows the pattern of the question they talk about when a similar one is wanted", () => {
     const earlier = "Student: Ask me a question\nKira: From your UNIBEN 2024/2025 MTH 110 past question, question 4: The 5th term of an arithmetic progression is 17 and the 9th term is 33. Find the first term and the common difference.";
