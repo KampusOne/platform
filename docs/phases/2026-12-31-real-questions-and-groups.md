@@ -18,7 +18,7 @@ Asked for by the owner while the morning's work was going out: teach from the up
 
 - **Groups.** `server/src/noah/places.ts` knows who runs a school (federal, state, private), what it teaches, and where it lies. A story goes to the school it names, else to its group ("Kwara businesses" to the schools in Kwara State), else to everybody. Announcements go to everybody.
 - **No story waits for a school any more.** Stories that were kept with "No school is chosen" go out to everybody, with a new picture.
-- **A group with nobody in it yet** is shown to everybody. **A named school** keeps its story, and Noah says when nobody from there has joined. "Show it to everyone" and "only UNIBEN should see it" move a story that is out (`moveStory`): one post stays with its likes, the others are archived.
+- **A group with nobody in it yet** is shown to everybody. **A named school** keeps its story once somebody from there has joined. Until then everybody sees it. Only a school that the owner chose himself keeps its story without readers, and Noah says so. "Show it to everyone" and "only UNIBEN should see it" move a story that is out (`moveStory`): one post stays with its likes, the others are archived.
 - **The same event from two papers** is recognised by its names and figures.
 - `prepare_news_post`, `prepare_email` and `prepare_notice` take groups. "ALL" is one post for everybody and no longer one for each school.
 - Notices can go to accounts that signed up in the last hours and to accounts that lack a timetable, a school, a department or a picture. They can carry a button that opens a screen. Its words travel in the address (`/settings?button=Get%20started`), so installed versions open the right screen without knowing buttons.
@@ -50,3 +50,8 @@ While this was being built the owner talked with Noah again. The free allowance 
 ## Not changed
 
 No migration, no new secret, no new switch. Email drafts can carry a `group` in their segment; the editor in the dashboard keeps it.
+
+## The talk of 10:41 and 10:50
+
+- "Help me improve this blog article" came back as "No 155-character figure appears in the response". The check for unknown numbers had sent the text back, and the small model answered the check. A text that he wants written or improved is no longer sent back for a number. Numbers that are not from his text stand below it instead, and lengths such as "155 characters" do not count.
+- "Have they completed their profile now", an hour after a notice, was answered for all 56 accounts. "They" are now the people who got the last notice of that chat.

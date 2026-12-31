@@ -12,11 +12,11 @@ import { count } from "./words";
 type Person = { id: string; name: string; username: string | null } & Record<AccountPart, boolean>;
 export type SetUp = { total: number; /** Accounts with all four. */ full: number; has: Record<AccountPart, number>; missing: Person[] };
 /** Who has a timetable, a school, a department and a picture. `part` null asks for all four together. */
-export async function setUp(env: Bindings, who: { scope: string | null; since?: string | null; until?: string | null }, part: AccountPart | null): Promise<SetUp> {
+export async function setUp(env: Bindings, who: { scope: string | null; since?: string | null; until?: string | null; /** Only these accounts. */ people?: string[] | null }, part: AccountPart | null): Promise<SetUp> {
   const flags = sql.join(accountParts.map((item) => sql`${hasPart[item]} ${sql.identifier(item)}`), sql`,`), all = sql.join(accountParts.map((item) => sql`${sql.identifier(item)}`), sql` and `);
   return firstRow(await database(env).execute<SetUp>(sql`with them as (select u.id,coalesce(nullif(p.display_name,''),p.username,'Unnamed') name,p.username,u.created_at joined,${flags} from public.users u join public.profiles p on p.user_id=u.id and p.deleted_at is null
       where u.deleted_at is null and u.status::text='ACTIVE' and u.email_verified_at is not null and (${who.scope}::uuid is null or p.university_id=${who.scope}::uuid)
-        and (${who.since ?? null}::timestamptz is null or u.created_at at time zone 'UTC'>=${who.since ?? null}::timestamptz) and (${who.until ?? null}::timestamptz is null or u.created_at at time zone 'UTC'<${who.until ?? null}::timestamptz))
+        ${who.people ? sql`and u.id=any(${sql.param(who.people.slice(0, 500))}::uuid[])` : sql``} and (${who.since ?? null}::timestamptz is null or u.created_at at time zone 'UTC'>=${who.since ?? null}::timestamptz) and (${who.until ?? null}::timestamptz is null or u.created_at at time zone 'UTC'<${who.until ?? null}::timestamptz))
     select (select count(*)::int from them) total,(select count(*)::int from them where ${all}) "full",(select jsonb_build_object(${sql.join(accountParts.map((item) => sql`${item}::text,count(*) filter (where ${sql.identifier(item)})`), sql`,`)}) from them) has,
       (select coalesce(jsonb_agg(to_jsonb(x)-'joined' order by x.joined desc,x.id),'[]') from (select * from them where not (${part ? sql`${sql.identifier(part)}` : all}) order by joined desc,id limit 30) x) missing`))!;
 }

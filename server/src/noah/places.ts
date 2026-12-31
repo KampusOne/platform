@@ -230,15 +230,15 @@ export function readersOf(story: StoryReaders, names: Map<string, { id: string; 
   return list.length <= 3 ? inWords(list.map((school) => shortNames(school)[0] ?? titleOf(school))) : group ? group.charAt(0).toUpperCase() + group.slice(1) : count(list.length, "school");
 }
 /**
- * Which schools get a story. A school that is named keeps its story, also before its first student is here.
- * A group reaches its schools with people in them. When there are none yet, and when no school is named, everybody sees it.
+ * Which schools get a story: the schools it names, or those of its group with people in them. When nobody from there
+ * has joined yet, and when no school is named, everybody sees it. Only a school that he chose himself keeps its story.
  */
 export function roomsFor(story: StoryReaders, names: Map<string, { id: string; name: string }>, here: Set<string>): { everyone: boolean; campuses: string[]; readers: string; /** Nobody can read it there yet. */ empty: boolean } {
   const listed = story.schools.filter((id) => names.has(id)), present = listed.filter((id) => here.has(id)), all = { everyone: true, campuses: [], empty: false };
   if (story.reach === "EVERYONE" || !listed.length) return { ...all, readers: "everybody" };
   const label = readersOf(story, names), group = groupIn(story.why) ?? (listed.length > 12 ? "these schools" : null);
-  if (!group) return { everyone: false, campuses: listed, readers: label, empty: !present.length };
-  if (!present.length) return { ...all, readers: `everybody, because nobody from ${group} has joined yet` };
+  if (!group && (present.length || /^(?:You|He) chose/.test(story.why))) return { everyone: false, campuses: listed, readers: label, empty: !present.length };
+  if (!present.length) return { ...all, readers: `everybody, because nobody from ${group ?? label} has joined yet` };
   const some = present.slice(0, 4).map((id) => shortNames(names.get(id)!)[0] ?? titleOf(names.get(id)!));
   return { everyone: false, campuses: present, readers: `${group === "these schools" ? label : group} (so far people from ${present.length > 4 ? some.join(", ") + " and " + (present.length - 4) + " more" : inWords(some)} are here)`, empty: false };
 }
