@@ -245,7 +245,7 @@ if(process.argv.includes('--self-test')) {
         if(pageStrips){cuts['']=await pageStrips(bytes);for(const turn of cuts[''].sideways??[])cuts[turn]=await pageStrips(bytes,turn);}
         const {result:read}=await run('result '+name,{name,expected,image:bytes.toString('base64'),...(pageStrips?{cuts}:{})});
         right+=read.right;all+=read.of;
-        report(`Result ${read.name}: ${read.right} of ${read.of} courses right; ${read.terms} semesters, average ${read.average}; ${read.elapsedMs}ms, ${read.neurons} neurons${read.missing.length?`; missing ${read.missing.join(', ')}`:''}${read.wrong.length?`; wrong ${read.wrong.join(', ')}`:''}${read.extra.length?`; extra ${read.extra.join(', ')}`:''}${read.unsure.length?`; unsure ${read.unsure.join(', ')}`:''}${read.short?'; a printed total is larger':''}`);
+        report(`Result ${read.name}: ${read.right} of ${read.of} courses right; ${read.terms} semesters, average ${read.average}; ${read.elapsedMs}ms, ${read.neurons} neurons${read.missing.length?`; missing ${read.missing.join(', ')}`:''}${read.wrong.length?`; wrong ${read.wrong.join(', ')}`:''}${read.extra.length?`; extra ${read.extra.join(', ')}`:''}${read.unsure.length?`; unsure ${read.unsure.join(', ')}`:''}${read.short?'; a printed total is larger':''}; looks ${read.steps.map(step=>step.at+'+'+step.ms).join(' ')}`);
         if(read.outcome!=='read_completely'){report('Result fixture steps: '+JSON.stringify(read.steps));process.exitCode=1;}
       }
       report(`Results together: ${right} of ${all} courses right`);

@@ -12,7 +12,13 @@ export type ResultCourse = {
   /** The grade was worked out from the score because no letter is printed. */
   fromScore?: boolean;
 };
-export type ResultTerm = { session: string | null; semester: 1 | 2 | 3 | null; level: number | null; courses: ResultCourse[]; /** The same courses taken again. The page prints them in the same table, and every attempt counts. */ repeated?: true };
+export type ResultTerm = {
+  session: string | null; semester: 1 | 2 | 3 | null; level: number | null; courses: ResultCourse[];
+  /** The same courses taken again. The page prints them in the same table, and every attempt counts. */
+  repeated?: true;
+  /** The totals printed under this semester. They only serve to check the reading. */
+  printed?: { units: number[]; averages: number[] };
+};
 export type ResultSheet = {
   terms: ResultTerm[];
   /** What each grade is worth, when the page itself prints it. */
@@ -127,6 +133,7 @@ function loose(text: string) {
 export function readResultText(source: string, serial: number | null = null): ResultSheet {
   const lines = source.replace(/\r\n?/g, "\n").split("\n").map((line) => line.replace(/\u00a0/g, " ").trimEnd());
   const terms: ResultTerm[] = [], rows: Row[] = [], printedUnits: number[] = [], printedAverages: number[] = [], pointsSeen: Record<string, number> = {};
+  const totals: { side: number; term: ResultTerm; units?: number; average?: number }[] = [];
   let session: string | null = null, level: number | null = null, semesters: (1 | 2 | 3 | null)[] = [null], roles: Role[] | null = null, table = 0, students = 0, classList = false;
   const termFor = (side: number) => {
     const semester = semesters.length > 1 ? semesters[Math.min(side, semesters.length - 1)]! : semesters[0]!;
@@ -156,7 +163,11 @@ export function readResultText(source: string, serial: number | null = null): Re
     const line = lines[at]!;
     if (!line.trim() || /^[\s|:=-]+$/.test(line)) continue;
     const codes = codesIn(line), parts = split(line);
-    if (!codes.length || codes.length === 1 && /\bC?GPA\b/i.test(line)) for (const found of line.matchAll(/\bc?gpa\b[^\d\n]{0,14}(\d\.\d{1,2})(?!\d)/gi)) printedAverages.push(Number(found[1]));
+    if (!codes.length || codes.length === 1 && /\bC?GPA\b/i.test(line)) {
+      const found = [...line.matchAll(/\b(c?)gpa\b[^\d\n]{0,14}(\d\.\d{1,2})(?!\d)/gi)], own = found.filter((item) => !item[1]);
+      printedAverages.push(...found.map((item) => Number(item[2])));
+      own.slice(0, semesters.length > 1 ? semesters.length : 1).forEach((item, side) => totals.push({ side, term: termFor(side), average: Number(item[2]) }));
+    }
     if (!codes.length) {
       const found = heading(line);
       if (found.session || found.level || found.semesters.length) {
@@ -166,8 +177,10 @@ export function readResultText(source: string, serial: number | null = null): Re
         else if (found.session) semesters = [null];
         roles = null; table++;
       }
-      const total = /\b(?:total\s*(?:number\s*of\s*)?(?:credit\s*)?units?|tnu|tcu|tur|tlu|units?\s*(?:registered|taken|offered)|credit\s*load|total\s*credits?(?:\s*(?:units?|load|registered))?)\b[^\d]{0,24}(\d{1,3})\b/i.exec(line);
-      if (total) printedUnits.push(Number(total[1]));
+      const sums = [...line.matchAll(/\b(?:total\s*(?:number\s*of\s*)?(?:credit\s*)?units?|tnu|tcu|tur|tlu|units?\s*(?:registered|taken|offered)|credit\s*load|total\s*credits?(?:\s*(?:units?|load|registered))?)\b[^\d]{0,24}(\d{1,3})\b/gi)];
+      printedUnits.push(...sums.map((item) => Number(item[1])));
+      // Under two tables side by side stand two totals. Otherwise the first one is this semester's, and the next one may count everything so far.
+      sums.slice(0, semesters.length > 1 ? semesters.length : 1).forEach((item, side) => totals.push({ side, term: termFor(side), units: Number(item[1]) }));
       const names = parts.map(roleOf), known = names.filter((name) => name !== "other");
       if (parts.length > 1 && new Set(known).size >= 2) { roles = names; table++; }
       continue;
@@ -246,6 +259,11 @@ export function readResultText(source: string, serial: number | null = null): Re
     else { twin.title ||= course.title; twin.units ??= course.units; twin.grade ??= course.grade; twin.score ??= course.score; }
   }
   const kept = terms.filter((term) => term.courses.length);
+  for (const { term, units, average } of totals) {
+    const printed = term.printed ??= { units: [], averages: [] };
+    if (units && !printed.units.includes(units)) printed.units.push(units);
+    if (average && !printed.averages.includes(average)) printed.averages.push(average);
+  }
   for (const course of kept.flatMap((term) => term.courses)) if (!course.grade && course.score !== null && course.score <= 100) {
     const known = Object.keys(pointsSeen).some((name) => name.length > 1 && !/[+-]/.test(name));
     if (!known) { course.grade = course.score >= 70 ? "A" : course.score >= 60 ? "B" : course.score >= 50 ? "C" : course.score >= 45 ? "D" : course.score >= 40 ? "E" : "F"; course.fromScore = true; }

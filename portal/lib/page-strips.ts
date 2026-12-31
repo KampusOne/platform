@@ -40,6 +40,21 @@ async function letters(page:Raw):Promise<{marks:Mark[];scale:number}> {
 }
 /** Where a mark would stand if its line ran straight. The slope may change down the page, as it does on a photo taken from the side. */
 const level=(mark:Mark,{a,b}:Pick<Slant,'a'|'b'>,cx:number,cy:number,h:number)=>mark.y-(a+b*(mark.y-cy)/h)*(mark.x-cx);
+/** Letters stand closer to the next letter of their word than to the line above or below. True when that neighbour is up or down: the page lies on its side. */
+function onItsSide(marks:Mark[]) {
+  let along=0,across=0;
+  for(let i=0;i<marks.length;i+=Math.ceil(marks.length/900)){
+    const mark=marks[i]!;let side=Infinity,down=Infinity;
+    for(const other of marks){
+      if(other===mark)continue;
+      const dx=Math.abs(other.x-mark.x)-(other.w+mark.w)/2,dy=Math.abs(other.y-mark.y)-(other.h+mark.h)/2;
+      if(dy<-0.4*Math.min(other.h,mark.h)&&dx<side)side=Math.max(0,dx);
+      if(dx<-0.4*Math.min(other.w,mark.w)&&dy<down)down=Math.max(0,dy);
+    }
+    if(side<down*0.8)along++;else if(down<side*0.8)across++;
+  }
+  return across>along*1.25;
+}
 /** The slope at which the marks fall into the sharpest lines. */
 function slant(marks:Mark[],w:number,h:number):Slant {
   const some=marks.length>2600?marks.filter((_,index)=>index%Math.ceil(marks.length/2600)===0):marks,cx=w/2,cy=h/2;
@@ -82,15 +97,11 @@ export async function pageStrips(bytes:Buffer,turn?:number):Promise<PageStrips|S
   const page:Raw={data:opened.data,width:opened.info.width,height:opened.info.height};
   const {marks,scale}=await letters(page);
   if(marks.length<40)return{};
-  const w=page.width*scale,h=page.height*scale,lean=slant(marks,w,h);
-  if(turn===undefined) {
-    const flipped=marks.map(mark=>({x:mark.y,y:w-mark.x,w:mark.h,h:mark.w})),other=slant(flipped,h,w),wide=marks.filter(mark=>mark.w>mark.h*1.15).length,high=marks.filter(mark=>mark.h>mark.w*1.15).length;
-    // Letters are higher than wide. On a page that lies on its side it is the other way round, and the lines run up.
-    if(other.score>lean.score*1.12&&wide>high||wide>high*1.8&&other.score>lean.score*0.9) {
-      const copy=async(by:number):Promise<Strip>=>({mimeType:'image/jpeg',data:(await sharp(page.data,{raw:{width:page.width,height:page.height,channels:3}}).rotate(by).resize({width:900,height:900,fit:'inside',withoutEnlargement:true}).jpeg({quality:72}).toBuffer()).toString('base64'),from:0,to:0});
-      return{sideways:[90,270],copies:await Promise.all([copy(90),copy(270)])};
-    }
+  if(turn===undefined&&onItsSide(marks)) {
+    const copy=async(by:number):Promise<Strip>=>({mimeType:'image/jpeg',data:(await sharp(page.data,{raw:{width:page.width,height:page.height,channels:3}}).rotate(by).resize({width:900,height:900,fit:'inside',withoutEnlargement:true}).jpeg({quality:72}).toBuffer()).toString('base64'),from:0,to:0});
+    return{sideways:[90,270],copies:await Promise.all([copy(90),copy(270)])};
   }
+  const w=page.width*scale,h=page.height*scale,lean=slant(marks,w,h);
   const lines=linesOf(marks,lean,w,h);
   if(lines.length<3)return{};
   const tall=middle(lines.map(line=>line.height)),gaps=lines.slice(1).map((line,index)=>line.y-lines[index]!.y),pitch=Math.max(tall*1.25,middle(gaps.filter(gap=>gap<tall*6)));
@@ -105,8 +116,8 @@ export async function pageStrips(bytes:Buffer,turn?:number):Promise<PageStrips|S
   const cut=async(from:number,to:number):Promise<Strip>=>{
     const own=lines.slice(from,to+1),at=(own[0]!.y+own.at(-1)!.y)/2,angle=Math.atan(lean.a+lean.b*(at-h/2)/h),cos=Math.cos(angle),sin=Math.sin(angle);
     // Where the letters stand once the strip is straight. The rectangle holds all of them, also where the slope still changes.
-    const spots=own.flatMap(line=>line.marks.filter(mark=>mark.x>=x0&&mark.x<=x1).map(mark=>({across:mark.x*cos+mark.y*sin,down:mark.y*cos-mark.x*sin}))),downs=spots.map(spot=>spot.down),across=spots.map(spot=>spot.across),least=(values:number[])=>values.reduce((low,value)=>Math.min(low,value),Infinity),most=(values:number[])=>values.reduce((high,value)=>Math.max(high,value),-Infinity);
-    const room=Math.max(tall*1.05,Math.min(pitch*0.6,tall*2)),y0=least(downs)-room,y1=most(downs)+room,l=least(across)-tall*2.2,r=most(across)+tall*2.2,midAcross=(l+r)/2,midDown=(y0+y1)/2;
+    const spots=own.flatMap(line=>line.marks.filter(mark=>mark.x>=x0&&mark.x<=x1).map(mark=>({across:mark.x*cos+mark.y*sin,down:mark.y*cos-mark.x*sin,half:mark.w/2}))),downs=spots.map(spot=>spot.down),least=(values:number[])=>values.reduce((low,value)=>Math.min(low,value),Infinity),most=(values:number[])=>values.reduce((high,value)=>Math.max(high,value),-Infinity);
+    const room=Math.max(tall*1.05,Math.min(pitch*0.6,tall*2)),y0=least(downs)-room,y1=most(downs)+room,l=least(spots.map(spot=>spot.across-spot.half))-tall*1.6,r=most(spots.map(spot=>spot.across+spot.half))+tall*1.6,midAcross=(l+r)/2,midDown=(y0+y1)/2;
     const cx=(midAcross*cos-midDown*sin)/scale+edge,cy=(midAcross*sin+midDown*cos)/scale+edge,W=(r-l)/scale,H=(y1-y0)/scale;
     const boxW=Math.min(sheet.width-2,Math.ceil(W*cos+H*Math.abs(sin))+6),boxH=Math.min(sheet.height-2,Math.ceil(H*cos+W*Math.abs(sin))+6);
     const boxLeft=Math.max(0,Math.min(sheet.width-boxW,Math.round(cx-boxW/2))),boxTop=Math.max(0,Math.min(sheet.height-boxH,Math.round(cy-boxH/2)));
