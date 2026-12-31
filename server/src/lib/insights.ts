@@ -77,7 +77,7 @@ export async function insights(env: Bindings, scope: string | null, period: Peri
   const before = (column: string) => sql`${sql.raw(column)}>=${previousStart}::timestamptz and ${sql.raw(column)}<${until}::timestamptz`;
   const joined = sql.raw("(u.created_at at time zone 'UTC')");
   const none = sql`select 1 where false`;
-  const [kinds = [], money = [], leaders = [], people = [], growth = [], usage = [], screens = [], platforms = [], kira = [], queues = [], web = [], campuses = [], logins = []] = await batch<Record<string, unknown>[][]>(env, [
+  const [kinds = [], money = [], leaders = [], people = [], growth = [], usage = [], screens = [], platforms = [], kira = [], queues = [], web = [], campuses = [], logins = [], plans = [], notes = []] = await batch<Record<string, unknown>[][]>(env, [
     include.money ? sql`select kind,count(*) filter(where ${current("paid_at")})::int sales,coalesce(sum(gross_kobo) filter(where ${current("paid_at")}),0)::float8 gross,
         coalesce(sum(service_kobo) filter(where ${current("paid_at")}),0)::float8 service,coalesce(sum(delivery_kobo) filter(where ${current("paid_at")}),0)::float8 delivery,
         count(*) filter(where ${before("paid_at")})::int "previousSales",coalesce(sum(gross_kobo) filter(where ${before("paid_at")}),0)::float8 "previousGross",coalesce(sum(service_kobo) filter(where ${before("paid_at")}),0)::float8 "previousService"
@@ -123,6 +123,22 @@ export async function insights(env: Bindings, scope: string | null, period: Peri
     include.activity ? sql`select ${slot("occurred_at")} at, count(distinct actor_user_id)::int people
       from app_private.audit_events where action='auth.signin' and outcome='succeeded' and ${current("occurred_at")}
       and ${mine("university_id")} group by grouping sets ((1), ())` : none,
+    // Current prepaid subscriptions only. A yearly plan contributes 1/12
+    // of its actual paid price. Gifts and future renewals are excluded.
+    include.money ? sql`select count(distinct b.user_id)::int subscribers,
+       coalesce(sum(k.amount_kobo::numeric/coalesce(q.term_months,1)),0)::float8 monthly
+      from app_private.kira_billing_periods b
+      join app_private.kira_checkouts k on k.id=b.checkout_id
+      join app_private.ai_subscriptions a on a.user_id=b.user_id and a.status='ACTIVE' and a.current_period_end>now()
+      left join app_private.kira_subscription_quotes q on q.id=k.quote_id
+      where k.status='PAID' and b.starts_at<=now() and b.ends_at>now() and ${mine("k.university_id")}` : none,
+    include.activity ? sql`select count(*) filter(where feature='note_created')::int notes,
+       count(*) filter(where feature='notebook_created')::int books,
+       count(*) filter(where feature='note_created' and ${current("created_at")})::int added,
+       count(*) filter(where feature='notebook_created' and ${current("created_at")})::int started,
+       count(distinct user_id) filter(where ${current("created_at")})::int creators
+      from public.product_events where event_name='feature_completed'
+       and feature in ('note_created','notebook_created') and ${mine("institution_id")}` : none,
   ]);
   const byKind = kinds as unknown as Kind[], sum = (key: keyof Omit<Kind, "kind">) => byKind.reduce((total, row) => total + Number(row[key]), 0);
   const person = people[0] as { total: number; joined: number; joinedBefore: number; sellers: number } | undefined;
@@ -133,6 +149,8 @@ export async function insights(env: Bindings, scope: string | null, period: Peri
   return {
     period, generatedAt: new Date().toISOString(),
     money: include.money ? {
+      mrr: Math.round(Number(plans[0]?.monthly ?? 0)), arr: Math.round(Number(plans[0]?.monthly ?? 0)*12),
+      paidSubscribers: Number(plans[0]?.subscribers ?? 0),
       sales: sum("sales"), gross: sum("gross"), service: sum("service"), delivery: sum("delivery"), sellers: sum("gross") - sum("service") - sum("delivery"),
       previous: { sales: sum("previousSales"), gross: sum("previousGross"), service: sum("previousService") },
       kinds: byKind.filter((row) => row.sales || row.previousSales).map((row) => ({ ...row, name: saleKinds[row.kind] ?? row.kind })).sort((a, b) => b.gross - a.gross),
@@ -140,6 +158,8 @@ export async function insights(env: Bindings, scope: string | null, period: Peri
     } : null,
     people: { total: person?.total ?? 0, joined: person?.joined ?? 0, joinedBefore: person?.joinedBefore ?? 0, sellers: person?.sellers ?? 0, timeline: growth as Point[], schools: campuses as { name: string; total: number; joined: number }[] },
     activity: include.activity ? {
+      notes: { created: Number(notes[0]?.added ?? 0), books: Number(notes[0]?.started ?? 0), creators: Number(notes[0]?.creators ?? 0),
+        totalCreated: Number(notes[0]?.notes ?? 0), totalBooks: Number(notes[0]?.books ?? 0) },
       signedIn: Number(logins.find(row => row.at === null)?.people ?? 0),
       signInTimeline: logins.filter(row => row.at != null) as Point[],
       sessions: total?.sessions ?? 0, sessionsBefore: total?.sessionsBefore ?? 0, minutes: Math.round((total?.seconds ?? 0) / 60), views: total?.views ?? 0, viewsBefore: total?.viewsBefore ?? 0,

@@ -1,3 +1,4 @@
+import {noticeDestination} from '../lib/system-notices';
 import { sql, type SQL } from "drizzle-orm";
 import type { Bindings } from "../types";
 import { database } from "../lib/database";
@@ -47,7 +48,7 @@ export function preferenceCategoryFor(dedupeKey:string,_notice?:Notice|null):Not
 
 
 type Row = { id: string; user_id: string; subject: string; body: string; dedupe_key: string; created_at: string };
-type Device = { row: string; id: string; token: string; native_token: string | null; platform: string; university_id: string; channels: unknown; preferences: unknown };
+type Device = { build_version:string|null; row: string; id: string; token: string; native_token: string | null; platform: string; university_id: string; channels: unknown; preferences: unknown };
 type Change = { id: string; state: "PENDING" | "FAILED"; code: string; wait: number };
 
 const ageOf = (row: Row) => Date.now() - Date.parse(row.created_at);
@@ -88,7 +89,7 @@ const groupKinds = /^(?:community-post|community-urgent|circle-info|circle-tag|s
 const noticesOf = (rows: SQL) => sql`select g.id as row,n.* from ${rows} join lateral (select n.id,n.path,n.institution_id,n.actor_user_id,actor.profile_image_url as actor_profile_image_url,
     coalesce(actor.display_name,actor.username) as actor_name,actor.username as actor_username from public.in_app_notifications n left join public.profiles actor on actor.user_id=n.actor_user_id and actor.deleted_at is null
     where n.user_id=g.person and n.dedupe_key=g.inbox limit 1) n on true`;
-const devicesOf = (rows: SQL) => sql`select g.id as row,d.id,d.token,d.native_token,d.platform,p.university_id,p.settings->'notificationChannels' as channels,p.settings->'notificationPreferences' as preferences
+const devicesOf = (rows: SQL) => sql`select g.id as row,d.id,d.token,d.native_token,d.platform,d.build_version,p.university_id,p.settings->'notificationChannels' as channels,p.settings->'notificationPreferences' as preferences
     from ${rows} left join lateral (select n.institution_id from public.in_app_notifications n where n.user_id=g.person and n.dedupe_key=g.inbox limit 1) n on true
     join public.profiles p on p.user_id=g.person and p.deleted_at is null and (n.institution_id is null or p.university_id=n.institution_id) and coalesce(p.settings->>'notifications','true')='true'
     join public.users u on u.id=g.person and u.status::text='ACTIVE' and u.deleted_at is null and ${unrestricted(sql`u.id`)}
@@ -164,7 +165,7 @@ export async function deliverCommunityPush(env: Bindings, only?: string) {
   const results = await sendDevicePushes(env, leaving.map(({ row, notice, category, device, attempt }) => ({
     device: { expoToken: device.token, nativeToken: device.native_token, platform: device.platform },
     message: {
-      title: row.subject, createdAt: new Date(row.created_at).toISOString(), body: row.body, path: notice?.path ?? "/notifications", id: attempt.id, preferenceCategory: category,
+      title: row.subject, createdAt: new Date(row.created_at).toISOString(), body: row.body, path: (notice?.id && row.dedupe_key.startsWith("notice:") ? noticeDestination(notice.id,notice.path,device.build_version) : notice?.path) ?? "/notifications", id: attempt.id, preferenceCategory: category,
       ...(notice?.id ? { notificationId: notice.id } : {}), ...(row.dedupe_key.startsWith("message:") ? { messageId: row.dedupe_key.split(":")[1]! } : {}),
       ...(notice?.actor_user_id && !row.dedupe_key.startsWith("padi-message:") ? { actorUserId: notice.actor_user_id, actorName: notice.actor_name ?? "KampusOne user", actorImageUrl: notice.actor_profile_image_url ?? "" } : {}),
     },

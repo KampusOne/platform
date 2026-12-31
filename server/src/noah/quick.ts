@@ -163,7 +163,7 @@ async function sendTo(q: Q): Promise<Quick | null> {
   const people: string[] = [];
   for (const name of aim.names) { const found = await named(q, name); if (!found || "text" in found) return found; people.push(found.id); }
   const group = aim.since ? { name: "people who joined " + aim.since.words, since: aim.since.at } : keep ? old.payload.group : undefined, opens = old.preview.lines.find((line) => line.label === "Button" || line.label === "Opens");
-  const card = await noticeCard(q.turn, { title: ourName(old.payload.title), message: ourName(old.payload.body), userIds: aim.everyone ? [] : [...new Set([...(keep ? old.payload.userIds : []), ...people])], schoolId: null, group, label: "all schools", path: old.payload.path, ...(opens ? { opens } : {}) });
+  const card = await noticeCard(q.turn, { title: ourName(old.payload.title), message: ourName(old.payload.body), userIds: aim.everyone ? [] : [...new Set([...(keep ? old.payload.userIds : []), ...people])], schoolId: null, group, label: "all schools", template:old.payload.template, imageId:old.payload.imageId, path: old.payload.path, ...(opens ? { opens } : {}) });
   if ("error" in card) return { text: card.error };
   const line = (label: string) => card.preview.lines.find((entry) => entry.label === label)?.value ?? "", total = Number(line("People")), fresh = total - people.length, title = quoted(line("Title"), 90);
   const made = await prepare(env, staff, q.turn.threadId, card), dropped = waits ? [last.id] : [];
@@ -762,8 +762,12 @@ async function reply(q: Q): Promise<Quick | null> {
 /** Without the model: an email or a notice in his own words, to everyone, to a group or to those who just joined. It is only prepared, so he sees it before it goes out. */
 async function toPeople(q: Q): Promise<Quick | null> {
   if (q.sure || !mailWord.test(q.flat) && !/\b(?:notif|notice|push|inform|tell|announce)/.test(q.flat)) return null;
-  const order = readNotice(q.turn.question), people = q.links.flatMap((link) => (link.type === "person" ? [link.id] : [])), about = q.memory.history.at(-1)?.data.about;
+  const banner=/\n\nNotice banner \/v1\/media\/([0-9a-f-]{36})$/i.exec(q.turn.question);
+  const order = readNotice(banner?q.turn.question.slice(0,banner.index):q.turn.question), people = q.links.flatMap((link) => (link.type === "person" ? [link.id] : [])), about = q.memory.history.at(-1)?.data.about;
   if (!order) return null;
+  // A supplied image belongs in the attachment field, never in the text.
+  if (!banner && /\/v1\/media\//i.test(q.turn.question)) return null;
+  if(banner&&mailWord.test(q.flat))return null;
   // "Them" are the people of the list he just got, "him" is the person we spoke about.
   const list = order.them && about?.cohort?.metric === "registrations" ? about.cohort : undefined, one = !list && new RegExp("\\b" + pronoun + "\\b").test(q.flat) ? [...q.memory.history].reverse().find((past) => past.data.about?.person && recent(past, 60))?.data.about?.person : undefined;
   if (list) order.hours = Math.max(1, Math.ceil((Date.now() - Date.parse(insightPeriod(list.period, list.asOf).start)) / 3_600_000));
@@ -773,7 +777,7 @@ async function toPeople(q: Q): Promise<Quick | null> {
   const school = order.place ?? (order.everyone ? "ALL" : undefined), { title, message } = order;
   if (order.place && !await readersNamed(q.turn, [order.place]).catch(() => null)) return null;
   const result = mailWord.test(q.flat) ? order.without || people.length ? null : await q.run("prepare_email", { subject: title, body: "Hi {name},\n\n" + message, kind: "NEWS", school: school ?? "ALL", ...(order.hours ? { joined_hours: order.hours } : {}), look: "letter" })
-    : await q.run("prepare_notice", { title: title.slice(0, 100), message, ...(school ? { school } : {}), ...(order.hours ? { joined_hours: order.hours } : {}), ...(order.without ? { without: order.without } : {}), ...(people.length ? { people } : {}), ...(order.opens ? { opens: order.opens, ...(order.button ? { button: order.button } : {}) } : {}) });
+    : await q.run("prepare_notice", { title: title.slice(0, 100), message, ...(banner?{imageId:banner[1]}:{}), ...(school ? { school } : {}), ...(order.hours ? { joined_hours: order.hours } : {}), ...(order.without ? { without: order.without } : {}), ...(people.length ? { people } : {}), ...(order.opens ? { opens: order.opens, ...(order.button ? { button: order.button } : {}) } : {}) });
   const told = result ? sayResult("prepare_email", result) ?? "It is ready." : "";
   return result ? { text: told + ((result as { prepared?: unknown }).prepared === true ? " These are your own words. I can write it better once I can think freely again." : "") } : null;
 }

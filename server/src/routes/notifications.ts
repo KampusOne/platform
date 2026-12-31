@@ -1,3 +1,4 @@
+import {noticeDestination,readNoticeAddress} from '../lib/system-notices';
 import {afterAnswer} from '../lib/after-answer';
 import {cachedVersionedRead} from "../lib/cache-revision";
 import {livePublishingEnabled} from '../services/live-read-publishers';
@@ -82,12 +83,29 @@ notificationRoutes.get('/inbox',async c=>{
  }
  const visible=noticeVisible(user);
  const [result,count]=await Promise.all([
-  db.execute<{id:string;title:string;body:string;path:string|null;read_at:string|null;created_at:string;actor_user_id:string|null;actor_name:string|null;actor_profile_image_url:string|null}>(sql`select n.id,n.title,n.body,n.path,n.read_at,n.created_at::text,n.actor_user_id,coalesce(actor.display_name,actor.username) as actor_name,actor.profile_image_url as actor_profile_image_url from public.in_app_notifications n left join public.profiles actor on actor.user_id=n.actor_user_id and actor.deleted_at is null where ${visible} and (${before?.time??null}::timestamptz is null or (n.created_at,n.id)<(${before?.time??null}::timestamptz,${before?.id??null}::uuid)) order by n.created_at desc,n.id desc limit ${limit+1}`),
+  db.execute<{notice_version:string|null;is_notice:boolean;id:string;title:string;body:string;path:string|null;read_at:string|null;created_at:string;actor_user_id:string|null;actor_name:string|null;actor_profile_image_url:string|null}>(sql`select n.id,n.title,n.body,
+    n.path, n.dedupe_key like 'notice:%' as is_notice,
+    (select d.build_version from app_private.push_devices d where d.user_id=${user.id}::uuid and d.session_family_id=${user.sessionFamilyId??null}::uuid and d.active order by d.updated_at desc limit 1) as notice_version,
+    n.read_at,n.created_at::text,n.actor_user_id,coalesce(actor.display_name,actor.username) as actor_name,actor.profile_image_url as actor_profile_image_url from public.in_app_notifications n left join public.profiles actor on actor.user_id=n.actor_user_id and actor.deleted_at is null where ${visible} and (${before?.time??null}::timestamptz is null or (n.created_at,n.id)<(${before?.time??null}::timestamptz,${before?.id??null}::uuid)) order by n.created_at desc,n.id desc limit ${limit+1}`),
   db.execute<{unread_count:number}>(sql`select count(*)::int as unread_count from public.in_app_notifications n where ${visible} and n.read_at is null`),
  ]);
  // A roommate message never reveals the sender before the conversation does.
- const notifications=result.rows.slice(0,limit).map(row=>String(row.path??'').startsWith('/padi-messages?')?{...row,actor_user_id:null,actor_name:null,actor_profile_image_url:null}:row),last=notifications.at(-1);
+ const notifications=result.rows.slice(0,limit).map(({is_notice,notice_version,...row})=>{
+   if(is_notice)row.path=noticeDestination(row.id,row.path,notice_version);
+   return String(row.path??'').startsWith('/padi-messages?')?{...row,actor_user_id:null,actor_name:null,actor_profile_image_url:null}:row;
+ }),last=notifications.at(-1);
  return c.json({notifications,unreadCount:firstRow(count)?.unread_count??0,nextCursor:result.rows.length>limit&&last?new Date(last.created_at).toISOString()+'|'+last.id:null});
+});
+// Reuse the inbox visibility check for a cold start from a push. Never
+// include sender, audience, dedupe keys or other recipients in this response.
+notificationRoutes.get('/inbox/:id',async c=>{
+ const row=firstRow(await database(c.env).execute<{id:string;title:string;body:string;path:string|null;created_at:string;read_at:string|null}>(sql`
+   select n.id,n.title,n.body,n.path,n.read_at,n.created_at from public.in_app_notifications n
+   where n.id=${id(c.req.param('id'))}::uuid and n.dedupe_key like 'notice:%' and ${noticeVisible(currentUser(c))}`));
+ if(!row)throw new AppError(404,'NOT_FOUND','Notification not found.');
+ const {path,...notice}=row;
+ c.header('Cache-Control','private, no-store');
+ return c.json({notification:{...notice,...readNoticeAddress(path,c.env.PUBLIC_API_ORIGIN??new URL(c.req.url).origin)}});
 });
 notificationRoutes.patch('/inbox/:id/read',async c=>{
  const result=await database(c.env).execute<{id:string;read_at:string}>(sql`update public.in_app_notifications n set read_at=coalesce(n.read_at,now()) where n.id=${id(c.req.param('id'))}::uuid and ${noticeVisible(currentUser(c))} returning n.id,n.read_at::text`);

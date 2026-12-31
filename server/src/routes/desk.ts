@@ -37,7 +37,7 @@ async function list(c: AppContext, source: SQL, order: SQL) {
   return { rows: result?.rows ?? [], total: result?.total ?? 0, page, size };
 }
 
-const kinds = ["all", "students", "sellers", "staff", "paying", "badge", "restricted", "unverified", "deleted"] as const;
+const kinds = ["all", "today", "students", "sellers", "staff", "paying", "badge", "restricted", "unverified", "deleted"] as const;
 /** The owner alone sees money totals and the records of deleted accounts. */
 const ownerOnly = (c: AppContext) => isOwner(currentUser(c));
 deskRoutes.get("/desk/people", async (c) => {
@@ -46,14 +46,22 @@ deskRoutes.get("/desk/people", async (c) => {
       from app_private.deleted_accounts d left join public.universities s on s.id=d.school_id where (${scope}::uuid is null or d.school_id=${scope}::uuid) and ${matches(sql`concat_ws(' ',d.email,d.name,d.username,d.record->'profile'->>'matric')`, c.req.query("q"))}`;
   if (kind === "deleted") { if (!ownerOnly(c)) throw new AppError(403, "FORBIDDEN", "Only the owner can open deleted accounts."); return c.json(await list(c, deleted, sql`seen desc,id`)); }
   const withDeleted = ownerOnly(c) && kind === "all" && !tag && words(c.req.query("q")).length > 0;
-  const only = { all: sql`true`, deleted: sql`false`, students: sql`not exists(select 1 from public.agent_profiles a where a.user_id=u.id) and not exists(select 1 from app_private.staff_access s where s.user_id=u.id)`, sellers: sql`exists(select 1 from public.agent_profiles a where a.user_id=u.id)`,
+  // Use the same success criterion and Lagos day as the Insights panel.
+  const signIns = kind === "today" ? sql`join (
+    select actor_user_id, max(occurred_at) latest from app_private.audit_events
+    where action='auth.signin' and outcome='succeeded'
+      and occurred_at >= (date_trunc('day',now() at time zone 'Africa/Lagos') at time zone 'Africa/Lagos')
+      and occurred_at <= now() and (${scope}::uuid is null or university_id=${scope}::uuid)
+    group by actor_user_id
+  ) logins on logins.actor_user_id=u.id` : sql``;
+  const only = { all: sql`true`, today: sql`true`, deleted: sql`false`, students: sql`not exists(select 1 from public.agent_profiles a where a.user_id=u.id) and not exists(select 1 from app_private.staff_access s where s.user_id=u.id)`, sellers: sql`exists(select 1 from public.agent_profiles a where a.user_id=u.id)`,
     staff: sql`(exists(select 1 from app_private.staff_access s where s.user_id=u.id and s.status='ACTIVE') or exists(select 1 from public.operator_roles r where r.user_id=u.id))`, paying: sql`plan.tier is not null`, badge: sql`coalesce(p.public_badge_verified,false)`,
     restricted: sql`(u.status<>'ACTIVE' or ban.kind is not null)`, unverified: sql`u.email_verified_at is null` }[kind];
   const order = { new: sql`joined desc,id`, seen: sql`seen desc nulls last,id`, name: sql`name nulls last,id` }[sort];
   return c.json(await list(c, sql`select u.id,u.email,p.display_name name,p.username,p.profile_image_url photo,p.university_id "schoolId",s.name school,p.current_level level,u.status::text status,ban.kind restriction,
-      p.verification_status::text verification,coalesce(p.public_badge_verified,false) badge,plan.tier plan,u.email_verified_at is not null confirmed,u.created_at at time zone 'UTC' joined,u.last_login_at at time zone 'UTC' seen,
+      p.verification_status::text verification,coalesce(p.public_badge_verified,false) badge,plan.tier plan,u.email_verified_at is not null confirmed,u.created_at at time zone 'UTC' joined,${kind==="today"?sql`logins.latest`:sql`u.last_login_at at time zone 'UTC'`} seen,
       (select array_agg(distinct a.agent_type) from public.agent_profiles a where a.user_id=u.id and a.status='ACTIVE') sells
-    from public.users u left join public.profiles p on p.user_id=u.id and p.deleted_at is null left join public.universities s on s.id=p.university_id
+    from public.users u ${signIns} left join public.profiles p on p.user_id=u.id and p.deleted_at is null left join public.universities s on s.id=p.university_id
       left join lateral (select kind from public.account_restrictions r where r.user_id=u.id and r.revoked_at is null and r.starts_at<=now() and (r.ends_at is null or r.ends_at>now()) order by r.starts_at desc limit 1) ban on true
       left join lateral (select tier from (select a.tier from app_private.ai_subscriptions a where a.user_id=u.id and a.status='ACTIVE' and a.current_period_end>now() union all select g.tier from app_private.plan_gifts g where g.user_id=u.id and g.ended_at is null and g.ends_at>now()) t order by tier='pro' desc limit 1) plan on true
     where u.deleted_at is null and (${scope}::uuid is null or p.university_id=${scope}::uuid) and ${only}${tag ? sql` and exists(select 1 from app_private.person_tags t where t.user_id=u.id and lower(t.tag)=lower(${tag}))` : sql``} and ${matches(sql`concat_ws(' ',u.email,p.display_name,p.username,p.matriculation_number)`, c.req.query("q"))}${withDeleted ? sql` union all ${deleted}` : sql``}`, order));

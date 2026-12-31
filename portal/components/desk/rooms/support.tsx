@@ -15,7 +15,7 @@ const topics = [["ALL", "Every topic"], ["ACCOUNT", "Account"], ["ORDER", "Order
 
 export default function Support() { return <Suspense fallback={<Bones rows={7} />}><Inbox /></Suspense>; }
 function Inbox() {
-  const { at, owner } = useDesk(), params = useSearchParams(), first = params.get("ticket"), [queue, setQueue] = useState("waiting"), [topic, setTopic] = useState("ALL"), [text, setText] = useState(""), [page, setPage] = useState(1), [open, setOpen] = useState<string | null>(first), q = useSettled(text.trim());
+  const { at, owner } = useDesk(), params = useSearchParams(), first = params.get("ticket") ?? params.get("request"), [queue, setQueue] = useState("waiting"), [topic, setTopic] = useState("ALL"), [text, setText] = useState(""), [page, setPage] = useState(1), [open, setOpen] = useState<string | null>(first), q = useSettled(text.trim());
   const read = useRead<Queue>(at("/v1/manage/support", { queue, category: topic === "ALL" ? "" : topic, q, page: page > 1 ? page : "" }), { every: 40_000 });
   return <><Head title="Support" lead="Messages from people who need help. Answers arrive in their app. People who wrote by email get them by email too." />{owner ? <StrayMails first={params.get("mail")} /> : null}
     <Block><div className="d-row" style={{ marginBottom: 6 }}><Segments label="Queue" value={queue} onChange={(value) => { setQueue(value); setPage(1); }} options={queues.map(([value, label]) => ({ value, label, count: value === "all" || value === "resolved" ? undefined : read.data?.counts?.[value] }))} /><Pick small label="Topic" value={topic} onChange={(value) => { setTopic(value); setPage(1); }} options={topics} /><Search value={text} onChange={(value) => { setText(value); setPage(1); }} placeholder="Name, email or subject" /></div>

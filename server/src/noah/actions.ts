@@ -1,3 +1,4 @@
+import { noticeAddress,noticeTemplates,type NoticeLook } from "../lib/system-notices";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "@kampusone/contracts";
 import type { AuthenticatedUser, Bindings } from "../types";
@@ -25,7 +26,7 @@ const uuid = z.string().uuid(), reason = z.string().trim().min(5).max(600), scho
 export const payloads = {
   news_post: z.object({ items: z.array(z.object({ title: z.string().min(1).max(180), body: z.string().min(1).max(3000), campuses: z.array(uuid).max(400), /** One post that every school sees. */ everyone: z.literal(true).optional() }).strict().refine((item) => Boolean(item.everyone) !== item.campuses.length > 0, "Say who sees it.")).min(1).max(10) }).strict(),
   email: z.object({ campaignId: uuid, revision: z.number().int().positive(), schoolId: school }).strict(),
-  notice: z.object({ userIds: z.array(uuid).max(200), schoolId: school, /** They get it besides the chosen people. */ group: peopleGroup.optional(), title: z.string().trim().min(3).max(100), body: z.string().trim().min(3).max(600), path: z.string().regex(/^\/(?!\/)[a-z0-9\-/?=&_%.]*$/i).max(200) }).strict(),
+  notice: z.object({ template:z.enum(noticeTemplates).optional(), imageId:uuid.optional(), userIds: z.array(uuid).max(200), schoolId: school, /** They get it besides the chosen people. */ group: peopleGroup.optional(), title: z.string().trim().min(3).max(100), body: z.string().trim().min(3).max(600), path: z.string().regex(/^\/(?!\/)[a-z0-9\-/?=&_%.]*$/i).max(450) }).strict(),
   takedown: z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: uuid }).strict()).min(1).max(25), reason, schoolId: school }).strict(),
   restore: z.object({ items: z.array(z.object({ kind: z.enum(contentKinds), id: uuid }).strict()).min(1).max(25), reason, schoolId: school }).strict(),
   staff_access: z.object({ userId: uuid, permissions: z.array(z.string().max(60)).max(50), universityIds: z.array(uuid).max(500), allUniversities: z.boolean(), status: z.enum(["ACTIVE", "SUSPENDED"]), reason: z.string().trim().min(10).max(1000) }).strict(),
@@ -83,22 +84,29 @@ export async function noticeReaders(env: Bindings, staff: AuthenticatedUser, not
   return firstRow(await database(env).execute<{ total: number; phones: number; people: { id: string; name: string; username: string | null }[] }>(sql`with audience as (select u.id,coalesce(nullif(p.display_name,''),p.username) name,p.username,u.created_at joined,${onPhone} phone from ${readersOf(notice, scope)})
     select (select count(*)::int from audience) total,(select count(*)::int from audience where phone) phones,(select coalesce(jsonb_agg(jsonb_build_object('id',x.id,'name',x.name,'username',x.username) order by x.joined desc,x.id),'[]') from (select * from audience order by joined desc,id limit 12) x) people`))!;
 }
-/** The app cuts the words of a notice that leads somewhere. One that only wants to be read has no address, so it shows them all. */
-export async function sendNotice(env: Bindings, staff: AuthenticatedUser, requestId: string, value: NoticeReaders & { title: string; body: string; path: string }) {
+/** One inbox record per recipient, and an optional push pointing to that same record. */
+export async function sendNotice(env: Bindings, staff: AuthenticatedUser, requestId: string, value: NoticeReaders & NoticeLook & { title: string; body: string; path: string; push?: boolean | undefined }) {
   // Also for a notice that was prepared before the name was put right.
   const notice = { ...value, title: ourName(value.title), body: ourName(value.body) };
   const scope = await resolveAdminScope(env, staff, notice.schoolId ?? undefined, "notifications.manage");
+  if (notice.imageId) {
+    const image = firstRow(await database(env).execute(sql`select id from public.media_objects m
+      where id=${notice.imageId}::uuid and owner_user_id=${staff.id}::uuid
+        and kind='post' and content_type in ('image/jpeg','image/png','image/webp')
+        and deleted_at is null and to_jsonb(m)->>'hidden_at' is null`));
+    if (!image) throw new AppError(400,"BAD_REQUEST","Select a public banner uploaded by your account.");
+  }
   const sent = firstRow(await database(env).execute<{ people: number; phones: number }>(sql`
     with audience as (
       select u.id user_id,p.university_id,${onPhone} phone from ${readersOf(notice, scope)}
     ), notices as (
-      insert into public.in_app_notifications(user_id,institution_id,title,body,path,dedupe_key) select user_id,university_id,${notice.title},${notice.body},${notice.path === "/notifications" ? null : notice.path}::text,'notice:'||${requestId}::text||':'||user_id from audience
+      insert into public.in_app_notifications(user_id,institution_id,title,body,path,dedupe_key) select user_id,university_id,${notice.title},${notice.body},${noticeAddress(notice.path,notice)}::text,'notice:'||${requestId}::text||':'||user_id from audience
       on conflict(dedupe_key) do nothing returning user_id,dedupe_key
     ), queued as (
-      insert into app_private.notification_outbox(user_id,channel,subject,body,dedupe_key) select user_id,'PUSH',${notice.title},left(${notice.body},240),dedupe_key from notices on conflict(dedupe_key) do nothing returning 1
+      insert into app_private.notification_outbox(user_id,channel,subject,body,dedupe_key) select user_id,'PUSH',${notice.title},left(${notice.body},240),dedupe_key from notices where ${notice.push!==false}::boolean on conflict(dedupe_key) do nothing returning 1
     ) select (select count(*)::int from notices) people,(select count(*)::int from notices n join audience a on a.user_id=n.user_id where a.phone) phones,(select count(*) from queued) queued`)) ?? { people: 0, phones: 0 };
   await recordAudit(env, { actorUserId: staff.id, universityId: scope, action: "notice.sent", targetType: "notice", targetId: requestId, metadata: { title: notice.title, people: sent.people, chosen: notice.userIds.length, ...(notice.group ? { group: notice.group.name } : {}) } });
-  return sent;
+  return notice.push===false?{...sent,phones:0}:sent;
 }
 
 const kindName = (kind: ContentKind, many: boolean) => ({ POST: ["post", "posts"], COMMENT: ["comment", "comments"], PRODUCT: ["product", "products"], STORE: ["store", "stores"], MATERIAL: ["study material", "study materials"], TUTORIAL: ["tutorial", "tutorials"], STORY: ["story", "stories"], EVENT: ["event", "events"], PRODUCT_REVIEW: ["review", "reviews"], PROFILE: ["profile text", "profile texts"] }[kind][many ? 1 : 0]!);

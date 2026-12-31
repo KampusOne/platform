@@ -6,6 +6,7 @@ import { portalApi } from "@/lib/api";
 import { Ranking, Split, Trend, type ChartUnit } from "./charts";
 import { useDesk } from "./context";
 import { when } from "./format";
+import { shrink, upload, type Uploaded } from "./files";
 import { Icon } from "./icons";
 import { problem, useRead } from "./read";
 import { RichText } from "./rich-text";
@@ -94,13 +95,16 @@ export function NoahDrawing({ chart }: { chart: NoahChart }) {
 /** Anything Noah wants to send, publish or change waits here until a person says so. */
 export function ActionPaper({ action, onDone }: { action: Action; onDone(action: Action): void }) {
   const { act, busy } = useAct(), { setHint } = useNoah(), [error, setError] = useState(""), [body, setBody] = useState(false), [seen, setSeen] = useState(false), waiting = action.status === "PENDING", email = action.kind === "email" ? action.preview.campaign : undefined;
+  const banner=action.kind==="notice"?action.preview.lines.find(item=>item.label==="Banner")?.value:null;
   async function decide(what: "confirm" | "cancel") {
     setError("");
     const failed = await act("POST", `/v1/admin/noah/actions/${action.id}/${what}`, {}, null, (result) => onDone(result.action as Action), 90_000);
     if (failed) setError(failed);
   }
   return <section className={`d-paper${waiting ? " d-act" : ""}`} aria-label={action.title}><div className="d-row d-row--apart"><h3 style={{ margin: 0 }}>{action.title}</h3>{waiting ? null : <Status value={action.status} />}</div>
-    <dl className="d-facts">{action.preview.lines.map((line) => [<dt key={`${line.label}-t`}>{line.label}</dt>, <dd key={`${line.label}-d`}>{line.value}</dd>])}</dl>
+    {/* eslint-disable-next-line @next/next/no-img-element -- public image uploaded for this notice */}
+    {banner && /^[a-f0-9-]{36}$/i.test(banner) && <img alt="Notice banner" src={"/api/v1/media/"+banner} style={{maxWidth:"100%",maxHeight:175,borderRadius:14}}/>}
+    <dl className="d-facts">{action.preview.lines.filter(item=>item.label!=="Banner").map((line) => [<dt key={`${line.label}-t`}>{line.label}</dt>, <dd key={`${line.label}-d`}>{line.value}</dd>])}</dl>
     {action.preview.body ? <><p className="d-quote" style={body ? undefined : { display: "-webkit-box", WebkitLineClamp: 6, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{action.preview.body}</p>{action.preview.body.length > 260 ? <button type="button" className="d-link" onClick={() => setBody(!body)}>{body ? "Show less" : "Show all of it"}</button> : null}</> : null}
     {email ? <div className="d-row" style={{ marginTop: 10 }}><Button small icon="mail" onClick={() => setSeen(!seen)}>{seen ? "Hide the email" : "See how it looks"}</Button></div> : null}{email && seen ? <EmailLook id={email} /> : null}
     {action.preview.warning ? <p className="d-hint" style={{ marginTop: 8 }}>{action.preview.warning}</p> : null}{action.result ? <p style={{ marginTop: 8 }}>{action.result}</p> : null}{error ? <p role="alert" style={{ marginTop: 8, color: "var(--bad)" }}>{error}</p> : null}
@@ -120,12 +124,25 @@ type Heard = { results: ArrayLike<ArrayLike<{ transcript: string }>> };
 type Ear = { lang: string; continuous: boolean; interimResults: boolean; onresult: ((event: Heard) => void) | null; onend: (() => void) | null; onerror: ((event: { error: string }) => void) | null; start(): void; stop(): void };
 const earOf = () => { const all = window as unknown as Record<string, (new () => Ear) | undefined>; return all.SpeechRecognition ?? all.webkitSpeechRecognition; };
 function Composer({ big }: { big?: boolean }) {
+  const [banner,attach]=useState<Uploaded|null>(null), [uploading,wait]=useState(false), choose=useRef<HTMLInputElement>(null);
   const { ask, hint, setHint } = useNoah(), toast = useToast(), [text, setText] = useState(""), [hears] = useState(() => typeof window !== "undefined" && Boolean(earOf())), [listening, setListening] = useState(false), ear = useRef<Ear | null>(null), field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { if (big && window.matchMedia("(min-width: 1021px)").matches) field.current?.focus(); return () => ear.current?.stop(); }, [big]);
   // "Change something" on a card puts the first words here and the cursor behind them.
   if (hint && text !== hint) { setText(hint); setHint(""); }
   useEffect(() => { if (/^Change it: $/.test(text)) { const node = field.current; node?.focus(); node?.setSelectionRange(text.length, text.length); } }, [text]);
-  const send = () => { if (!text.trim()) return; ear.current?.stop(); ask(text); setText(""); };
+  async function select(file: File){
+    if(uploading)return;
+    wait(true);
+    try{attach(await upload(await shrink(file,1440),"post"));}
+    catch(error){toast(problem(error),true);}
+    finally{wait(false);}
+  }
+  const send = () => {
+    if (!text.trim()||uploading)return;
+    const message=text+(banner?"\n\nNotice banner /v1/media/"+banner.id:"");
+    if(message.length>4000){toast("Shorten the request before adding a banner.",true);return;}
+    ear.current?.stop();ask(message);setText("");attach(null);
+  };
   const listen = () => {
     if (listening) { ear.current?.stop(); return; }
     const Made = earOf();
@@ -141,7 +158,14 @@ function Composer({ big }: { big?: boolean }) {
   };
   return <form className={`d-write${listening ? " is-listening" : ""}`} onSubmit={(event) => { event.preventDefault(); send(); }}>
     <textarea ref={field} rows={1} value={text} placeholder={listening ? "Listening" : "Ask Noah, or paste a link and tell him what to do"} aria-label="Ask Noah" maxLength={4000} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !/android|iphone|ipad/i.test(navigator.userAgent)) { event.preventDefault(); send(); } }} />
-    <div>{hears ? <button type="button" className="d-write__mic" aria-pressed={listening} aria-label={listening ? "Stop listening" : "Speak instead of typing"} title={listening ? "Stop" : "Speak"} onClick={listen}><Icon name={listening ? "stop" : "mic"} size={20} /></button> : null}<button type="submit" className="d-write__go" aria-label="Send" disabled={!text.trim()}><Icon name="up" size={20} /></button></div></form>;
+    <input hidden type="file" ref={choose} accept="image/jpeg,image/png,image/webp" onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)void select(file);}}/>
+    <div>
+     {banner?<div style={{display:"flex",alignItems:"center",marginRight:"auto",gap:6}}>
+       {/* eslint-disable-next-line @next/next/no-img-element -- preview an uploaded notice */}
+       <img src={banner.url} alt="Notice banner" style={{width:60,height:40,objectFit:"cover",borderRadius:9}}/>
+       <button type="button" aria-label="Remove notice banner" onClick={()=>attach(null)}><Icon name="close" size={18}/></button>
+     </div>:<button type="button" style={{marginRight:"auto"}} disabled={uploading} title="Upload a public notice banner" aria-label="Upload a public notice banner" onClick={()=>choose.current?.click()}><Icon name={uploading?"clock":"image"} size={20}/></button>}
+     {hears ? <button type="button" className="d-write__mic" aria-pressed={listening} aria-label={listening ? "Stop listening" : "Speak instead of typing"} title={listening ? "Stop" : "Speak"} onClick={listen}><Icon name={listening ? "stop" : "mic"} size={20} /></button> : null}<button type="submit" className="d-write__go" aria-label="Send" disabled={!text.trim()||uploading}><Icon name="up" size={20} /></button></div></form>;
 }
 function Copy({ text }: { text: string }) {
   const [done, setDone] = useState(false);
@@ -155,7 +179,7 @@ export function NoahPanel({ onClose, page, name, before }: { onClose?(): void; p
   useEffect(() => { const node = log.current; node?.scrollTo({ top: node.scrollHeight }); }, [count, busy, error]);
   useEffect(() => { const timer = setInterval(() => void listen(), 20_000); return () => clearInterval(timer); }, [listen]);
   return <section className={`d-chat__now${page ? "" : " d-chat__now--side"}${empty ? " is-empty" : ""}`} aria-label="Noah">
-    <header className="d-chat__head">{before}<h2>Noah</h2>{page ? null : <button type="button" aria-label="New chat" title="New chat" disabled={busy || !count} onClick={start}><Icon name="edit" size={19} /></button>}
+    <header className="d-chat__head">{before}<h2>Noah</h2><Link href="/admin/controls/noah" prefetch={false} aria-label="Noah connections" title="Connect Noah to Slack" onClick={onClose}><Icon name="plug" size={19}/></Link>{page ? null : <button type="button" aria-label="New chat" title="New chat" disabled={busy || !count} onClick={start}><Icon name="edit" size={19} /></button>}
       {page ? null : <><Link href="/admin/noah" aria-label="Open Noah on his own page" title="Open on his own page" prefetch={false} onClick={onClose}><Icon name="expand" size={19} /></Link><button type="button" aria-label="Close Noah" onClick={onClose}><Icon name="close" /></button></>}</header>
     <div className="d-chat__log" ref={log} aria-live="polite"><div>
       {empty ? <div className="d-chat__hello"><h1>{hello()}{name ? `, ${name}` : ""}</h1><p>Paste a link and say “take this down”, ask for a number, or give me a job for later. Nothing goes out to people until you say yes.</p></div> : null}

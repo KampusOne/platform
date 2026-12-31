@@ -44,29 +44,32 @@ export default function Today() {
   const failed = can("ai.view") ? data?.kira.failed ?? 0 : 0;
   const analytics = can("analytics.view");
   return <>
-    <section className="d-board" aria-label="Daily briefing">
-      <div className="d-brief-label"><Icon name={mine?"noah":"today"} size={21}/>{mine ? "Noah’s briefing" : "Today"}<span>·</span>{schoolName(school)}</div>
-      <h1 className="d-board__say">{data ?
-        issue ? <><Link href={issue.href} prefetch={false}>{count(issue.n)} {issue.n === 1 ? issue.one : issue.many}</Link>{total > issue.n ? <> and <a href="#waiting">{count(total-issue.n)} more to review.</a></> : "."}</>
-        : failed ? <Link href="/admin/controls/kira" prefetch={false}>{plural(failed,"Kira request")} failed today.</Link>
-        : <>You’re caught up.</> : now.error ? "Couldn’t load your briefing." : "Checking today’s activity…"}</h1>
-      {data && <p className="d-brief-copy">{plural(data.people.joined,"new verified account")}{data.money ? " · "+plural(data.money.sales,"paid sale") : ""}{data.website ? " · "+plural(data.website.visitors,"website visitor") : ""} today.</p>}
-      {mine && <form className="d-board__ask" onSubmit={event=>{event.preventDefault();if(text.trim()&&!busy){ask(text.trim());setText("");}}}>
-        <input value={text} onChange={event=>setText(event.target.value)} placeholder="Ask Noah about today…" aria-label="Ask Noah" maxLength={4000}/>
-        <button type="submit" aria-label="Ask" disabled={busy||!text.trim()}><Icon name="up"/></button>
-      </form>}
-    </section>
     <div className="d-stack">
       <div className="d-row d-row--apart d-livebar">
         <div className="d-row">
-          <h2>Today</h2>
+          <h1>Today</h1>
           <span className="d-hint">{now.error ? "Refresh failed" : data ? "Updated "+when(data.generatedAt).replace(/^Today, /,"")+" WAT" : "Updating…"}</span>
           <Button small icon="refresh" label="Refresh dashboard" busy={now.busy} onClick={()=>{now.reload();alerts.reload()}}/>
         </div>
         {analytics && <Go small icon="chart" href="/admin/reports">Reports &amp; milestones</Go>}
       </div>
       {now.error && <Note tone="warn">{data?"Showing the last available figures. ":""}{now.error} <button type="button" onClick={now.reload}>Retry</button></Note>}
-      {data && <LiveMetrics data={data}/>}
+      {data && <Overview data={data}/>}
+      <div className="d-summary">
+    <section className="d-board" aria-label="Daily briefing">
+      <div className="d-brief-label"><Icon name={mine?"noah":"today"} size={21}/>{mine ? "Noah’s briefing" : "Today"}<span>·</span>{schoolName(school)}</div>
+      <h2 className="d-board__say">{data ?
+        issue ? <><Link href={issue.href} prefetch={false}>{count(issue.n)} {issue.n === 1 ? issue.one : issue.many}</Link>{total > issue.n ? <> and <a href="#waiting">{count(total-issue.n)} more to review.</a></> : "."}</>
+        : failed ? <Link href="/admin/controls/kira" prefetch={false}>{plural(failed,"Kira request")} failed today.</Link>
+        : <>You’re caught up.</> : now.error ? "Couldn’t load your briefing." : "Checking today’s activity…"}</h2>
+      {data && <p className="d-brief-copy">{plural(data.people.joined,"new verified account")}{data.money ? " · "+plural(data.money.sales,"paid sale") : ""}{data.website ? " · "+plural(data.website.visitors,"website visitor") : ""} today.</p>}
+      {mine && <form className="d-board__ask" onSubmit={event=>{event.preventDefault();if(text.trim()&&!busy){ask(text.trim());setText("");}}}>
+        <input value={text} onChange={event=>setText(event.target.value)} placeholder="Ask Noah about today…" aria-label="Ask Noah" maxLength={4000}/>
+        <button type="submit" aria-label="Ask" disabled={busy||!text.trim()}><Icon name="up"/></button>
+      </form>}
+    </section>
+        {data && <LiveMetrics data={data}/>}
+      </div>
       <div className="d-cols">
         <Block className="w5 d-attention" title="Needs attention" id="waiting" side={<Go small kind="plain" href="/admin/controls/system">System health</Go>}>
           {data ? <>
@@ -90,6 +93,29 @@ export default function Today() {
   </>;
 }
 
+function Overview({data}:{data:Insights}) {
+  const {can,owner}=useDesk();
+  const cash=owner && can("finance.view") ? data.money : null;
+  const activity=can("analytics.view") ? data.activity : null;
+  const notes=activity?.notes;
+  return <section aria-label="Business and study activity" className="d-overview">
+    {cash && cash.mrr!=null && cash.arr!=null && <>
+      <div><span>MRR</span><strong>{money(cash.mrr)}</strong><small>{plural(cash.paidSubscribers??0,"active paid account")}</small></div>
+      <div><span>ARR</span><strong>{money(cash.arr)}</strong><small>Paid plans at the current annual rate</small></div>
+    </>}
+    {cash && <Link href="/admin/growth/sales" prefetch={false}><span>Sales today <Icon name="right" size={15}/></span><strong>{money(cash.gross)}</strong><small>{money(cash.service)} in service charges</small></Link>}
+    {activity && can("users.view") && <Link href="/admin/people?kind=today" prefetch={false}><span>Signed in today <Icon name="right" size={15}/></span><strong>{count(activity.signedIn??0)}</strong><small>{count(data.people.total)} accounts overall</small></Link>}
+    {notes && <>
+      <div><span>New notes today</span><strong>{count(notes.created)}</strong><small>{count(notes.totalCreated)} creations recorded</small></div>
+      <div><span>New notebooks today</span><strong>{count(notes.books)}</strong><small>{count(notes.totalBooks)} creations recorded</small></div>
+    </>}
+    {(notes||cash) && <details><summary>How we count</summary>
+      {cash && <p>MRR is the monthly value of active paid plans. Yearly payments count at one twelfth. ARR projects that value over 12 months. Renewals are estimates.</p>}
+      {notes && <p>{plural(notes.creators,"person","people")} created notes or notebooks today. Counts start with the updated app and include saves reported by devices. Edits do not count. Content stays on the device.</p>}
+    </details>}
+  </section>;
+}
+
 function LiveMetrics({data}:{data:Insights}) {
   const {can,owner,setPeriod}=useDesk();
   const {money:cash,people,period,website:web,activity}=data;
@@ -104,7 +130,7 @@ function LiveMetrics({data}:{data:Insights}) {
       points:fill(people.timeline,period,["joined"]),color:2} as const,
     ...(activity && activity.signedIn!=null && activity.signInTimeline ? [{
       id:"signins",icon:"id",name:"Sign ins",value:count(activity.signedIn),note:"Distinct accounts",
-      href:"/admin/reports",detail:"Daily report",points:fill(activity.signInTimeline,period,["people"]),color:4,
+      href:can("users.view")?"/admin/people?kind=today":"/admin/reports",detail:can("users.view")?"View sign-ins":"Daily report",points:fill(activity.signInTimeline,period,["people"]),color:4,
     } as const] : []),
     ...(web ? [{
       id:"visitors",icon:"globe",name:"Website visitors",value:count(web.visitors),note:web.recentVisitors==null?plural(web.views,"page view"):count(web.recentVisitors)+" in the last 5 min",

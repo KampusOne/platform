@@ -1,5 +1,6 @@
 "use client";
-import { useState } from "react";
+import { useState, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import { useDesk } from "../context";
 import { ago, count, plural, when, words } from "../format";
 import { query, useRead, useSettled } from "../read";
@@ -18,7 +19,15 @@ const reachWords = ["", "All", "Nearly all", "Most", "Two in three", "About half
 const linkTo = (id: string) => `https://kampusone.app/s/post/${id}`;
 
 export default function Feed() {
-  const { at } = useDesk(), read = useRead<Control>(at("/v1/admin/feed-control")), [tab, setTab] = useState("trending"), [open, setOpen] = useState<string | null>(null), [boost, setBoost] = useState<string | null>(null), cases = read.data?.cases.length ?? 0;
+  return <Suspense fallback={null}><FeedCases/></Suspense>;
+}
+function FeedCases(){
+  const post=useSearchParams().get("post");
+  const requested=post && /^[a-f0-9-]{36}$/i.test(post)?post:null;
+  return <FeedDesk key={requested??"index"} requested={requested}/>;
+}
+function FeedDesk({requested}:{requested:string|null}) {
+  const { at } = useDesk(), read = useRead<Control>(at("/v1/admin/feed-control")), [tab, setTab] = useState(requested?"cases":"trending"), [open, setOpen] = useState<string | null>(requested), [boost, setBoost] = useState<string | null>(null), cases = read.data?.cases.length ?? 0;
   return <><Head title="Campus feed" lead="Decide what trends, who reaches far, and what gets a push. The feed works by itself, and what you set here comes first."><Button kind="main" icon="boost" onClick={() => setBoost("")}>Boost a post</Button></Head><div className="d-stack">
     <Segments label="Part of the feed" value={tab} onChange={setTab} options={tabs.map((item) => item.value === "cases" && cases ? { ...item, count: cases } : item)} />
     {tab === "trending" ? <Trending onOpen={setOpen} onBoost={setBoost} /> : tab === "reach" ? <Reach /> : tab === "boosts" ? <Boosts onOpen={setOpen} onNew={() => setBoost("")} /> : <Show read={read} rows={7}>{(data) => tab === "pinned" ? <div className="d-stack">{!data.enabled.promotions ? <Note>Pinning is switched off for this app version.</Note> : null}<LinkOpen onOpen={setOpen} />

@@ -140,11 +140,14 @@ export function createTeamRouter(globalAccess: Access) {
     if (!id.success) throw notFound();
     const { members, bucket } = await current(c.env);
     if (!members.some(person => person.published && person.photo === id.data)) throw notFound();
+    // A replacement always has a new UUID. Check current publication before
+    // reusing any local copy, including a conditional request after removal.
+    const headers = { "Content-Type": "image/jpeg", "Cache-Control": "private, no-cache, must-revalidate",
+      "X-Content-Type-Options": "nosniff", ETag: '"'+id.data+'"' };
+    if (c.req.header("If-None-Match")===headers.ETag) return new Response(null,{status:304,headers});
     const file = await bucket.get(imageKey(id.data));
     if (!file) throw notFound();
-    return new Response(file.body, { headers: {
-      "Content-Type": "image/jpeg", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-    } });
+    return new Response(file.body, { headers });
   });
   routes.get("/admin/team", async c => {
     await globalAccess(c, "content.view");

@@ -327,3 +327,79 @@ describe("the talk about a notice, without a model", () => {
     expect(toReader("they should all bring their ID cards")).toBe("Please bring your ID cards."); expect(toReader("Resumption is on Monday")).toBe("Resumption is on Monday.");
   });
 });
+
+describe("the release dashboard",()=>{
+  it("opens a notice only for its recipient and keeps the exact button destination",async()=>{
+    const banner=id(985);
+    await db.query("insert into public.media_objects(id,owner_user_id,institution_id,kind,object_key,content_type,size_bytes,original_name) values($1,$2,$3,'post','test/banner','image/jpeg',300,'sample.jpg')",[banner,owner,uniben]);
+    const content={requestId:id(986),userIds:[owner],title:"Choose your campus",body:"Set your institution to see your classes.",template:"reminder",opens:"school",button:"Find my school",imageId:banner,push:false};
+    const sent=await call("POST","/v1/admin/notices",content);
+    expect(sent.status,JSON.stringify(sent.json)).toBe(200);
+    expect(sent.json).toMatchObject({people:1,phones:0});
+    expect(await rows("select id from app_private.notification_outbox where dedupe_key like $1",["notice:"+content.requestId+":%"])).toHaveLength(0);
+    const notice=(await rows<{id:string}>("select id from public.in_app_notifications where dedupe_key like $1",["notice:"+content.requestId+":%"]))[0]!;
+    const mobile={label:"Test",platform:"android",nativeToken:"private-fixture-234567890"};
+    for(const buildVersion of ["0.3.66","0.3.67+calls"]){
+      const registration=await call("POST","/v1/notifications/devices",{...mobile,buildVersion});
+      expect(registration.status).toBe(200);
+      if(buildVersion==="0.3.66"){
+        const legacy=await call("GET","/v1/notifications/inbox");
+        const received=legacy.json.notifications.find((item:{id:string})=>item.id===notice.id);
+        expect(received.path).toContain("/profile-settings?section=school");
+        expect(received.path).not.toContain("noticeImage");
+        expect(received).not.toHaveProperty("notice_version");
+      }
+    }
+    const inbox=await call("GET","/v1/notifications/inbox");
+    expect(inbox.json.notifications).toContainEqual(expect.objectContaining({id:notice.id,path:"/notice?id="+notice.id}));
+    const detail=await call("GET","/v1/notifications/inbox/"+notice.id);
+    expect(detail.json.notification).toMatchObject({template:"reminder",button:content.button,target:"/profile-settings?section=school",imageUrl:env.PUBLIC_API_ORIGIN+"/v1/media/"+banner});
+    expect((await call("POST","/v1/admin/notices",{...content,userIds:[esther],requestId:id(987),push:true})).json).toMatchObject({people:1});
+    const other=(await rows<{id:string}>("select id from public.in_app_notifications where dedupe_key like $1",["notice:"+id(987)+":%"]))[0]!;
+    expect((await call("GET","/v1/notifications/inbox/"+other.id)).status).toBe(404);
+    expect((await call("POST","/v1/admin/notices",{...content,opens:"https://not-an-app.example/"})).status).toBe(400);
+    expect((await call("POST","/v1/admin/notices",{...content,imageId:id(995)})).status).toBe(400);
+  });
+  it("summarizes study creation events and lists today's successful sign-ins once",async()=>{
+    for(const name of ["note_created","notebook_created","note_created"])await db.query("insert into public.product_events(user_id,institution_id,event_name,feature,client_request_id)values($1,$2,'feature_completed',$3,gen_random_uuid())",[esther,uniben,name]);
+    for(let i=0;i<2;i++)await db.query("insert into app_private.audit_events(actor_user_id,university_id,action,target_type,outcome)values($1,$2,'auth.signin','session','succeeded')",[esther,uniben]);
+    const list=await call("GET","/v1/admin/desk/people?kind=today&sort=seen");
+    expect(list.status,JSON.stringify(list.json)).toBe(200);
+    expect(list.json.rows.filter((row:{id:string})=>row.id===esther)).toHaveLength(1);
+    const dashboard=await call("GET","/v1/admin/insights?period=today");
+    expect(dashboard.status,JSON.stringify(dashboard.json)).toBe(200);
+    expect(dashboard.json.money).toMatchObject({mrr:0,arr:0,paidSubscribers:0});
+    expect(dashboard.json.activity.notes).toMatchObject({created:2,books:1,creators:1,totalCreated:2,totalBooks:1});
+  });
+});
+
+describe("private moderation reports",()=>{
+  it("queues an appeal and distinct reporter spikes only once, without copying student text",async()=>{
+    const {queueModerationAlerts}=await import("../src/noah/alerts");
+    const target=ada;
+    expect((await call("POST","/v1/people/"+owner+"/report",{reason:"Spam"})).status).toBe(400);
+    const profile=await call("POST","/v1/people/"+target+"/report",{reason:"Spam",details:"Confidential evidence"});
+    expect(profile.status,JSON.stringify(profile.json)).toBe(201);
+    expect((await call("POST","/v1/people/"+target+"/report",{reason:"Spam"})).json.requestId).toBe(profile.json.requestId);
+    const source=id(810),live=id(811),removed=id(812);
+    await db.query("insert into public.content_sources(id,university_id,name,verified)values($1,$2,'Reporter fixture',true)",[source,uniben]);
+    for(const [post,status] of [[live,"PUBLISHED"],[removed,"ARCHIVED"]]){
+      await db.query("insert into public.feed_posts(id,source_id,university_id,author_user_id,category,title,summary,body,audience,status,published_at,updated_at) values($1,$2,$3,$4,'UPDATE','Fixture','Summary','Fixture body','{\"visibility\":\"PUBLIC\"}',$5,now()-interval '1 hour',now())",[post,source,uniben,target,status]);
+    }
+    await db.query("insert into app_private.feed_cases(institution_id,post_id,state,held_at,reason,appeal,revision,updated_at) select university_id,id,'APPEALED',updated_at,'Decision','Private appeal',2,now() from public.feed_posts where id=$1",[removed]);
+    for(const reporter of [owner,esther]){
+      await db.query("insert into public.feed_reports(post_id,reporter_user_id,institution_id,reason) values($1,$2,$3,'Review')",[live,reporter,uniben]);
+    }
+    expect(await queueModerationAlerts(env)).toBe(1);
+    await db.query("insert into public.feed_reports(post_id,reporter_user_id,institution_id,reason) values($1,$2,$3,'Review')",[live,second,uniben]);
+    for(const reporter of [esther,second])await db.query("insert into app_private.audit_events(actor_user_id,university_id,action,target_type,target_id,outcome) values($1,$2,'profile.reported','profile',$3,'succeeded')",[reporter,uniben,target]);
+    expect(await queueModerationAlerts(env)).toBe(2);
+    expect(await queueModerationAlerts(env)).toBe(0);
+    const queued=await rows<{body:string;path:string;slack_state:string}>("select body,path,slack_state from app_private.noah_alerts where dedupe_key like 'report-spike:%' or dedupe_key like 'feed-appeal:%'");
+    expect(queued.map(alert=>alert.path).sort()).toEqual(["/admin/content/feed?post="+live,"/admin/content/feed?post="+removed,"/admin/people?person="+target].sort());
+    expect(queued.every(alert=>alert.slack_state==="WAITING"&&!/Confidential|Private/.test(alert.body))).toBe(true);
+    const inbox=await call("GET","/v1/admin/noah/alerts?kind=REPORT&universityId="+unibadan);
+    expect(inbox.status).toBe(200);
+    expect(inbox.json.alerts).toEqual([]);
+  });
+});

@@ -13,25 +13,30 @@ import { Block, Bones, Button, Check, Decide, Empty, Face, Facts, Field, Figures
 
 type Row = { id: string; email: string; name: string | null; username: string | null; photo: string | null; school: string | null; schoolId: string | null; level: string | null; status: string; restriction: string | null; verification: string; badge: boolean; plan: string | null; confirmed: boolean; joined: string; seen: string | null; sells: string[] | null };
 type Listing<T> = { rows: T[]; total: number; page: number; size: number };
-const kinds = [["all", "Everyone"], ["students", "Students"], ["sellers", "Sellers"], ["paying", "On a paid plan"], ["badge", "With a badge"], ["staff", "Staff"], ["restricted", "Restricted"], ["unverified", "Email not confirmed"]].map(([value, label]) => ({ value: value!, label: label! }));
+const kinds = [["all", "Everyone"], ["today", "Signed in today"], ["students", "Students"], ["sellers", "Sellers"], ["paying", "On a paid plan"], ["badge", "With a badge"], ["staff", "Staff"], ["restricted", "Restricted"], ["unverified", "Email not confirmed"]].map(([value, label]) => ({ value: value!, label: label! }));
 const deletedKind = { value: "deleted", label: "Deleted accounts" };
 const sorts = [{ value: "new", label: "Newest first" }, { value: "seen", label: "Last sign-in" }, { value: "name", label: "Name" }];
 
 export default function People() { return <Suspense fallback={<Bones rows={8} />}><PeopleList /></Suspense>; }
 function PeopleList() {
-  const { at, owner } = useDesk(), router = useRouter(), pathname = usePathname(), person = useSearchParams().get("person");
-  const tags = useRead<{ tags: { tag: string; people: number }[] }>("/v1/admin/desk/tags"), [text, setText] = useState(""), [tag, setTag] = useState(""), [kind, setKind] = useState("all"), [sort, setSort] = useState("new"), [page, setPage] = useState(1), [save, setSave] = useState(false), q = useSettled(text.trim());
+  const { at, owner } = useDesk(), router = useRouter(), pathname = usePathname(), person = useSearchParams().get("person"), today = useSearchParams().get("kind")==="today";
+  const tags = useRead<{ tags: { tag: string; people: number }[] }>("/v1/admin/desk/tags"), [text, setText] = useState(""), [tag, setTag] = useState(""), [kind, setKind] = useState(today ? "today" : "all"), [sort, setSort] = useState(today ? "seen" : "new"), [page, setPage] = useState(1), [save, setSave] = useState(false), q = useSettled(text.trim());
   const read = useRead<Listing<Row>>(at("/v1/admin/desk/people", { q, kind, sort, tag, page: page > 1 ? page : "" }));
-  const open = (id: string | null) => router.replace(id ? `${pathname}?person=${id}` : pathname);
+  const open = (id: string | null, filter=kind) => {
+    const query = new URLSearchParams();
+    if(filter==="today") query.set("kind","today");
+    if(id) query.set("person",id);
+    router.replace(pathname+(query.size ? "?"+query : ""), {scroll:false});
+  };
   return <><Head title="People" lead="Everyone with an account. Open a person to see their record, help them or restrict them."><Button icon="down" onClick={() => setSave(true)}>Download the list</Button></Head>{save ? <SaveList onClose={() => setSave(false)} /> : null}
     <Block side={<><Pick small label="Order" value={sort} onChange={(value) => { setSort(value); setPage(1); }} options={sorts} /></>} title={read.data ? plural(read.data.total, "person", "people") : "People"}>
-      <div className="d-row" style={{ marginBottom: 14 }}><Search value={text} onChange={(value) => { setText(value); setPage(1); }} placeholder="Name, email or matric number" /><Pick small label="Who" value={kind} onChange={(value) => { setKind(value); setPage(1); }} options={owner ? [...kinds, deletedKind] : kinds} />{tags.data?.tags.length ? <Pick small label="Tag" value={tag} onChange={(value) => { setTag(value); setPage(1); }} options={[{ value: "", label: "Any tag" }, ...tags.data.tags.map((item) => ({ value: item.tag, label: `${item.tag} (${count(item.people)})` }))]} /> : null}</div>
+      <div className="d-row" style={{ marginBottom: 14 }}><Search value={text} onChange={(value) => { setText(value); setPage(1); }} placeholder="Name, email or matric number" /><Pick small label="Who" value={kind} onChange={(value) => { setKind(value); if(value==="today") setSort("seen"); open(null,value); setPage(1); }} options={owner ? [...kinds, deletedKind] : kinds} />{tags.data?.tags.length ? <Pick small label="Tag" value={tag} onChange={(value) => { setTag(value); setPage(1); }} options={[{ value: "", label: "Any tag" }, ...tags.data.tags.map((item) => ({ value: item.tag, label: `${item.tag} (${count(item.people)})` }))]} /> : null}</div>
       <Show read={read} rows={10}>{(data) => <><Table label="People" rows={data.rows} keyOf={(row) => row.id} onOpen={(row) => open(row.id)} open={person} empty={<Empty title="Nobody matches">Try a shorter name, or choose “Everyone”.</Empty>} columns={[
         { label: "Name", show: (row) => <span className="d-row" style={{ flexWrap: "nowrap" }}><Face name={row.name || row.email} src={row.photo} /><span style={{ minWidth: 0 }}>{row.name || "No name yet"}<span className="d-sub">{row.username ? `@${row.username}` : row.email}</span></span></span>, phone: "full" },
         { label: "School", show: (row) => <>{row.school ?? "Not chosen"}{row.level ? <span className="d-sub">{/^\d+$/.test(row.level) ? `${row.level} level` : row.level}</span> : null}</>, phone: "hide" },
         { label: "Standing", show: (row) => <Standing row={row} /> },
         { label: "Plan", show: (row) => row.plan ? words(row.plan) : "Free" },
-        { label: "Joined", show: (row) => day(row.joined), end: true, phone: "lead" }]} /><Pager page={data.page} size={data.size} total={data.total} onPage={setPage} /></>}</Show></Block>
+        { label: kind==="today"?"Sign-in (WAT)":"Joined", show: (row) => kind==="today"&&row.seen ? when(row.seen) : day(row.joined), end: true, phone: "lead" }]} /><Pager page={data.page} size={data.size} total={data.total} onPage={setPage} /></>}</Show></Block>
     {person ? <PersonSheet key={person} id={person} onClose={() => open(null)} onChanged={() => { read.reload(); tags.reload(); }} /> : null}</>;
 }
 function Standing({ row }: { row: Pick<Row, "restriction" | "status" | "confirmed" | "sells"> }) {
