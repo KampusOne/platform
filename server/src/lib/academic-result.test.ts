@@ -125,4 +125,32 @@ describe("reading a result", () => {
     expect(looksLikeResult("MTH 110 Mon 8:00-10:00 LT1\nPHY 111 Tue 10:00-12:00 LT2\nCHM 111 Wed 12:00-1:00 LAB\nGST 111 Fri 8:00-9:00")).toBe(false);
     expect(looksLikeResult("Read the notes for MTH 110, PHY 111 and CHM 111 before Friday.")).toBe(false);
   });
+  it("counts a course with two names once", () => {
+    expect(show(readResultText("EEE 211/GET 201 | APPLIED ELECTRICITY | 3 | B\nMEE211 / GET207 | MECHANICS | 3 | A\nMTH 201/203 | MATHS | 2 | C"))).toBe("[  s?] EEE 211:3B MEE 211:3A MTH 201:2C");
+  });
+  it("keeps every line of a course that was taken more than once", () => {
+    const sheet = readResultText("CODE | TITLE | UNITS | SCORE | GRADE\nMTH 110 | ALGEBRA | 3 | 31 | F\nPHY 111 | MECHANICS | 3 | 61 | B\nMTH 110 | ALGEBRA | 3 | 38 | F\nMTH 110 | ALGEBRA | 3 | 52 | C");
+    expect(sheet.terms.map((term) => [term.repeated ?? false, ...term.courses.map((course) => course.code + course.grade)])).toEqual([[false, "MTH 110F", "PHY 111B"], [true, "MTH 110F"], [true, "MTH 110C"]]);
+    expect(averages(sheet).total).toMatchObject({ units: 12 });
+    // A slip and its summary print the same mark twice. That is still one course.
+    expect(readResultText("MTH 110 | ALGEBRA | 3 | 72 | A\nPHY 111 | MECHANICS | 3 | 61 | B\n\nMTH 110 | 3 | 72 | A").terms.flatMap((term) => term.courses)).toHaveLength(2);
+  });
+  it("knows codes that are also ordinary words", () => {
+    expect(show(readResultText("1 | AGE 111 | FARM POWER | 2 | B\n2 | MAR 201 | MARINE SCIENCE | 3 | A\n3 | SET 302 | SURVEYING | 2 | C"))).toBe("[  s?] AGE 111:2B MAR 201:3A SET 302:2C");
+    expect(readResultText("MTH 110 | ALGEBRA | 3 | A\nPRINTED ON 12 MAR 2026 AT 10:15\nAGE 21").terms.flatMap((term) => term.courses)).toHaveLength(1);
+  });
+  it("puts signs right that a camera confuses", () => {
+    expect(show(readResultText("MTH 1l0 | ALGEBRA | 3 | A\n6ST 111 | ENGLISH | 2 | B\nPHY 1O9 | PRACTICAL | 2 | A"))).toBe("[  s?] MTH 110:3A GST 111:2B PHY 109:2A");
+  });
+  it("says which printed number was skipped", () => {
+    const page = (numbers: number[]) => readResultText(numbers.map((number) => `${number} | MTH ${110 + number} | TITLE | 3 | A`).join("\n")).holes;
+    expect(page([1, 2, 4, 5, 7])).toEqual([3, 6]); expect(page([1, 2, 3, 4])).toEqual([]);
+    expect(page([2, 3, 4, 5])).toEqual([1]);
+    // Units in front of the code are not serial numbers.
+    expect(readResultText("3 | MTH 110 | TITLE | A\n2 | GST 111 | TITLE | B\n3 | PHY 111 | TITLE | C\n1 | ENG 101 | TITLE | A").holes).toEqual([]);
+  });
+  it("remembers under which semester a total is printed", () => {
+    const sheet = readResultText("2025/2026 FIRST SEMESTER\nMTH 110 | ALGEBRA | 3 | A\nTNU: 3 GPA: 5.00 CTNU: 3 CGPA: 5.00\nSECOND SEMESTER\nMTH 123 | VECTORS | 4 | C\nTNU: 4 GPA: 3.00 CTNU: 7 CGPA: 3.86");
+    expect(sheet.terms.map((term) => term.printed)).toEqual([{ units: [3], averages: [5] }, { units: [4], averages: [3] }]);
+  });
 });

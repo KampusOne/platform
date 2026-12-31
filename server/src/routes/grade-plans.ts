@@ -1,5 +1,5 @@
 import { editableCourses, photoInput, textInput, unreadable } from "../lib/result-scan";
-import { readResultSource, schoolScale } from "../services/read-result";
+import { forStudent, readResultSource, schoolScale } from "../services/read-result";
 import { scanSemester } from "../services/scan-semester";
 import { Hono } from "hono";
 import { sql } from "drizzle-orm";
@@ -141,5 +141,5 @@ gradePlanRoutes.post("/read", async (c) => {
   const read = readResultSource(text, await schoolScale(c.env, user.universityId), row);
   if (!read) throw unreadable(row);
   if (read.sheet.classList) throw new AppError(400, "BAD_REQUEST", "This is a class list. Enter your printed serial number.");
-  return c.json({ row, courses: editableCourses(read.sheet).slice(0, 40), terms: read.sheet.terms, averages: read.averages }, 200, { "Cache-Control": "private, no-store" });
+  return c.json({ row, courses: editableCourses(read.sheet).slice(0, 40), ...forStudent(read) }, 200, { "Cache-Control": "private, no-store" });
 });

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { averages, readResultText } from "../src/lib/academic-result";
+import { averages } from "../src/lib/academic-result";
 import { editableCourses, photoInput, textInput } from "../src/lib/result-scan";
-import { againPrompt, asksAboutResult, copyPrompt, mergeLook, readResultPicture, readResultSource, resultFacts, rowPrompt } from "../src/services/read-result";
+import { againPrompt, asksAboutResult, copyPrompt, readResultPicture, readResultSource, resultFacts, rowPrompt } from "../src/services/read-result";
 import type { Bindings } from "../src/types";
 
 afterEach(() => vi.restoreAllMocks());
@@ -26,12 +26,6 @@ it("looks a second time only for what is missing", async () => {
   expect(run).toHaveBeenCalledTimes(2);
   expect(asked(run.mock.calls[1]!)).toBe(againPrompt(["MTH 110"]));
   expect(read!.sheet.terms[0]!.courses[0]).toMatchObject({ code: "MTH 110", units: 3, grade: "B" });
-});
-it("lets a printed total of units decide between two readings", () => {
-  const sheet = mergeLook(readResultText("MTH 110 | ALGEBRA | 3 | B\nPHY 111 | MECHANICS | 8 | A\nTotal Units: 6"), readResultText("MTH 110 | 3 | B\nPHY 111 | 3 | A"));
-  expect(sheet.terms[0]!.courses.map((course) => course.units)).toEqual([3, 3]);
-  const sure = mergeLook(readResultText("MTH 110 | ALGEBRA | 3 | B\nPHY 111 | MECHANICS | 3 | A\nTotal Units: 6"), readResultText("MTH 110 | 2 | B\nPHY 111 | 3 | A"));
-  expect(sure.terms[0]!.courses.map((course) => course.units)).toEqual([3, 3]);
 });
 it("reads only the asked row of a class list, and never another student's", async () => {
   const ask = reader("COURSE | MTH 110 | PHY 111 | CHM 111\nUNITS | 3 | 3 | 2\n64 | B | - | 71A");

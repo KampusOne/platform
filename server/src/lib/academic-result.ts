@@ -75,7 +75,7 @@ const asDigit: Record<string, string> = { O: "0", Q: "0", I: "1", L: "1", S: "5"
 /** A phone reads "MTH 1l0" and "6ST 111". The signs are put right without moving anything, so every position stays the same. */
 const mended = (text: string) => text.toUpperCase()
   .replace(/(?<![A-Z0-9])([A-Z]{2,4}[ ._-]?)([0-9OQILSZB]{3})(?![A-Z0-9])/g, (whole, name: string, digits: string) => (digits.match(/\d/g) ?? []).length >= 2 ? name + digits.replace(/\D/g, (sign) => asDigit[sign]!) : whole)
-  .replace(/(?<![A-Z0-9])([A-Z0-9]{3})(?=[ ._-]?\d{3}(?![A-Z0-9]))/g, (name) => (name.match(/[A-Z]/g) ?? []).length === 2 && !/^\d(?:ST|ND|RD|TH)$/.test(name) ? name.replace(/\d/, (sign) => asLetter[sign] ?? sign) : name);
+  .replace(/(?<![A-Z0-9])([A-Z0-9]{3})(?=[ ._-]?\d{3}(?![A-Z0-9]))/g, (name) => (name.match(/[A-Z]/g) ?? []).length === 2 && !/^(?:1ST|2ND|3RD|\dTH)$/.test(name) ? name.replace(/\d/, (sign) => asLetter[sign] ?? sign) : name);
 /** "EEE211/GET201" is one course under two names, and "MTH 201/203" too. The first name is kept. */
 const otherName = /^\s*\/\s*(?:(?:[A-Z]{2,8}-)?[A-Z]{2,8}[ ._-]{0,3})?\d{3,4}[A-Z]{0,2}(?![A-Z0-9])/;
 function codesIn(text: string) {
@@ -341,13 +341,16 @@ function settle(group: Row[], pointsSeen: Record<string, number>): [Row, ResultC
 
 export type Average = { units: number; points: number; average: number | null };
 export type ResultAverages = { scale: 4 | 5 | 7; terms: Average[]; total: Average; /** Courses left out because their unit or grade is missing. */ missing: { code: string; needs: "unit" | "grade" | "unit and grade" }[] };
+/** What each grade is worth on this result: the school's own scale, then the one printed on the page, then the usual one. */
+export function gradeWorth(sheet: Pick<ResultSheet, "terms"> & { points?: Record<string, number> }, school?: Record<string, number> | null) {
+  const grades = sheet.terms.flatMap((term) => term.courses.flatMap((course) => course.grade ? [course.grade] : [])), diploma = grades.some((grade) => ["AB", "BC", "CD"].includes(grade));
+  const base = school && Object.keys(school).length ? school : diploma ? polytechnic : fivePoint, printed = sheet.points ?? {};
+  return { worth: (grade: string) => (school ? school[grade] : undefined) ?? printed[grade] ?? base[grade] ?? base[grade[0]!], top: Math.max(...Object.values(base), ...Object.values(school ? {} : printed)), diploma };
+}
 /** Works out every semester's GPA and the CGPA. A failed course counts its units with zero points. */
 export function averages(sheet: Pick<ResultSheet, "terms"> & { points?: Record<string, number> }, school?: Record<string, number> | null): ResultAverages {
-  const grades = sheet.terms.flatMap((term) => term.courses.flatMap((course) => course.grade ? [course.grade] : []));
-  const base = school && Object.keys(school).length ? school : grades.some((grade) => ["AB", "BC", "CD"].includes(grade)) ? polytechnic : fivePoint;
-  const printed = sheet.points ?? {}, worth = (grade: string) => (school ? school[grade] : undefined) ?? printed[grade] ?? base[grade] ?? base[grade[0]!];
+  const { worth, top } = gradeWorth(sheet, school);
   const missing: ResultAverages["missing"] = [], total = { units: 0, points: 0 };
-  const top = Math.max(...Object.values(base), ...Object.values(school ? {} : printed));
   const terms = sheet.terms.map((term) => {
     let units = 0, points = 0;
     for (const course of term.courses) {
@@ -360,7 +363,7 @@ export function averages(sheet: Pick<ResultSheet, "terms"> & { points?: Record<s
   });
   return { scale: top > 5 ? 7 : top > 4 ? 5 : 4, terms, total: { units: total.units, points: round(total.points), average: total.units ? round(total.points / total.units) : null }, missing };
 }
-const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+export const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
 
 /** True when a page or text holds course codes with units or grades beside them. */
 export function looksLikeResult(text: string) {

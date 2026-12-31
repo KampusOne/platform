@@ -45,10 +45,16 @@ export type Doubt = { course: ResultCourse; term: ResultTerm; units: (number | n
 export type Joined = { sheet: ResultSheet; doubts: Doubt[] };
 const copyOf = (sheet: ResultSheet): ResultSheet => ({ ...sheet, terms: sheet.terms.map((term) => ({ ...term, courses: term.courses.map((course) => ({ ...course })) })) });
 
+const subject = (code: string) => code.split(" ")[0]!, subjects = (sheets: ResultSheet[]) => sheets.flatMap(placesOf).map((place) => subject(place.course.code)), times = (names: string[], name: string) => names.filter((item) => item === name).length;
 /** Which way of reading a code is more likely. "PHV" stands on no other line, "PHY" stands on five. */
 function likelier(sharp: string, blurred: string, sheets: ResultSheet[]) {
-  const name = (code: string) => code.split(" ")[0]!, seen = (prefix: string) => sheets.flatMap(placesOf).filter((place) => name(place.course.code) === prefix).length;
-  return name(sharp) !== name(blurred) && seen(name(sharp)) <= 1 && seen(name(blurred)) >= 3 ? blurred : sharp;
+  const names = subjects(sheets);
+  return subject(sharp) !== subject(blurred) && times(names, subject(sharp)) <= 1 && times(names, subject(blurred)) >= 3 ? blurred : sharp;
+}
+/** True when one course has letters that stand on no other line, one sign away from letters that stand on several. */
+export function oddCode(sheet: ResultSheet) {
+  const names = subjects([sheet]);
+  return names.some((name) => times(names, name) === 1 && names.some((other) => other !== name && near(other, name) && times(names, other) >= 3));
 }
 /** The strips know the lines better, the page knows better which semester they belong to. */
 export function join(page: ResultSheet | null, strips: ResultSheet | null): Joined {

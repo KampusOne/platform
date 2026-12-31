@@ -6349,7 +6349,7 @@
       "sources": [
         {
           "file": "server/src/routes/ai.ts",
-          "line": 503
+          "line": 505
         }
       ],
       "classification": "mutation",

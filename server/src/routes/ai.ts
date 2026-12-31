@@ -31,7 +31,7 @@ import { allowedOllamaTask } from "../lib/kira-inference";
 import { conversationCard, type ConversationRow } from "../lib/kira-conversations";
 import { formatPassages, indexStudySource, retrieve, studyTeaching, type StudyIndex } from "../lib/study-index";
 import { looksLikeResult } from "../lib/academic-result";
-import { asksAboutResult, lookAt, readResultPicture, readResultSource, resultFacts, schoolScale } from "../services/read-result";
+import { asksAboutResult, lookAt, readResultPage, readResultPicture, readResultSource, resultFacts, schoolScale } from "../services/read-result";
 import { asksAboutTimetable, readTimetablePicture, readTimetableText, timetableFacts, type ReadTimetable } from "../services/read-timetable";
 import { KIRA_FAST_MODEL } from "../lib/ai-workers";
 import { lessonEnabled, lessonInput, studioLesson, voiceReady, workerPage } from "../services/kira-studio";
@@ -491,7 +491,9 @@ aiRoutes.post('/document-pages', async c => {
   try {
     const page = { mimeType: 'image/jpeg', data: data.image.slice('data:image/jpeg;base64,'.length) };
     const deadline = Date.now()+50_000;
-    const text = await paddleText(c.env, page, deadline) ?? await workerPage(c.env, page, deadline) ?? await gatewayAcademicTranscription(c.env,page,deadline);
+    const copy = await paddleText(c.env, page, deadline) ?? await workerPage(c.env, page, deadline) ?? await gatewayAcademicTranscription(c.env,page,deadline);
+    // A page of a transcript is compared with its sharp strips, so no course gets lost on the way.
+    const text = looksLikeResult(copy) ? await readResultPage(c.env, page, copy, deadline).catch(() => copy) : copy;
     await db.execute(sql`update app_private.ai_document_pages set status='COMPLETED',extracted_text=${text},updated_at=now() where user_id=${user.id}::uuid and media_id=${data.mediaId}::uuid and page_number=${data.pageNumber} and content_hash=${hash}`);
     return c.json({text});
   }catch(error){await db.execute(sql`update app_private.ai_document_pages set status='FAILED',updated_at=now() where user_id=${user.id}::uuid and media_id=${data.mediaId}::uuid and page_number=${data.pageNumber} and content_hash=${hash}`).catch(()=>undefined);throw error instanceof AIProviderError?providerFailure(error):error;}
