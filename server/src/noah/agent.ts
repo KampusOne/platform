@@ -14,11 +14,11 @@ import type { NoahSettings } from "./settings";
 import type { ActionCard, Chart } from "./slack";
 import { codeTools, deskTools } from "./desk-tools";
 import { drawTools, type Drawn } from "./draw";
-import { guide, supportGuide } from "./guide";
+import { guide, handoffGuide, supportGuide } from "./guide";
 import { newsTools } from "./news-tools";
 import { noteTools } from "./note-tools";
 import { lessonsFor } from "./lessons";
-import { quickAnswer, saysYes, type About, type Link, type Memory, type Past, type Quick } from "./quick";
+import { ambiguousIdentityQuestion, quickAnswer, saysYes, type About, type Link, type Memory, type Past, type Quick } from "./quick";
 import { dueTask, LATER, planFollowUp, postpone, waitingFollowUps } from "./reminders";
 import { sayJob } from "./say";
 import { ownState } from "./senses";
@@ -95,7 +95,7 @@ export async function beginJob(env: Bindings, settings: NoahSettings, staff: Aut
     said, sets: choose([...history.filter((past) => !STUCK.test(past.content)).slice(-3).map((past) => past.content), question].join("\n"), { about: Boolean(options.about), link: linksIn(question).length > 0 }), used: [], checked: false,
     threadId, staffId: staff.id, question, about: options.about ?? null, code: history.slice(-6).some((past) => past.data.code), step: 0, neurons: 0, startedAt: Date.now(), waited: 0, charts: [], actions: [], sources: [], links: [], pictures: [], ...(options.slack ? { slack: options.slack } : {}),
     messages: [
-      { role: "system", content: guide(memory.name, self) + (did ? "\n\n" + did : "") + (posted ? "\n\n" + posted : "") + (taught ? "\n\n" + taught : "") + (talk ? "\n\n" + supportGuide(talk) : "") },
+      { role: "system", content: guide(memory.name, self) + handoffGuide([...history.slice(-6).map((past) => past.content), question].join("\n")) + (did ? "\n\n" + did : "") + (posted ? "\n\n" + posted : "") + (taught ? "\n\n" + taught : "") + (talk ? "\n\n" + supportGuide(talk) : "") },
       ...history.map((past, index): ChatMessage => ({ role: past.role, content: (index < history.length - 4 && past.content.length > 700 ? past.content.slice(0, 680) + "… (shortened)" : past.content)
         + (past.data.actions?.length ? "\n[You prepared: " + past.data.actions.map((action) => action.title).join("; ") + ". The list of what you did says how it ended.]" : "") + (past.data.pictures?.length ? "\n[You drew and showed: " + past.data.pictures.map((picture) => picture.words + ", " + picture.url).join("; ") + "]" : "") + (past.data.about?.person ? "\n[This was about " + past.data.about.person.name + ", person ID " + past.data.about.person.id + ".]" : "") })),
       { role: "user", content: question + (dueTask(question)?.later ? "\n(He sees that message above your answer. Do not repeat it.)" : "") + (agreed ? "\n(He says yes to the draft in your last message. Nothing is prepared for it yet, so call the prepare_ tool now, with exactly those words and those people. It then goes out at once, because he has read it.)" : "") },
@@ -105,6 +105,7 @@ export async function beginJob(env: Bindings, settings: NoahSettings, staff: Aut
 const turnFor = (env: Bindings, staff: AuthenticatedUser, job: Job): Turn => ({ env, staff, threadId: job.threadId, charts: job.charts, actions: job.actions, sources: job.sources, links: new Set(job.links), pictures: job.pictures ??= [], about: job.about, code: job.code, question: job.question, said: job.said, sets: new Set(job.sets), ...(job.person ? { person: job.person } : {}) });
 /** Runs one tool. A refusal is an answer too, never a crash. */
 async function runTool(turn: Turn, name: string, input: unknown) {
+  if ((name === "customer_record" || name === "find_people") && ambiguousIdentityQuestion(turn.question)) return { error: "A bare name is not a request for a KampusOne account. Use the conversation or ask which person the owner means." };
   const found = toolByName.get(name);
   if (!found) return { error: "There is no such tool." };
   return found.run(turn, input).catch((error) => { if (!(error instanceof AppError)) console.error(JSON.stringify({ level: "error", event: "noah.tool_failed", tool: name, message: error instanceof Error ? error.message.slice(0, 160) : "unknown" })); return { error: readable(error) }; });

@@ -394,7 +394,14 @@ async function record(q: Q, query: string): Promise<Quick | null> {
   const result = await q.run("customer_record", { person: found.id });
   return { text: sayResult("customer_record", result) ?? found.name, about: { person: { id: found.id, name: found.name } }, links: [{ title: "Open the full record", path: "/admin/people?person=" + found.id }] };
 }
+/** A bare name could refer to somebody in the conversation, not an account. */
+export function ambiguousIdentityQuestion(question: string): boolean {
+  const flat = flatten(question).replace(before, "").replace(after, "").trim();
+  const name = /^(?:who is|who's|whos|do you know|tell me about)\s+(.{2,60})$/.exec(flat)?.[1]?.replace(/\?+$/, "").trim();
+  return Boolean(name && name.split(" ").length <= 3 && !/@|\b(?:user|student|account|profile|record|person|username|you|your|our|the|a|an|noah|kira|waiting|online|active|tagged|joined|best|top|most)\b/.test(name) && !him.test(name));
+}
 async function person(q: Q): Promise<Quick | null> {
+  if (ambiguousIdentityQuestion(q.turn.question)) return q.sure ? null : { text: "Who do you mean in this conversation? If you mean a KampusOne account, give me its name or @username." };
   const strong = /^(?:give me|show me|show|get|get me|send me|open|see|check|pull(?: up)?|find|i want|i need|what(?:'s| is| are)|tell me)?\s*(?:me )?(?:all |the |full |complete |every |everything |entire )*(?:records?|details?|info(?:rmation)?|profile|data|history|file|everything|activity)\b(?: (?:for|of|about|on|from|we have on|you have on|that you have on))*\s+(.{2,60})$/.exec(q.flat)
     ?? /^(?:the )?(?:user|person|student|account)(?: that is| who is| that's)?(?: named| called| with the username| with username| name)\s+(.{2,60})$/.exec(q.flat);
   const weak = /^(?:who is|who's|whos|do we have|find|look up|search(?: for)?|do you know|tell me about|look for)\s+(?:the user |user |a user (?:named|called) |someone (?:named|called) )?(.{2,60})$/.exec(q.flat);
