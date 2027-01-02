@@ -324,6 +324,28 @@ describe("Noah answers his boss", () => {
     expect((await say("done with 1")).text).toMatch(/call the printer\. 1 thing left/);
   });
 
+  it("does not mistake an external assistant for an account with the same name", async () => {
+    steps = ["Understood, Ada is your external assistant.", [["customer_record", { person: "ada" }], ["find_people", { query: "ada" }]], "Ada is your external assistant."];
+    await say("Ada is my external assistant who sent these tweet drafts.");
+    const answer = await say("Who's Ada?");
+    expect(answer.text).toBe("Ada is your external assistant.");
+    expect(answer.links ?? []).toHaveLength(0);
+    expect(JSON.stringify(asked)).not.toContain("Ada Obi");
+    expect(JSON.stringify(asked)).toContain("A bare name is not a request");
+    steps = "gone";
+    expect((await say("User that is named ada")).text).toContain("Ada Obi");
+  });
+  it("can recall saved writing guidelines in a new chat", async () => {
+    steps = [[["teach", { who: "NOAH", kind: "RULE", question: "Writing guidelines test", answer: "Write concise first-person drafts." }]], "Saved."];
+    await say("Remember this writing rule: write concise first-person drafts.");
+    thread = null;
+    asked.length = 0;
+    steps = [[["what_we_taught", { words: "Writing guidelines test" }]], "Your rule is to write concise first-person drafts."];
+    expect((await say("What are my guidlines?")).text).toContain("concise first-person drafts");
+    expect(asked[0]?.input.tools?.map((tool) => tool.function.name)).toContain("what_we_taught");
+    expect(JSON.stringify(asked)).toContain("Writing guidelines test");
+  });
+
   it("does not answer a question it only half understands", async () => {
     steps = ["From the model.", "From the model.", "From the model.", "From the model.", "From the model.", "From the model."];
     for (const question of ["How many users bought something from a level 200 student", "How many users do we have and send them an email about it", "who is the best seller in the new hostel", "send everyone an email saying the app is back", "how much did Ada make in sales", "did you like the email design I sent you from Canva"]) expect((await say(question)).text).toBe("From the model.");
